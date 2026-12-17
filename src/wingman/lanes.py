@@ -58,7 +58,11 @@ PLANS: dict[str, list[str]] = {
     "key_down": ["pid_keys", "hid_keys"],
     "key_up": ["pid_keys", "hid_keys"],
 }
-FOREGROUND_METHODS = {"hid_click", "hid_keys", "hid_wheel"}
+FOREGROUND_METHODS = {"hid_click", "hid_keys", "hid_wheel", "hid_select_all"}
+# Replacing a field's content (type with an element, the default): background first. Each method is idempotent, so
+# when one does not read back right the next one simply sets the content again.
+REPLACE_METHODS = ["ax_value", "select_all_keys", "hid_select_all"]
+VERIFY_S = 0.3
 
 
 @dataclass
@@ -86,6 +90,9 @@ class Outcome:
     activated: bool = False  # the target app was brought to the front for this action
     detail: str = ""
     bundle: str = ""  # the target app's bundle id ("" when unknown)
+    # type/set_text: did the field read back equal to the text? None = could not tell (Chrome's Accessibility
+    # values lag or freeze for a covered window, secure fields cannot be read, append mode has nothing to check)
+    verified: bool | None = None
 
     @property
     def took_over(self) -> bool:
@@ -115,6 +122,7 @@ class Capability:
 class Backend(Protocol):
     def inspect(self, pid: int | None, ref, point: tuple[float, float] | None) -> Target: ...
     def perform(self, ref, action: str) -> bool: ...
+    def value(self, ref) -> str | None: ...
     def set_attr(self, ref, attr: str, value) -> bool: ...
     def make_key_target(self, target: Target) -> bool: ...
     def type_chars(self, pid: int | None, text: str) -> None: ...
@@ -173,6 +181,13 @@ def plan(kind: str, t: Target, text: str = "", mods: tuple[str, ...] = (), avoid
         methods.remove(prefer)
         methods.insert(0, prefer)
     return methods
+
+
+def replaceable(t: Target, text: str) -> bool:
+    """Can the field's whole content be set? Needs an editable text element (secure fields excluded: they cannot
+    be read back) and no line break other than a final Return in a one-line field."""
+    body = text[:-1] if text.endswith("\n") else text
+    return t.ref is not None and t.role in TEXT_ROLES and ("\n" not in body or t.role == "AXTextArea")
 
 
 def lane_of(method: str) -> str:
@@ -268,7 +283,9 @@ class Driver:
     # --- actions ---
 
     def run(self, kind: str, t: Target, text: str = "", keys: str = "", dy: int = 0, button: str = "left",
-            count: int = 1, only: tuple[str, ...] | None = None) -> Outcome:
+            count: int = 1, only: tuple[str, ...] | None = None, append: bool = False) -> Outcome:
+        if kind == "type" and not append and replaceable(t, text):
+            return self.set_text(t, text)
         mods: tuple[str, ...] = ()
         code = None
         if kind in ("key", "key_down", "key_up"):
@@ -301,6 +318,101 @@ class Driver:
                 return Outcome(True, kind, m, lane, activated, "; ".join(tried), t.bundle)
             tried.append(f"{m}: no effect")
         return Outcome(False, kind, detail="; ".join(tried) or "no method applies", bundle=t.bundle)
+
+    def set_text(self, t: Target, text: str, append: bool = False) -> Outcome:
+        """Make the field's content equal `text` (append=False), whatever it held before, so typing the same
+        thing twice leaves it there once. A trailing newline is a Return pressed after the content is set.
+        append=True, secure fields and multi-line text for a one-line field keep the keystroke behaviour."""
+        if append or not replaceable(t, text):
+            return self.run("type", t, text=text, append=True)
+        body, enter = (text[:-1], True) if text.endswith("\n") else (text, False)
+        known = self._learned.get((t.bundle, "type"))
+        methods = [m for m in REPLACE_METHODS if m not in self.avoid.get((t.bundle, "type"), set())]
+        if t.pid is None:
+            methods = [m for m in methods if m != "select_all_keys"]
+        if known is not None and known.method in methods:
+            methods.remove(known.method)
+            methods.insert(0, known.method)
+        tried: list[str] = []
+        done: Outcome | None = None
+        for m in methods:
+            lane = lane_of(m)
+            if lane == FOREGROUND and not self.b.make_key_target(t):
+                tried.append(f"{m}: the field cannot be focused")  # don't take the screen for nothing
+                continue
+            try:
+                if lane == FOREGROUND:
+                    self.on_foreground("type", m)
+                    with self.b.foreground(t):
+                        ok = self._replace(m, t, body, enter)
+                else:
+                    ok = self._replace(m, t, body, enter)
+            except Exception as e:  # noqa: BLE001 - try the next method
+                tried.append(f"{m}: {e}")
+                continue
+            if not ok:
+                tried.append(f"{m}: not possible here")
+                continue
+            verified = self._verify(t, body)
+            done = Outcome(True, "type", m, lane, lane == FOREGROUND and not t.frontmost, "; ".join(tried), t.bundle,
+                           verified)
+            if verified is False:
+                tried.append(f"{m}: read back different")
+                continue  # setting the content again another way is harmless
+            if t.bundle:
+                self._learned[(t.bundle, "type")] = Capability(t.bundle, "type", m, lane, True, time.time())
+            return done
+        if done is not None:
+            done.detail = "; ".join(tried)
+            return done
+        return Outcome(False, "type", detail="; ".join(tried) or "no method applies", bundle=t.bundle)
+
+    def _replace(self, m: str, t: Target, body: str, enter: bool) -> bool:
+        from wingman.executor import KEYCODES, MODIFIER_FLAGS
+
+        b = self.b
+        pid = t.pid if m == "select_all_keys" else None
+        if m == "ax_value":
+            if not b.set_attr(t.ref, "AXValue", body):
+                return False
+        else:
+            if not b.make_key_target(t):
+                return False  # the keys would land in whatever else has focus, even in the foreground
+            cmd, shift = MODIFIER_FLAGS["Command"], MODIFIER_FLAGS["Shift"]
+            if m == "select_all_keys":
+                # cmd+a is a menu key equivalent and does nothing in an inactive app; these two are text key
+                # bindings and select everything in background web inputs, textareas and native text views.
+                keys = [(KEYCODES["up"], cmd), (KEYCODES["down"], cmd | shift)]
+            else:
+                keys = [(KEYCODES["a"], cmd)]
+            for code, flags in keys:
+                b.key_event(pid, code, True, flags)
+                b.key_event(pid, code, False, flags)
+            time.sleep(0.05)  # let the selection land before the first character replaces it
+            if body:
+                b.type_chars(pid, body)
+            else:
+                b.key_event(pid, KEYCODES["delete"], True, 0)
+                b.key_event(pid, KEYCODES["delete"], False, 0)
+        if enter:
+            if m == "ax_value" and t.pid is not None:
+                b.make_key_target(t)
+                pid = t.pid
+            b.key_event(pid, KEYCODES["return"], True, 0)
+            b.key_event(pid, KEYCODES["return"], False, 0)
+        return True
+
+    def _verify(self, t: Target, body: str) -> bool | None:
+        """Read the field back. In a web page a mismatch is 'unknown': Chrome stops updating Accessibility values
+        of a covered window although the page has the new value (docs/experiments.md)."""
+        deadline = time.monotonic() + VERIFY_S
+        while True:
+            value = self.b.value(t.ref)
+            if value == body:
+                return True
+            if time.monotonic() >= deadline:
+                return None if t.web or value is None else False
+            time.sleep(0.02)
 
     def click_at(self, t: Target, button: str = "left", count: int = 1) -> Outcome:
         """A real click at t.point, foreground lane only (canvases). t.ref must be the app's element under the

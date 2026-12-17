@@ -20,6 +20,11 @@ class FakeBackend:
         self.calls = []
         self.in_foreground = False
         self.menus_open = 0
+        # A tiny text field model: AXValue sets it; select-all keys then typing replaces it; typing alone appends.
+        self.values = {}
+        self.ignore_value_set = False  # an app that accepts AXValue but does not apply it
+        self.stale_reads = False  # Chrome with a covered window: Accessibility keeps showing the old value
+        self._selected_all = False
 
     def inspect(self, pid, ref, point, front=True):
         t = self.target
@@ -34,7 +39,15 @@ class FakeBackend:
 
     def set_attr(self, ref, attr, value):
         self.calls.append(("set", attr, value))
-        return self.results.get(attr, True)
+        ok = self.results.get(attr, True)
+        if ok and attr == "AXValue" and not self.ignore_value_set:
+            self.values[ref] = value
+        return ok
+
+    def value(self, ref):
+        if self.stale_reads:
+            return "stale"
+        return self.values.get(ref, self.target.value)
 
     def make_key_target(self, t):
         self.calls.append(("key_target", t.ref))
@@ -42,9 +55,16 @@ class FakeBackend:
 
     def type_chars(self, pid, text):
         self.calls.append(("type", pid, text, self.in_foreground))
+        ref = self.target.ref
+        self.values[ref] = text if self._selected_all else (self.value(ref) or "") + text
+        self._selected_all = False
 
     def key_event(self, pid, code, down, flags):
         self.calls.append(("key", pid, code, down, flags, self.in_foreground))
+        if down and flags & 0x100000 and code in (KEYCODES["down"], KEYCODES["a"]):
+            self._selected_all = True
+        elif down and code == KEYCODES["delete"] and self._selected_all:
+            self.values[self.target.ref], self._selected_all = "", False
 
     def menu_item(self, pid, char, mods):
         self.calls.append(("menu_item", char, tuple(mods)))
@@ -177,7 +197,7 @@ def test_typing_into_an_empty_field_sets_its_value():
 
 def test_keys_are_not_posted_when_the_target_window_cannot_be_made_main():
     fb = FakeBackend(button(role="AXTextField", value="old", web=True), results={"key_target": False})
-    o = Driver(fb).run("type", fb.inspect(7, "field", None), text="hi")
+    o = Driver(fb).run("type", fb.inspect(7, "field", None), text="hi", append=True)
     assert o.method == "hid_keys" and o.lane == FOREGROUND
     assert ("type", 7, "hi", False) not in fb.calls and ("type", None, "hi", True) in fb.calls
 
@@ -262,10 +282,11 @@ def test_a_method_marked_failed_is_skipped_for_that_app():
     d = Driver(fb)
     bad = d.mark_failed("com.example", "type", "ax_value")
     assert not bad.ok
-    assert d.run("type", fb.inspect(7, "f", None), text="x").method == "ax_selected_text"
+    assert d.run("type", fb.inspect(7, "f", None), text="x").method == "select_all_keys"
+    assert d.run("type", fb.inspect(7, "f", None), text="x", append=True).method == "ax_selected_text"
     d2 = Driver(fb)
     d2.load([bad, Capability("com.example", "type", "pid_keys", BACKGROUND, True)])
-    assert d2.run("type", fb.inspect(7, "f", None), text="x").method == "pid_keys"
+    assert d2.run("type", fb.inspect(7, "f", None), text="x", append=True).method == "pid_keys"
 
 
 # --- select / adjust ---
@@ -400,3 +421,104 @@ def test_held_keys_look_the_app_up_once_and_skip_the_frontmost_check():
         assert ex.key_down("left", pid=7).bundle == "com.game"
         ex.key_up("left", pid=7)
     assert calls == [False]
+
+
+# --- typing replaces a field's content ---
+
+@pytest.fixture(autouse=True)
+def quick_verify(monkeypatch):
+    monkeypatch.setattr("wingman.lanes.VERIFY_S", 0.01)
+
+
+def field(**kw):
+    return button(ref="field", role="AXTextField", actions=("AXPress",), **kw)
+
+
+def test_typing_twice_replaces_instead_of_doubling():
+    fb = FakeBackend(field(value="prefilled"))
+    d = Driver(fb)
+    for _ in range(2):
+        o = d.run("type", fb.inspect(7, "field", None), text="hello")
+        assert (o.ok, o.method, o.lane, o.verified) == (True, "ax_value", BACKGROUND, True)
+    assert fb.values["field"] == "hello"
+
+
+def test_append_mode_keeps_the_keystroke_behaviour():
+    fb = FakeBackend(field(value="hello"))
+    o = Driver(fb).run("type", fb.inspect(7, "field", None), text=" world", append=True)
+    assert o.method == "ax_selected_text" and o.verified is None
+
+
+def test_ignored_value_set_falls_back_to_select_all_and_keys():
+    fb = FakeBackend(field(value="prefilled"))
+    fb.ignore_value_set = True
+    o = Driver(fb).run("type", fb.inspect(7, "field", None), text="hello")
+    assert (o.method, o.lane, o.verified) == ("select_all_keys", BACKGROUND, True)
+    keys = [(c[2], c[4]) for c in fb.calls if c[0] == "key" and c[3]]
+    assert keys == [(KEYCODES["up"], 0x100000), (KEYCODES["down"], 0x100000 | 0x20000)]  # not cmd+a
+    assert fb.values["field"] == "hello" and "ax_value: read back different" in o.detail
+
+
+def test_foreground_select_all_is_the_last_resort_and_uses_cmd_a():
+    fb = FakeBackend(field(value="prefilled"))
+    fb.ignore_value_set = True
+    seen = []
+    d = Driver(fb, on_foreground=lambda k, m: seen.append(m))
+    d.avoid[("com.example", "type")] = {"select_all_keys"}
+    o = d.run("type", fb.inspect(7, "field", None), text="hi")
+    assert (o.method, o.lane, o.verified) == ("hid_select_all", FOREGROUND, True) and seen == ["hid_select_all"]
+    assert ("key", None, KEYCODES["a"], True, 0x100000, True) in fb.calls
+
+
+def test_web_read_back_that_lags_is_unknown_not_a_failure():
+    fb = FakeBackend(field(value="prefilled", web=True))
+    fb.stale_reads = True
+    o = Driver(fb).run("type", fb.inspect(7, "field", None), text="hello")
+    assert (o.ok, o.method, o.verified) == (True, "ax_value", None)
+    assert not any(c[0] == "type" for c in fb.calls)  # no second, keystroke-based attempt
+
+
+def test_native_mismatch_after_every_method_reports_unverified():
+    fb = FakeBackend(field(value="prefilled"))
+    fb.stale_reads = True
+    o = Driver(fb).run("type", fb.inspect(7, "field", None), text="hello")
+    assert o.ok and o.verified is False and o.method == "hid_select_all"
+
+
+def test_trailing_return_is_pressed_after_the_content_is_set():
+    fb = FakeBackend(field(value="old"))
+    o = Driver(fb).run("type", fb.inspect(7, "field", None), text="hello\n")
+    assert o.method == "ax_value" and fb.values["field"] == "hello" and o.verified is True
+    assert ("key", 7, KEYCODES["return"], True, 0, False) in fb.calls
+
+
+def test_secure_and_multiline_one_line_fields_keep_keystrokes():
+    fb = FakeBackend(button(ref="pw", role="AXSecureTextField", actions=()))
+    assert Driver(fb).run("type", fb.inspect(7, "pw", None), text="secret").method == "pid_keys"
+    fb = FakeBackend(field(value=""))
+    assert Driver(fb).run("type", fb.inspect(7, "field", None), text="a\nb").method == "pid_keys"
+
+
+def test_empty_text_clears_the_field():
+    fb = FakeBackend(field(value="x"))
+    fb.ignore_value_set = True
+    o = Driver(fb).run("type", fb.inspect(7, "field", None), text="")
+    assert o.method == "select_all_keys"
+    assert ("key", 7, KEYCODES["delete"], True, 0, False) in fb.calls
+
+
+def test_executor_honours_append_and_set_text():
+    fb = FakeBackend(field(value="hello"))
+    ex = MacExecutor(backend=fb)
+    assert ex.set_text("field", "bye", pid=7).verified is True and fb.values["field"] == "bye"
+    action = Action("type", text="!", element=1)
+    action.append = True
+    assert ex.execute(action, None, pid=7, ref="field").method == "ax_selected_text"
+
+
+def test_a_field_that_cannot_be_focused_is_never_typed_into_blindly():
+    fb = FakeBackend(field(value="prefilled"), results={"key_target": False})
+    fb.ignore_value_set = True
+    o = Driver(fb).run("type", fb.inspect(7, "field", None), text="hi")
+    assert o.method == "ax_value" and o.verified is False  # reported, not retried by typing somewhere else
+    assert not any(c[0] == "type" for c in fb.calls)

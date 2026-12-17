@@ -115,6 +115,10 @@ class MacBackend:
         _timeout(ref)
         return AXUIElementPerformAction(ref, action) == 0
 
+    def value(self, ref) -> str | None:
+        v = _ax(ref, "AXValue")
+        return str(v) if isinstance(v, str) else None
+
     def set_attr(self, ref, attr: str, value) -> bool:
         from ApplicationServices import AXUIElementSetAttributeValue
 
@@ -133,7 +137,10 @@ class MacBackend:
                 self.set_attr(window, "AXMain", True)
         ok = self.set_attr(t.ref, "AXFocused", True)
         time.sleep(0.03)
-        return ok and (window is None or _is_main(window))
+        # Some native fields accept the request and ignore it (a combo box's text): believe the read-back there.
+        # Not in web pages, where Chrome honours it but its read-back lags or freezes while the window is covered.
+        focused = None if t.web else _ax(t.ref, "AXFocused")
+        return ok and focused is not False and (window is None or _is_main(window))
 
     def menu_item(self, pid: int, char: str, mods: list[str]):
         """The enabled menu item whose shortcut is cmd + `mods` + `char`, or None."""
@@ -317,7 +324,8 @@ class MacExecutor:
             t = self.backend.inspect(pid, ref, point)
             outcome = self.driver.run(k, t, text=action.text or "", keys=action.keys or "", dy=action.dy or 0,
                                       button="right" if k == "right_click" else "left",
-                                      count=2 if k == "double_click" else 1)
+                                      count=2 if k == "double_click" else 1,
+                                      append=bool(getattr(action, "append", False)))
             self.last_outcome = outcome
             if not outcome.ok:
                 raise RuntimeError(f"could not {k}: {outcome.detail}")
@@ -365,6 +373,11 @@ class MacExecutor:
 
     def adjust(self, ref, steps: int, pid: int | None = None) -> Outcome:
         return self.driver.adjust(self.backend.inspect(pid, ref, None), steps)
+
+    def set_text(self, ref, text: str, pid: int | None = None, append: bool = False) -> Outcome:
+        """Set a text field's content to `text` (append=True: add to it, as keystrokes). Outcome.verified says
+        whether it read back equal (None: could not tell)."""
+        return self.driver.set_text(self.backend.inspect(pid, ref, None), text, append)
 
     def click_at(self, point: tuple[float, float], pid: int, button: str = "left", count: int = 1) -> Outcome:
         """A real click at a screen point (points, like el.x/el.y and w.window()) inside app `pid`'s window: for

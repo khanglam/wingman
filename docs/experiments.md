@@ -348,3 +348,54 @@ was on screen when the program was written and the pre-run check was right to le
 mistake was logic: it treated the idle text as "the game is running", so once Start was pressed the text was gone
 and the loop ended at once. The page's idle text now reads "Press Start to begin: ...", and the repair path (the
 verifier rejected the false success) is what is meant to handle this kind of mistake; it ran out of time at 120 s.
+
+### Typing replaces a field's content (2026-12-17)
+
+Why: a brain typed the same message twice in one reply, and typing appended, so the field held it twice. A `type`
+with a target element now sets the field's content (`Driver.set_text`, `MacExecutor.set_text`). Append is
+explicit (`append=True`). Each attempt is read back, and `Outcome.verified` records the result.
+
+Building blocks, tried first on prefilled fields: own Chrome process, test window fully covered; TextEdit in the
+background.
+- AXValue on a prefilled field replaces it. Web input, textarea and React-style input: the page had the new value
+  5-6 ms later, and the React-style onChange fired. TextEdit text view and font-size combo box: 3-4 ms.
+- AX read-back of a covered Chrome window is unreliable. The web input read back in 13 ms, but the textarea and
+  the React-style input still read the old value after 2 s while the page had the new one. So a web mismatch
+  counts as "unknown" (`verified=None`), not as a failure.
+- AXSelectedTextRange over the whole value selects it, but needs the exact length. A range of (0, 1e6) is rejected
+  by the text view (-25201) and ignored by Chrome. In a covered Chrome window the length known to Accessibility
+  can be stale.
+- cmd+up then cmd+shift+down posted to the pid select everything, whatever the length. These are text key
+  bindings, not menu key equivalents. They worked in the web input, textarea, React-style input and the TextEdit
+  text view, with the app in the background.
+- AXFocused on the TextEdit combo box returns success but does not focus it. Keys would go elsewhere, so focus is
+  now checked by read-back for native fields.
+
+Order used for a replace: AXValue, then focus + select-all key bindings + typed text (background), then focus +
+cmd+a + typed text through the HID tap (foreground). Each is idempotent, so a native read-back mismatch moves on
+to the next method. The foreground method is skipped when the field cannot be focused, rather than typing into
+whatever has focus. A final newline is a Return pressed after the content is set. Secure fields, append mode,
+and multi-line text for a one-line field keep the keystroke path.
+
+Measurement: each field prefilled with other text, then a replace-type of the same text twice in a row, 3 rounds,
+through `MacExecutor.execute`. "AXValue avoided" forces the fallback, as when an app ignores AXValue. Value is
+checked on the page for web fields and through AX for native ones. Latency is the median per call, including the
+up-to-0.3 s read-back.
+
+| Field | Value = text exactly once? | Method | Lane | Median latency | verified |
+|---|---|---|---|---|---|
+| web `<input>` | yes | ax_value | background | 29 ms | True |
+| web `<input>`, AXValue avoided | yes | select_all_keys | background | 480 ms | True / None |
+| web `<textarea>` | yes | ax_value | background | 44 ms | True / None |
+| web `<textarea>`, AXValue avoided | yes | select_all_keys | background | 327 ms | True / None |
+| web React-style input | yes | ax_value | background | 43 ms | True / None |
+| web React-style input, AXValue avoided | yes | select_all_keys | background | 334 ms | True / None |
+| TextEdit text view | yes | ax_value | background | 17 ms | True |
+| TextEdit text view, AXValue avoided | yes | select_all_keys | background | 184 ms | True |
+| TextEdit font-size combo box | yes | ax_value | background | 15 ms | True |
+| TextEdit font-size combo box, AXValue avoided | **no** (refused, field untouched) | - | - | 82 ms | - |
+
+Not possible in the background: replacing the text of a native combo box that ignores AXValue. It cannot be
+focused through Accessibility, so neither the key bindings nor the foreground cmd+a can be aimed at it, and
+set_text fails rather than typing elsewhere. Every other field replaced correctly in the background lane, with
+no foreground use.
