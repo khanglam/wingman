@@ -1143,3 +1143,20 @@ Same test home as the run above, a new Wikipedia window, a different article:
 
 The same kind of request on this site: 127 s (before the nudge), 25 s (current engine, first time), 6.5 s (with
 the skill it learned). This is the first real run of a parameterised macro on a different value.
+
+### A plain question about a real page (166eae2): answered, slowly
+
+`wingman run "What is the launch date shown on this page?"` on the live Wikipedia article for the Hubble Space
+Telescope, new window, empty test home.
+
+- Ended `✅ answered: The launch date shown on the page is April 24, 1990, 12:33:17 UTC.`, exit code 0, outcome
+  "answered", nothing learned from it, no routine written: the new handling of questions worked as designed.
+- I did not check the answer against the page before closing the window. The date is the well-known launch date;
+  the time of day is unverified.
+- It took **132 s and 24 passes**. The launch date sits in the article's infobox, but the step prompt shows at most
+  40 lines of static text, so the brain could not see it and went looking: several `scroll` actions failed
+  ("could not scroll: ax_scroll_bar: no effect"), it pressed cmd+f and used the browser's own find, and got there.
+- The advice step returned a meaningless token ("msg_bdrk2t3x7d6k…") which was shown as advice.
+
+Verdict: questions are now handled as questions, but reading a long page is slow: the text the answer is in was
+not in what the brain is shown, scrolling a web page often does nothing, and advice needs a sanity check.
