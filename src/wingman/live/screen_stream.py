@@ -43,6 +43,7 @@ class ScreenStream:
         self._latest: Frame | None = None
         self._last_thumb: Image.Image | None = None
         self.last_change = 0.0
+        self.last_error: str = ""  # why the newest capture failed ("" once one succeeds), for a useful error message
         self._running = threading.Event()
         self._new_frame = threading.Condition(self._lock)
 
@@ -58,7 +59,7 @@ class ScreenStream:
         with self._lock:
             return self._latest
 
-    def wait_first_frame(self, timeout: float = 3.0) -> Frame | None:
+    def wait_first_frame(self, timeout: float = 10.0) -> Frame | None:
         with self._new_frame:
             self._new_frame.wait_for(lambda: self._latest is not None, timeout)
             return self._latest
@@ -94,8 +95,9 @@ class ScreenStream:
             try:
                 img, pw, ph = self._grab()
                 self.ingest(img, pw, ph)
-            except Exception:  # noqa: BLE001 - a dropped frame is fine; the next one comes in 1/fps
-                pass
+                self.last_error = ""
+            except Exception as e:  # noqa: BLE001 - a dropped frame is fine; the next one comes in 1/fps
+                self.last_error = f"{type(e).__name__}: {e}"
             time.sleep(max(0.0, period - (time.monotonic() - started)))
 
 
