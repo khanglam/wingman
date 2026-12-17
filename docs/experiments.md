@@ -1314,3 +1314,66 @@ before a saved skill replays:
 Neither the fix nor the follow-up has run on the real desktop yet. Both are tested with fakes only (785 tests pass).
 Known weak spot: readiness is a text match. One of a skill's texts on an unrelated page counts as ready, and a page
 whose texts changed since the skill was learned counts as not ready, so it gets a setup it did not need.
+
+### Real runs, 2026-12-17 09:24 and 09:30: a reaction test the routines never played
+
+The owner's own Chrome tab showed humanbenchmark.com/tests/reactiontime (a blue box "click to start"; a click turns
+it red, "wait for green"; 2-5 s later it turns green; a click then shows the time in ms; a click while red shows "Too
+soon!"). Requests typed in `wingman live`. Log folders: `~/.wingman/runs/20261217-092438-on-my-chrome-tab-there-is-a-human-benchm/`
+and `~/.wingman/runs/20261217-093010-can-you-try-again-now-please-now-that-we/`.
+
+Run 1, "On my Chrome tab there is a human benchmark for reaction time. Can you try that? Try to get the best score
+you can. Maybe under 100 ms?":
+- Triage: routine, ready (5.2 s). The deep coder wrote the program in 85.9 s (3,131 tokens in, 5,305 out).
+- The program took the lowest heading on the page between y+150 and the bottom as the test box. That was
+  "Statistics", below the box. It clicked it 8 times in 63 s (real cursor, hid_click), never saw green ("no green
+  appeared in time" each time), and noted "trial 0 gave 301 ms", a number read from static text near the window's
+  centre, not a result of its own. The test never started.
+- The review at 60 s said "not getting anywhere"; the owner took over first.
+
+Run 2, "Can you try again now please, now that we're on a different model?" (a new task):
+- That sentence became the goal for triage and for every coder call: nothing carried the previous request over.
+  Triage said routine, ready (1.6 s), because the window still showed the test.
+- The deep coder ran 190.2 s and was cut off at 12,000 output tokens with no program (the 08:41 run: 173.8 s).
+- The fast coder (14.1 s) clicked the window's centre once and polled a 100 x 100 region there for green; it gave up
+  after 47 s with the facts "green matched 0 of 100 times; red matched 0 of 100 times; what the captured regions
+  mostly showed: blue 92 %, white 5 %, black 3 %" and "loop 2.1 rounds a second".
+- The repair (17.2 s), given those facts, wrote essentially the same program: one click at the centre, then poll for
+  green (in a 200 x 200 region this time). The owner stopped it after 1.4 s.
+- A hand-written probe on the same page afterwards: `w.click_at(centre)` registered and `w.pixels` named the box
+  "red" (9,530 of about 10,000 points) right after, so the hands and the eyes work there.
+
+Causes (the design, not the model alone): the coder writes a whole program from one static read of the screen and
+has never seen what any action does on it; a repair may ignore the measured evidence, so trial and error does not
+converge; a deep write may think for minutes with nothing to show; and a follow-up is read on its own.
+
+Changes, all general (nothing site- or game-specific):
+1. **Trying before writing** (`live/scout.py`). Before the first program of a task triaged "routine" with no saved
+   skill, the step brain is asked for the next action of the task, one at a time, at most `scout_actions` (2), within
+   `scout_seconds` (30); `scout = false` turns it off. After each action Wingman samples the window every 0.2 s for 6 s
+   (or what is left): texts added and removed, the window's three main colours (name, share, mean rgb), with the time
+   of each change, what was acted on, the input lane, or "NOTHING changed". Every coder call of the task gets it as an
+   "OBSERVED BY TRYING" block (capped at 1,400 characters). Logged as `scout` events in run.jsonl and one "🔭 try N:"
+   line per observation in agent.log. Its actions go through the ActionRunner (safety gate, the guard on the user's
+   own page). Never before a saved skill or for a steps task.
+2. **A deep write is bounded before its first line of code**: `coder_think_tokens` (2500) and
+   `coder_first_code_seconds` (60). Ollama streams thinking in `message.thinking`, apart from `message.content`
+   (Ollama's thinking docs); the client counts one thinking token per streamed chunk, live, and the call is cancelled
+   (the connection closed) the moment a limit is passed before any code. A client that reports no thinking is bounded
+   by time. The fast coder then writes the program, with the observed block; deep writes end for the task, as after a
+   cut-off.
+3. **Follow-ups**: the session keeps the last request and how it ended; triage gets it as "PREVIOUS REQUEST" and
+   returns `goal`, the request restated to stand alone. Setup, scout, coder, verifier, scoring and skill saving use the
+   goal; a restated goal that matches a saved skill replays it. A goal is read only when a previous request was shown;
+   replies without one behave as before.
+4. **A repair must use the evidence**: before a program runs after a failed run, it is compared with that run's
+   counts. If it repeats unchanged a search that matched 0 times (the same colour(s) in the same region, literal or the
+   same expression; or the same `w.find` filters), it is not run ("not run: it repeats the search that found nothing:
+   …") and the repair is told so; if the next program repeats it again, the one after is written afresh (deep coder
+   when it may still write) with the observed block and the facts. The pixel facts now lead with what was there ("the
+   regions you captured showed blue 92 %; "green" matched 0 of 100 times").
+
+Not checked: none of this has run on the real desktop. It is tested with fakes only (802 tests pass). Known limits:
+run 2's repair would not have been refused by change 4, because it enlarged the region; only change 1's observations
+and the reordered facts address that case. A repair that fixes the action before a search and keeps the (right)
+search is refused as well. One streamed Ollama chunk is taken as one token, not measured.

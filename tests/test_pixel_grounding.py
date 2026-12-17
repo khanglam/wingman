@@ -79,8 +79,9 @@ def test_the_world_reports_what_each_search_found_and_what_was_there():
     w = canvas_world()
     run_routine(author.extract_code(LOOKS_FOR_BLUE), w)
     report = w.pixel_report()
-    assert report.startswith('YOUR PIXEL SEARCHES: "blue" matched 0 of 30 times; "red" matched 30 of 30 times')
-    assert "what the captured regions mostly showed: black 9" in report and "red " in report
+    # what WAS there leads, then what each search found
+    assert report.startswith("YOUR PIXEL SEARCHES: the regions you captured showed black 9")
+    assert report.endswith('; "blue" matched 0 of 30 times; "red" matched 30 of 30 times') and "red " in report
     assert w.blind_searches(20) == ['"blue"']
 
 
@@ -93,7 +94,8 @@ def test_a_finished_run_that_never_saw_its_colour_is_repaired_before_the_verifie
     repair = coder.prompts[1][1]
     assert 'your program reported success, but it never saw "blue" (30 searches): it could not have been steering' \
         in repair
-    assert 'YOUR PIXEL SEARCHES: "blue" matched 0 of 30 times' in repair
+    assert 'YOUR PIXEL SEARCHES: the regions you captured showed ' in repair
+    assert '"blue" matched 0 of 30 times' in repair
 
 
 def test_practice_trials_get_the_pixel_facts_and_a_blind_run_does_not_count(tmp_path):
@@ -109,7 +111,8 @@ def test_practice_trials_get_the_pixel_facts_and_a_blind_run_does_not_count(tmp_
              '        w.wait(0.05)\n    w.done("played")\n')
     t = sess.skills.trial(Skill(name="x", kind="routine", request=sim.request, code=blind))
     assert not t.verified and 'never saw "blue"' in t.summary
-    assert 'YOUR PIXEL SEARCHES: "blue" matched 0 of 40 times' in t.facts and "LOOP RATE" in t.facts
+    assert 'YOUR PIXEL SEARCHES: the regions you captured showed ' in t.facts
+    assert '"blue" matched 0 of 40 times' in t.facts and "LOOP RATE" in t.facts
 
 
 # ---------------------------------------------------------------- 3. the verifier hears what the program did

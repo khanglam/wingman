@@ -176,10 +176,10 @@ def test_without_a_screen_or_an_explicit_false_a_routine_counts_as_ready():
     assert no_word == author.Triage("routine", "a game", True, "")
     blind = author.triage(says(json.dumps(NOT_READY)), "x")  # nothing to judge readiness against
     assert blind.ready is True and blind.setup == ""
-    assert author.triage(says(json.dumps(NOT_READY)), "x", "APP: Chrome") == ("routine", "a loop", False, SETUP)
+    assert author.triage(says(json.dumps(NOT_READY)), "x", "APP: Chrome")[:4] == ("routine", "a loop", False, SETUP)
     steps = author.triage(says('{"kind": "steps", "ready": false, "setup": "x"}'), "x", "APP: Chrome")
     assert steps.ready is True  # only a routine has a setup
-    assert author.triage(says('{"kind": "routine", "ready": "false", "setup": "open it"}'), "x", "s")[2:] == \
+    assert author.triage(says('{"kind": "routine", "ready": "false", "setup": "open it"}'), "x", "s")[2:4] == \
         (False, "open it")
 
 

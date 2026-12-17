@@ -20,6 +20,7 @@ from dataclasses import dataclass, field, replace
 from typing import Callable
 
 from wingman.actions import Action
+from wingman.grounding import find_key
 from wingman.perception import Element, Observation, element_line
 from wingman.runner import succeeded
 
@@ -396,6 +397,7 @@ class World:
         # Pixel grounding: per colour argument, [searches, searches that matched]; and what the captured regions
         # showed, by colour name (a sample of every capture).
         self.pixel_searches: dict[str, list[int]] = {}
+        self.find_searches: dict[tuple, list[int]] = {}  # per w.find filter (grounding.find_key): [reads, matched]
         self.pixel_colors: dict[str, int] = {}
         self.activity = {"clicks": 0, "keys": 0, "typed": 0}  # what the run did, for the verifier
         # Every label and value read during the run, in the order first seen: shows a repair which texts really
@@ -449,6 +451,9 @@ class World:
             if value is not None and e.value != value:
                 continue
             out.append(e)
+        tally = self.find_searches.setdefault(find_key(role, text, label, value), [0, 0])
+        tally[0] += 1
+        tally[1] += bool(out)
         return out
 
     def texts(self) -> list[str]:
@@ -681,8 +686,9 @@ class World:
         total = sum(self.pixel_colors.values()) or 1
         shown = sorted(self.pixel_colors.items(), key=lambda kv: -kv[1])[:5]
         areas = ", ".join(f"{name} {100 * n / total:.0f} %" for name, n in shown)
-        shows = f"; what the captured regions mostly showed: {areas}" if areas else ""
-        return f"YOUR PIXEL SEARCHES: {found}{shows}"
+        # what WAS there first: a repair given only "green matched 0" searches for green again
+        shows = f"the regions you captured showed {areas}; " if areas else ""
+        return f"YOUR PIXEL SEARCHES: {shows}{found}"
 
     def blind_searches(self, rounds: int = 20) -> list[str]:
         """Colours searched for in at least `rounds` searches that never matched once."""

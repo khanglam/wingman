@@ -102,6 +102,15 @@ class Settings:
                                         # after coder_deep_after failed repairs in a row (empty = never)
     coder_deep_after: int = 3
     coder_first: str = "deep"           # who writes the first program: "deep" (strategy right first time) or "fast"
+    # Bounds on a deep write before its first line of code (0 = none): past either, the call is aborted and the
+    # fast coder writes the program. Thinking tokens are counted where the provider streams them apart (Ollama).
+    coder_think_tokens: int = 2500
+    coder_first_code_seconds: float = 60.0
+    # Before the first program of a routine task (no saved skill), the step brain does the first actions itself
+    # and Wingman records what each one changed; the coder is told what was observed.
+    scout: bool = True
+    scout_actions: int = 2
+    scout_seconds: float = 30.0
     triage_model: str = ""              # steps or routine? one short call per request; empty = the reactive model
     verify_model: str = ""              # is it really done? empty = the deliberate model
     # Output caps for the short judgment calls, so a thinking profile cannot think for minutes on a yes/no.

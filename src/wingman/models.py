@@ -319,7 +319,12 @@ class OllamaClient(_HttpClient):
         obj = self._json(data)  # NDJSON: a non-streamed reply is the same shape, on one line
         if obj.get("error"):
             raise ModelError(f"{self.profile.name}: {obj['error']}")
-        yield obj.get("message", {}).get("content", "")
+        message = obj.get("message", {})
+        if message.get("thinking"):
+            # Thinking streams in message.thinking, apart from the answer in message.content (Ollama's thinking
+            # docs). One streamed chunk is taken as one token: updated live, so a caller can bound the thinking.
+            usage.thinking_tokens = (usage.thinking_tokens or 0) + 1
+        yield message.get("content", "")
         if obj.get("done"):
             usage.input_tokens = obj.get("prompt_eval_count")
             usage.output_tokens = obj.get("eval_count")  # thinking included; Ollama does not count it apart

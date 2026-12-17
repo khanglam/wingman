@@ -12,7 +12,8 @@ import inspect
 import json
 import re
 import threading
-from dataclasses import replace
+import time
+from dataclasses import dataclass, replace
 from typing import Callable, NamedTuple
 
 from wingman.actions import ActionParseError, _extract_json
@@ -149,6 +150,12 @@ the list); false if it shows something else.
 open now: in a browser, in a new tab (e.g. "open an online typing test in a new browser tab"). "" when ready."""
 TRIAGE_KINDS = ("steps", "routine", "watch", "answer")
 TRIAGE_SCREEN = "WINDOW NOW"
+TRIAGE_PREVIOUS = ("PREVIOUS REQUEST (asked before this task): {previous}\n"
+                   'Also give "goal": the task restated so it stands alone; if it refers to the previous request '
+                   '("try again", "do that again"), state that request in full. Otherwise the task as written.')
+
+
+GOAL_CHARS = 400
 
 
 class Triage(NamedTuple):
@@ -159,6 +166,7 @@ class Triage(NamedTuple):
     reason: str
     ready: bool = True
     setup: str = ""
+    goal: str = ""  # the request restated to stand alone, when it followed an earlier one ("" = as written)
 
 
 class AuthorError(RuntimeError):
@@ -193,6 +201,9 @@ RUNS_A_WHILE = ("THIS RUNS FOR A WHILE: stay in your loop until the screen shows
                 f"    buttons = [b for n in {START_NAMES!r} for b in w.find(role=\"Button\", text=n)]")
 
 
+FACTS_CHARS = 800  # what a fresh write is told of the last run's facts
+
+
 def runs_a_while(request: str) -> bool:
     """The request describes something that goes on for a while: a game, a timer, "until ..."."""
     return bool(LASTS.search(request))
@@ -205,8 +216,12 @@ def suggested_texts(request: str) -> list[str]:
 
 
 def write_routine_prompt(request: str, screen_text: str, app: str, tried: list[str], lessons: list[str],
-                         note: str = "") -> str:
+                         note: str = "", observed: str = "", facts: str = "") -> str:
+    """observed: what trying the first actions showed (scout.py); facts: what the last program's run found, for a
+    fresh write after failures."""
     parts = [f"REQUEST: {request}", screen_block(app, screen_text)]
+    if observed:
+        parts.append(observed)
     changing = changing_texts(screen_text)
     if changing:
         parts.append("THESE TEXTS WILL PROBABLY CHANGE once you start (do not rely on them staying):\n"
@@ -217,6 +232,8 @@ def write_routine_prompt(request: str, screen_text: str, app: str, tried: list[s
         parts.append("ALREADY TRIED, step by step (it did not finish the request):\n" + "\n".join(tried[-15:]))
     if note:
         parts.append(f"ABOUT YOUR LAST REPLY: {note}")
+    if facts:
+        parts.append(f"WHAT THE LAST PROGRAM'S RUN FOUND:\n{facts[:FACTS_CHARS]}")
     if runs_a_while(request):
         parts.append(RUNS_A_WHILE)
     parts.append("Write the program.")
@@ -225,13 +242,15 @@ def write_routine_prompt(request: str, screen_text: str, app: str, tried: list[s
 
 def repair_routine_prompt(request: str, code: str, problem: str, trace: list[str], screen_text: str,
                           app: str = "", notes: list[str] | None = None, grounding: str = "",
-                          under_way: str = "") -> str:
+                          under_way: str = "", observed: str = "") -> str:
     numbered = "\n".join(f"{i:>3}| {line}" for i, line in enumerate(code.rstrip("\n").split("\n"), start=1))
     parts = [f"REQUEST: {request}", f"YOUR PROGRAM:\n{numbered}", f"PROBLEM: {problem}"]
     if under_way:
         parts.append(under_way)
     if grounding:
         parts.append(grounding)
+    if observed:
+        parts.append(observed)
     steps = [t for t in trace if not t.startswith("note: ")]
     if steps:
         parts.append("WHAT IT DID (last steps):\n" + "\n".join(steps[-20:]))
@@ -263,18 +282,54 @@ def _takes_cancel(stream) -> bool:
         return False
 
 
+class Overrun(AuthorError):
+    """A coder call was aborted before its first line of code: it thought too long, or took too long."""
+
+
+CODE_STARTED = re.compile(r"```|^\s*def run\(", re.MULTILINE)
+
+
+@dataclass(frozen=True)
+class CodeLimits:
+    """Bounds on a coder call before its first line of code (0 = none). think_tokens counts the thinking the client
+    reports while it streams (usage.thinking_tokens, live); a client that reports none is bounded by time only."""
+
+    think_tokens: int = 0
+    first_code_seconds: float = 0.0
+    clock: Callable[[], float] = time.monotonic
+
+    @property
+    def active(self) -> bool:
+        return self.think_tokens > 0 or self.first_code_seconds > 0
+
+
 class Interruptible:
     """A model client whose calls end within a tenth of a second of a stop, whatever the model is doing. The call
     runs on a thread of its own; the caller waits in slices and leaves as soon as `stopped()` says so. A client
     that streams with a cancel event is called that way, so the connection is closed and a local server stops
     generating; any other client is left to finish on its own thread, unwaited for. `begin()` returns the
-    stop test for one call (it may capture state at the start of the call)."""
+    stop test for one call (it may capture state at the start of the call). With `limits`, a call that has not
+    started its code within them is cancelled the same way and raises Overrun."""
 
     POLL = 0.05
 
-    def __init__(self, client, begin: Callable[[], Callable[[], bool]]):
+    def __init__(self, client, begin: Callable[[], Callable[[], bool]], limits: CodeLimits | None = None):
         self.inner = client
         self._begin = begin
+        self.limits = limits
+
+    def _over(self, limits: CodeLimits, started: float, before, text: str) -> str:
+        """Why the call is over its limits before any code ("" if it is not)."""
+        if CODE_STARTED.search(text):
+            return ""
+        usage = getattr(self.inner, "last_usage", None)
+        thought = getattr(usage, "thinking_tokens", None) if usage is not before else None
+        if limits.think_tokens and thought is not None and thought >= limits.think_tokens:
+            return f"it thought for {thought} tokens without starting the program"
+        waited = limits.clock() - started
+        if limits.first_code_seconds and waited >= limits.first_code_seconds:
+            return f"no line of code after {waited:.0f} s"
+        return ""
 
     def __getattr__(self, name):  # profile, last_usage, ...: the client's
         return getattr(self.inner, name)
@@ -288,12 +343,16 @@ class Interruptible:
             self.inner.complete) else {}
         cancel, done, box = threading.Event(), threading.Event(), {}
         streams = hasattr(self.inner, "stream") and _takes_cancel(self.inner.stream)
+        limits = self.limits if self.limits is not None and self.limits.active else None
+        chunks: list[str] = []
+        started, before = (limits.clock(), getattr(self.inner, "last_usage", None)) if limits else (0.0, None)
 
         def call() -> None:
             try:
                 if streams:
-                    box["reply"] = "".join(self.inner.stream(system, text, image_jpeg, cancel=cancel, stable=stable,
-                                                             **kwargs))
+                    for chunk in self.inner.stream(system, text, image_jpeg, cancel=cancel, stable=stable, **kwargs):
+                        chunks.append(chunk)
+                    box["reply"] = "".join(chunks)
                 else:
                     box["reply"] = self.inner.complete(system, text, image_jpeg, **kwargs)
             except BaseException as e:  # noqa: BLE001 - handed to the caller
@@ -306,6 +365,13 @@ class Interruptible:
             if stopped():
                 cancel.set()
                 raise Interrupted("stopped while the model was answering")
+            if limits is not None:
+                why = self._over(limits, started, before, "".join(chunks))
+                if why:
+                    cancel.set()
+                    raise Overrun(why)
+                if CODE_STARTED.search("".join(chunks)):
+                    limits = None  # the code has started: only a stop ends it now
         if "error" in box:
             raise box["error"]
         return box["reply"]
@@ -327,18 +393,20 @@ def complete(client, system: str, text: str, temperature: float | None = None) -
 
 
 def write_routine(client, request: str, screen_text: str, app: str = "", tried: list[str] | None = None,
-                  lessons: list[str] | None = None, note: str = "", temperature: float | None = None) -> str:
+                  lessons: list[str] | None = None, note: str = "", temperature: float | None = None,
+                  observed: str = "", facts: str = "") -> str:
     """note: what was wrong with the last reply, when there was no program to repair (it was cut off)."""
     reply = complete(client, WRITE_SYSTEM, write_routine_prompt(request, screen_text, app, tried or [], lessons or [],
-                                                                note), temperature)
+                                                                note, observed, facts), temperature)
     return _code_from(reply)
 
 
 def repair_routine(client, request: str, code: str, problem: str, trace: list[str], screen_text: str,
                    app: str = "", notes: list[str] | None = None, grounding: str = "",
-                   temperature: float | None = None, under_way: str = "") -> str:
-    reply = complete(client, REPAIR_SYSTEM, repair_routine_prompt(request, code, problem, trace, screen_text, app,
-                                                                  notes, grounding, under_way), temperature)
+                   temperature: float | None = None, under_way: str = "", observed: str = "") -> str:
+    prompt = repair_routine_prompt(request, code, problem, trace, screen_text, app, notes, grounding, under_way,
+                                   observed)
+    reply = complete(client, REPAIR_SYSTEM, prompt, temperature)
     return _code_from(reply)
 
 
@@ -542,11 +610,16 @@ def _strings_in(data) -> list[str]:
     return []
 
 
-def triage(client, request: str, screen: str = "") -> Triage:
+def triage(client, request: str, screen: str = "", previous: str = "") -> Triage:
     """kind ("steps" | "routine" | "watch" | "answer"), reason, and for a routine judged against `screen` (the window
     it starts in), whether what it acts on is there (ready) and the goal that gets it there (setup). Anything
-    unclear is "steps"; only an explicit "ready": false makes a routine not ready, and only with a screen to judge."""
-    text = f"TASK: {request}" + (f"\n\n{TRIAGE_SCREEN}:\n{screen}" if screen else "")
+    unclear is "steps"; only an explicit "ready": false makes a routine not ready, and only with a screen to judge.
+    previous: the last request and how it ended; then "goal" is the task restated to stand alone (read only then: a
+    standalone request is kept in the user's own words)."""
+    text = f"TASK: {request}"
+    if previous:
+        text += "\n\n" + TRIAGE_PREVIOUS.format(previous=previous)
+    text += f"\n\n{TRIAGE_SCREEN}:\n{screen}" if screen else ""
     reply = client.complete(TRIAGE_SYSTEM, text)
     reply = re.sub(r"<think>.*?</think>", "", reply, flags=re.DOTALL)
     data = _loose_json(reply)
@@ -555,11 +628,13 @@ def triage(client, request: str, screen: str = "") -> Triage:
         words = re.findall(r"\b(steps|routine|watch|answer)\b", reply.lower())
         kind = words[0] if len(set(words)) == 1 else "steps"
     reason = " ".join(str(data.get("reason") or "").split())[:160]
+    goal = " ".join(str(data.get("goal") or "").split())[:GOAL_CHARS] if previous else ""
+    goal = "" if goal.lower() == " ".join(request.split()).lower() else goal
     said = data.get("ready")
     not_ready = said is False or (isinstance(said, str) and said.strip().lower() == "false")
     if kind != "routine" or not screen or not not_ready:
-        return Triage(kind, reason)
-    return Triage(kind, reason, False, " ".join(str(data.get("setup") or "").split())[:200])
+        return Triage(kind, reason, goal=goal)
+    return Triage(kind, reason, False, " ".join(str(data.get("setup") or "").split())[:200], goal)
 
 
 def name_skill(client, request: str, code: str = "") -> dict:

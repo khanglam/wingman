@@ -47,7 +47,8 @@ def counter_app():
 
 def answers(system, text):
     if system == author.TRIAGE_SYSTEM:
-        return '{"kind": "routine", "reason": "a loop"}' if "until" in text else '{"kind": "steps", "reason": "x"}'
+        task = text.split("\n")[0]  # the TASK line: a PREVIOUS REQUEST may follow it
+        return '{"kind": "routine", "reason": "a loop"}' if "until" in task else '{"kind": "steps", "reason": "x"}'
     if system == author.VERIFY_SYSTEM:
         return '{"complete": true, "evidence": "Count 1"}'
     return '{"lessons": []}'

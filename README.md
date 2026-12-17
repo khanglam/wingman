@@ -59,6 +59,23 @@ no model call. If none of it is there, its setup runs first (triage writes one i
 replays in the window the setup left. If the setup fails, the skill is not run. A skill with nothing to look for
 asks triage. Skill files from before this read what they look for off their program.
 
+**Trying before writing.** A routine's first program is not written from one read of the screen alone. Before
+it, the step brain does the first actions of the task itself, one at a time (`scout_actions`, 2), and Wingman (not
+a model) watches the window for a few seconds after each: which texts appeared and went, how the window's main
+colours changed and when ("+3.0 s: colours now green 70 %"), what was acted on and through which input lane, or
+that nothing changed. Every coder call of the task gets that as an "OBSERVED BY TRYING" block. It is bounded
+(`scout_seconds`, 30) and off with `scout = false`; it never runs before a saved skill or for a task triaged as
+steps, and its actions go through the same guards as any step.
+
+**A repair must use the evidence.** A repaired program that repeats, unchanged, a search that matched nothing in
+the failed run (the same colour in the same region, or the same `w.find` filters) is not run: the coder is told
+which search and what the region showed instead; if the next program repeats it again, the one after is written
+afresh. The facts of a failed run lead with what was there ("the regions you captured showed blue 92 %").
+
+**Follow-ups.** Triage is shown the previous request and how it ended, and restates a follow-up ("try again") as
+a request that stands alone; the setup, the scout, the coder, the verifier and the skills work on that, never on
+the follow-up's own words.
+
 Routines find things on a canvas by colour name (`grid.box("red")`, any shade, in any colour space) or by an
 exact (r, g, b).
 
@@ -87,7 +104,11 @@ Thinking gets programs that need strategy (tic-tac-toe) right at the first attem
 program (`coder_first = "deep"`). A thinking repair spent about 20,000 characters thinking before its code and
 overflowed its token limit, so repairs go to the fast coder, and when the deep coder gets another go it writes
 afresh from the request, the screen and a short note of what went wrong. A deep write cut off at its limit hands
-over to the fast coder for the rest of the task, and a thinking coder is never retried at a higher temperature. The judgment calls cap their own output (`verify_max_tokens`, `deliberate_max_tokens`,
+over to the fast coder for the rest of the task, and a thinking coder is never retried at a higher temperature.
+A deep write is also bounded before its first line of code: past `coder_think_tokens` (2500) thinking tokens or
+`coder_first_code_seconds` (60) it is aborted at once and the fast coder writes the program (two real deep writes
+on 2026-12-17 ran 174 s and 190 s and returned nothing). Ollama streams thinking apart from the answer, so the
+tokens are counted as they stream; a provider that does not is bounded by time. The judgment calls cap their own output (`verify_max_tokens`, `deliberate_max_tokens`,
 `triage_max_tokens`).
 
 To try another model, add a profile to `~/.config/wingman/config.toml` (see `config.example.toml`; a file only
@@ -262,8 +283,11 @@ checks them):
   version's own spread, and the thinking coder proposes the first candidate. Neither change has run for real yet.
 - **Not yet acted in a real run** (`docs/experiments.md` has no run where they did): watchers, the no-stepping
   rule for real-time tasks, the blind-run check, the setup before a routine or a saved skill and the guard on your
-  own page, exact-request-only macros, the "already done" and "answered" outcomes, and the settle wait before a
-  saved skill. They are tested with simulated apps and fakes only.
+  own page, exact-request-only macros, the "already done" and "answered" outcomes, the settle wait before a
+  saved skill, trying before writing, the bounds on a deep write, follow-ups restated by triage, and refusing a
+  repair that repeats an empty search. They are tested with simulated apps and fakes only.
+- **A repair that keeps a right search is refused too** when that search found nothing because of an earlier
+  mistake (it never started the test): the refusal is a rule on the code, not on why the search came up empty.
 - **Every benchmark task starts with its page already open**, so the 8 of 8 results say nothing about a request
   whose subject is not on screen. The one real run of that kind (2026-12-17) failed and acted on the owner's own tab.
 - **Whether a saved skill's subject is on screen is a text match.** One of its texts on an unrelated page (a

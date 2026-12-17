@@ -11,6 +11,11 @@ coder_deep_model = "qwen4-think"  # writes a routine's first program, and a fres
                                   # failed repairs in a row ("" = never)
 coder_deep_after = 3
 coder_first = "deep"              # who writes the first program: "deep" or "fast"
+coder_think_tokens = 2500         # a deep write thinking longer than this before code is aborted (0 = no limit)
+coder_first_code_seconds = 60     # ... or taking longer than this to its first line of code (0 = no limit)
+scout = true                      # before a routine's first program, try its first actions and record what changed
+scout_actions = 2
+scout_seconds = 30
 triage_model = ""                 # steps, routine or watch: one short call per request; empty = live_model
 verify_model = ""                 # checks "it is done" from the screen; empty = deliberate_model
 

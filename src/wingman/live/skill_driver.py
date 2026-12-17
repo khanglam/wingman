@@ -43,6 +43,7 @@ SETUP_REQUEST = ("SET UP FIRST, only this: {setup}. In a browser use a new tab (
 SETUP_FAILED = "I could not get it on screen first ({setup}), so {withheld}."
 NO_PROGRAM = "I wrote no program for it"
 NOT_RUN = "I did not run the skill {name}"
+PREVIOUS_GOAL, PREVIOUS_ENDED = 300, 120  # how much of the last request and its ending triage is shown
 RESET_WORDS = re.compile(r"\b(reload|refresh|reset|new game|start over|play again|try again|retry|clear form|undo)\b",
                          re.IGNORECASE)
 
@@ -135,10 +136,15 @@ class Task:
     setup_end: int = 0                    # where the lines after the setup begin in session.recent
     pending: tuple | None = None          # (skill, args): a saved skill that replays once the setup is confirmed
     window: str = ""                      # the window title it ended in (kept with a skill learned from it)
+    restated: dict = field(default_factory=dict)  # request -> triage's self-contained goal for it (a follow-up)
+    scouted: bool = False                 # the first actions were tried before the first program (scout.py)
+    observed: str = ""                    # ... and what they showed: given to every coder call of the task
 
     @property
     def goal(self) -> str:
-        return "; ".join(self.requests)
+        """What the task works toward: the requests, each restated to stand alone where it followed an earlier
+        one ("try again" -> the earlier request)."""
+        return "; ".join(self.restated.get(r, r) for r in self.requests)
 
     @property
     def aim(self) -> str:
@@ -168,6 +174,9 @@ class SkillDriver:
             return author.Interruptible(client, session.interrupter)
 
         deliberate, coder, coder_deep = stoppable(deliberate), stoppable(coder), stoppable(coder_deep)
+        if isinstance(coder_deep, author.Interruptible) and coder_deep.limits is None:  # no minutes for nothing
+            s = session.s
+            coder_deep.limits = author.CodeLimits(s.coder_think_tokens, s.coder_first_code_seconds)
         self.deliberate = deliberate
         self.coder = coder or deliberate
         self.coder_deep = coder_deep  # writes first programs, and fresh ones after failed repairs (develop)
@@ -179,6 +188,8 @@ class SkillDriver:
         self.learner = Learner(session.log)
         self.finished = 0                  # tasks ended so far; last_score is the record of the newest one
         self.last_score: dict | None = None
+        self._triage_app = ""  # the app triage last saw
+        self.previous = ""  # the last request and how it ended, for reading a follow-up ("try again")
 
     # ------------------------------------------------------------------ task lifecycle
 
@@ -218,6 +229,11 @@ class SkillDriver:
         if task is None:
             return
         task.window = self.session.target_title
+        if task.goal:
+            kind = task.kinds.get(task.goal) or task.kinds.get(task.requests[0] if task.requests else "") or \
+                task.method or "unknown"
+            ended = " ".join(summary.lstrip("✅🛑💬 ").split())[:PREVIOUS_ENDED]
+            self.previous = f"{task.goal[:PREVIOUS_GOAL]} ({kind}; it ended: {ended})"
         if task.setup_state == "running":
             not_done = f"the skill {task.pending[0].name} was not run" if task.pending else "no program was written"
             self.session.log(f"🧰 setup not done, so {not_done}: {task.setup}")
@@ -613,10 +629,17 @@ class SkillDriver:
         window the task starts in, so a routine whose subject is not on screen yet gets a setup goal first."""
         task = self._task()
         task.triaged = True
-        verdict = self._classify(task.goal, self._triage_screen())
+        verdict = self._classify(task.goal, self._triage_screen(), self.previous)
+        if verdict.goal and len(task.requests) == 1:  # a follow-up: from here on the task works on the restated goal
+            task.restated[task.requests[0]] = verdict.goal
+            self.session.log(f"🧭 taken as: {verdict.goal}")
         task.kinds[task.goal] = kind = verdict.kind
         task.realtime = kind == "routine"
         task.ready, task.setup = verdict.ready, verdict.setup
+        if verdict.goal and kind == "routine" and self.skills is not None and task.pending is None:
+            found = self.skills.exact(task.goal, self._triage_app)
+            if found is not None:  # the restated request is one it knows: that skill replays once it is ready
+                task.pending = found
         return kind
 
     def _triage_screen(self) -> str:
@@ -627,20 +650,22 @@ class SkillDriver:
         except Exception as e:  # noqa: BLE001 - triage from the request alone
             sess.log(f"(triage without the screen: {e})")
             return ""
+        self._triage_app = obs.app or ""
         lines = step_elements(obs, False, TRIAGE_CONTROLS, TRIAGE_TEXTS)
         head = f"APP: {obs.app or 'unknown'}" + (f"\nWINDOW TITLE: {sess.target_title}" if sess.target_title else "")
         return head + "\n" + ("\n".join(lines) or "(no readable elements)")
 
-    def _classify(self, request: str, screen: str = "") -> author.Triage:
+    def _classify(self, request: str, screen: str = "", previous: str = "") -> author.Triage:
         try:
-            verdict = author.triage(self.triager, request, screen)
+            verdict = author.triage(self.triager, request, screen, previous)
         except Exception as e:  # noqa: BLE001 - no triage: step as usual
             self.session.log(f"(skipped triage: {e})")
             verdict = author.Triage("unknown", f"no triage: {e}")  # stepped as usual, with no verdict to go by
         else:
             self.session.log(f"🧭 {verdict.kind}" + (f": {verdict.reason}" if verdict.reason else ""))
         self.session.record_event({"event": "triage", "request": request, "kind": verdict.kind,
-                                   "reason": verdict.reason, "ready": verdict.ready, "setup": verdict.setup})
+                                   "reason": verdict.reason, "ready": verdict.ready, "setup": verdict.setup,
+                                   "previous": previous or None, "goal": verdict.goal or None})
         return verdict
 
     # ------------------------------------------------------------------ setup before a routine
@@ -965,8 +990,33 @@ class SkillDriver:
             return 1
         task.automate_tried = True
         task.learnable = False
-        self.session.record_event({"event": "ladder", "step": "automate", "goal": goal or task.goal})
-        return self._routine_loop(goal or task.goal or "; ".join(self.session.requests[-1:]))
+        goal = goal or task.goal or "; ".join(self.session.requests[-1:])
+        self.session.record_event({"event": "ladder", "step": "automate", "goal": goal})
+        if self.should_scout():
+            self.scout(goal)
+            if self.session._interrupted() or not self.session.task_active:
+                return 1
+        return self._routine_loop(goal)
+
+    def should_scout(self) -> bool:
+        """Try the first actions before the first program: only for a task triaged "routine" with no saved skill
+        involved, once, with a step brain to ask."""
+        task, s = self._task(), self._s
+        return (s.scout and s.scout_actions > 0 and s.scout_seconds > 0 and task.realtime and not task.scouted
+                and not task.used_skills and task.pending is None and task.routine_attempts == 0
+                and getattr(self.session.brain, "stream", None) is not None)
+
+    def scout(self, goal: str) -> None:
+        from wingman.live.scout import Scout
+
+        task = self._task()
+        task.scouted = True
+        try:
+            task.observed = Scout(self.session).run(goal)
+        except Halt:
+            raise
+        except Exception as e:  # noqa: BLE001 - the routine is written without it
+            self.session.log(f"(no scout: {e})")
 
     def unverified(self, check: str) -> int:
         """The brain looked after a routine said it finished, and the request is not complete."""
@@ -981,10 +1031,10 @@ class SkillDriver:
             return 1  # out of repairs: carry on step by step
         problem = f"the routine reported success but the request is not complete: {check}"
         facts = grounding.check(code, world.seen_labels, world.seen_values).report()
-        return self._routine_loop(goal, code, problem, world.trace, world.notes, facts)
+        return self._routine_loop(goal, code, problem, world.trace, world.notes, facts, failed=(code, world))
 
     def _routine_loop(self, goal: str, code: str | None = None, problem: str = "", trace: list[str] | None = None,
-                      notes: list[str] | None = None, facts: str = "") -> int:
+                      notes: list[str] | None = None, facts: str = "", failed: tuple | None = None) -> int:
         sess, task = self.session, self._task()
         left = self._s.routine_attempts + task.extra_attempts - task.routine_attempts
         if left <= 0:
@@ -1003,7 +1053,7 @@ class SkillDriver:
                       verify=verify, stop=sess._interrupted, log=sess.log, status=sess._status,
                       retry_temperature=self._s.retry_temperature, deep=self.coder_deep,
                       deep_after=self._s.coder_deep_after, fast_fails=task.fast_fails, deep_off=task.deep_off,
-                      coder_first=self._s.coder_first,
+                      coder_first=self._s.coder_first, observed=task.observed, failed_run=failed,
                       record=sess.record_event)
         task.fast_fails, task.deep_off = dev.fast_fails, dev.deep_off
         task.routine_attempts += len(dev.attempts)
@@ -1051,7 +1101,8 @@ class SkillDriver:
             facts = "\n\n".join(f for f in (grounding.check(dev.code, world.seen_labels, world.seen_values).report(),
                                              world.pixel_report()) if f) if world and dev.code else ""
             return self._routine_loop(goal, dev.code, f"{dev.problem}{advice}", world.trace if world else None,
-                                      world.notes if world else None, facts)
+                                      world.notes if world else None, facts,
+                                      failed=(dev.code, world) if world is not None and dev.code else None)
         sess.record_event({"event": "ladder", "step": "stop", "why": task.routine_problem or dev.problem})
         sess._end_task(f"🛑 no program for this worked after {task.routine_attempts} tries; the last one: "
                        f"{task.routine_problem or dev.problem}")

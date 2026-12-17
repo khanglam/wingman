@@ -225,3 +225,104 @@ def unseen_messages(code: str, labels, values, request: str = "") -> list[str]:
 
 def _shape(text: str) -> str:
     return re.sub(r"\d+", "#", text.lower())
+
+
+# ---------------------------------------------------------------- a repair must use the evidence
+
+GRID_SEARCHES = ("find_color", "count", "box", "centroid", "lowest", "highest")
+
+
+def _region_of(node: ast.AST, assigned: dict[str, set[str]]) -> frozenset[str]:
+    """The regions (each the source of a w.pixels(...) call's arguments, normalised) a grid expression reads: the
+    call itself, or every region its variable was assigned from. Empty when it cannot be told."""
+    if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and node.func.attr == "pixels":
+        return frozenset({_args_source(node)})
+    if isinstance(node, ast.Name):
+        return frozenset(assigned.get(node.id, ()))
+    return frozenset()
+
+
+def _args_source(call: ast.Call) -> str:
+    return ", ".join(ast.unparse(a) for a in call.args)
+
+
+def pixel_searches(code: str) -> list[tuple[str, frozenset[str], str, int]]:
+    """The colour searches a routine makes: (colour key as World.pixel_searches names it, the regions searched, the
+    method, line). Only searches whose colour is written literally."""
+    from wingman.world import color_key
+
+    try:
+        tree = ast.parse(code)
+    except SyntaxError:
+        return []
+    assigned: dict[str, set[str]] = {}
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Assign) and isinstance(node.value, ast.Call):
+            value = node.value
+            if isinstance(value.func, ast.Attribute) and value.func.attr == "pixels":
+                for target in node.targets:
+                    if isinstance(target, ast.Name):
+                        assigned.setdefault(target.id, set()).add(_args_source(value))
+    out = []
+    for node in ast.walk(tree):
+        if not (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
+                and node.func.attr in GRID_SEARCHES and node.args):
+            continue
+        try:
+            colors = ast.literal_eval(node.args[0])
+            key = color_key(colors)
+        except (ValueError, TypeError, SyntaxError, IndexError):
+            continue
+        out.append((key, _region_of(node.func.value, assigned), node.func.attr, node.lineno))
+    return out
+
+
+def find_key(role=None, text=None, label=None, value=None) -> tuple:
+    """How a w.find call is counted (World.find_searches) and compared: role without AX, any case; texts any case
+    (value exact)."""
+    return (role.strip().lower().removeprefix("ax") if isinstance(role, str) else None,
+            text.lower() if isinstance(text, str) else None,
+            label.lower() if isinstance(label, str) else None, value if isinstance(value, str) else None)
+
+
+def find_searches(code: str) -> list[tuple[tuple, str, int]]:
+    """The w.find calls a routine makes with only literal arguments: (find_key, how it reads, line)."""
+    try:
+        tree = ast.parse(code)
+    except SyntaxError:
+        return []
+    out = []
+    for node in ast.walk(tree):
+        if not (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and node.func.attr == "find"):
+            continue
+        given = dict(zip(FIND_PARAMS, node.args)) | {k.arg: k.value for k in node.keywords if k.arg}
+        if not given or not all(isinstance(v, ast.Constant) and isinstance(v.value, (str, type(None)))
+                                for v in given.values()):
+            continue
+        values = {k: v.value for k, v in given.items() if k in FIND_PARAMS}
+        shown = ", ".join(f'{k}="{v}"' for k, v in values.items() if v is not None)
+        out.append((find_key(**values), f"w.find({shown})", node.lineno))
+    return out
+
+
+def repeated_empty_searches(new: str, old: str, pixel_tally: dict, find_tally: dict) -> list[str]:
+    """Searches in `new` that the failed run of `old` made and that matched nothing there, repeated unchanged: the
+    same colour(s) in the same region (the same literal or the same expression), or the same w.find filters.
+    pixel_tally / find_tally: the failed run's counts, key -> [searches, matches]."""
+    problems = []
+    empty = {k: n for k, (n, hit) in pixel_tally.items() if n and not hit}
+    if empty:
+        old_regions: dict[str, set[str]] = {}
+        for key, regions, _, _ in pixel_searches(old):
+            if key in empty:
+                old_regions.setdefault(key, set()).update(regions)
+        for key, regions, method, line in pixel_searches(new):
+            same = regions & old_regions.get(key, set())
+            if key in empty and same:
+                problems.append(f"line {line}: grid.{method}({key}) on w.pixels({sorted(same)[0]}) matched 0 of "
+                                f"{empty[key]} times in the last run")
+    for key, shown, line in find_searches(new):
+        n, hit = find_tally.get(key, (0, 0))
+        if n and not hit:
+            problems.append(f"line {line}: {shown} found nothing in any of its {n} reads in the last run")
+    return list(dict.fromkeys(problems))

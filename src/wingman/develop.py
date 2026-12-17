@@ -25,6 +25,7 @@ SAME_PROGRAM = "You returned exactly the same program as before. It fails for th
 BLIND_ROUNDS = 20  # a colour searched for this many times without one match was not what the program steered by
 EARLY_SECONDS = 3.0  # a run that claims success this soon and is not confirmed stopped while things were going on
 TOO_EARLY = "the task is still in progress on screen; your program stopped too early"
+REPEATS = "not run: it repeats the search that found nothing: "
 CUT_OFF = ("your reply was cut off at the token limit before the program was complete; write a shorter program "
            "(under 60 lines)")
 
@@ -121,7 +122,8 @@ def develop(coder, goal: str, new_world: Callable[[dict | None], World], attempt
             tried: list[str] | None = None, lessons: list[str] | None = None,
             verify: Callable[[], str | None] | None = None, stop: Callable[[], bool] = lambda: False,
             retry_temperature: float | None = 0.7, deep=None, deep_after: int = 3, fast_fails: int = 0,
-            deep_off: bool = False, coder_first: str = "fast",
+            deep_off: bool = False, coder_first: str = "fast", observed: str = "",
+            failed_run: tuple[str, World] | None = None,
             log: Callable[[str], None] = lambda _: None,
             status: Callable[[str, str], None] = lambda state, detail: None,
             record: Callable[[dict], None] = lambda _: None) -> Development:
@@ -136,12 +138,21 @@ def develop(coder, goal: str, new_world: Callable[[dict | None], World], attempt
     its limit). After `deep_after` failed fast attempts in a row `deep` gets another go, again as a fresh write from
     the request, the screen and a short note of what went wrong, never the big repair prompt. A deep write that is
     cut off or fails hands over to the fast coder and ends deep attempts for the task. `fast_fails` / `deep_off`
-    carry that state across calls; the result hands it back."""
+    carry that state across calls; the result hands it back. A deep write that thinks or waits past the client's
+    limits before any code (author.Overrun) is aborted and hands over the same way.
+
+    observed: what trying the first actions showed (scout.py), given to every coder call. A program written after a
+    failed run (this call's, or `failed_run`: its code and World) that repeats a search which matched nothing there is
+    not run; the repair is told so, and if the next program repeats it too, the one after is written afresh (by the
+    deep coder when it may still write) with the last run's facts."""
     dev = Development(code=code, fast_fails=fast_fails, deep_off=deep_off or deep is None)
     other_next = False  # a thinking coder returned the same program: the next attempt goes to the other coder
     previous, trace, notes = code, list(trace or []), list(notes or [])
     warned = warned_now = False  # warned_now: the last reply was sent back with a warning
     acted = 0  # actions the last run took: the next program starts on a screen that is already mid-task
+    last_run, last_facts = failed_run, facts  # the last failed run (code, World) and its facts: the evidence
+    refused = 0  # programs in a row refused for repeating a search that found nothing
+    fresh_next = False  # the next program is written afresh, not repaired
 
     def note(attempt: Attempt, ended: str, world: World | None = None) -> None:
         r = attempt.result
@@ -156,12 +167,13 @@ def develop(coder, goal: str, new_world: Callable[[dict | None], World], attempt
     def ask(client, temperature: float | None = None, fresh: bool = False) -> str:
         if fresh:  # the deep coder: the request, the screen and what went wrong, never the failed program
             return author.write_routine(client, goal, screen, app, tried or [], lessons or [], note=so_far(),
-                                        temperature=temperature)
+                                        temperature=temperature, observed=observed,
+                                        facts=last_facts if last_run is not None else "")
         if previous is not None:
             return author.repair_routine(client, goal, previous, problem, trace, screen, app, notes, facts,
-                                         temperature=temperature, under_way=under_way)
+                                         temperature=temperature, under_way=under_way, observed=observed)
         return author.write_routine(client, goal, screen, app, tried or [], lessons or [], note=problem,
-                                    temperature=temperature)
+                                    temperature=temperature, observed=observed)
 
     def so_far() -> str:
         """What went wrong in the attempts so far, in a few hundred characters (or the problem given at the start)."""
@@ -182,9 +194,9 @@ def develop(coder, goal: str, new_world: Callable[[dict | None], World], attempt
             settle()
         last_was = dev.attempts[-1].coder if dev.attempts else "fast"
         first_write = coder_first == "deep" and previous is None and not dev.attempts
-        use_deep = not dev.deep_off and (first_write or (other_next and last_was == "fast")
+        use_deep = not dev.deep_off and (first_write or (other_next and last_was == "fast") or fresh_next
                                          or (deep_after > 0 and dev.fast_fails >= deep_after))
-        other_next = False
+        fresh, other_next, fresh_next = fresh_next, False, False
         client, which = (deep, "deep") if use_deep else (coder, "fast")
         if stop():
             dev.halted = True
@@ -198,19 +210,21 @@ def develop(coder, goal: str, new_world: Callable[[dict | None], World], attempt
             return dev
         under_way = (f"THE PREVIOUS PROGRAM ALREADY STARTED THIS ({acted} actions); the screen now shows: {shown}. "
                      "Carry on from there.") if acted else ""
-        repairing = previous is not None and which != "deep"
+        repairing = previous is not None and which != "deep" and not fresh
         tag = " (deep)" if which == "deep" else ""
         status("thinking", ("fixing the routine" if repairing else "writing a routine") + tag)
         log(f"🤖 fixing the routine{tag}" if repairing else f"🤖 writing a routine{tag} for: {goal}")
         started = time.monotonic()
-        new, failed = "", ""
+        new, failed, overran = "", "", ""
         try:
-            new = ask(client, fresh=which == "deep")
+            new = ask(client, fresh=which == "deep" or fresh)
             if (previous is not None and same_program(new, previous) and not warned_now and not was_cut_off(client)
                     and retry_temperature is not None and not author.thinks(client)):
                 log("🎲 the same program again: asking once more, less predictably")
                 problem = problem if problem.startswith(SAME_PROGRAM) else f"{SAME_PROGRAM}\n{problem}"
-                new = ask(client, retry_temperature, fresh=which == "deep")
+                new = ask(client, retry_temperature, fresh=which == "deep" or fresh)
+        except author.Overrun as e:
+            overran = str(e)
         except author.AuthorError as e:
             failed = str(e)
         except Exception as e:  # noqa: BLE001 - a model failure ends this, not the caller
@@ -222,6 +236,14 @@ def develop(coder, goal: str, new_world: Callable[[dict | None], World], attempt
                 dev.problem = f"the coder model did not answer ({e})"
                 return dev
         seconds, usage = time.monotonic() - started, _usage(client)
+        if overran:  # bounded: it thought or waited too long before any code
+            dev.deep_off = dev.deep_off or which == "deep"
+            dev.attempts.append(Attempt("", seconds, problem=f"stopped before any code: {overran}", usage=usage,
+                                        coder=which))
+            note(dev.attempts[-1], "aborted")
+            log(f"⏱  the {'deep ' if which == 'deep' else ''}coder was stopped after {seconds:.0f} s: {overran}; "
+                "the fast coder writes the program")
+            continue
         if was_cut_off(client):
             dev.attempts.append(Attempt(new, seconds, problem=CUT_OFF, usage=usage, coder=which))
             note(dev.attempts[-1], "cut off")
@@ -250,6 +272,21 @@ def develop(coder, goal: str, new_world: Callable[[dict | None], World], attempt
             other_next = author.thinks(client)  # no warmer retry for a thinking coder: the other one tries
             continue
         previous = dev.code = new
+        repeats = grounding.repeated_empty_searches(new, last_run[0], last_run[1].pixel_searches,
+                                                    last_run[1].find_searches) if last_run is not None else []
+        if repeats:
+            refused += 1
+            shown = last_run[1].pixel_report()
+            attempt.problem = problem = (REPEATS + "; ".join(repeats) + "." + (f" {shown}." if shown else "")
+                                         + " Search for what was there, or change what has to happen before the "
+                                         "thing you search for can appear.")
+            trace, notes, facts = [], [], last_facts
+            log(f"⚠️  the routine was not run: it repeats a search that found nothing ({'; '.join(repeats)})")
+            note(attempt, "not run (repeats)")
+            if refused >= 2:  # told once and repeated anyway: a fresh program, with the facts
+                fresh_next, refused = True, 0
+                log("   (it repeated it again: the next program is written afresh)")
+            continue
         told = " | ".join([goal, *author.suggested_texts(goal)])  # what the request and its guidance name
         unfounded = grounding.precheck(new, look.seen_labels, look.seen_values, told, look.seen_roles)
         if unfounded:
@@ -280,7 +317,7 @@ def develop(coder, goal: str, new_world: Callable[[dict | None], World], attempt
         world.guessed = set(guessed)  # it insisted on texts never seen: a wrong guess costs seconds, not minutes
         r = run_routine(new, world)
         attempt.result, dev.result, dev.world = r, r, world
-        acted = r.actions
+        acted, refused = r.actions, 0
         if r.halted:
             dev.halted, dev.problem = True, r.error
             attempt.problem = r.error
@@ -307,6 +344,7 @@ def develop(coder, goal: str, new_world: Callable[[dict | None], World], attempt
         trace, notes = world.trace, world.notes
         facts = "\n\n".join(f for f in (grounding.check(new, world.seen_labels, world.seen_values).report(),
                                          loop_rate(world, r.seconds), "" if unseen else world.pixel_report()) if f)
+        last_run, last_facts = (new, world), facts
         note(attempt, ("did nothing" if idle else "done but blind" if unseen else "done but not verified")
              if r.success else ended_as(r), world)
         log(f"⚠️  the routine failed: {problem}")

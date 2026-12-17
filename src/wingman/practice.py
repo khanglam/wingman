@@ -180,6 +180,8 @@ def practice(store: SkillStore, name: str, run: Callable[[Skill], Trial], coder,
             try:
                 code = author.write_routine(deep, goal, last.screen, last.app, note=note)
                 change = "a new program from the deep coder"
+            except author.Overrun as e:  # bounded before any code: the fast coder proposes instead
+                rnd.problem, deep_off = f"the deep coder was stopped ({e})", True
             except author.AuthorError as e:
                 rnd.problem = str(e)
             except Exception as e:  # noqa: BLE001 - the fast coder carries on
