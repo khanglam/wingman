@@ -562,3 +562,55 @@ Recheck on a free desktop (no benchmark running), three processes with the guard
 Verdict: concurrent capture within one program is not possible on macOS 27.2, with the legacy API or with
 ScreenCaptureKit. With the guard, the process that captures first keeps full speed, every later process gets an
 immediate, explicit error naming the holder, and no capture call can hang a caller (2 s timeout).
+
+### Concurrent capture through a helper process (2026-12-17)
+
+Two fixes to the guard above.
+
+1. The lock is machine-wide. It lives in `~/Library/Caches/wingman/locks/capture-<hash of the interpreter path>.lock`
+   (fallback `$TMPDIR/wingman-<uid>/`) and no longer follows WINGMAN_HOME. Benchmarks with their own or temporary
+   homes now see it.
+2. Later processes capture through a helper instead of being refused.
+
+What counts as "another program" for the one-capturer limit, tested with the venv python as incumbent:
+
+| Newcomer interpreter | Result |
+|---|---|
+| hardlink to the interpreter (same volume) | hangs, the incumbent stalls (12 s) |
+| symlink to the interpreter | hangs, the incumbent stalls |
+| copy of the interpreter (50 KB launcher + `lib` symlink so it finds libpython and the stdlib) | captures in 10-33 ms; the incumbent unaffected (28/28 frames, max 53 ms) |
+
+Design: the first process to capture holds the lock and captures directly, with no overhead. A process that finds
+the lock held starts a helper (`wingman.capture_helper`) from a private copy of the interpreter at
+`~/Library/Caches/wingman/helpers/<pid>/bin/python3.12`. The helper performs CGWindowListCreateImage and returns
+BGRA pixels over its stdout pipe.
+- A process that captured nothing yet and whose first direct capture hangs also switches to its helper (another
+  program of this kind captures without the lock, e.g. an old checkout).
+- Every request has a 2 s timeout (5 s for the first, which includes starting the helper). A helper that does
+  not answer is killed and restarted on the next request.
+- The helper exits when its parent's pipe closes. Its directory is removed at exit, and directories of dead
+  parents are swept when a helper starts.
+- `WINGMAN_CAPTURE_HELPER=0` restores the immediate refusal.
+
+Measured in one process, median of 20:
+
+| Capture | Direct | Through the helper |
+|---|---|---|
+| full display (3456x2234 px) | 22.5 ms | 32.5 ms (+10 ms, 30 MB over the pipe) |
+| 480x360 pt window region (960x720 px) | 11.1 ms | 12.1 ms (+1 ms) |
+| helper start + first full frame | - | 730 ms, once per process |
+
+Three processes together (ScreenStream at 4 fps each, real code):
+
+| Process | Result |
+|---|---|
+| A, first: direct | first frame 0.24 s, 32 frames in 8 s |
+| B, 2 s later: helper | first frame 1.52 s, grab_main_display 0.10 s, 16 frames in 4 s |
+| C, 2 s later: helper | first frame 1.11 s, grab_main_display 0.11 s, 16 frames in 4 s |
+
+After the run the helper directory was empty. No permission prompt appeared. System Settings > Privacy & Security
+> Screen & System Audio Recording listed no new entry (no "python"; Terminal.app as before), so the copies count
+as the terminal that started them, like their parent.
+
+Verdict: several Wingman processes can capture at once. The first one captures at full speed; the others cost
++1 ms per window region, +10 ms per full display, and ~0.7 s once at start.

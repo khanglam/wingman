@@ -87,3 +87,123 @@ def test_screen_stream_reports_blocked_at_once_and_recovers(monkeypatch):
         assert s.latest() is not None and not s.blocked and s.last_error == ""
     finally:
         s.stop()
+
+
+# --- machine-wide lock, router, helper ---
+
+def test_lock_path_ignores_wingman_home(monkeypatch, tmp_path):
+    monkeypatch.setenv("WINGMAN_HOME", str(tmp_path / "a"))
+    a = CaptureLock().path
+    monkeypatch.setenv("WINGMAN_HOME", str(tmp_path / "b"))
+    assert CaptureLock().path == a
+    assert str(tmp_path) not in str(a)
+
+
+def test_cache_root_falls_back_to_tmp(monkeypatch, tmp_path):
+    blocker = tmp_path / "file"
+    blocker.write_text("x")  # Library/Caches cannot be created under a file
+    monkeypatch.setattr(pixels.Path, "home", staticmethod(lambda: blocker))
+    monkeypatch.setattr(pixels.tempfile, "gettempdir", lambda: str(tmp_path))
+    assert pixels.cache_root() == tmp_path / f"wingman-{pixels.os.getuid()}"
+
+
+class FakeLock:
+    def __init__(self, holder=None):
+        self.holder = holder
+
+    def acquire(self):
+        if self.holder:
+            raise CaptureBlocked(f"another process of this program is capturing the screen ({self.holder})")
+
+
+class FakeHelper:
+    def __init__(self):
+        self.calls = 0
+
+    def image(self, *args, timeout=None):
+        self.calls += 1
+        return pixels.RawImage(b"h", 1, 1, 4)
+
+
+def test_router_captures_directly_when_it_holds_the_lock():
+    h = FakeHelper()
+    r = pixels.CaptureRouter(FakeLock(), h, direct=lambda *a: pixels.RawImage(b"d", 1, 1, 4))
+    assert r.image(None, 0, 0, 0).data == b"d" and r.mode == "direct" and h.calls == 0
+
+
+def test_router_uses_the_helper_when_another_process_holds_the_lock(monkeypatch):
+    h = FakeHelper()
+    r = pixels.CaptureRouter(FakeLock("pid 9: wingman live"), h, direct=lambda *a: 1 / 0)
+    assert r.image(None, 0, 0, 0).data == b"h" and r.mode == "helper" and "pid 9" in r.reason
+    assert r.image(None, 0, 0, 0).data == b"h" and h.calls == 2
+    monkeypatch.setenv("WINGMAN_CAPTURE_HELPER", "0")
+    r = pixels.CaptureRouter(FakeLock("pid 9: wingman live"), FakeHelper(), direct=lambda *a: 1 / 0)
+    with pytest.raises(CaptureBlocked, match="stop that one first"):
+        r.image(None, 0, 0, 0)
+
+
+def test_router_switches_to_the_helper_when_its_first_direct_capture_hangs(tmp_path):
+    release = threading.Event()
+    h = FakeHelper()
+    r = pixels.CaptureRouter(CaptureLock(tmp_path / "c.lock"), h, direct=lambda *a: release.wait())
+    assert r.image(None, 0, 0, 0, timeout=0.1).data == b"h" and r.mode == "helper"
+    release.set()
+
+
+def test_a_stall_after_direct_captures_worked_is_reported_not_rerouted(tmp_path):
+    state = {"hang": False}
+    release = threading.Event()
+
+    def direct(*a):
+        if state["hang"]:
+            release.wait()
+        return pixels.RawImage(b"d", 1, 1, 4)
+
+    r = pixels.CaptureRouter(CaptureLock(tmp_path / "c.lock"), FakeHelper(), direct=direct)
+    r.image(None, 0, 0, 0)
+    state["hang"] = True
+    with pytest.raises(CaptureTimeout):
+        r.image(None, 0, 0, 0, timeout=0.1)
+    release.set()
+
+
+def fake_helper_process(script: str) -> pixels.CaptureHelper:
+    h = pixels.CaptureHelper()
+    h._proc = subprocess.Popen([sys.executable, "-c", script], stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+    return h
+
+
+def test_helper_protocol_returns_pixels_and_none():
+    h = fake_helper_process(
+        "import sys, json\n"
+        "for i, line in enumerate(sys.stdin.buffer):\n"
+        "    json.loads(line)\n"
+        "    head = {'ok': True, 'n': 8, 'w': 2, 'h': 1, 'bpr': 8} if i == 0 else {'ok': True, 'n': 0}\n"
+        "    sys.stdout.buffer.write(json.dumps(head).encode() + b'\\n' + (b'BGRABGRA' if i == 0 else b''))\n"
+        "    sys.stdout.buffer.flush()\n")
+    try:
+        raw = h.image((0, 0, 2, 1), 1, 0, 0)
+        assert (raw.data, raw.width, raw.height, raw.bytes_per_row) == (b"BGRABGRA", 2, 1, 8)
+        assert h.image(None, 1, 5, 0) is None  # e.g. the window is minimized
+    finally:
+        h.close()
+
+
+def test_a_helper_that_does_not_answer_times_out_and_is_killed():
+    h = fake_helper_process("import time; time.sleep(30)")
+    proc = h._proc
+    t0 = time.monotonic()
+    with pytest.raises(CaptureTimeout):
+        h.image(None, 1, 0, 0, timeout=0.2)
+    assert time.monotonic() - t0 < 1
+    proc.wait(timeout=2)
+    assert h._proc is None
+
+
+def test_stale_helper_copies_are_swept(tmp_path):
+    dead = subprocess.Popen([sys.executable, "-c", "pass"])
+    dead.wait()
+    (tmp_path / str(dead.pid)).mkdir()
+    (tmp_path / str(pixels.os.getppid())).mkdir()  # alive
+    pixels.sweep_stale_helpers(tmp_path)
+    assert not (tmp_path / str(dead.pid)).exists() and (tmp_path / str(pixels.os.getppid())).exists()
