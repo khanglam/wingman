@@ -78,7 +78,7 @@ w.has_text("X wins") -> bool         True if any element's text contains it (cas
                                      shown in SCREEN NOW or quoted in the request; for an end state you have not
                                      seen, compare the elements themselves (no "" squares left, a line of 3 marks)
 w.texts() -> list of str             every text on screen
-w.click(el) / w.double_click(el)     -> True if it was carried out
+w.click(el) / w.double_click(el)     -> True if it was carried out; False when the element is disabled
 w.type("text", el=None)              types into el, replacing what is in it (append=True adds to it), or
                                      wherever the cursor is; "\\n" presses Return
 w.key("return")                      also "esc", "tab", "space", "delete", arrows, "cmd+n", "cmd+shift+t"

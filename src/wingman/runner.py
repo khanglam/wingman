@@ -15,7 +15,7 @@ import time
 from typing import Callable
 
 from wingman.actions import POINTER_KINDS, Action
-from wingman.lanes import Outcome
+from wingman.lanes import Outcome, Refused
 from wingman.perception import TEXT_INPUT_ROLES, Element, Observation
 from wingman.safety import needs_confirmation
 
@@ -81,7 +81,12 @@ class ActionRunner:
 
         try:
             result = self._execute(action, target, point, obs.pid)
+        except Refused as e:  # nothing was tried: wait or do something else, not an input method that failed
+            self.last = (obs.pid, obs.app, e.outcome)
+            self.log(f"    ⏸  not done: {e}")
+            return f"not done: {e}"
         except Exception as e:  # noqa: BLE001 - report to the model, keep going
+            self.last = None  # nothing to judge: the previous action's method must not take the blame
             self.log(f"    ⚠️  action failed: {e}")
             return f"error: {e}"
         outcome = result if isinstance(result, Outcome) else None
@@ -103,6 +108,8 @@ class ActionRunner:
             if not hasattr(ex, "click_at"):
                 raise RuntimeError("this executor cannot click at a point")
             result = ex.click_at(point, pid, action.button, action.count)
+            if isinstance(result, Outcome) and result.refused:
+                raise Refused(result)
             if isinstance(result, Outcome) and not result.ok:
                 raise RuntimeError(f"could not click there: {result.detail}")
             return result
@@ -116,10 +123,18 @@ class ActionRunner:
                 result = ex.adjust(ref, action.dy or 0, pid=pid)
             else:
                 result = getattr(ex, k)(action.keys or "", pid=pid, ref=ref)
+            if isinstance(result, Outcome) and result.refused:
+                raise Refused(result)
             if isinstance(result, Outcome) and not result.ok:
                 raise RuntimeError(f"could not {k}: {result.detail}")
             return result
         return ex.execute(action, point, pid=pid, ref=ref)
+
+    @property
+    def refused(self) -> str:
+        """Why the last action was not attempted ("disabled", "read-only", "dialog"), or ""."""
+        outcome = self.last[2] if self.last else None
+        return getattr(outcome, "refused", "") or ""
 
     def check_typing_with(self, observe: Callable[[int | None], Observation]) -> None:
         """Read the app again after typing into a field, to confirm the text landed there."""

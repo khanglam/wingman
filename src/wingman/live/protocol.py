@@ -36,7 +36,7 @@ changes, and you look again. A second check line ends the reply. Repeat an actio
 {{"action": "done", "summary": "...", "success": true}}
 
 Do exactly what was asked; never type anything the user did not say. Stop when the screen shows it is done. If an
-action changed nothing, do not repeat it. Keys reach the app without clicking a canvas or game area first. Add
+action changed nothing, do not repeat it; never press a disabled one. Keys reach the app without clicking a canvas or game area first. Add
 "risky": true to send, delete, buy, submit. No passwords or payment details. The newest instruction wins."""
 
 SKILL_ACTION = """

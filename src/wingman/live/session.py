@@ -38,7 +38,7 @@ from wingman.live.screen_stream import ScreenStream
 from wingman.live.skill_driver import SkillDriver
 from wingman.memory import RunLog
 from wingman.perception import Element, Geometry, Observation, draw_marks, resize_to_width
-from wingman.runner import ActionRunner, resolve
+from wingman.runner import ActionRunner, resolve, succeeded
 from wingman.runs import run_dir, write_attempts
 
 MAX_PENDING_AUDIO_S = 30.0
@@ -357,6 +357,7 @@ class LiveSession:
         look = asked = checked = False
         done_here: dict = {}  # actions already run in this reply -> the app's state before they ran
         last_target = None  # the element the last action of this reply went to, as planned
+        wait_enabled = False  # it pressed a disabled control: wait for the screen to change before looking again
         last_action_at = started
         raw: list[str] = []
         stable = ctx.stable_text()
@@ -461,6 +462,7 @@ class LiveSession:
                     self._retarget(item)
                     self.recent.append(f"[{obs.app}] {said} -> {outcome}")
                     self.skills.record(item, obs, outcome)
+                    refused = getattr(self.runner, "refused", "") if not succeeded(outcome) else ""
                     if _going_in_circles(self.recent[self._guard_from:]):
                         rung = self.skills.next_rung()
                         if rung == "automate":
@@ -473,6 +475,9 @@ class LiveSession:
                             done = True
                         break
                     self.log(f"▶ {said}  ({at:.1f}s)" + ("" if outcome == "ok" else f"  → {outcome}"))
+                    if refused:
+                        wait_enabled = refused == "disabled"
+                        break  # the rest was planned on that action working
                     if item.kind in SCREEN_REPLACING_KINDS:
                         break  # the rest of the batch was planned against a screen that is now gone
         except Exception as e:  # noqa: BLE001 - a failed pass must not kill the session
@@ -523,6 +528,11 @@ class LiveSession:
                 return
         if self.s.live_max_steps and self.steps >= self.s.live_max_steps:
             self._end_task(f"🛑 stopped after {self.steps} passes without finishing")
+            return
+        if wait_enabled:  # looking again at once would show the same disabled control
+            self._status("watching", "waiting for it to be enabled")
+            self._wait_for_change(3.0)
+            self._want_full = self.task_active
             return
         self._status("watching", "checking the result")
         self.screen.wait_settled(after=last_action_at, timeout=1.5)

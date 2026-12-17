@@ -114,11 +114,13 @@ class CapabilityStore:
         return data if isinstance(data, dict) else {}
 
     def load(self) -> list:
-        from wingman.lanes import Capability
+        from wingman.lanes import FOREGROUND, Capability
 
         caps = []
         for bundle, entry in self.apps().items():
             for d in entry.get("capabilities", []) if isinstance(entry, dict) else []:
+                if d.get("lane") == FOREGROUND:
+                    continue  # written by older versions: see merge
                 try:
                     caps.append(Capability.from_dict({**d, "bundle": bundle}))
                 except TypeError:
@@ -126,10 +128,14 @@ class CapabilityStore:
         return sorted(caps, key=lambda c: c.at)  # the newest success per kind is loaded last, so it wins
 
     def merge(self, caps: list, names: dict[str, str] | None = None) -> bool:
-        """Record `caps` (newer facts replace older ones for the same app, kind and method). True if it changed."""
+        """Record `caps` (newer facts replace older ones for the same app, kind and method). True if it changed.
+        Methods that use your cursor or keyboard are never recorded: one worked for one element (a canvas click), and
+        recorded per app it would come first for every element there, taking your cursor for buttons too."""
+        from wingman.lanes import FOREGROUND
+
         data, changed = self.apps(), False
         for c in caps:
-            if not c.bundle:
+            if not c.bundle or c.lane == FOREGROUND:
                 continue
             entry = data.setdefault(c.bundle, {"name": "", "capabilities": []})
             name = (names or {}).get(c.bundle)
