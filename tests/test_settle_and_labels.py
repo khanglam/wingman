@@ -256,3 +256,106 @@ def test_the_step_prompt_names_targets_by_label_within_its_budget():
     assert len(full) // 4 <= 520 and len(bare) // 4 <= 430
     assert '{"action": "click", "label": "Save"}' in full and '"element": N only if text is missing or shared' in full
     assert '"element": 12' not in full
+
+
+# ---------------------------------------------------------------- a reply with a plan and no action
+
+
+def wiki_page():
+    app = FakeApp(name="Google Chrome", pid=42)
+    app.add("AXTextField", "Search Wikipedia")
+    app.add("AXButton", "Search", handler=lambda a, action: a.add("AXHeading", "Apollo 11"))
+    return app
+
+
+WIKI_PASSES = [
+    [{"check": "The main page is loaded; I need to search for Apollo 11.", "complete": False,
+      "next": "Type 'Apollo 11' in the search field, then click Search"},
+     {"action": "type", "label": "Search Wikipedia", "text": "Apollo 11"}],
+    [{"check": "The search field has 'Apollo 11' typed in it. I need to click the Search button.", "complete": False,
+      "next": "Click the Search button to find the Apollo 11 article."}],  # a plan, and no action line
+    [{"action": "click", "label": "Search"}],
+    [{"check": "The Apollo 11 article is open", "complete": True}]]
+
+
+class StreamingClient:
+    """The reactive brain's client: streams scripted replies and records each call's temperature and cap."""
+
+    def __init__(self, passes, cut_on=()):
+        from wingman.config import ModelProfile
+
+        self.profile = ModelProfile(name="qwen4", provider="ollama", model="m", vision=False, think=False,
+                                    max_tokens=300)
+        self.passes, self.cut_on, self.calls, self.last_usage = list(passes), set(cut_on), [], None
+
+    def stream(self, system, text, image_jpeg=None, cancel=None, *, stable="", temperature=None):
+        import json
+
+        from wingman.models import Usage
+
+        self.calls.append({"temperature": temperature, "max_tokens": self.profile.max_tokens,
+                           "prompt": f"{stable}\n\n{text}"})
+        self.last_usage = Usage(output_tokens=50, finish="length" if len(self.calls) in self.cut_on else "stop")
+        for line in self.passes.pop(0) if self.passes else []:
+            yield json.dumps(line) + "\n"
+
+
+class ClientBrain:
+    hears_audio = False
+
+    def __init__(self, client):
+        self.client, self.profile = client, client.profile
+
+    def stream(self, system, prompt, image, audio, cancel, *, stable=""):
+        yield from self.client.stream(system, prompt, None, cancel, stable=stable)
+
+
+def test_the_wikipedia_sequence_gets_a_nudge_naming_the_element_and_ends_without_a_routine(tmp_path):
+    from fakes import FakeModel
+    from wingman import author
+    from wingman.memory import RunLog
+
+    app = wiki_page()
+
+    def judge(system, text):
+        if system == author.VERIFY_SYSTEM:
+            return '{"complete": true, "evidence": "the Apollo 11 article"}' if len(app.elements) > 2 else \
+                '{"complete": false, "missing": "not open"}'
+        return '{"kind": "steps", "reason": "x"}' if system == author.TRIAGE_SYSTEM else '{"lessons": []}'
+
+    coder = FakeModel([], name="coder")
+    sess, _, logs = live_session(tmp_path, [], app, coder=coder, deliberate=FakeModel(judge))
+    client = StreamingClient(WIKI_PASSES)
+    sess.brain = ClientBrain(client)
+    sess.run_log = RunLog(tmp_path / "run.jsonl")
+    started = sess.clock()
+    sess.submit_text("On this Wikipedia page, search for Apollo 11 and open its article")
+    run_until_idle(sess)
+    nudged = client.calls[2]["prompt"]
+    assert ("YOUR LAST REPLY HAD NO ACTION LINE. Write the action for your plan now (your plan: Click the Search "
+            'button to find the Apollo 11 article.), or {"action": "say", ...} if you cannot. The element for it is '
+            '[2] Button "Search".') in nudged
+    assert [c["temperature"] for c in client.calls] == [None, None, 0.7, None]  # only the nudged retry is warmer
+    assert "NO ACTION LINE" not in client.calls[3]["prompt"]  # cleared once it acted
+    assert sess.skills.last_score["success"] and coder.prompts == []  # no routine
+    assert sess.clock() - started < 2.5  # the retry came at once, not after a 3 s wait for a change
+
+
+def test_a_reply_cut_off_at_the_cap_is_logged_and_the_retry_gets_more_room(tmp_path):
+    import json
+
+    from wingman.memory import RunLog
+
+    app = wiki_page()
+    passes = [[{"check": "I need to click the Search button", "complete": False, "next": "Click Search"}],
+              [{"action": "click", "label": "Search"}], [{"action": "done", "summary": "x", "success": False}]]
+    sess, _, _ = live_session(tmp_path, [], app)
+    client = StreamingClient(passes, cut_on={1})
+    sess.brain = ClientBrain(client)
+    sess.run_log = RunLog(tmp_path / "run.jsonl")
+    sess.submit_text("search for it")
+    run_until_idle(sess)
+    assert [c["max_tokens"] for c in client.calls[:2]] == [300, 600] and client.profile.max_tokens == 300
+    first = [json.loads(line) for line in (tmp_path / "run.jsonl").read_text().splitlines()
+             if json.loads(line)["event"] == "pass"][0]
+    assert first["finish"] == "length" and first["output_tokens"] == 50

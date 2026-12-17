@@ -92,6 +92,7 @@ class LiveContext:
     skills: list[str] = field(default_factory=list)   # saved skills that may fit, one line each
     advice: list[str] = field(default_factory=list)   # a second opinion on what to do differently, when stuck
     plan: str = ""                                     # the rest of its plan, from its last check line
+    nudge: str = ""                                    # its last reply planned but did not act: say so
 
     def render(self) -> str:
         return "\n\n".join(p for p in self.parts().values() if p)
@@ -124,7 +125,8 @@ class LiveContext:
         return {"stable": "\n\n".join(stable), "new": "\n\n".join(new), "screen": "\n\n".join(screen),
                 "elements": "UI ELEMENTS:\n" + ("\n".join(self.elements) if self.elements else "(none readable)"),
                 "recent": "WHAT YOU DID (most recent last):\n" + ("\n".join(recent) if recent else "(nothing yet)"),
-                "plan": f"YOUR PLAN FROM THE LAST LOOK: {_short(self.plan, 200)}" if self.plan else ""}
+                "plan": f"YOUR PLAN FROM THE LAST LOOK: {_short(self.plan, 200)}" if self.plan else "",
+                "nudge": self.nudge}
 
     def stable_text(self) -> str:
         return self.parts()["stable"]

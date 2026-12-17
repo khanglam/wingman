@@ -62,6 +62,8 @@ class LiveSession:
         # its window) even if you switch to another app meanwhile.
         self.target_pid: int | None = None
         self.plan = ""  # the rest of the brain's plan, from its last check line ("then 7, then Equals")
+        self.nudge = ""  # its last reply had a plan and no action: the next pass is told so, and sampled warmer
+        self._cut = False  # its last reply was cut off at the output cap: the next one gets more room
         self.s = settings
         self.brain = brain
         self.screen = screen
@@ -337,7 +339,7 @@ class LiveSession:
         self.aim()  # the app you were looking at when you asked
         self._task_actions = 0
         self._retried_after_heard = False
-        self.plan = ""  # planned for what you said before
+        self.plan = self.nudge = ""  # planned for what you said before
         self.control.reset()  # a new instruction resumes from a takeover pause
         self._paused_announced = False
         self.task_active = True
@@ -378,7 +380,7 @@ class LiveSession:
             new_speech_audio=audio is not None,
             speech_in_progress=early,
             screen_size=(obs.geometry.image_w, obs.geometry.image_h) if obs.geometry else None,
-            lessons=lessons, skills=skills, advice=advice, plan=self.plan,
+            lessons=lessons, skills=skills, advice=advice, plan=self.plan, nudge="" if early else self.nudge,
         )
         profile = self.brain.profile
         system = live_system_prompt(profile.vision, self.brain.hears_audio, profile.coord_scale,
@@ -392,6 +394,7 @@ class LiveSession:
         look = asked = checked = False
         done_here: dict = {}  # actions already run in this reply -> the app's state before they ran
         plan_said = ""  # the plan this reply's check line wrote, for the bare-number safety net
+        last_check = None  # this reply's check line
         last_target = None  # the element the last action of this reply went to, as planned
         wait_enabled = False  # it pressed a disabled control: wait for the screen to change before looking again
         last_action_at = started
@@ -425,6 +428,7 @@ class LiveSession:
                         self.skills.checked(item.text)
                         self.plan = item.next
                         plan_said = item.next or item.text  # what this reply itself says it will do next
+                        last_check = item
                     nothing = not (self._task_actions or executed)
                     if item.complete and not early and (not nothing or self.skills.verifier is not None):
                         if self._claim_complete(item.text, nothing_done=nothing):
@@ -540,6 +544,8 @@ class LiveSession:
                          ctx.token_estimate(system), stable_changed)
 
         self._consume_inputs(early, heard)
+        if not early:
+            self._after_reply(obs, last_check, executed or done or pending is not None or look or asked)
         self._look_next = look
         self._full_next = self._full_next and look
         if early:
@@ -631,11 +637,14 @@ class LiveSession:
 
     def _nothing_done(self) -> None:
         """A pass with no action does not end a task: the screen may still change (an opponent's move, a page
-        loading). After 3 such passes in a row, the escalation ladder decides."""
+        loading). After 3 such passes in a row, the escalation ladder decides. A reply that planned an action and
+        wrote none is retried at once with a nudge (waiting would only show the same screen and get the same
+        reply); that retry counts as another empty pass only if it is empty too."""
         self._empty_passes += 1
         if self._empty_passes < 3:
-            self._status("watching", "waiting for the screen to change")
-            self._wait_for_change(3.0)
+            if not self.nudge:
+                self._status("watching", "waiting for the screen to change")
+                self._wait_for_change(3.0)
             self._want_full = self.task_active
             return
         self._empty_passes = 0
@@ -837,13 +846,65 @@ class LiveSession:
             return "you clicked or typed (taking over)"
         return "you started speaking"
 
+    def _after_reply(self, obs: Observation, check, acted: bool) -> None:
+        """A reply with a plan and no action makes the next prompt say so (at temperature 0 the same prompt gets
+        the same reply), naming the element when the plan names exactly one on screen."""
+        usage = getattr(getattr(self.brain, "client", None), "last_usage", None)
+        self._cut = getattr(usage, "finish", None) == "length"
+        if acted or check is None or check.complete:
+            self.nudge = ""
+            return
+        plan = check.next or check.text
+        self.nudge = ("YOUR LAST REPLY HAD NO ACTION LINE. Write the action for your plan now (your plan: "
+                      f'{_short_text(plan)}), or {{"action": "say", ...}} if you cannot.')
+        target = _plan_element(obs, plan)
+        if target is not None:
+            self.nudge += (f' The element for it is [{target.id}] {target.role.removeprefix("AX")} '
+                           f'"{(_texts_of(target) or [""])[0][:40]}".')
+
     def _stream(self, system: str, ctx, image, audio):
         """The brain's reply. The stable part of the prompt goes separately when the brain takes it, so it is read
-        once and later passes resume from it (qwen4: first text 5.3 s -> 2.1 s, measured); else all as one text."""
+        once and later passes resume from it (qwen4: first text 5.3 s -> 2.1 s, measured); else all as one text.
+        After a reply with no action line the retry is sampled warmer (the reactive profile does not think, so
+        retry_temperature is safe), and after a reply cut off at the output cap it gets twice the room."""
+        if (self.nudge or self._cut) and (direct := self._direct_stream(system, ctx, image)) is not None:
+            return direct
         stable = ctx.stable_text()
         if stable and _takes_stable(self.brain.stream):
             return self.brain.stream(system, ctx.volatile_text(), image, audio, self.cancel, stable=stable)
         return self.brain.stream(system, ctx.render(), image, audio, self.cancel)
+
+    def _direct_stream(self, system: str, ctx, image):
+        """The brain's own client called with this pass's temperature and output cap, when it takes them (the brain
+        wrapper passes neither); None to use the brain as usual."""
+        client = getattr(self.brain, "client", None)
+        stream = getattr(client, "stream", None)
+        try:
+            params = inspect.signature(stream).parameters if stream is not None else {}
+        except (TypeError, ValueError):
+            params = {}
+        if "temperature" not in params or "cancel" not in params:
+            return None
+        from dataclasses import replace
+
+        from wingman.perception import to_jpeg
+
+        temperature = self.s.retry_temperature if self.nudge and not client.profile.think else None
+        profile = client.profile
+        if self._cut:
+            client.profile = replace(profile, max_tokens=max(profile.max_tokens, 1) * 2)
+        stable = ctx.stable_text()
+        kwargs = {"stable": stable} if stable and "stable" in params else {}
+        text = ctx.volatile_text() if kwargs else ctx.render()
+
+        def run():
+            try:
+                yield from stream(system, text, to_jpeg(image) if image is not None else None, self.cancel,
+                                  temperature=temperature, **kwargs)
+            finally:
+                client.profile = profile
+
+        return run()
 
     def _record(self, early, started, first_line_at, executed, heard, done, raw, prompt=None, tokens=None,
                 stable_changed=None) -> None:
@@ -853,6 +914,8 @@ class LiveSession:
                                 "first_line_s": None if first_line_at is None else round(first_line_at, 3),
                                 "executed": executed, "heard": heard, "done": done, "raw": raw, "prompt": prompt,
                                 "tokens_est": tokens, "input_tokens": getattr(usage, "input_tokens", None),
+                                "output_tokens": getattr(usage, "output_tokens", None),
+                                "finish": getattr(usage, "finish", None), "nudged": bool(self.nudge),
                                 "stable_changed": stable_changed})
 
 
@@ -958,6 +1021,20 @@ def _by_label(item: Action, obs: Observation) -> tuple[str, str]:
 # click / press / tap / choose, only when exactly one element shows it, only for the reply's first action.
 PLAN_TARGET = re.compile(r"\b(?:click|press|tap|choose)\s+(?:on\s+)?(?:the\s+)?[\"'“‘]?([A-Za-z0-9]+)[\"'”’]?"
                          r"(?=[\s,.;:!]|$)", re.IGNORECASE)
+
+
+def _plan_element(obs: Observation, plan: str) -> Element | None:
+    """The one element on screen that a plan's "click X" names, or None."""
+    m = PLAN_TARGET.search(plan or "")
+    if m is None:
+        return None
+    showing = [e for e in obs.elements if _shows_text(e, m.group(1))]
+    return showing[0] if len(showing) == 1 else None
+
+
+def _short_text(text: str, n: int = 160) -> str:
+    text = " ".join(text.split())
+    return text if len(text) <= n else text[: n - 1] + "…"
 
 
 def _plan_conflict(item: Action, obs: Observation, plan: str) -> str:
