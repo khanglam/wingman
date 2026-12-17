@@ -67,7 +67,8 @@ ALLOWED_DUNDERS = {
 
 API_DOC = """\
 Every element has el.text: the words it shows ("" when it shows none). Read and compare el.text, nothing else.
-Also: el.role ("Button", "TextField", "StaticText", "Link", "CheckBox", ...), el.x, el.y (centre), el.w, el.h.
+Also: el.role ("Button", "TextField", "StaticText", "Link", "CheckBox", ...), el.x, el.y (centre), el.w, el.h,
+el.enabled (False while it is greyed out: a Start button that cannot be pressed yet).
 Elements are plain data with no methods: act on them through w (w.click(el), w.type("hi", el)).
 (el.label and el.value are the two parts el.text comes from; you rarely need them.)
 
@@ -529,7 +530,9 @@ def misuse_hint(e: BaseException) -> str:
     if not m:
         return ""
     kind, attr = m.group(1), m.group(2) or ""
-    if kind == "El":
+    if kind == "El" and attr == "disabled":
+        hint = "there is no el.disabled: read el.enabled (False while the element is greyed out)"
+    elif kind == "El":
         hint = EL_HINT
     elif kind == "PixelGrid":
         hint = GRID_HINT

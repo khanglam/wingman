@@ -33,9 +33,9 @@ import numpy as np
 from wingman.actions import POINTER_KINDS, Action
 from wingman.config import Settings
 from wingman.control import Control
-from wingman.live.protocol import (EARLY_SAFE_KINDS, SCREEN_REPLACING_KINDS, Automate, Check, Heard, Invalid,
-                                   LiveContext, Look, Say, SkillCall, Unknown, Watch, lines, live_system_prompt,
-                                   parse_line, step_elements)
+from wingman.live.protocol import (EARLY_SAFE_KINDS, QUESTION, SCREEN_REPLACING_KINDS, Automate, Check, Heard,
+                                   Invalid, LiveContext, Look, Say, SkillCall, Unknown, Watch, lines,
+                                   live_system_prompt, parse_line, step_elements)
 from wingman.live.screen_stream import ScreenStream
 from wingman.live.skill_driver import SkillDriver
 from wingman.memory import RunLog
@@ -583,6 +583,10 @@ class LiveSession:
             if look:
                 self._want_full = True  # it asked to see the screen: that is not doing nothing
                 return
+            if said and "?" not in said and self.skills.is_question():
+                self.skills.answered()  # the request was to be told something: the answer is the result
+                self._end_task(f"✅ answered: {said}", speak=False)  # it was said already
+                return
             if said and _claims_done(said, self.skills._task().goal):
                 # "The form has been submitted": a completion claim, checked like one, not a turn handed to you
                 if self._claim_complete(said, nothing_done=not self._task_actions):
@@ -844,10 +848,10 @@ class LiveSession:
         except Exception:  # noqa: BLE001 - a UI hiccup must not stop the agent
             pass
 
-    def _end_task(self, message: str) -> None:
+    def _end_task(self, message: str, speak: bool = True) -> None:
         if self.task_active or message.startswith("stopped"):
             self.log(message)
-            if self.task_active and message.startswith("✅"):
+            if speak and self.task_active and message.startswith("✅"):
                 self.say(message.removeprefix("✅").strip())  # "done", in one line (a no-op unless speech is on)
             self._status("done" if message.startswith("✅") else "stopped", message.lstrip("✅🛑 "))
         if self.task_active or message.startswith("stopped"):
@@ -1062,10 +1066,6 @@ def _by_label(item: Action, obs: Observation) -> tuple[str, str]:
 # click / press / tap / choose, only when exactly one element shows it, only for the reply's first action.
 PLAN_TARGET = re.compile(r"\b(?:click|press|tap|choose)\s+(?:on\s+)?(?:the\s+)?[\"'“‘]?([A-Za-z0-9]+)[\"'”’]?"
                          r"(?=[\s,.;:!]|$)", re.IGNORECASE)
-
-
-QUESTION = re.compile(r"^\s*(what|which|who|whom|whose|where|when|why|how|is|are|was|were|does|do|did|can|could|"
-                      r"will|would|should|tell me|show me|find out)\b", re.IGNORECASE)
 
 
 def _claims_done(said: str, request: str) -> bool:

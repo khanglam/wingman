@@ -381,6 +381,20 @@ class SkillStore:
                 for s in self.candidates(request, app, limit, this_app)]
 
 
+def version_history(skill: Skill) -> list[str]:
+    """Its versions, newest first, each with why it was written: learned, repaired (and the problem), practice
+    (and the change). Only the versions still kept are listed by name."""
+    reasons = {h.get("version", 0) + 1: h.get("why") or "rewritten" for h in skill.history}
+    oldest = min((h.get("version", skill.version) for h in skill.history), default=skill.version)
+    lines = []
+    for v in range(skill.version, oldest - 1, -1):
+        why = "learned" if v == 1 else reasons.get(v, "rewritten or rolled back (no reason kept)")
+        lines.append(f"v{v}{' (this one)' if v == skill.version else ''}: {why}")
+    if oldest > 1:
+        lines.append(f"v1{f'-v{oldest - 1}' if oldest > 2 else ''}: older, not kept")
+    return lines
+
+
 def score_history(skill: Skill, limit: int = 10, dates: bool = True) -> list[str]:
     """Its newest scores, oldest first, one per line: "v3: 12 catches (2026-12-17 14:02)"."""
     out = []

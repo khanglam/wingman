@@ -259,7 +259,7 @@ def cmd_models(args) -> int:
 
 def cmd_skills(args) -> int:
     from wingman.author import describe_step
-    from wingman.skills import SkillStore, score_history
+    from wingman.skills import SkillStore, score_history, version_history
 
     store = SkillStore(load_settings(args.config).home)
     if args.op in ("show", "rm", "rollback") and not args.name:
@@ -288,8 +288,14 @@ def cmd_skills(args) -> int:
         print(f"learned from: {skill.request}")
         if skill.description and skill.description != skill.request:
             print(f"does: {skill.description}")
+        if skill.exact_only:
+            print("replays only for that exact request (its values are fixed)")
+        print(f"runs: {skill.runs}, worked: {skill.successes}, failures in a row: {skill.fail_streak}"
+              + (f", ~{skill.total_seconds / skill.runs:.0f} s a run" if skill.runs else ""))
         if skill.kind == "routine":
-            print(skill.code.rstrip())
+            print("versions (newest first):")
+            for line in version_history(skill):
+                print(f"   {line}")
         for i, step in enumerate(skill.steps, start=1):
             print(f"{i:>3}. {describe_step(step)}")
         if skill.memory:
@@ -298,10 +304,11 @@ def cmd_skills(args) -> int:
             print("scores (oldest first):")
             for line in score_history(skill):
                 print(f"   {line}")
-        for old in reversed(skill.history):
-            print(f"earlier: v{old.get('version')} ({old.get('why') or 'replaced'}); `wingman skills rollback "
-                  f"{skill.name}` restores the newest of these")
-            break
+        if skill.kind == "routine":
+            print(f"code (v{skill.version}):")
+            print(skill.code.rstrip())
+        if skill.history:
+            print(f"`wingman skills rollback {skill.name}` goes back to v{skill.history[-1].get('version')}")
         return 0
     skills = store.all()
     if not skills:

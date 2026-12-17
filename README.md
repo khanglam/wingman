@@ -174,19 +174,30 @@ Measured on a MacBook Pro M3 Max, 64 GB, macOS 27.2, Qwen4-35B-A3B (q4_K_M, Olla
 
 - **A step:** 1.0-1.7 s to the first action, 1.2-1.9 s per pass, at about 1,000 input tokens without a
   screenshot.
-- **Full benchmark, cold, one uninterrupted run, local models only: 8 of 8.** Tic-tac-toe against the medium
-  opponent won (212 s: the first program raised an error, three fast repairs failed, and a fresh program from the
-  thinking coder won) and against the random one (79 s); reaction 10 of 10, median 63 ms (59 s); whack 35 of 35
-  down to the 250 ms window, median 80 ms (57 s); catch on a canvas, from pixels with held keys, caught 29 of 29
-  (126 s); the web form 26 s; Calculator (51 × 17) 33 s; TextEdit 13 s. The run before it, on the previous commit,
-  scored 7 of 8 (catch 28 of 29; Calculator failed on a pass-count rule that has since been removed).
+- **Full benchmark, cold, local models only: 7, 8 and 8 of 8** in three runs on consecutive commits (catch 28,
+  29 and 28 of 29). The latest: tic-tac-toe against the medium opponent won the first game (57 s) and against the
+  random one (50 s); reaction 10 of 10, median 43 ms (91 s); whack 35 of 35 down to the 250 ms window, median
+  41 ms (55 s); catch on a canvas, from pixels with held keys, caught 28 of 29 in its third game (247 s, after a
+  rejected early "done", two programs with errors, a fresh program that stalled and a repair that played); the
+  web form 19 s; Calculator (51 × 17) 47 s; TextEdit 12 s.
 - **Learning: every task twice with skills kept, 16 of 16.** Where a saved routine applied, the second run took
   11-30 s instead of 62-323 s with the same results: tic-tac-toe 62 s, then 30 s; reaction 68 s, then 28 s
   (median 52 ms, then 49 ms); whack 323 s, then 29 s (35 of 35 both times). Catch took as long the second time
   (167 s, then 175 s): the saved skill started before the page was ready and recovered after the progress review
   fired. A saved skill now waits for the screen to hold still first; not rerun yet.
-- **Everyday tasks, cold, whole task (earlier runs):** TextEdit (type two lines) 9.0 s; the web form (5 fields)
-  26 s, with a clean 5-step macro saved; Calculator (51 × 17) 22 s in one reply of six clicks.
+- **Everyday tasks across three seeds, cold: 9 of 9.** Calculator 32, 61 and 16 s; the web form 20, 19 and 19 s
+  (filled and submitted 4-6 s after the request is taken up, one submission each); TextEdit 17, 13 and 14 s. The
+  model named its target by text in 22 of 44 actions.
+- **Two sites it was not built against.** The owner's original request on a public tic-tac-toe page ("play tic tac
+  toe against the bot until you can beat it"): pass in 57 s, cold, the first program won the first game. Repeating
+  it in the same window "passed" by doing nothing on the already-won board; a routine that takes no action no
+  longer counts as success. Searching Wikipedia for Apollo 11 and opening its article: pass in 127 s by the long
+  route (three replies with a plan and no action, then a routine); such a reply is now retried at once with a
+  nudge naming the element; not rerun.
+- **Practice on the live catch page:** two rounds, each playing the saved version and a candidate; the scores read
+  off the screen (29, 28, 29, 27) matched the page's; both candidates scored lower and were rejected, and the
+  skill was left as it was. There was nothing to gain at that speed, so this shows the mechanism, not an
+  improvement.
 - **Routines on the real pages** (written once, first attempt): tic-tac-toe won the first game in 2.2 s (48 s to
   write); reaction test 10 of 10, 0 false starts, median 76 ms (27 s to write); whack 35 of 35 targets down to
   the 250 ms window, median reaction 117 ms (41 s to write).
@@ -211,15 +222,17 @@ checks them):
 - Local models take seconds per step (above); fine for forms and turn-based work, not for reflexes. Reflexes
   need a routine, and the first run of a loop or a game costs tens of seconds of routine writing before anything
   happens; later runs reuse the saved skill.
-- **Real-time canvas games: one game so far.** Catch passed in the last full runs (28, 29, 27 and 23 of 29);
-  before that the best was 10 of 29, and one run was played blind. One game on one page is not a general result.
-- **The benchmark is eight tasks** on pages and apps built or chosen for it, run with one seed each; other
-  seeds and sites the engine has never seen are mostly untested.
-- **Not yet exercised on the real desktop** (`docs/experiments.md` has no run where they acted): practice and
-  scores, watchers limited to requests that ask for one, the no-stepping rule for real-time tasks, the blind-run
-  check, exact-request-only macros, the settle wait before a saved skill and the label cross-check for element
-  numbers. They are tested with simulated apps and fakes only. (The repair-then-rewrite schedule, the progress
-  review and a "disabled" refusal have acted in real runs.)
+- **Real-time canvas games: one game.** Catch passed in the last full runs (28, 29, 28 of 29, and 27 and 23 with
+  learning), sometimes only after several repairs. One game on one page is not a general result.
+- **The step brain still slips** (a neighbouring element number, a reply with a plan and no action, a field
+  skipped); the checks and the ladder (verify, repair, a routine) are what make tasks come out right, often at two
+  to three times the time of a clean pass.
+- **The benchmark is eight tasks** on pages and apps built or chosen for it; three seeds were run for the everyday
+  tasks and two unseen sites were tried. That is not broad coverage.
+- **Not yet acted in a real run** (`docs/experiments.md` has no run where they did): watchers, the no-stepping
+  rule for real-time tasks, the blind-run check, exact-request-only macros, the "already done" and "answered"
+  outcomes, and the settle wait before a saved skill. They are tested with simulated apps and fakes only.
+- **Every number here is from one machine:** a MacBook Pro M3 Max, 64 GB, macOS 27.2, local models only.
 - A native combo box that ignores its value cannot have its text replaced in the background; that typing is
   refused rather than sent elsewhere.
 - Hosted connectors (Anthropic, OpenAI) are built but not yet verified against the real APIs.

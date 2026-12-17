@@ -39,12 +39,6 @@ class Form(FakeApp):
         self.log.append(("select", ref.label, option))
         return Outcome(True, "select", "ax_value", BACKGROUND)
 
-    def observe(self, vision, pid=None):
-        obs = super().observe(vision, pid)
-        for shown, real in zip(obs.elements, self.elements):  # keep positions and roles' interactivity
-            shown.interactive = real.interactive
-        return obs
-
 
 REQUEST = ('In the Chrome window titled "Wingman bench: Contact form", fill in the form: full name "Ada Mehta", '
            'email "ada.mehta@example.com", plan "Standard", tick the newsletter box, message "Can I move my start '
@@ -126,3 +120,79 @@ def test_a_say_that_asks_still_waits_for_you(tmp_path):
     sess.submit_text("fill in the contact form")
     run_until_idle(sess)
     assert any("waiting for your answer" in line for line in logs)
+
+
+# ---------------------------------------------------------------- el.enabled, questions, skills show
+
+
+def test_a_routine_can_read_whether_an_element_is_enabled_and_el_disabled_gets_a_hint():
+    from fakes import make_world
+    from wingman.routines import API_DOC, run_routine
+
+    app = FakeApp()
+    app.add("AXButton", "Start").enabled = False
+    w = make_world(app)
+    assert run_routine('def run(w):\n    w.click(w.find(text="Start")[0])\n'
+                       '    w.done(str(w.find(text="Start")[0].enabled))\n', w).summary == "False"
+    r = run_routine('def run(w):\n    if w.find(text="Start")[0].disabled:\n        w.fail("x")\n', make_world(app))
+    assert "HOW TO FIX: there is no el.disabled: read el.enabled" in r.error
+    assert "el.enabled (False while it is greyed out" in API_DOC
+
+
+def test_a_question_ends_with_its_answer_and_never_goes_to_a_routine(tmp_path):
+    def judge(system, text):
+        if system == author.TRIAGE_SYSTEM:
+            return '{"kind": "answer", "reason": "a question"}'
+        return '{"lessons": []}'
+
+    app = FakeApp(name="Mail")
+    app.add("AXStaticText", "3 unread")
+    coder = FakeModel([], name="coder")
+    sess, _, logs = live_session(tmp_path, [[{"action": "say", "text": "There are 3 unread messages."}]], app,
+                                 coder=coder, deliberate=FakeModel(judge))
+    sess.submit_text("Tell me the number of unread messages")  # not phrased as a question: triage decides
+    run_until_idle(sess)
+    score = sess.skills.last_score
+    assert score["outcome"] == "answered" and score["success"] and score["actions"] == 0 and score["skill"] is None
+    assert any(line == "✅ answered: There are 3 unread messages." for line in logs) and coder.prompts == []
+    assert '"answer"' in author.TRIAGE_SYSTEM
+
+
+def test_a_question_without_triage_is_answered_and_empty_passes_never_write_a_routine(tmp_path):
+    app = FakeApp(name="Mail")
+    app.add("AXStaticText", "Error: file not found")
+    sess, _, logs = live_session(tmp_path, [[{"action": "say", "text": "It says: file not found."}]], app)
+    sess.submit_text("What does this error say?")
+    run_until_idle(sess)
+    assert sess.skills.last_score["outcome"] == "answered"
+
+    def judge(system, text):
+        return '{"kind": "answer", "reason": "q"}' if system == author.TRIAGE_SYSTEM else '{"lessons": []}'
+
+    coder = FakeModel([], name="coder")
+    sess, _, logs = live_session(tmp_path, [[], [], [], []], app, coder=coder, deliberate=FakeModel(judge),
+                                 rethinks=0)
+    sess.submit_text("how many errors are there")
+    run_until_idle(sess)
+    assert coder.prompts == [] and not sess.task_active  # three empty passes ended it; no routine for a question
+
+
+def test_skills_show_tells_the_story_of_a_repaired_routine(tmp_path, capsys):
+    from wingman.cli import main
+    from wingman.skills import Skill, SkillStore
+
+    store = SkillStore(tmp_path)
+    store.save(Skill(name="play", kind="routine", request="play tic tac toe until you win",
+                     code='def run(w):\n    w.done("v1")\n'))
+    store.record_run("play", True, 40)
+    store.rewrite("play", 'def run(w):\n    w.done("v2")\n', "repaired: your program gave up with: no Start button")
+    store.record_run("play", True, 30)
+    store.rewrite("play", 'def run(w):\n    w.done("v3")\n', "practice: press New game first")
+    store.record_score("play", 1, "games won")
+    (tmp_path / "c.toml").write_text(f'home = "{tmp_path}"\n')
+    assert main(["skills", "show", "play", "--config", str(tmp_path / "c.toml")]) == 0
+    out = capsys.readouterr().out
+    assert "runs: 2, worked: 2, failures in a row: 0, ~35 s a run" in out
+    assert ("versions (newest first):\n   v3 (this one): practice: press New game first\n"
+            "   v2: repaired: your program gave up with: no Start button\n   v1: learned") in out
+    assert "v3: 1 games won" in out and 'code (v3):\ndef run(w):\n    w.done("v3")' in out

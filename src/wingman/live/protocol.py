@@ -12,6 +12,7 @@ last. Screenshots are sent only when the element list is not enough (live/sessio
 from __future__ import annotations
 
 import json
+import re
 from dataclasses import dataclass, field
 from typing import Iterable, Iterator
 
@@ -47,6 +48,9 @@ WATCH_ACTION = """
 AUTOMATE_ACTION = """
 {"action": "automate", "goal": "<the request>"}   (a loop or a game: a program does it fast)"""
 
+# A request phrased as a question: it asks to be told something.
+QUESTION = re.compile(r"^\s*(what|which|who|whom|whose|where|when|why|how|is|are|was|were|does|do|did|can|could|"
+                      r"will|would|should|tell me|show me|find out)\b", re.IGNORECASE)
 EARLY_SAFE_KINDS = {"open_app", "open_url", "wait"}  # allowed while the user is still talking (plus "say")
 # What comes after these must be planned on the screen they produce, so a batch ends right after one. Other
 # actions go on while their targets stay put (live/session.py checks before each one).

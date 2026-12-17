@@ -20,6 +20,7 @@ from typing import Callable
 from wingman import author, grounding
 from wingman.actions import Action
 from wingman.develop import blind, develop, loop_rate
+from wingman.live.protocol import QUESTION
 from wingman.perception import Observation
 from wingman.practice import Trial
 from wingman.routines import API_DOC
@@ -104,6 +105,8 @@ class Task:
     verified: bool = False                # the deliberate model confirmed completion from the screen
     verdict: dict | None = None           # its latest verdict: complete, evidence, missing
     already_done: bool = False            # confirmed complete with nothing done in the task: not work, nothing learned
+    answered: bool = False                # the request was a question, and it ended with the answer
+    repair_reason: str = ""               # why the saved routine being repaired failed (kept with the new version)
     rejected: int = 0                     # completion claims rejected since the last escalation
     claims_rejected: int = 0              # all of them, this task
     routine_problem: str = ""             # why the last routine attempt failed, for advice when stuck
@@ -189,11 +192,12 @@ class SkillDriver:
             return
         task.steps.extend(task.batch if success else [])
         seconds = self.session.clock() - task.started
-        skill_name = None if task.already_done else self._credit(task, success)  # not work: nothing credited
+        skill_name = None if task.already_done or task.answered else self._credit(task, success)  # nothing credited
         no_macro = self._not_clean(task) if success and task.method == "step" else ""
         score = {
             "request": task.goal, "app": task.app, "method": task.method or "none", "skill": skill_name,
-            "outcome": "already done" if task.already_done else ("done" if success else "not done"),
+            "outcome": "already done" if task.already_done else "answered" if task.answered else
+            ("done" if success else "not done"),
             "no_macro": no_macro or None,
             "used_skills": list(task.used_skills), "fast_path": task.fast_path,
             "success": success, "verified": task.verified, "seconds": round(seconds, 2), "passes": task.passes,
@@ -201,7 +205,7 @@ class SkillDriver:
         }
         if self.memory is not None and self._learning:
             self.memory.add_score(score)
-        if self._learning and not task.already_done:
+        if self._learning and not task.already_done and not task.answered:
             self._learn(task, success, summary)
         self.last_score = score
         self.finished += 1  # last: whoever waits on it also finds the learning jobs already queued
@@ -232,7 +236,8 @@ class SkillDriver:
         name = to_name = None
         if task.candidate_for and task.candidate is not None and self._trusted(task, success) and self.skills:
             code, world, goal, routine_seconds = task.candidate
-            fixed = self.skills.rewrite(task.candidate_for, code, "repaired after a failed run")
+            why = " ".join((task.repair_reason or "a failed run").split())[:160]
+            fixed = self.skills.rewrite(task.candidate_for, code, f"repaired: {why}")
             if fixed is not None:
                 self.session.log(f"💾 repaired skill {fixed.name} (v{fixed.version}; the previous version is kept)")
                 task.skill_runs[fixed.name] = [True, routine_seconds]
@@ -442,6 +447,16 @@ class SkillDriver:
         sess.log(f"🔎 {said}")
         return verdict
 
+    def is_question(self) -> bool:
+        """The request only asks to be told something: triage said "answer", or it is phrased as a question."""
+        task = self._task()
+        if task.kinds.get(task.goal) == "answer":
+            return True
+        return task.goal.strip().endswith("?") or bool(QUESTION.match(task.goal))
+
+    def answered(self) -> None:
+        self._task().answered = True
+
     def already_done(self) -> None:
         """The request was confirmed complete before anything was done: recorded as such, and nothing is learned."""
         self._task().already_done = True
@@ -601,6 +616,7 @@ class SkillDriver:
         facts = "\n\n".join(f for f in (grounding.check(skill.code, world.seen_labels, world.seen_values).report(),
                                          world.pixel_report()) if f)
         evidence = {"problem": result.reason, "trace": list(world.trace), "notes": list(world.notes), "facts": facts}
+        task.repair_reason = result.reason
         goal = skill.description or skill.request or task.goal
         if self.verifier is not None and result.ended != "did nothing":  # a stale screen would only confirm it
             verdict = self.verify(f"the skill {skill.name} ran, though it reported: {result.reason}")
@@ -667,8 +683,9 @@ class SkillDriver:
     # ------------------------------------------------------------------ routines
 
     def can_escalate(self) -> bool:
+        """A routine may take over (never for a request that only asks to be told something)."""
         return (self.coder is not None and self.task is not None and not self.task.automate_tried
-                and self.session.task_active)
+                and self.session.task_active and self.task.kinds.get(self.task.goal) != "answer")
 
     def should_escalate(self, passes: int, unchanged: int = 0) -> bool:
         """Hand a stepped task to a routine? After triage said "steps", never for the number of passes: only when

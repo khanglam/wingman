@@ -38,7 +38,8 @@ class FakeApp:
             self.on_observe(self)
         els = []
         for i, e in enumerate(self.elements, start=1):
-            els.append(Element(i, e.role, e.label, e.value, e.x, e.y, e.w, e.h, ref=e))
+            els.append(Element(i, e.role, e.label, e.value, e.x, e.y, e.w, e.h, ref=e, enabled=e.enabled,
+                               interactive=e.interactive))
         return Observation(self.name, els, pid=self.pid)
 
     # executor
