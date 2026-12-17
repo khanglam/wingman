@@ -1022,3 +1022,23 @@ main page in a new Chrome window, empty test home, local models only.
 Verdict: the task was done correctly on a real, busy page, but a one-minute job took two. The step brain
 stopping after its check line is a failure the engine should answer by changing the next prompt, not by
 repeating it.
+
+### Three seeds again with targets named by text (dd74dcd): 8 of 9, and what the labels did
+
+| Task | Seed 1 | Seed 2 | Seed 3 | Before (3e2cbb2) |
+|---|---|---|---|---|
+| calc | pass, 35 s | pass, 39 s | pass, 18 s | 42, 65, 49 s |
+| form | pass, 31 s | **fail**: plan not chosen, 4 of 5 fields | pass, 26 s | 25, 60, 40 s |
+| textedit | pass, 19 s | pass, 41 s | pass, 18 s | 12, 14, 18 s |
+
+- Across the nine runs only one routine had to be written (several in the run before); calc no longer needed one.
+- The model wrote a label on 12 of its 54 element actions and a bare number on the other 42, although every
+  example now shows a label. The plan-versus-number check had 18 opportunities and fired once.
+- The form failure, from its run log: `{"action": "type", "label": "Full name", ...}` was refused because two
+  elements show "Full name" (the caption and the field). Later, in one reply of five actions,
+  `{"action": "select", "label": "Plan", "text": "Standard"}` was not carried out (the same caption-and-control
+  ambiguity) but the rest of the reply was: the newsletter box, the message and **Submit**, with the plan unset.
+  The brain then ended with a `say` line claiming success, which ends a task without verification.
+
+Verdict: naming by text helps where numbers were being confused, but it added a failure: a caption and its
+control share a text, an unresolved action did not stop the reply, and a submit went out after a skipped step.
