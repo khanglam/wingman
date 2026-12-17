@@ -1,0 +1,444 @@
+"""Two input lanes, so the agent never fights you for the mouse and keyboard but can still do anything you can.
+
+- background lane: Accessibility actions and keystrokes posted to the target process. Your cursor does not move,
+  the frontmost app does not change, and you can keep typing elsewhere.
+- foreground lane: real cursor and keyboard events through the HID tap, with the target app brought to the
+  front. Used only when nothing in the background lane can do the job; the caller is told (Outcome.lane) and
+  `on_foreground` fires first, so the agent can announce it and yield.
+
+What each background method can and cannot do was measured on macOS 27.2 (docs/experiments.md, "Background
+input lane"; rerun with scripts/probe_input.py). The facts this module relies on:
+
+- Mouse and scroll-wheel events posted to a pid never arrive (Chrome, Calculator, TextEdit; frontmost or not,
+  with or without the window-under-pointer fields). A click at a point has no background form, so a click on
+  something with no AX press (a canvas, a game board) needs the foreground lane.
+- AXPress on a web element fires mousedown/mouseup/click at the element's corner, not at a point: right for
+  buttons and small widgets, wrong for anything that reads the click position. Hence POINT_SENSITIVE_SIZE.
+- Keystrokes posted to a pid land in that app's main window, whatever element was focused through
+  Accessibility in another window; making the target window main first (AXMain, plus AXRaise within the app
+  when AXMain alone is ignored) redirects them, without activating the app. Chrome inserts nothing for a
+  multi-character unicode event, so text is posted one character per event. Held keys (down ... up) arrive
+  as one continuous hold, same as through the HID tap.
+- Shortcuts with cmd posted to a pid reach the page's JavaScript but the app's menu key equivalents do not
+  run (cmd+a selects nothing). An enabled menu item with that shortcut can be pressed through Accessibility
+  instead (works in the background for app-level items such as File > New; text items like Select All are
+  disabled while the app is inactive).
+- Setting AXValue on a text field fires `input` in web pages (React-style controlled inputs update too) and is
+  the fastest way to fill an empty field. AXSelectedText inserts at the caret in native apps; Chrome ignores it.
+
+This module holds only the decisions; the Mac calls live behind `Backend` (executor.MacBackend), so the logic
+is testable with fakes.
+"""
+
+from __future__ import annotations
+
+import threading
+import time
+from dataclasses import asdict, dataclass, field
+from typing import Callable, Protocol
+
+BACKGROUND = "background"
+FOREGROUND = "foreground"
+
+TEXT_ROLES = {"AXTextField", "AXTextArea", "AXSearchField", "AXComboBox"}
+POINT_SENSITIVE_ROLES = {"AXImage", "AXWebArea", "AXScrollArea", "AXLayoutArea", "AXUnknown", "AXSplitGroup"}
+POINT_SENSITIVE_SIZE = 160.0  # points: a pressable element larger than this may care where it is clicked
+MAX_HOLD_S = 5.0  # a held key is released automatically after this, unless key_up comes first
+MAX_SCROLL_STEPS = 60
+TYPEAHEAD_S = 1.1  # Chrome resets a <select>'s type-ahead after ~1 s without keys
+
+# The methods each action kind can use, in the order measurements justify. Foreground methods come last.
+PLANS: dict[str, list[str]] = {
+    "click": ["ax_press", "ax_focus", "hid_click"],
+    "right_click": ["ax_show_menu", "hid_click"],
+    "double_click": ["hid_click"],
+    "type": ["ax_value", "ax_selected_text", "pid_keys", "hid_keys"],
+    "key": ["ax_menu", "pid_keys", "hid_keys"],
+    "scroll": ["ax_scroll_bar", "pid_scroll_keys", "hid_wheel"],
+    "key_down": ["pid_keys", "hid_keys"],
+    "key_up": ["pid_keys", "hid_keys"],
+}
+FOREGROUND_METHODS = {"hid_click", "hid_keys", "hid_wheel"}
+
+
+@dataclass
+class Target:
+    """What an action is aimed at, as the backend found it."""
+
+    pid: int | None = None
+    bundle: str = ""
+    ref: object = field(default=None, repr=False, compare=False)  # AX element: given, or hit-tested at `point`
+    role: str = ""
+    actions: tuple[str, ...] = ()
+    size: tuple[float, float] | None = None
+    point: tuple[float, float] | None = None
+    value: str | None = None
+    web: bool = False  # inside a browser page (has an AXWebArea ancestor)
+    frontmost: bool = False
+
+
+@dataclass
+class Outcome:
+    ok: bool
+    kind: str
+    method: str = ""
+    lane: str = ""
+    activated: bool = False  # the target app was brought to the front for this action
+    detail: str = ""
+
+    @property
+    def took_over(self) -> bool:
+        """True when the real cursor or keyboard focus was used."""
+        return self.lane == FOREGROUND
+
+
+@dataclass
+class Capability:
+    """Which method worked (or did not) for an app and action kind. Serialisable, for a per-app store."""
+
+    bundle: str
+    kind: str
+    method: str
+    lane: str
+    ok: bool
+    at: float = 0.0
+
+    def to_dict(self) -> dict:
+        return asdict(self)
+
+    @classmethod
+    def from_dict(cls, d: dict) -> "Capability":
+        return cls(**{k: d[k] for k in ("bundle", "kind", "method", "lane", "ok", "at") if k in d})
+
+
+class Backend(Protocol):
+    def inspect(self, pid: int | None, ref, point: tuple[float, float] | None) -> Target: ...
+    def perform(self, ref, action: str) -> bool: ...
+    def set_attr(self, ref, attr: str, value) -> bool: ...
+    def make_key_target(self, target: Target) -> bool: ...
+    def type_chars(self, pid: int | None, text: str) -> None: ...
+    def key_event(self, pid: int | None, code: int, down: bool, flags: int) -> None: ...
+    def menu_item(self, pid: int, char: str, mods: list[str]): ...
+    def scroll_arrows(self, target: Target) -> tuple[object, object] | None: ...
+    def scroll_focus(self, target: Target): ...
+    def hid_click(self, point: tuple[float, float], button: str, count: int) -> None: ...
+    def hid_wheel(self, point: tuple[float, float] | None, dy: int) -> None: ...
+    def foreground(self, t: Target): ...  # context manager: activate, then restore cursor and front app
+    def popup_items(self, ref, wait: float = 1.0) -> list[tuple[str, object]]: ...
+    def menu_open(self, pid: int | None) -> bool: ...
+
+
+def point_insensitive(t: Target) -> bool:
+    """Can pressing the element stand in for clicking at the point? Not for canvases and big click areas."""
+    if t.role in POINT_SENSITIVE_ROLES:
+        return False
+    return t.size is None or max(t.size) <= POINT_SENSITIVE_SIZE or t.role in ("AXButton", "AXLink", "AXMenuItem",
+                                                                              "AXCheckBox", "AXRadioButton")
+
+
+def applicable(method: str, kind: str, t: Target, text: str = "", mods: tuple[str, ...] = ()) -> bool:
+    has_ref = t.ref is not None
+    one_line = "\n" not in text or t.role == "AXTextArea"
+    if method == "ax_press":
+        return has_ref and "AXPress" in t.actions and point_insensitive(t)
+    if method == "ax_focus":
+        return has_ref and t.role in TEXT_ROLES
+    if method == "ax_show_menu":
+        return has_ref and "AXShowMenu" in t.actions and point_insensitive(t)
+    if method == "hid_click":
+        return t.point is not None
+    if method == "ax_value":
+        return has_ref and t.role in TEXT_ROLES and not t.value and one_line
+    if method == "ax_selected_text":
+        return has_ref and t.role in TEXT_ROLES and not t.web and one_line
+    if method == "ax_menu":
+        return t.pid is not None and "Command" in mods
+    if method == "pid_keys":
+        if t.pid is None or (kind == "key" and "Command" in mods):
+            return False
+        return kind != "type" or has_ref or t.point is None  # with only a point, focusing it needs a real click
+    if method == "ax_scroll_bar":
+        return t.pid is not None and not t.web
+    if method == "pid_scroll_keys":
+        return t.pid is not None and t.web
+    return method in ("hid_keys", "hid_wheel")
+
+
+def plan(kind: str, t: Target, text: str = "", mods: tuple[str, ...] = (), avoid: set[str] | frozenset = frozenset(),
+         prefer: str | None = None) -> list[str]:
+    """The methods to try for `kind` on `t`, in order. `avoid`/`prefer` come from what was learned about the app."""
+    methods = [m for m in PLANS.get(kind, []) if m not in avoid and applicable(m, kind, t, text, mods)]
+    if prefer in methods:
+        methods.remove(prefer)
+        methods.insert(0, prefer)
+    return methods
+
+
+def lane_of(method: str) -> str:
+    return FOREGROUND if method in FOREGROUND_METHODS else BACKGROUND
+
+
+class HeldKeys:
+    """Keys the agent is holding down. Each is released automatically after `max_hold` seconds, so a crash or a
+    forgotten key_up cannot leave a key stuck (a game character running forever, a modifier held system-wide)."""
+
+    def __init__(self, release: Callable[[int | None, int], None], max_hold: float = MAX_HOLD_S,
+                 clock: Callable[[], float] = time.monotonic):
+        self._release = release
+        self.max_hold = max_hold
+        self._clock = clock
+        self._held: dict[tuple[int | None, int], float] = {}
+        self._lock = threading.Lock()
+        self._thread: threading.Thread | None = None
+
+    def down(self, pid: int | None, code: int, hold: float | None = None) -> None:
+        with self._lock:
+            self._held[(pid, code)] = self._clock() + min(hold or self.max_hold, self.max_hold)
+        self._ensure_watch()
+
+    def up(self, pid: int | None, code: int) -> bool:
+        with self._lock:
+            return self._held.pop((pid, code), None) is not None
+
+    def held(self) -> list[tuple[int | None, int]]:
+        with self._lock:
+            return list(self._held)
+
+    def release_expired(self) -> list[tuple[int | None, int]]:
+        now = self._clock()
+        with self._lock:
+            due = [k for k, deadline in self._held.items() if deadline <= now]
+            for k in due:
+                del self._held[k]
+        for pid, code in due:
+            self._release(pid, code)
+        return due
+
+    def release_all(self) -> None:
+        with self._lock:
+            keys, self._held = list(self._held), {}
+        for pid, code in keys:
+            self._release(pid, code)
+
+    def _ensure_watch(self) -> None:
+        if self._thread is not None and self._thread.is_alive():
+            return
+
+        def watch() -> None:
+            while self.held():
+                time.sleep(0.05)
+                self.release_expired()
+
+        self._thread = threading.Thread(target=watch, name="wingman-held-keys", daemon=True)
+        self._thread.start()
+
+
+class Driver:
+    """Runs an action through the first method that works, background lane first."""
+
+    def __init__(self, backend: Backend, on_foreground: Callable[[str, str], None] | None = None,
+                 max_hold: float = MAX_HOLD_S):
+        self.b = backend
+        self.on_foreground = on_foreground or (lambda kind, method: None)
+        self.held = HeldKeys(self._release_key, max_hold)
+        self._learned: dict[tuple[str, str], Capability] = {}
+        self.avoid: dict[tuple[str, str], set[str]] = {}  # (bundle, kind) -> methods known not to work there
+        self._last_typeahead: dict[int | None, float] = {}
+
+    # --- per-app capability memory (the store lives elsewhere) ---
+
+    def learned(self) -> list[Capability]:
+        return list(self._learned.values())
+
+    def load(self, caps: list[Capability]) -> None:
+        for c in caps:
+            if c.ok:
+                self._learned[(c.bundle, c.kind)] = c
+            else:
+                self.avoid.setdefault((c.bundle, c.kind), set()).add(c.method)
+
+    def mark_failed(self, bundle: str, kind: str, method: str) -> Capability:
+        """The caller saw that `method` reported success but had no effect (e.g. a value that did not stick)."""
+        self.avoid.setdefault((bundle, kind), set()).add(method)
+        if (prev := self._learned.get((bundle, kind))) is not None and prev.method == method:
+            del self._learned[(bundle, kind)]
+        return Capability(bundle, kind, method, lane_of(method), False, time.time())
+
+    # --- actions ---
+
+    def run(self, kind: str, t: Target, text: str = "", keys: str = "", dy: int = 0, button: str = "left",
+            count: int = 1) -> Outcome:
+        mods: tuple[str, ...] = ()
+        code = None
+        if kind in ("key", "key_down", "key_up"):
+            from wingman.executor import parse_keys
+
+            code, mod_list = parse_keys(keys)
+            mods = tuple(mod_list)
+        known = self._learned.get((t.bundle, kind))
+        methods = plan(kind, t, text, mods, self.avoid.get((t.bundle, kind), frozenset()), known and known.method)
+        tried = []
+        for m in methods:
+            lane = lane_of(m)
+            activated = False
+            try:
+                if lane == FOREGROUND:
+                    self.on_foreground(kind, m)
+                    activated = not t.frontmost
+                    with self.b.foreground(t):
+                        ok = self._do(m, kind, t, text, code, mods, dy, button, count)
+                else:
+                    ok = self._do(m, kind, t, text, code, mods, dy, button, count)
+            except Exception as e:  # noqa: BLE001 - try the next method, report the last error
+                tried.append(f"{m}: {e}")
+                continue
+            if ok:
+                if t.bundle:
+                    self._learned[(t.bundle, kind)] = Capability(t.bundle, kind, m, lane, True, time.time())
+                return Outcome(True, kind, m, lane, activated, "; ".join(tried))
+            tried.append(f"{m}: no effect")
+        return Outcome(False, kind, detail="; ".join(tried) or "no method applies")
+
+    def _do(self, m: str, kind: str, t: Target, text: str, code, mods, dy: int, button: str, count: int) -> bool:
+        b = self.b
+        if m == "ax_press":
+            return b.perform(t.ref, "AXPress")
+        if m == "ax_focus":
+            return b.make_key_target(t)
+        if m == "ax_show_menu":
+            return b.perform(t.ref, "AXShowMenu")
+        if m == "hid_click":
+            b.hid_click(t.point, button, count)
+            return True
+        if m == "ax_value":
+            return b.set_attr(t.ref, "AXValue", text)
+        if m == "ax_selected_text":
+            return b.set_attr(t.ref, "AXSelectedText", text)
+        if m == "ax_menu":
+            item = b.menu_item(t.pid, _menu_char(code), [x for x in mods if x != "Command"])
+            return item is not None and b.perform(item, "AXPress")
+        if m in ("pid_keys", "hid_keys"):
+            pid = t.pid if m == "pid_keys" else None
+            if kind == "type":
+                if t.ref is not None:
+                    if not b.make_key_target(t) and m == "pid_keys":
+                        return False  # the keys would land in whatever window is main instead
+                elif m == "hid_keys" and t.point is not None:
+                    b.hid_click(t.point, "left", 1)
+                    time.sleep(0.15)
+                b.type_chars(pid, text)
+                return True
+            if kind == "key" and t.ref is not None and not b.make_key_target(t) and m == "pid_keys":
+                return False
+            flags = _flags(mods)
+            if kind in ("key", "key_down"):
+                b.key_event(pid, code, True, flags)
+                if kind == "key_down":
+                    self.held.down(pid, code)
+                    return True
+            if kind in ("key", "key_up"):
+                if kind == "key":
+                    time.sleep(0.02)
+                b.key_event(pid, code, False, flags)
+                self.held.up(pid, code)
+            return True
+        if m == "ax_scroll_bar":
+            arrows = b.scroll_arrows(t)  # (up, down) arrow buttons of the vertical scroll bar under the target
+            if arrows is None:
+                return False
+            arrow = arrows[0] if dy > 0 else arrows[1]
+            return all(b.perform(arrow, "AXPress") for _ in range(min(abs(dy), MAX_SCROLL_STEPS)))
+        if m == "pid_scroll_keys":
+            el = b.scroll_focus(t)
+            if el is None:
+                return False
+            if not b.make_key_target(Target(pid=t.pid, ref=el)):
+                return False
+            from wingman.executor import KEYCODES
+
+            code = KEYCODES["up" if dy > 0 else "down"]
+            for _ in range(min(abs(dy), MAX_SCROLL_STEPS)):
+                b.key_event(t.pid, code, True, 0)
+                b.key_event(t.pid, code, False, 0)
+            return True
+        if m == "hid_wheel":
+            b.hid_wheel(t.point, dy)
+            return True
+        return False
+
+    def key_down(self, t: Target, keys: str) -> Outcome:
+        return self.run("key_down", t, keys=keys)
+
+    def key_up(self, t: Target, keys: str) -> Outcome:
+        return self.run("key_up", t, keys=keys)
+
+    def release_all_keys(self) -> None:
+        self.held.release_all()
+
+    def _release_key(self, pid: int | None, code: int) -> None:
+        self.b.key_event(pid, code, False, 0)
+
+    def select_option(self, t: Target, option: str) -> Outcome:
+        """Choose `option` in a pop-up menu. Web <select>: focus it and type the option's name (its options are
+        not in the Accessibility tree while closed). Native pop-up button: open it and press the matching item."""
+        if t.ref is None:
+            return Outcome(False, "select", detail="no element")
+        if t.web:
+            if not self.b.make_key_target(t):
+                return Outcome(False, "select", detail="could not focus the <select> without activating the app")
+            # Typing selects by prefix within a ~1 s type-ahead window: a second selection typed sooner would be
+            # read as one long name.
+            time.sleep(max(0.0, self._last_typeahead.get(t.pid, 0.0) + TYPEAHEAD_S - time.monotonic()))
+            self.b.type_chars(t.pid, option)
+            self._last_typeahead[t.pid] = time.monotonic()
+            return Outcome(True, "select", "type_select", BACKGROUND)
+        # AXPress opens a real menu on screen (above your windows, at the button) and an item press closes it with
+        # a ~0.3 s fade. Pressing the button again during the fade leaves a menu stuck open, so wait it out.
+        self._wait_menu_closed(t.pid)
+        if not self.b.perform(t.ref, "AXPress"):
+            return Outcome(False, "select", detail="could not open the pop-up")
+        items = self.b.popup_items(t.ref)
+        wanted = option.strip().lower()
+        match = next((r for title, r in items if title.strip().lower() == wanted), None) or \
+            next((r for title, r in items if title.strip().lower().startswith(wanted)), None)
+        if match is not None and self.b.perform(match, "AXPress"):
+            self._wait_menu_closed(t.pid)
+            return Outcome(True, "select", "ax_menu_pick", BACKGROUND)
+        from wingman.executor import KEYCODES
+
+        self.b.key_event(t.pid, KEYCODES["escape"], True, 0)  # Esc to the app closes its open menu
+        self.b.key_event(t.pid, KEYCODES["escape"], False, 0)
+        self._wait_menu_closed(t.pid)
+        return Outcome(False, "select", detail=f"no item {option!r} in {[title for title, _ in items][:12]}")
+
+    def _wait_menu_closed(self, pid: int | None, timeout: float = 1.0) -> bool:
+        deadline = time.monotonic() + timeout
+        while self.b.menu_open(pid):
+            if time.monotonic() > deadline:
+                return False
+            time.sleep(0.03)
+        return True
+
+    def adjust(self, t: Target, steps: int) -> Outcome:
+        """Sliders, steppers, range inputs: AXIncrement / AXDecrement `steps` times (negative = down)."""
+        action = "AXIncrement" if steps > 0 else "AXDecrement"
+        if t.ref is None or action not in t.actions:
+            return Outcome(False, "adjust", detail=f"element has no {action}")
+        ok = all(self.b.perform(t.ref, action) for _ in range(min(abs(steps), MAX_SCROLL_STEPS)))
+        return Outcome(ok, "adjust", "ax_increment", BACKGROUND)
+
+
+def _flags(mods) -> int:
+    from wingman.executor import MODIFIER_FLAGS
+
+    flags = 0
+    for m in mods:
+        flags |= MODIFIER_FLAGS[m]
+    return flags
+
+
+def _menu_char(code: int | None) -> str:
+    from wingman.executor import KEYCODES
+
+    name = next((k for k, v in KEYCODES.items() if v == code and len(k) == 1), "")
+    return name.upper()

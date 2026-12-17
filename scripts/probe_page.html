@@ -1,0 +1,73 @@
+<!doctype html>
+<!-- Test target for scripts/probe_input.py. Everything the page receives is mirrored into document.title (the
+     window title, readable through Accessibility). Times are epoch ms. -->
+<html><head><meta charset="utf-8"><title>WTP init</title>
+<style>
+body { font: 13px sans-serif; margin: 8px; }
+#cv { border: 1px solid #000; display: block; }
+#divbtn { width: 120px; height: 40px; background: #8cf; display: inline-block; text-align: center; line-height: 40px; }
+#scroller { width: 200px; height: 80px; overflow: auto; border: 1px solid #888; display: inline-block; }
+#scroller div { height: 1000px; background: linear-gradient(#fff, #f80); }
+</style></head>
+<body>
+<canvas id="cv" width="300" height="150"></canvas>
+<div id="divbtn">clickdiv</div>
+<button id="btn" onclick="hit('button')">DomButton</button>
+<input id="plain" aria-label="plain field" value="">
+<input id="react" aria-label="react field" value="">
+<textarea id="area" aria-label="text area" rows="2"></textarea>
+<select id="sel" aria-label="size select"><option>Small</option><option>Medium</option><option>Large</option></select>
+<div id="scroller" aria-label="scroller"><div>scroll me</div><button id="deep">deep</button></div>
+<input id="range" type="range" min="0" max="10" value="5" aria-label="range">
+<script>
+const S = {n: 0, ev: {}, last: "", lt: 0, cv: [], rep: {}, dur: {}, v: {}, sel: "Small", fe: ""};
+const t0 = performance.timeOrigin, down = {};
+const when = e => Math.round(t0 + e.timeStamp);
+function pub() { document.title = "WTP " + JSON.stringify(S); }
+function rec(e, extra) {
+  S.n++; S.ev[e.type] = (S.ev[e.type] || 0) + 1;
+  S.last = e.type + ":" + ((e.target && e.target.id) || "doc") + (extra ? ":" + extra : ""); S.lt = when(e); pub();
+}
+function hit(what) { S.v.hit = what; S.v.hitt = Date.now(); pub(); }
+const cv = document.getElementById("cv"), cx = cv.getContext("2d");
+function paint(color) { cx.fillStyle = color; cx.fillRect(0, 0, 150, 150); }
+paint("rgb(255,0,0)"); cx.fillStyle = "rgb(0,0,255)"; cx.fillRect(150, 0, 150, 150);
+for (const t of ["mousedown", "mouseup", "click", "dblclick", "contextmenu"]) {
+  document.addEventListener(t, e => {
+    rec(e, e.offsetX + "," + e.offsetY + ",b" + e.button);
+    if (e.target === cv && t === "mousedown") { S.cv.push([e.offsetX, e.offsetY, e.button]); S.cv = S.cv.slice(-3); pub(); }
+    if (t === "contextmenu") e.preventDefault();
+  }, true);
+}
+document.addEventListener("mousemove", e => { S.ev.mousemove = (S.ev.mousemove || 0) + 1; pub(); }, true);
+document.addEventListener("wheel", e => rec(e, Math.round(e.deltaY)), true);
+const COLORS = {r: "rgb(255,0,0)", g: "rgb(0,255,0)", b: "rgb(0,0,255)"};
+document.addEventListener("keydown", e => {
+  if (e.repeat) S.rep[e.key] = (S.rep[e.key] || 0) + 1; else down[e.key] = performance.now();
+  if (COLORS[e.key] && e.target === document.body) { paint(COLORS[e.key]); S.paint = e.key; }
+  rec(e, e.key + (e.metaKey ? "+meta" : ""));
+}, true);
+document.addEventListener("keyup", e => {
+  if (down[e.key] !== undefined) { S.dur[e.key] = Math.round(performance.now() - down[e.key]); delete down[e.key]; }
+  rec(e, e.key);
+}, true);
+document.addEventListener("input", e => { S.v[e.target.id] = e.target.value; S.v.inputt = when(e); rec(e); }, true);
+document.addEventListener("change", e => { S.v["chg_" + e.target.id] = e.target.value; S.v.chgt = when(e); rec(e); }, true);
+document.addEventListener("focusin", e => { S.fe = e.target.id; pub(); }, true);
+document.getElementById("divbtn").addEventListener("click", () => hit("div"));
+document.getElementById("sel").addEventListener("change", e => { S.sel = e.target.value; pub(); });
+// React's inputValueTracking, reproduced: onChange fires only if the DOM value differs from what script last set.
+(function () {
+  const node = document.getElementById("react");
+  const desc = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value");
+  let tracked = node.value;
+  Object.defineProperty(node, "value", {configurable: true, get() { return desc.get.call(this); },
+    set(v) { tracked = "" + v; desc.set.call(this, v); }});
+  node.addEventListener("input", () => {
+    const now = desc.get.call(node);
+    if (now !== tracked) { tracked = now; S.v.react_onchange = now; pub(); }
+  });
+})();
+pub();
+</script>
+</body></html>

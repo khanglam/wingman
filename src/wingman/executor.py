@@ -1,20 +1,27 @@
-"""Turns actions into input for the target app, staying out of your way as much as macOS allows:
+"""Turns actions into input for the target app, staying out of your way as much as macOS allows.
 
-- Buttons and links are pressed through Accessibility (the runner tries that first): no pointer, no focus.
-- Keystrokes go straight to the target app's process when it is not the frontmost app, so they never land in
-  whatever you are typing into.
-- Real clicks (when nothing better exists) put the pointer back where you left it straight afterwards.
+Two lanes (see lanes.py for the decisions and the measurements behind them):
 
-Every event we post carries WINGMAN_TAG in its user-data field, so the input watcher (control.py) can tell
-the agent's input from yours.
+- background: Accessibility actions (press, set value, show menu, increment, menu items) and keystrokes posted
+  straight to the target app's process. No pointer movement, no focus change: you can keep working.
+- foreground: real clicks, wheel and keys through the HID tap, with the target app brought to the front. Only
+  when the background lane has no way to do it (a click at a point on a canvas, a double click, a drag, a
+  shortcut that only a menu key equivalent handles). Your pointer and the app you were in are put back
+  straight afterwards, and `on_foreground` is called first so the agent can announce it.
+
+execute() returns a lanes.Outcome naming the method and lane used. Every event we post carries WINGMAN_TAG in
+its user-data field, so the input watcher (control.py) can tell the agent's input from yours.
 """
 
 from __future__ import annotations
 
 import subprocess
 import time
+import unicodedata
+from contextlib import contextmanager
 
 from wingman.actions import Action
+from wingman.lanes import BACKGROUND, Capability, Driver, Outcome, Target
 
 WINGMAN_TAG = 0x57494E47  # "WING"
 
@@ -32,6 +39,10 @@ KEYCODES = {
 }
 MODIFIERS = {"cmd": "Command", "command": "Command", "shift": "Shift", "alt": "Alternate", "option": "Alternate",
              "opt": "Alternate", "ctrl": "Control", "control": "Control", "fn": "SecondaryFn"}
+MODIFIER_FLAGS = {"Command": 0x100000, "Shift": 0x20000, "Alternate": 0x80000, "Control": 0x40000,
+                  "SecondaryFn": 0x800000}  # kCGEventFlagMask*
+AX_MENU_MODIFIERS = {"Shift": 1, "Alternate": 2, "Control": 4}  # kAXMenuItemModifier*; cmd is implied
+CHAR_KEYCODES = {" ": 49, "\t": 48}
 
 
 def parse_keys(combo: str) -> tuple[int, list[str]]:
@@ -50,145 +61,428 @@ def parse_keys(combo: str) -> tuple[int, list[str]]:
     return KEYCODES[key], [MODIFIERS[m] for m in mods]
 
 
-class MacExecutor:
-    def __init__(self, on_acting=None, restore_cursor: bool = True):
+def char_key(ch: str) -> tuple[int, int]:
+    """The physical key and flags that best match a character, so pages see a sensible KeyboardEvent.key/code
+    (a unicode event on keycode 0 is reported as the 'a' key). Accented letters map to their base letter."""
+    if ch in CHAR_KEYCODES:
+        return CHAR_KEYCODES[ch], 0
+    base = unicodedata.normalize("NFD", ch)[:1] or ch
+    code = KEYCODES.get(base.lower(), 0)
+    return code, MODIFIER_FLAGS["Shift"] if base.isupper() else 0
+
+
+class MacBackend:
+    """The Mac side of lanes.Backend: Accessibility calls and event posting."""
+
+    def __init__(self, on_acting=None, restore_cursor: bool = True, restore_focus: bool = True):
         self._on_acting = on_acting or (lambda seconds: None)
         self.restore_cursor = restore_cursor
-        self._key_pid: int | None = None  # set per action: send keystrokes to this process directly
+        self.restore_focus = restore_focus
 
-    def execute(self, action: Action, point: tuple[float, float] | None, pid: int | None = None, ref=None) -> None:
-        background = pid is not None and not _is_frontmost(pid)
-        self._key_pid = pid if background else None
-        k = action.kind
-        if k in ("click", "double_click", "right_click"):
-            if background:
-                _activate(pid)  # a real click needs the app in front
-            self.click(*point, button="right" if k == "right_click" else "left", count=2 if k == "double_click" else 1)
-        elif k == "type":
-            if ref is not None and self.focus_element(ref):
-                pass  # focused through Accessibility: no click needed
-            elif point is not None:
-                if background:
-                    _activate(pid)
-                self.click(*point)
-                time.sleep(0.15)
-            self.type_text(action.text or "")
-        elif k == "key":
-            self.key(action.keys or "")
-        elif k == "scroll":
-            if point is not None:
-                self.move(*point)
-            self.scroll(action.dy or 0)
-        elif k == "open_app":
-            subprocess.run(["open", "-a", action.app], check=True, capture_output=True)
-        elif k == "open_url":
-            subprocess.run(["open", action.url], check=True, capture_output=True)
-        elif k == "wait":
-            time.sleep(action.seconds or 1)
+    # --- reading the target ---
 
-    def press_element(self, ref) -> bool:
-        """Accessibility 'press': no pointer, no focus change, works with the app in the background. True if it
-        worked. The timeout stops a press that opens a modal dialog from blocking us."""
-        from ApplicationServices import AXUIElementPerformAction, AXUIElementSetMessagingTimeout
+    def inspect(self, pid: int | None, ref, point: tuple[float, float] | None) -> Target:
+        t = Target(pid=pid, ref=ref, point=point)
+        if pid is None:
+            return t
+        from AppKit import NSRunningApplication
+        from ApplicationServices import AXUIElementCreateApplication
 
-        AXUIElementSetMessagingTimeout(ref, 2.0)
-        return AXUIElementPerformAction(ref, "AXPress") == 0
+        app = NSRunningApplication.runningApplicationWithProcessIdentifier_(pid)
+        t.bundle = str(app.bundleIdentifier() or "") if app is not None else ""
+        t.frontmost = _is_frontmost(pid)
+        if ref is None and point is not None:
+            t.ref = element_at(AXUIElementCreateApplication(pid), point)
+        if t.ref is None:
+            return t
+        _timeout(t.ref)
+        t.role = _ax(t.ref, "AXRole") or ""
+        t.actions = tuple(str(a) for a in _actions(t.ref))
+        t.size = _size(t.ref)
+        value = _ax(t.ref, "AXValue")
+        t.value = value if isinstance(value, str) else None
+        t.web = _ancestor(t.ref, lambda e: _ax(e, "AXRole") == "AXWebArea") is not None
+        return t
 
-    def focus_element(self, ref) -> bool:
+    # --- Accessibility ---
+
+    def perform(self, ref, action: str) -> bool:
+        from ApplicationServices import AXUIElementPerformAction
+
+        _timeout(ref)
+        return AXUIElementPerformAction(ref, action) == 0
+
+    def set_attr(self, ref, attr: str, value) -> bool:
         from ApplicationServices import AXUIElementSetAttributeValue
-        from CoreFoundation import kCFBooleanTrue
 
-        return AXUIElementSetAttributeValue(ref, "AXFocused", kCFBooleanTrue) == 0
+        _timeout(ref)
+        return AXUIElementSetAttributeValue(ref, attr, value) == 0
 
-    # --- raw input ---
+    def make_key_target(self, t: Target) -> bool:
+        """Keys posted to a pid go to the app's main window: make the target's window main, then focus the
+        element in it. Neither activates the app. Setting AXMain alone is sometimes accepted but ignored; raising
+        the window within the app first makes it stick (it stays below the app you are in)."""
+        window = _ax(t.ref, "AXWindow")
+        if window is not None and not _is_main(window):
+            self.set_attr(window, "AXMain", True)
+            if not _is_main(window):
+                self.perform(window, "AXRaise")
+                self.set_attr(window, "AXMain", True)
+        ok = self.set_attr(t.ref, "AXFocused", True)
+        time.sleep(0.03)
+        return ok and (window is None or _is_main(window))
 
-    def _post(self, event, keyboard: bool = False) -> None:
+    def menu_item(self, pid: int, char: str, mods: list[str]):
+        """The enabled menu item whose shortcut is cmd + `mods` + `char`, or None."""
+        from ApplicationServices import AXUIElementCreateApplication
+
+        if not char:
+            return None
+        wanted = sum(AX_MENU_MODIFIERS.get(m, 0) for m in mods)
+        menubar = _ax(AXUIElementCreateApplication(pid), "AXMenuBar")
+
+        def walk(el, depth: int):
+            for child in _ax(el, "AXChildren") or []:
+                if _ax(child, "AXRole") == "AXMenuItem" and str(_ax(child, "AXMenuItemCmdChar") or "").upper() == char \
+                        and _ax(child, "AXMenuItemCmdModifiers") == wanted:
+                    if _ax(child, "AXEnabled"):
+                        return child
+                    continue
+                if depth < 4 and (found := walk(child, depth + 1)) is not None:
+                    return found
+            return None
+
+        return walk(menubar, 0) if menubar is not None else None
+
+    def scroll_arrows(self, t: Target):
+        area = _ancestor(t.ref, lambda e: _ax(e, "AXRole") == "AXScrollArea") if t.ref is not None else None
+        bar = _ax(area, "AXVerticalScrollBar") if area is not None else None
+        parts = {_ax(c, "AXSubrole"): c for c in (_ax(bar, "AXChildren") or [])} if bar is not None else {}
+        up, down = parts.get("AXDecrementArrow"), parts.get("AXIncrementArrow")
+        return (up, down) if up is not None and down is not None else None
+
+    def scroll_focus(self, t: Target):
+        """In a web page: the element arrow keys should go to so they scroll the content under the target (the
+        nearest focusable ancestor that does not use arrows itself, else the page)."""
+        from ApplicationServices import AXUIElementIsAttributeSettable
+
+        skip = {"AXTextField", "AXTextArea", "AXSearchField", "AXComboBox", "AXPopUpButton", "AXSlider",
+                "AXRadioButton", "AXIncrementor"}
+
+        def focusable(e) -> bool:
+            role = _ax(e, "AXRole")
+            if role == "AXWebArea":
+                return True
+            err, ok = AXUIElementIsAttributeSettable(e, "AXFocused", None)
+            return err == 0 and bool(ok) and role not in skip
+
+        return _ancestor(t.ref, focusable) if t.ref is not None else None
+
+    def popup_items(self, ref, wait: float = 1.0) -> list[tuple[str, object]]:
+        """Items of the menu a pop-up button has open (it takes a moment to appear after AXPress)."""
+        deadline = time.monotonic() + wait
+        while True:
+            menu = next((c for c in (_ax(ref, "AXChildren") or []) if _ax(c, "AXRole") == "AXMenu"), None)
+            if menu is not None and (items := _ax(menu, "AXChildren")):
+                return [(str(_ax(i, "AXTitle") or ""), i) for i in items]
+            if time.monotonic() >= deadline:
+                return []
+            time.sleep(0.03)
+
+    def menu_open(self, pid: int | None) -> bool:
+        """Is a menu of this app on screen (a pop-up or context menu window)?"""
+        import Quartz
+
+        if pid is None:
+            return False
+        infos = Quartz.CGWindowListCopyWindowInfo(Quartz.kCGWindowListOptionOnScreenOnly, Quartz.kCGNullWindowID)
+        return any(i.get("kCGWindowOwnerPID") == pid and i.get("kCGWindowLayer") == Quartz.kCGPopUpMenuWindowLevel
+                   for i in infos or [])
+
+    # --- events ---
+
+    def _post(self, event, pid: int | None) -> None:
         import Quartz
 
         Quartz.CGEventSetIntegerValueField(event, Quartz.kCGEventSourceUserData, WINGMAN_TAG)
         self._on_acting(0.25)
-        if keyboard and self._key_pid is not None:
-            Quartz.CGEventPostToPid(self._key_pid, event)
+        if pid is not None:
+            Quartz.CGEventPostToPid(pid, event)
         else:
             Quartz.CGEventPost(Quartz.kCGHIDEventTap, event)
 
-    def move(self, x: float, y: float) -> None:
+    def key_event(self, pid: int | None, code: int, down: bool, flags: int) -> None:
         import Quartz
 
-        self._post(Quartz.CGEventCreateMouseEvent(None, Quartz.kCGEventMouseMoved, (x, y), Quartz.kCGMouseButtonLeft))
+        ev = Quartz.CGEventCreateKeyboardEvent(None, code, down)
+        Quartz.CGEventSetFlags(ev, flags)
+        self._post(ev, pid)
 
-    def click(self, x: float, y: float, button: str = "left", count: int = 1) -> None:
+    def type_chars(self, pid: int | None, text: str) -> None:
+        """One character per event: Chrome inserts only the first character of a multi-character event."""
+        import Quartz
+
+        for ch in text:
+            if ch == "\n":
+                self.key_event(pid, KEYCODES["return"], True, 0)
+                self.key_event(pid, KEYCODES["return"], False, 0)
+                continue
+            code, flags = char_key(ch)
+            n = len(ch.encode("utf-16-le")) // 2
+            for down in (True, False):
+                ev = Quartz.CGEventCreateKeyboardEvent(None, code, down)
+                Quartz.CGEventSetFlags(ev, flags)
+                Quartz.CGEventKeyboardSetUnicodeString(ev, n, ch)
+                self._post(ev, pid)
+            time.sleep(0.002)
+
+    def hid_click(self, point: tuple[float, float], button: str, count: int) -> None:
         import Quartz
 
         if button == "right":
             down, up, btn = Quartz.kCGEventRightMouseDown, Quartz.kCGEventRightMouseUp, Quartz.kCGMouseButtonRight
         else:
             down, up, btn = Quartz.kCGEventLeftMouseDown, Quartz.kCGEventLeftMouseUp, Quartz.kCGMouseButtonLeft
-        home = Quartz.CGEventGetLocation(Quartz.CGEventCreate(None))
-        self.move(x, y)
+        self.hid_move(point)
         time.sleep(0.05)
         for n in range(1, count + 1):
             for kind in (down, up):
-                ev = Quartz.CGEventCreateMouseEvent(None, kind, (x, y), btn)
+                ev = Quartz.CGEventCreateMouseEvent(None, kind, point, btn)
                 Quartz.CGEventSetIntegerValueField(ev, Quartz.kCGMouseEventClickState, n)
-                self._post(ev)
+                self._post(ev, None)
                 time.sleep(0.02)
+
+    def hid_move(self, point: tuple[float, float]) -> None:
+        import Quartz
+
+        self._post(Quartz.CGEventCreateMouseEvent(None, Quartz.kCGEventMouseMoved, point, Quartz.kCGMouseButtonLeft),
+                   None)
+
+    def hid_wheel(self, point: tuple[float, float] | None, dy: int) -> None:
+        import Quartz
+
+        if point is not None:
+            self.hid_move(point)
+        self._post(Quartz.CGEventCreateScrollWheelEvent(None, Quartz.kCGScrollEventUnitLine, 1, int(dy)), None)
+
+    @contextmanager
+    def foreground(self, t: Target):
+        """Bring the target (and its window, when known) to the front for real input. Afterwards put the pointer
+        back and, if you were in another app and nothing has moved focus since, return to it."""
+        import Quartz
+
+        from wingman.perception import frontmost_app
+
+        home = Quartz.CGEventGetLocation(Quartz.CGEventCreate(None))
+        previous = frontmost_app()[1]
+        activated = False
+        if t.ref is not None and (window := _ax(t.ref, "AXWindow")) is not None:
+            self.perform(window, "AXRaise")  # the app may have other windows in front of the target's
+            self.set_attr(window, "AXMain", True)
+        if t.pid is not None and previous != t.pid:
+            _activate(t.pid)
+            activated = True
+        try:
+            yield
+        finally:
+            if self.restore_cursor:
+                Quartz.CGWarpMouseCursorPosition((home.x, home.y))
+                Quartz.CGAssociateMouseAndMouseCursorPosition(True)
+            if activated and self.restore_focus and previous is not None and _is_frontmost(t.pid):
+                time.sleep(0.1)
+                _activate(previous, wait=0.0)
+
+
+class MacExecutor:
+    def __init__(self, on_acting=None, restore_cursor: bool = True, on_foreground=None, restore_focus: bool = True,
+                 backend: MacBackend | None = None):
+        """on_foreground(kind, method) is called just before the foreground lane takes the real cursor/keyboard."""
+        self.restore_cursor = restore_cursor
+        self.backend = backend or MacBackend(on_acting, restore_cursor, restore_focus)
+        self.driver = Driver(self.backend, on_foreground)
+        self.last_outcome: Outcome | None = None
+        self._key_pid: int | None = None  # raw key()/type_text(): send keystrokes to this process directly
+
+    def execute(self, action: Action, point: tuple[float, float] | None, pid: int | None = None, ref=None) -> Outcome:
+        """Run `action`. Returns the Outcome (method and lane used); raises if no method could do it."""
+        k = action.kind
+        if k in ("click", "double_click", "right_click", "type", "key", "scroll"):
+            t = self.backend.inspect(pid, ref, point)
+            outcome = self.driver.run(k, t, text=action.text or "", keys=action.keys or "", dy=action.dy or 0,
+                                      button="right" if k == "right_click" else "left",
+                                      count=2 if k == "double_click" else 1)
+            self.last_outcome = outcome
+            if not outcome.ok:
+                raise RuntimeError(f"could not {k}: {outcome.detail}")
+            return outcome
+        if k == "open_app":
+            subprocess.run(["open", "-a", action.app], check=True, capture_output=True)
+        elif k == "open_url":
+            subprocess.run(["open", action.url], check=True, capture_output=True)
+        elif k == "wait":
+            time.sleep(action.seconds or 1)
+        self.last_outcome = Outcome(True, k, "system", BACKGROUND)
+        return self.last_outcome
+
+    # --- background-lane extras ---
+
+    def press_element(self, ref) -> bool:
+        """Accessibility 'press': no pointer, no focus change, works with the app in the background. True if it
+        worked. The timeout stops a press that opens a modal dialog from blocking us."""
+        return self.backend.perform(ref, "AXPress")
+
+    def focus_element(self, ref) -> bool:
+        return self.backend.set_attr(ref, "AXFocused", True)
+
+    def key_down(self, keys: str, pid: int | None = None, ref=None) -> Outcome:
+        """Hold a key (games). Released by key_up, release_all_keys, or automatically after lanes.MAX_HOLD_S."""
+        return self.driver.key_down(self.backend.inspect(pid, ref, None), keys)
+
+    def key_up(self, keys: str, pid: int | None = None, ref=None) -> Outcome:
+        return self.driver.key_up(self.backend.inspect(pid, ref, None), keys)
+
+    def release_all_keys(self) -> None:
+        self.driver.release_all_keys()
+
+    def select_option(self, ref, option: str, pid: int | None = None) -> Outcome:
+        return self.driver.select_option(self.backend.inspect(pid, ref, None), option)
+
+    def adjust(self, ref, steps: int, pid: int | None = None) -> Outcome:
+        return self.driver.adjust(self.backend.inspect(pid, ref, None), steps)
+
+    def scroll_into_view(self, ref) -> bool:
+        return self.backend.perform(ref, "AXScrollToVisible")
+
+    def capabilities(self) -> list[Capability]:
+        return self.driver.learned()
+
+    def load_capabilities(self, caps: list[Capability]) -> None:
+        self.driver.load(caps)
+
+    # --- raw HID / pid input, kept for callers that drive it directly ---
+
+    def _post(self, event, keyboard: bool = False) -> None:
+        self.backend._post(event, self._key_pid if keyboard else None)
+
+    def move(self, x: float, y: float) -> None:
+        self.backend.hid_move((x, y))
+
+    def click(self, x: float, y: float, button: str = "left", count: int = 1) -> None:
+        import Quartz
+
+        home = Quartz.CGEventGetLocation(Quartz.CGEventCreate(None))
+        self.backend.hid_click((x, y), button, count)
         if self.restore_cursor:
             Quartz.CGWarpMouseCursorPosition((home.x, home.y))  # your pointer goes back where you left it
             Quartz.CGAssociateMouseAndMouseCursorPosition(True)
 
     def scroll(self, dy: int) -> None:
-        import Quartz
-
-        self._post(Quartz.CGEventCreateScrollWheelEvent(None, Quartz.kCGScrollEventUnitLine, 1, int(dy)))
+        self.backend.hid_wheel(None, dy)
 
     def key(self, combo: str) -> None:
-        import Quartz
-
         code, mods = parse_keys(combo)
         flags = 0
         for m in mods:
-            flags |= getattr(Quartz, f"kCGEventFlagMask{m}")
-        for down in (True, False):
-            ev = Quartz.CGEventCreateKeyboardEvent(None, code, down)
-            Quartz.CGEventSetFlags(ev, flags)
-            self._post(ev, keyboard=True)
-            time.sleep(0.02)
+            flags |= MODIFIER_FLAGS[m]
+        self.backend.key_event(self._key_pid, code, True, flags)
+        time.sleep(0.02)
+        self.backend.key_event(self._key_pid, code, False, flags)
 
     def type_text(self, text: str) -> None:
-        import Quartz
-
-        lines = text.split("\n")
-        for i, line in enumerate(lines):
-            for chunk in _chunks(line, 16):
-                n = len(chunk.encode("utf-16-le")) // 2
-                for down in (True, False):
-                    ev = Quartz.CGEventCreateKeyboardEvent(None, 0, down)
-                    Quartz.CGEventKeyboardSetUnicodeString(ev, n, chunk)
-                    self._post(ev, keyboard=True)
-                time.sleep(0.012)
-            if i < len(lines) - 1:
-                self.key("return")
+        self.backend.type_chars(self._key_pid, text)
 
 
-def _is_frontmost(pid: int) -> bool:
+def element_at(app, point: tuple[float, float], budget_s: float = 0.4):
+    """The app's element under a screen point, even when other apps' windows cover it. The system hit test
+    sometimes answers with the menu bar or an element elsewhere (seen with a covered window on a second
+    display), so its answer is checked, and otherwise found by descending the app's windows."""
+    from ApplicationServices import AXUIElementCopyElementAtPosition
+
+    err, hit = AXUIElementCopyElementAtPosition(app, point[0], point[1], None)
+    if err == 0 and _ax(hit, "AXWindow") is not None and _contains(hit, point):
+        return hit
+    deadline = time.monotonic() + budget_s
+    for window in _ax(app, "AXWindows") or []:
+        if not _contains(window, point):
+            continue
+        el = window
+        for _ in range(40):
+            if time.monotonic() > deadline:
+                break
+            inside = [c for c in (_ax(el, "AXChildren") or []) if _contains(c, point)]
+            if not inside:
+                break
+            el = inside[-1]  # later siblings are drawn on top
+        return el
+    return None
+
+
+def _contains(el, point: tuple[float, float]) -> bool:
+    from ApplicationServices import AXValueGetValue, kAXValueCGPointType
+
+    pos, size = _ax(el, "AXPosition"), _size(el)
+    if pos is None or size is None:
+        return False
+    ok, p = AXValueGetValue(pos, kAXValueCGPointType, None)
+    return bool(ok) and p.x - 1 <= point[0] <= p.x + size[0] + 1 and p.y - 1 <= point[1] <= p.y + size[1] + 1
+
+
+def _is_main(window) -> bool:
+    return bool(_ax(window, "AXMain"))
+
+
+def _ax(el, attr: str):
+    from ApplicationServices import AXUIElementCopyAttributeValue
+
+    err, value = AXUIElementCopyAttributeValue(el, attr, None)
+    return value if err == 0 else None
+
+
+def _actions(el) -> list:
+    from ApplicationServices import AXUIElementCopyActionNames
+
+    err, names = AXUIElementCopyActionNames(el, None)
+    return list(names or []) if err == 0 else []
+
+
+def _size(el) -> tuple[float, float] | None:
+    from ApplicationServices import AXValueGetValue, kAXValueCGSizeType
+
+    v = _ax(el, "AXSize")
+    if v is None:
+        return None
+    ok, s = AXValueGetValue(v, kAXValueCGSizeType, None)
+    return (s.width, s.height) if ok else None
+
+
+def _ancestor(el, pred, depth: int = 30):
+    while el is not None and depth > 0:
+        if pred(el):
+            return el
+        el = _ax(el, "AXParent")
+        depth -= 1
+    return None
+
+
+def _timeout(ref, seconds: float = 2.0) -> None:
+    from ApplicationServices import AXUIElementSetMessagingTimeout
+
+    AXUIElementSetMessagingTimeout(ref, seconds)
+
+
+def _is_frontmost(pid: int | None) -> bool:
     from wingman.perception import frontmost_app
 
-    return frontmost_app()[1] == pid
+    return pid is not None and frontmost_app()[1] == pid
 
 
-def _activate(pid: int) -> None:
+def _activate(pid: int, wait: float = 0.25) -> None:
     from AppKit import NSRunningApplication
 
     app = NSRunningApplication.runningApplicationWithProcessIdentifier_(pid)
-    if app is not None:
+    if app is not None and not app.isTerminated():
         app.activateWithOptions_(0)
-        time.sleep(0.25)
-
-
-def _chunks(s: str, n: int):
-    for i in range(0, len(s), n):
-        yield s[i : i + n]
+        time.sleep(wait)
 
 
 class DryRunExecutor:
@@ -197,9 +491,10 @@ class DryRunExecutor:
     def __init__(self, log=print):
         self.log = log
 
-    def execute(self, action: Action, point, pid=None, ref=None) -> None:
+    def execute(self, action: Action, point, pid=None, ref=None) -> Outcome:
         where = f" at ({point[0]:.0f}, {point[1]:.0f}) pt" if point else ""
         self.log(f"   (dry run) would {action.describe()}{where}")
+        return Outcome(True, action.kind, "dry_run", "")
 
     def press_element(self, ref) -> bool:
         return False

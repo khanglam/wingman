@@ -89,3 +89,61 @@ messages, and a grounding check that tells a repair which texts the program look
 Verdict: the failures in runs 1–2 were caused by an ambiguous screen description, not by the model's ability to
 write the loop. Not yet tested: a stronger opponent (the program has to play well, not just legally), and the
 real page on the real desktop.
+
+## Background input lane (macOS 27.2, 2026-12-16/17)
+
+Goal: act on an app without taking the user's cursor or keyboard focus. Targets: a local test page
+(`scripts/probe_page.html`) in a separate Chrome process (own `--user-data-dir`, `--force-renderer-accessibility`),
+a new TextEdit document, Calculator; another app (Terminal) frontmost throughout. Every row checked the cursor
+position and the frontmost app before and after. Rerun: `uv run python scripts/probe_input.py [--foreground]`.
+Latencies are medians of 20 unless noted; "page" latency = the page's event timestamp minus the call time.
+
+| Capability | Background works? | Cursor moved? | Focus changed? | Median latency | Notes |
+|---|---|---|---|---|---|
+| Mouse click posted to pid (`CGEventPostToPid`) | **no** | no | no | - | Chrome canvas and DOM, Calculator, TextEdit; also with the target frontmost, with the window-under-pointer fields (91/92) set, with an `NSEvent` carrying the window number, and with every event-source state. Nothing arrives |
+| Scroll wheel posted to pid | **no** | no | no | - | Chrome and TextEdit |
+| AXPress on a web `<button>` / `<div onclick>` | yes | no | no | 3.6 / 3.4 ms (page) | Chrome fires mousedown/mouseup/click at offset (0,0) of the element, not at a point. A `<canvas>` offers no AXPress (only AXShowMenu, AXScrollToVisible) |
+| AXPress on a native button (Calculator) | yes | no | no | 10 ms (AX read-back) | |
+| Click at a point on a canvas | **no** | - | - | - | only the foreground lane (HID click): 489 ms including activation and restore; page got the exact offset |
+| Right click as AXShowMenu | yes | no | no | - | page gets `contextmenu` at the element |
+| Double click, drag | no background form found | | | | |
+| Type into an empty field with AXValue | yes | no | no | 18 ms (page `input`) Chrome; 16 ms TextEdit | fires `input`; a reproduction of React's value tracker fired onChange 20/20 |
+| Insert at the caret with AXSelectedText | native yes, Chrome **no** | no | no | 14 ms TextEdit | Chrome returns success and ignores it |
+| Keys to pid, one character per event | yes | no | no | 13 ms per key (page); 23 chars in 115 ms | needs the element focused (AXFocused) AND its window main (below) |
+| Multi-character unicode key event | TextEdit yes, Chrome **no** | | | | Chrome inserts nothing ("Hello" in one event gave ""); the old 16-char chunks in executor.type_text broke typing into Chrome |
+| Keys follow AXMain, not AXFocused | yes | no | no | - | with two windows, keys went to the main window even after AXFocused on a field in the other; after AXMain (and AXRaise within the app when AXMain alone was ignored) they went to the target. No activation |
+| cmd shortcuts posted to pid | **no** | | | | keydown reaches page JS (metaKey set), but menu key equivalents do not run: cmd+a selected nothing (Chrome, TextEdit), cmd+r did not reload |
+| Shortcut as its menu item via AX | partly | no | no | - | File > New (cmd+n) worked in background TextEdit; Edit > Select All is `AXEnabled=false` while the app is inactive |
+| Held key (key down, 500 ms, key up) to pid | yes | no | no | - | page saw holds of 511-518 ms, no auto-repeat. Same through the HID tap with Chrome frontmost (516 ms, no repeat): synthetic keys never auto-repeat |
+| Two keys held at once | yes | | | | w 611 ms + a 401 ms both seen |
+| Scroll: native scroll bar arrows (AXPress) / AXValue / page buttons | yes | no | no | 44 ms | scroll bar itself has no actions; its AXIncrementArrow/AXDecrementArrow/AXIncrementPage children do; AXValue (0-1) is settable |
+| Scroll web content: focus the scroller, arrow/PageDown keys to pid | partly | no | no | - | works while the window is visible; in a FULLY covered Chrome window the scroll is applied only when it becomes visible again. A div with a focusable child is not itself focusable, so arrows then scroll the page instead |
+| AXScrollToVisible on a web element | yes | no | no | - | brought an element inside a scrolled div into view (covered window) |
+| Web `<select>`: focus + type the option name | yes | no | no | 55-60 ms (page `change`) | AXValue on it returns success and does nothing; options are not in the AX tree while closed. Type-ahead spans ~1 s, so a second pick typed sooner is read as one long name: the driver waits 1.1 s |
+| Native pop-up button: AXPress, then AXPress the menu item | yes | no | no | 224 ms | the menu really opens on screen (above your windows, at the button) for ~0.3 s. Pressing the button again during the closing fade left a menu stuck open on screen until Esc was posted to the app |
+| Range input / slider AXIncrement | yes | no | no | - | AXValue on a range input returns success and does nothing |
+| AXRaise on a window | yes, no activation | no | no | - | raises it above other inactive apps' windows, still below the active app's |
+| Un-minimize via AXMinimized=false | yes, no activation | | no | | |
+| Capture a covered window (`CGWindowListCreateImage` by window id) + numpy pixel | yes | no | no | 20-21 ms at 2x (1520x1040 px); 16.5 ms 1x; 14-15 ms for a 60x60 pt region | ~45 Hz from one thread |
+| Captured pixels fresh while covered | native yes (Calculator: 24-27 ms after the change); Chrome fully covered **no** | | | | Chrome stops painting a fully covered window: the capture shows the last frame from before (JS still runs). A partly visible window, or one on another display, was fresh 21-47 ms after a repaint |
+| Capture a minimized window | **no** | | | | None both ways; keys posted to a minimized Chrome window are dropped too; AX reads still work |
+| Accessibility read of the test page (`MacObserver.observe(vision=False, pid=)`) | yes | no | no | 27 ms | 39 elements |
+
+Other findings:
+
+- Chrome built no web Accessibility tree for a page that loaded or reloaded while its window was fully covered,
+  even with `AXEnhancedUserInterface` set (waited 8 s); it appeared 0.26 s after the window became visible. A
+  tree built while visible survived later covering. With `--force-renderer-accessibility` the first load was fine.
+- `AXUIElementCopyElementAtPosition` on an app element sometimes returned the app's menu bar for a point inside its
+  (covered, second-display) window. The executor now checks the hit and otherwise descends the app's windows.
+- Pixel values are in the display's colour space: sRGB red read back as (234, 51, 35) on the built-in display and
+  (255, 18, 18) on the external one.
+- Opening a TextEdit document named through AppleScript (`make new document with properties {name: ...}`) made it
+  read-only ("You don't own the file"); the probe uses unnamed documents.
+
+Verdict: the background lane covers buttons, links, text entry, key presses (including held keys for games),
+native scrolling, menus, pop-ups, sliders and window pixels, without moving the cursor or changing focus. What
+needs the foreground lane on one desktop: a click or right-click at a precise point inside one element (canvas,
+map, game board), double-click, drag, scroll-wheel semantics, and shortcuts that only exist as menu key
+equivalents of items disabled while the app is inactive (cmd+a measured; cmd+c/v likely the same, not measured). Chrome windows should not be
+fully covered while the agent works in them: rendering, scrolling and tree building pause.

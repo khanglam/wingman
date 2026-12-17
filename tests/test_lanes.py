@@ -1,0 +1,338 @@
+"""Lane decisions (lanes.py), the executor's use of them, and pixel helpers, with a fake backend: no real desktop."""
+
+from contextlib import contextmanager
+
+import numpy as np
+import pytest
+
+from wingman.actions import Action
+from wingman.executor import KEYCODES, MacExecutor, char_key
+from wingman.lanes import (BACKGROUND, FOREGROUND, Capability, Driver, HeldKeys, Target, plan, point_insensitive)
+from wingman.pixels import WindowFrame, close, to_rgb
+
+
+class FakeBackend:
+    def __init__(self, target=None, results=None, menu=None, items=()):
+        self.target = target or Target()
+        self.results = results or {}  # method name -> bool returned by perform/set_attr/make_key_target
+        self.menu = menu
+        self.items = list(items)
+        self.calls = []
+        self.in_foreground = False
+        self.menus_open = 0
+
+    def inspect(self, pid, ref, point):
+        t = self.target
+        t.pid, t.point = pid, point
+        if ref is not None:
+            t.ref = ref
+        return t
+
+    def perform(self, ref, action):
+        self.calls.append(("perform", ref, action))
+        return self.results.get(action, True)
+
+    def set_attr(self, ref, attr, value):
+        self.calls.append(("set", attr, value))
+        return self.results.get(attr, True)
+
+    def make_key_target(self, t):
+        self.calls.append(("key_target", t.ref))
+        return self.results.get("key_target", True)
+
+    def type_chars(self, pid, text):
+        self.calls.append(("type", pid, text, self.in_foreground))
+
+    def key_event(self, pid, code, down, flags):
+        self.calls.append(("key", pid, code, down, flags, self.in_foreground))
+
+    def menu_item(self, pid, char, mods):
+        self.calls.append(("menu_item", char, tuple(mods)))
+        return self.menu
+
+    def scroll_arrows(self, t):
+        return self.results.get("arrows")
+
+    def scroll_focus(self, t):
+        return self.results.get("scroll_focus", "webarea")
+
+    def hid_click(self, point, button, count):
+        self.calls.append(("hid_click", point, button, count, self.in_foreground))
+
+    def hid_wheel(self, point, dy):
+        self.calls.append(("hid_wheel", point, dy, self.in_foreground))
+
+    @contextmanager
+    def foreground(self, t):
+        self.calls.append(("foreground", t.pid))
+        self.in_foreground = True
+        try:
+            yield
+        finally:
+            self.in_foreground = False
+
+    def popup_items(self, ref, wait=1.0):
+        return self.items
+
+    def menu_open(self, pid):
+        return False
+
+
+def button(**kw):
+    base = dict(pid=7, bundle="com.example", ref="btn", role="AXButton", actions=("AXPress", "AXShowMenu"),
+                size=(80, 24), point=(10, 10))
+    base.update(kw)
+    return Target(**base)
+
+
+# --- plan: which methods, in which order ---
+
+def test_buttons_are_pressed_canvases_and_big_click_areas_need_a_real_click():
+    assert plan("click", button()) == ["ax_press", "hid_click"]
+    canvas = button(role="AXImage", actions=("AXShowMenu", "AXScrollToVisible"), size=(300, 150))
+    assert plan("click", canvas) == ["hid_click"]
+    clickable_div = button(role="AXGroup", size=(120, 40))
+    assert plan("click", clickable_div)[0] == "ax_press"
+    board = button(role="AXGroup", size=(600, 600))  # one element reading the click position
+    assert plan("click", board) == ["hid_click"]
+    assert point_insensitive(button(size=(900, 40)))  # a wide button is still a button
+
+
+def test_clicking_a_text_field_focuses_it_in_the_background():
+    assert plan("click", button(role="AXTextField", actions=())) == ["ax_focus", "hid_click"]
+
+
+def test_double_click_has_no_background_form_and_right_click_uses_show_menu():
+    assert plan("double_click", button()) == ["hid_click"]
+    assert plan("right_click", button()) == ["ax_show_menu", "hid_click"]
+
+
+@pytest.mark.parametrize("target, text, expected", [
+    (button(role="AXTextField", value=""), "hi", ["ax_value", "ax_selected_text", "pid_keys", "hid_keys"]),
+    (button(role="AXTextField", value="old"), "hi", ["ax_selected_text", "pid_keys", "hid_keys"]),
+    (button(role="AXTextField", value="old", web=True), "hi", ["pid_keys", "hid_keys"]),
+    (button(role="AXTextField", value=""), "two\nlines", ["pid_keys", "hid_keys"]),  # Return must be pressed
+    (button(role="AXTextArea", value=""), "two\nlines", ["ax_value", "ax_selected_text", "pid_keys", "hid_keys"]),
+    (Target(pid=7, point=(5, 5)), "hi", ["hid_keys"]),  # only a point: focusing it takes a real click
+    (Target(pid=7), "hi", ["pid_keys", "hid_keys"]),  # into whatever has focus in the app
+    (Target(point=(5, 5)), "hi", ["hid_keys"]),  # no target app known
+])
+def test_type_plan(target, text, expected):
+    assert plan("type", target, text) == expected
+
+
+def test_key_plan_shortcuts_go_through_the_menu():
+    t = Target(pid=7)
+    assert plan("key", t) == ["pid_keys", "hid_keys"]
+    assert plan("key", t, mods=("Command",)) == ["ax_menu", "hid_keys"]
+    assert plan("key", t, mods=("Shift",)) == ["pid_keys", "hid_keys"]
+    assert plan("key", Target(), mods=("Command",)) == ["hid_keys"]
+
+
+def test_scroll_plan_by_kind_of_app():
+    assert plan("scroll", button(web=True)) == ["pid_scroll_keys", "hid_wheel"]
+    assert plan("scroll", button(web=False)) == ["ax_scroll_bar", "hid_wheel"]
+    assert plan("scroll", Target()) == ["hid_wheel"]
+
+
+def test_memory_reorders_and_excludes_methods():
+    t = button(role="AXTextField", value="")
+    assert plan("type", t, "x", avoid={"ax_value"})[0] == "ax_selected_text"
+    assert plan("type", t, "x", prefer="pid_keys")[0] == "pid_keys"
+    assert plan("type", t, "x", prefer="ax_press") == plan("type", t, "x")  # inapplicable preference is ignored
+
+
+# --- Driver: running the plan ---
+
+def test_background_success_reports_lane_and_does_not_touch_foreground():
+    fb = FakeBackend(button())
+    seen = []
+    d = Driver(fb, on_foreground=lambda kind, m: seen.append(m))
+    o = d.run("click", fb.inspect(7, None, (10, 10)))
+    assert (o.ok, o.method, o.lane, o.took_over) == (True, "ax_press", BACKGROUND, False)
+    assert seen == [] and ("foreground", 7) not in fb.calls
+
+
+def test_failed_press_falls_back_to_the_foreground_lane_and_announces_it():
+    fb = FakeBackend(button(), results={"AXPress": False})
+    seen = []
+    d = Driver(fb, on_foreground=lambda kind, m: seen.append((kind, m)))
+    o = d.run("click", fb.inspect(7, None, (10, 10)))
+    assert (o.ok, o.method, o.lane, o.activated) == (True, "hid_click", FOREGROUND, True)
+    assert seen == [("click", "hid_click")]
+    assert ("hid_click", (10, 10), "left", 1, True) in fb.calls  # inside the foreground guard
+
+
+def test_frontmost_target_is_not_reported_as_activated():
+    fb = FakeBackend(button(role="AXImage", actions=(), frontmost=True))
+    o = Driver(fb).run("click", fb.inspect(7, None, (3, 4)))
+    assert o.lane == FOREGROUND and not o.activated
+
+
+def test_typing_into_an_empty_field_sets_its_value():
+    fb = FakeBackend(button(role="AXTextField", value=""))
+    o = Driver(fb).run("type", fb.inspect(7, "field", None), text="hello")
+    assert o.method == "ax_value" and ("set", "AXValue", "hello") in fb.calls
+
+
+def test_keys_are_not_posted_when_the_target_window_cannot_be_made_main():
+    fb = FakeBackend(button(role="AXTextField", value="old", web=True), results={"key_target": False})
+    o = Driver(fb).run("type", fb.inspect(7, "field", None), text="hi")
+    assert o.method == "hid_keys" and o.lane == FOREGROUND
+    assert ("type", 7, "hi", False) not in fb.calls and ("type", None, "hi", True) in fb.calls
+
+
+def test_plain_key_goes_to_the_pid_and_shortcut_to_its_menu_item():
+    fb = FakeBackend(Target(), menu="New item")
+    d = Driver(fb)
+    o = d.run("key", fb.inspect(7, None, None), keys="return")
+    assert o.method == "pid_keys"
+    assert [c[3] for c in fb.calls if c[0] == "key"] == [True, False]
+    o = d.run("key", fb.inspect(7, None, None), keys="cmd+shift+n")
+    assert o.method == "ax_menu" and ("menu_item", "N", ("Shift",)) in fb.calls
+    assert ("perform", "New item", "AXPress") in fb.calls
+
+
+def test_shortcut_without_an_enabled_menu_item_uses_the_foreground():
+    fb = FakeBackend(Target(), menu=None)
+    o = Driver(fb).run("key", fb.inspect(7, None, None), keys="cmd+a")
+    assert o.method == "hid_keys" and o.lane == FOREGROUND
+    assert ("key", None, KEYCODES["a"], True, 0x100000, True) in fb.calls
+
+
+def test_scrolling_web_content_sends_arrow_keys_native_presses_scroll_bar_arrows():
+    fb = FakeBackend(button(web=True))
+    o = Driver(fb).run("scroll", fb.inspect(7, None, (1, 1)), dy=-3)
+    assert o.method == "pid_scroll_keys"
+    assert [c[2] for c in fb.calls if c[0] == "key" and c[3]] == [KEYCODES["down"]] * 3
+    fb = FakeBackend(button(web=False), results={"arrows": ("up", "down")})
+    o = Driver(fb).run("scroll", fb.inspect(7, None, (1, 1)), dy=2)
+    assert o.method == "ax_scroll_bar" and fb.calls.count(("perform", "up", "AXPress")) == 2
+    fb = FakeBackend(button(web=False), results={"arrows": None})
+    assert Driver(fb).run("scroll", fb.inspect(7, None, (1, 1)), dy=2).method == "hid_wheel"
+
+
+def test_no_applicable_method_is_a_failure():
+    o = Driver(FakeBackend()).run("click", Target())
+    assert not o.ok and "no method" in o.detail
+
+
+# --- held keys ---
+
+def test_held_key_is_released_by_key_up_or_automatically():
+    released = []
+    now = [100.0]
+    h = HeldKeys(lambda pid, code: released.append((pid, code)), max_hold=2.0, clock=lambda: now[0])
+    h.down(7, 13)
+    h.down(7, 0, hold=0.5)
+    assert h.up(7, 13) and h.held() == [(7, 0)]
+    now[0] += 0.6
+    assert h.release_expired() == [(7, 0)] and released == [(7, 0)]
+    h.down(None, 1)
+    h.release_all()
+    assert released[-1] == (None, 1) and h.held() == []
+
+
+def test_driver_key_down_up_and_release_all():
+    fb = FakeBackend(Target())
+    d = Driver(fb)
+    assert d.key_down(fb.inspect(7, None, None), "w").method == "pid_keys"
+    assert d.held.held() == [(7, KEYCODES["w"])]
+    d.release_all_keys()
+    assert d.held.held() == [] and fb.calls[-1][:4] == ("key", 7, KEYCODES["w"], False)
+    d.key_down(fb.inspect(7, None, None), "a")
+    d.key_up(fb.inspect(7, None, None), "a")
+    assert d.held.held() == []
+
+
+# --- capability memory ---
+
+def test_success_is_learned_and_round_trips():
+    fb = FakeBackend(button())
+    d = Driver(fb)
+    d.run("click", fb.inspect(7, None, (1, 1)))
+    [cap] = d.learned()
+    assert (cap.bundle, cap.kind, cap.method, cap.lane, cap.ok) == \
+        ("com.example", "click", "ax_press", BACKGROUND, True)
+    assert Capability.from_dict(cap.to_dict()) == cap
+
+
+def test_a_method_marked_failed_is_skipped_for_that_app():
+    fb = FakeBackend(button(role="AXTextField", value=""))
+    d = Driver(fb)
+    bad = d.mark_failed("com.example", "type", "ax_value")
+    assert not bad.ok
+    assert d.run("type", fb.inspect(7, "f", None), text="x").method == "ax_selected_text"
+    d2 = Driver(fb)
+    d2.load([bad, Capability("com.example", "type", "pid_keys", BACKGROUND, True)])
+    assert d2.run("type", fb.inspect(7, "f", None), text="x").method == "pid_keys"
+
+
+# --- select / adjust ---
+
+def test_select_in_a_web_page_types_the_option_name(monkeypatch):
+    fb = FakeBackend(button(role="AXPopUpButton", web=True))
+    d = Driver(fb)
+    slept = []
+    monkeypatch.setattr("wingman.lanes.time.sleep", slept.append)
+    assert d.select_option(fb.inspect(7, "sel", None), "Medium").method == "type_select"
+    d.select_option(fb.inspect(7, "sel", None), "Large")
+    assert ("type", 7, "Medium", False) in fb.calls and ("type", 7, "Large", False) in fb.calls
+    assert slept and slept[-1] > 0.9  # waited out the type-ahead window before the second selection
+
+
+def test_select_in_a_native_pop_up_presses_the_matching_item_or_escapes():
+    fb = FakeBackend(button(role="AXPopUpButton"), items=[("Regular", "r"), ("Bold", "b")])
+    d = Driver(fb)
+    assert d.select_option(fb.inspect(7, "pop", None), "bold").method == "ax_menu_pick"
+    assert ("perform", "b", "AXPress") in fb.calls
+    o = d.select_option(fb.inspect(7, "pop", None), "Italic")
+    assert not o.ok and "Regular" in o.detail
+    assert ("key", 7, KEYCODES["escape"], True, 0, False) in fb.calls
+
+
+def test_adjust_needs_the_action():
+    fb = FakeBackend(button(role="AXSlider", actions=("AXIncrement", "AXDecrement")))
+    o = Driver(fb).adjust(fb.inspect(7, "s", None), -2)
+    assert o.ok and fb.calls.count(("perform", "s", "AXDecrement")) == 2
+    assert not Driver(fb).adjust(button(actions=()), 1).ok
+
+
+# --- executor wiring ---
+
+def test_executor_returns_the_outcome_and_raises_when_nothing_works():
+    fb = FakeBackend(button())
+    ex = MacExecutor(backend=fb)
+    o = ex.execute(Action("click", element=1), (10, 10), pid=7, ref="btn")
+    assert o.method == "ax_press" and ex.last_outcome is o
+    ex = MacExecutor(backend=FakeBackend(Target()))
+    with pytest.raises(RuntimeError):
+        ex.execute(Action("click", element=1), None)
+
+
+@pytest.mark.parametrize("ch, expected", [("a", (0, 0)), ("A", (0, 0x20000)), ("é", (14, 0)), (" ", (49, 0)),
+                                          ("€", (0, 0))])
+def test_char_key(ch, expected):
+    assert char_key(ch) == expected
+
+
+# --- pixels ---
+
+def test_to_rgb_drops_row_padding_and_reorders_channels():
+    w, h, bpr = 2, 2, 12  # 2 px * 4 bytes + 4 bytes padding per row
+    raw = bytes([10, 20, 30, 255, 1, 2, 3, 255, 0, 0, 0, 0,
+                 40, 50, 60, 255, 4, 5, 6, 255, 9, 9, 9, 9])
+    rgb = to_rgb(raw, w, h, bpr)
+    assert rgb.shape == (2, 2, 3)
+    assert tuple(rgb[0, 0]) == (30, 20, 10) and tuple(rgb[1, 1]) == (6, 5, 4)
+
+
+def test_window_frame_maps_points_to_pixels_at_2x():
+    rgb = np.zeros((200, 400, 3), dtype=np.uint8)
+    rgb[20:40, 100:120] = (255, 0, 0)
+    f = WindowFrame(rgb, x=500, y=300, w=200, h=100, ts=0.0)
+    assert f.scale == 2.0
+    assert f.to_pixel(555, 315) == (110, 30) and f.to_point(110, 30) == (555, 315)
+    assert f.pixel(555, 315) == (255, 0, 0) and f.pixel(501, 301) == (0, 0, 0)
+    assert f.region(550, 310, 10, 10).shape == (20, 20, 3)
+    assert close((234, 51, 35), (255, 0, 0), 60) and not close((0, 255, 0), (255, 0, 0))
