@@ -167,6 +167,14 @@ class Unknown:
 
 
 @dataclass
+class Invalid:
+    """A known action written so that it cannot be carried out ("element": [6, 7]): reported back with why."""
+
+    kind: str
+    error: str
+
+
+@dataclass
 class Look:
     """The brain wants a screenshot on the next pass; full: also the browser's own toolbar, bookmarks and menus."""
 
@@ -279,9 +287,11 @@ def parse_line(line: str) -> Action | Heard | Say | Check | SkillCall | Automate
         return Automate(" ".join(str(data.get("goal") or "").split()))
     try:
         return parse_action(line)
-    except ActionParseError:
+    except ActionParseError as e:
         kind = data.get("action") if isinstance(data, dict) else None
         known = KINDS | SKILL_KINDS | {"say", "skill", "automate", "watch", "look"}
         if isinstance(kind, str) and kind.strip() and kind.strip().lower() not in known:
             return Unknown(kind.strip()[:40])
+        if isinstance(kind, str) and kind.strip().lower() in KINDS:
+            return Invalid(kind.strip().lower(), str(e))
         return None

@@ -37,8 +37,10 @@ its searches found and what the screen really showed. Stuck means no progress:
 - A routine that keeps busy without getting anywhere (it plays game after game and loses) is reviewed by the
   verifier after a minute, then at doubling intervals up to 10 minutes; two "not getting closer" verdicts in a
   row stop it and the next attempt is told why.
-- Stepping that goes in circles is escalated: a routine, then advice from the second model, then it stops and
-  says what it is stuck on.
+- Stepping that stops making progress (going in circles, passes that change nothing, empty passes, claims of
+  "done" that the check rejects) is escalated: a routine, then advice from the second model, then it stops and
+  says what it is stuck on. The number of passes alone never escalates a task triaged as steps, and before any
+  routine is written the verifier is asked whether the request is already done.
 - A loop or a game is never stepped through: when its routine attempts run out, it gets advice written in terms
   of the routine API and as many attempts again, then it stops and says what failed last.
 
@@ -172,14 +174,19 @@ Measured on a MacBook Pro M3 Max, 64 GB, macOS 27.2, Qwen4-35B-A3B (q4_K_M, Olla
 
 - **A step:** 1.0-1.7 s to the first action, 1.2-1.9 s per pass, at about 1,000 input tokens without a
   screenshot.
-- **Everyday tasks, cold, whole task:** TextEdit (type two lines) 9.0 s; the web form (5 fields) 26 s, with a
-  clean 5-step macro saved; Calculator (51 × 17) 22 s in one reply (it failed at 125 s before replies could
-  carry several clicks).
+- **Full benchmark, cold, one uninterrupted run, local models only: 7 of 8.** Tic-tac-toe against the medium
+  opponent won the first game (77 s) and against the random one (76 s); reaction 10 of 10, median 50 ms (72 s);
+  whack 35 of 35 down to the 250 ms window, median 76 ms (66 s); catch on a canvas, from pixels with held keys,
+  caught 28 and missed 1 (131 s); the web form 26 s; TextEdit 15 s. Every routine task was solved by the first
+  program the thinking coder wrote. Calculator (51 × 17) failed with 51 on the display: the step loop had done it
+  one click per pass, and at exactly 8 passes the engine handed it to a routine, which cleared the display. A
+  stepped task now goes to a routine only when its passes stop changing anything, and only after the verifier
+  says it is not already done; not rerun yet.
+- **Everyday tasks, cold, whole task (earlier runs):** TextEdit (type two lines) 9.0 s; the web form (5 fields)
+  26 s, with a clean 5-step macro saved; Calculator (51 × 17) 22 s in one reply of six clicks.
 - **Routines on the real pages** (written once, first attempt): tic-tac-toe won the first game in 2.2 s (48 s to
   write); reaction test 10 of 10, 0 false starts, median 76 ms (27 s to write); whack 35 of 35 targets down to
   the 250 ms window, median reaction 117 ms (41 s to write).
-- **Full engine, cold:** tic-tac-toe against the medium opponent won the first game (62 s); reaction 10 of 10,
-  median 58 ms (72 s); whack passed with a perfect second game after one repair (150 s).
 - **Learning, same request twice:** reaction 84.7 s, then 29.0 s with the saved skill; tic-tac-toe (medium)
   71.4 s, then 48.0 s.
 - **Typing that replaces a field:** 15-44 ms through the field's value, 184-480 ms through the fallback, all in
@@ -203,15 +210,14 @@ checks them):
 - Local models take seconds per step (above); fine for forms and turn-based work, not for reflexes. Reflexes
   need a routine, and the first run of a loop or a game costs tens of seconds of routine writing before anything
   happens; later runs reuse the saved skill.
-- **Real-time canvas games are not solved.** On the real catch page the best model-written program played a
-  whole game from pixels and caught 10 of 29; the latest run caught 5 of 29 and never moved the paddle, because
-  it never found the page's green in captures that were then in the display's colour space, and that blind run
-  was accepted and saved. Since then captures are sRGB, colours can be searched by name, a blind run is repaired
-  instead of accepted, and the verifier is told how many keys a program pressed; catch has not been rerun.
-- **Not yet run on the real desktop** (`docs/experiments.md` has no run of them): the deep-coder schedule,
-  practice and scores, watchers limited to requests that ask for one, the no-stepping rule for real-time tasks,
-  the refusal handling in the step loop, colour names and the blind-run check, the verifier's activity line, and
-  exact-request-only macros. They are tested with simulated apps and fakes only.
+- **Real-time canvas games: one pass so far.** Catch passed once (28 of 29) in the full run above; before that
+  the best was 10 of 29, and one run was played blind. One game and one run are not a general result.
+- **Not yet exercised on the real desktop** (`docs/experiments.md` has no run where they acted): repairs by the
+  fast coder and fresh deep writes after failed repairs (every routine above succeeded first time), practice and
+  scores, watchers limited to requests that ask for one, the no-stepping rule for real-time tasks, the refusal
+  handling in the step loop, the blind-run check and the progress review (neither needed to fire),
+  exact-request-only macros, and the rule that a stepped task goes to a routine only when it stops making
+  progress. They are tested with simulated apps and fakes only.
 - A native combo box that ignores its value cannot have its text replaced in the background; that typing is
   refused rather than sent elsewhere.
 - Hosted connectors (Anthropic, OpenAI) are built but not yet verified against the real APIs.

@@ -32,8 +32,9 @@ import numpy as np
 from wingman.actions import Action
 from wingman.config import Settings
 from wingman.control import Control
-from wingman.live.protocol import (EARLY_SAFE_KINDS, SCREEN_REPLACING_KINDS, Automate, Check, Heard, LiveContext, Look,
-                                   Say, SkillCall, Unknown, Watch, lines, live_system_prompt, parse_line, step_elements)
+from wingman.live.protocol import (EARLY_SAFE_KINDS, SCREEN_REPLACING_KINDS, Automate, Check, Heard, Invalid,
+                                   LiveContext, Look, Say, SkillCall, Unknown, Watch, lines, live_system_prompt,
+                                   parse_line, step_elements)
 from wingman.live.screen_stream import ScreenStream
 from wingman.live.skill_driver import SkillDriver
 from wingman.memory import RunLog
@@ -98,6 +99,7 @@ class LiveSession:
         self._full_next = False  # ... and for the browser's own UI too
         self._last_stable: str | None = None  # the stable part of the last prompt: a change means a new prefix read
         self._empty_passes = 0  # passes in a row in which the brain did nothing
+        self._unchanged_passes = 0  # passes in a row whose actions changed nothing in the app
         self.pixels = pixels
         self.uncover = uncover
         self.watchers = watchers  # a watchers.WatcherStore: "tell me when ..." requests
@@ -332,7 +334,7 @@ class LiveSession:
         self._paused_announced = False
         self.task_active = True
         self.steps = 0
-        self._empty_passes = 0
+        self._empty_passes = self._unchanged_passes = 0
         self._want_full = True
         if not was_active:
             self._open_run(text or "speech")
@@ -351,6 +353,8 @@ class LiveSession:
         obs = self._read_app(full=self._full_next)
         self._last_app = obs.app
         changed = self._note_if_nothing_changed(obs)
+        if changed is not None:
+            self._unchanged_passes = 0 if changed else self._unchanged_passes + 1
         image = self._screenshot(obs, frame) if self._wants_screenshot(obs, changed) else None
         self.skills.commit_batch(changed)
         if changed is not None:
@@ -420,6 +424,8 @@ class LiveSession:
                     if not early and self.skills.verifying:
                         pending = item  # a routine said it finished, the screen says otherwise: repair it
                         break
+                elif isinstance(item, Invalid):
+                    self.recent.append(f"{item.kind} -> not done: {item.error}")
                 elif isinstance(item, Unknown):
                     self.recent.append(f"{item.name} -> not done: that is not an action here (type into a field "
                                        "replaces what is in it)")
@@ -544,9 +550,9 @@ class LiveSession:
         self._retried_after_heard = False
         self._empty_passes = 0
         self._task_actions += executed
-        if self.skills.should_escalate(self.steps):
+        if self.skills.should_escalate(self.steps, self._unchanged_passes):
             self.log(f"🤖 {self.steps} passes and not done yet: asking for a routine")
-            self._task_actions += self.skills.automate()
+            self._task_actions += self.skills.escalate()
             if self._interrupted():
                 return
         if self.s.live_max_steps and self.steps >= self.s.live_max_steps:
@@ -613,7 +619,7 @@ class LiveSession:
                           if self._task_actions == 0 else
                           "I found nothing more to do, but the request does not look complete.")
             return
-        self._task_actions += self.skills.automate() if rung == "automate" else self.skills.rethink()
+        self._task_actions += self.skills.escalate() if rung == "automate" else self.skills.rethink()
         self._want_full = self.task_active and not self._interrupted()
 
     def _wait_for_change(self, timeout: float) -> bool:
@@ -654,7 +660,7 @@ class LiveSession:
         if isinstance(item, SkillCall):
             return self.skills.run_skill(item.name, item.args)
         if isinstance(item, Automate):
-            return self.skills.automate(item.goal)
+            return self.skills.escalate(item.goal)
         return self.skills.unverified(item.text)
 
     def check_covered(self) -> None:

@@ -145,7 +145,12 @@ def parse_action(raw: str) -> Action:
     a = Action(kind=kind, thought=str(data.get("thought", "")), risky=bool(data.get("risky", False)))
 
     if data.get("element") is not None:
-        a.element = int(_num(data["element"], "element"))
+        element = data["element"]
+        if isinstance(element, list):  # [6]: one element, written as a list
+            if len(element) != 1:
+                raise ActionParseError(f'"element" must be one number, got {element}: one element per action')
+            element = element[0]
+        a.element = int(_num(element, "element"))
     if data.get("x") is not None or data.get("y") is not None:
         a.x, a.y = _num(data.get("x"), "x"), _num(data.get("y"), "y")
 

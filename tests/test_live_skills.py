@@ -165,14 +165,25 @@ def test_a_routine_that_claims_success_falsely_gets_one_more_repair(tmp_path):
     assert "Count 2" in SkillStore(tmp_path).all()[0].code
 
 
-def test_escalates_to_a_routine_after_automate_after_passes(tmp_path):
+def test_without_a_triage_verdict_it_escalates_to_a_routine_after_automate_after_passes(tmp_path):
+    from wingman import author
+
     app, count = counter_app()
     coder = FakeModel([count_to(4)])
+
+    def judge(system, text):
+        if system == author.TRIAGE_SYSTEM:
+            raise RuntimeError("triage model down")
+        if system == author.VERIFY_SYSTEM:
+            return '{"complete": %s, "missing": "the count is not 4"}' % ("true" if count["n"] >= 4 else "false")
+        return '{"lessons": []}'
+
     sess, brain, logs = live_session(tmp_path, [[{"action": "click", "element": 1}], [{"action": "key", "keys": "tab"}],
-                                                [COMPLETE]], app, coder=coder, automate_after=2)
+                                                [COMPLETE]], app, coder=coder, deliberate=FakeModel(judge),
+                                     automate_after=2)
     sess.submit_text("count to four")
     run_until_idle(sess)
-    assert len(brain.calls) == 3 and count["n"] == 4
+    assert len(brain.calls) == 2 and count["n"] == 4  # the routine's finish was confirmed by the verifier
     assert "ALREADY TRIED" in coder.prompts[0][1] and "Clicking “Add”" in coder.prompts[0][1]
     assert any("asking for a routine" in l for l in logs)
     assert SkillStore(tmp_path).all()[0].kind == "routine"

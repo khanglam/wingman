@@ -31,6 +31,7 @@ from wingman.world import Budget, Halt, World, fmt_duration, locator_for
 NO_CHANGE_MARK = " (but NOTHING changed"  # what the session appends to an action that changed nothing
 
 MACRO_MIN_STEPS, MACRO_MAX_STEPS = 2, 25
+UNCHANGED_PASSES = 3  # stepped passes in a row that changed nothing in the app before a routine is asked for
 MEMORY_SAVE_EVERY = 30.0  # seconds: a skill running for hours keeps its memory if Wingman crashes
 RECORDED_FIELDS = ("kind", "text", "keys", "dy", "app", "url", "risky", "append")
 RELOAD_KEYS = {"cmd+r", "cmd+shift+r", "f5"}
@@ -474,7 +475,7 @@ class SkillDriver:
             kind, reason = author.triage(self.triager, request)
         except Exception as e:  # noqa: BLE001 - no triage: step as usual
             self.session.log(f"(skipped triage: {e})")
-            kind, reason = "steps", f"no triage: {e}"
+            kind, reason = "unknown", f"no triage: {e}"  # stepped as usual, with no verdict to go by
         else:
             self.session.log(f"🧭 {kind}" + (f": {reason}" if reason else ""))
         self.session.record_event({"event": "triage", "request": request, "kind": kind, "reason": reason})
@@ -661,8 +662,26 @@ class SkillDriver:
         return (self.coder is not None and self.task is not None and not self.task.automate_tried
                 and self.session.task_active)
 
-    def should_escalate(self, passes: int) -> bool:
-        return self.can_escalate() and passes >= self._s.automate_after
+    def should_escalate(self, passes: int, unchanged: int = 0) -> bool:
+        """Hand a stepped task to a routine? After triage said "steps", never for the number of passes: only when
+        UNCHANGED_PASSES passes in a row changed nothing (going in circles, empty passes and rejected claims have
+        their own rungs). Without triage, after automate_after passes, as before."""
+        if not self.can_escalate():
+            return False
+        if self._task().kinds.get(self._task().goal) == "steps":
+            return unchanged >= UNCHANGED_PASSES
+        return passes >= self._s.automate_after
+
+    def escalate(self, goal: str = "") -> int:
+        """From stepping to a routine, whatever asked for it: first, if anything was done, ask the verifier whether
+        the request is already complete. If it is, the task ends and nothing is written."""
+        task = self._task()
+        if task.actions and self.verifier is not None:
+            verdict = self.verify("before writing a routine for it: is the request already done?")
+            if verdict["complete"]:
+                self.session._end_task(f"✅ {verdict['evidence'] or 'done'}")
+                return 0
+        return self.automate(goal)
 
     # ------------------------------------------------------------------ when stepping is stuck
 
