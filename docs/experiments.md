@@ -701,3 +701,26 @@ limit, about two minutes each, yielding nothing.
   complete program in 16 s.
 - Not yet known: whether programs written without thinking are as good. Earlier, thinking off at temperature 0
   solved 4 of 8 simulated runs against 6 of 8 with thinking; that comparison used the setting that runs away.
+
+### Coder without thinking, with the model card's sampling (simulated tasks, 2 seeds, up to 6 attempts)
+
+Profile: qwen4, thinking off, temperature 0.7, top_p 0.8, presence_penalty 1.5, 4,000-token limit. Not
+deterministic, so each cell is one sample.
+
+| Task | Thinking off + card sampling | Thinking "low", temperature 0 (earlier runs, after the watchdog) |
+|---|---|---|
+| pagination | 2 of 2, first attempt, 3–4 s | 2 of 2, first attempt, 3–5 s |
+| tictactoe-random | 2 of 2, in 4 and 5 attempts (59 s and 86 s of writing) | 2 of 2, first attempt (41–42 s) |
+| tictactoe-medium | 1 of 2 (3 attempts, 44 s; the other gave up after 6) | 2 of 2, first attempt (65–71 s) |
+| whack | 1 of 2 (2 attempts, 21 s; the other kept stopping early) | 2 of 2, in 3 and 2 attempts (138 s and 82 s; before the watchdog) |
+| catch | **2 of 2** (4 attempts, 65 s; and first attempt, 14 s) | 0 of 1: stopped early, then three repairs cut off at the token limit |
+| Solved | 8 of 10 | 8 of 9 |
+
+- An attempt without thinking takes 5–22 s; with thinking 40–140 s.
+- Neither wins everywhere. Thinking gets logic-heavy programs right at the first attempt (tic-tac-toe) but its
+  repairs are slow and can overflow; without thinking each attempt is cheap and the real-time loop (catch) gets
+  solved, but logic takes several tries and two runs never got there.
+
+Verdict: use both. Start with fast attempts without thinking; after a few failures give one attempt to the
+thinking profile at temperature 0 with a larger limit; if that one is cut off, go back to fast attempts. Never
+raise the temperature of a thinking call.
