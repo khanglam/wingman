@@ -14,6 +14,8 @@ live_max_steps = 0        # passes per request; 0 = until done or stuck
 confirm = "risky"         # risky | all | never
 speak = false             # speak short replies aloud
 learn = true
+# routine_attempts = 6        # program attempts per round for a loop or game (a second round follows advice)
+# keep_runs = 50              # run logs kept under <home>/runs, one folder per task (0 = none)
 # live_max_batch = 6           # actions per reply (it stops early when the screen changes under it)
 # retry_temperature = 0.7      # the coder returned the same program: it is asked once more at this temperature
 # practice_margin = 0.0       # `wingman practice` keeps a new version only if it scores more than this above the old one
