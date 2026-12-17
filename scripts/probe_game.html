@@ -1,0 +1,29 @@
+<!doctype html>
+<!-- Test target for scripts/probe_game_loop.py: a green square moving on a timetable, a blue paddle moved by held
+     arrow keys. Key event times (epoch ms) go into the textarea, readable through Accessibility. -->
+<html><head><meta charset="utf-8"><title>WGL game</title>
+<style>body { margin: 8px; } canvas { display: block; border: 1px solid #000; } textarea { width: 480px; height: 30px; }</style>
+</head><body>
+<canvas id="cv" width="480" height="360" aria-label="game"></canvas>
+<textarea id="log" aria-label="key log"></textarea>
+<script>
+const cv = document.getElementById("cv"), cx = cv.getContext("2d"), log = document.getElementById("log");
+const SPEED = 240, SIZE = 30, SPAN = 480 - SIZE;  // square: px/s, triangle wave across the canvas
+const t0 = performance.timeOrigin, held = {}, kd = [], ku = [];
+let paddle = 200, last = performance.now();
+function squareX(ms) { const p = (ms * SPEED / 1000) % (2 * SPAN); return p < SPAN ? p : 2 * SPAN - p; }
+document.addEventListener("keydown", e => { if (!e.repeat) { held[e.key] = true; kd.push(Math.round(t0 + e.timeStamp)); dump(); } });
+document.addEventListener("keyup", e => { held[e.key] = false; ku.push(Math.round(t0 + e.timeStamp)); dump(); });
+function dump() { log.value = JSON.stringify({kd: kd, ku: ku}); }
+function frame(now) {
+  const dt = (now - last) / 1000; last = now;
+  if (held.ArrowLeft) paddle -= 300 * dt;
+  if (held.ArrowRight) paddle += 300 * dt;
+  paddle = Math.max(0, Math.min(400, paddle));
+  cx.fillStyle = "rgb(255,255,255)"; cx.fillRect(0, 0, 480, 360);
+  cx.fillStyle = "rgb(0,200,0)"; cx.fillRect(squareX(Date.now()), 60, SIZE, SIZE);
+  cx.fillStyle = "rgb(0,0,255)"; cx.fillRect(paddle, 330, 80, 14);
+  requestAnimationFrame(frame);
+}
+requestAnimationFrame(frame);
+</script></body></html>

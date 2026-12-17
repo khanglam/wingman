@@ -85,6 +85,7 @@ class Outcome:
     lane: str = ""
     activated: bool = False  # the target app was brought to the front for this action
     detail: str = ""
+    bundle: str = ""  # the target app's bundle id ("" when unknown)
 
     @property
     def took_over(self) -> bool:
@@ -267,7 +268,7 @@ class Driver:
     # --- actions ---
 
     def run(self, kind: str, t: Target, text: str = "", keys: str = "", dy: int = 0, button: str = "left",
-            count: int = 1) -> Outcome:
+            count: int = 1, only: tuple[str, ...] | None = None) -> Outcome:
         mods: tuple[str, ...] = ()
         code = None
         if kind in ("key", "key_down", "key_up"):
@@ -277,6 +278,8 @@ class Driver:
             mods = tuple(mod_list)
         known = self._learned.get((t.bundle, kind))
         methods = plan(kind, t, text, mods, self.avoid.get((t.bundle, kind), frozenset()), known and known.method)
+        if only is not None:
+            methods = [m for m in methods if m in only]
         tried = []
         for m in methods:
             lane = lane_of(m)
@@ -295,9 +298,17 @@ class Driver:
             if ok:
                 if t.bundle:
                     self._learned[(t.bundle, kind)] = Capability(t.bundle, kind, m, lane, True, time.time())
-                return Outcome(True, kind, m, lane, activated, "; ".join(tried))
+                return Outcome(True, kind, m, lane, activated, "; ".join(tried), t.bundle)
             tried.append(f"{m}: no effect")
-        return Outcome(False, kind, detail="; ".join(tried) or "no method applies")
+        return Outcome(False, kind, detail="; ".join(tried) or "no method applies", bundle=t.bundle)
+
+    def click_at(self, t: Target, button: str = "left", count: int = 1) -> Outcome:
+        """A real click at t.point, foreground lane only (canvases). t.ref must be the app's element under the
+        point: without one the point is outside the app's windows and the click would hit another app."""
+        kind = "right_click" if button == "right" else "double_click" if count == 2 else "click"
+        if t.pid is None or t.point is None or t.ref is None:
+            return Outcome(False, kind, detail="the point is not inside the app's windows", bundle=t.bundle)
+        return self.run(kind, t, button=button, count=count, only=("hid_click",))
 
     def _do(self, m: str, kind: str, t: Target, text: str, code, mods, dy: int, button: str, count: int) -> bool:
         b = self.b
@@ -382,34 +393,36 @@ class Driver:
         """Choose `option` in a pop-up menu. Web <select>: focus it and type the option's name (its options are
         not in the Accessibility tree while closed). Native pop-up button: open it and press the matching item."""
         if t.ref is None:
-            return Outcome(False, "select", detail="no element")
+            return Outcome(False, "select", detail="no element", bundle=t.bundle)
         if t.web:
             if not self.b.make_key_target(t):
-                return Outcome(False, "select", detail="could not focus the <select> without activating the app")
+                return Outcome(False, "select", detail="could not focus the <select> without activating the app",
+                               bundle=t.bundle)
             # Typing selects by prefix within a ~1 s type-ahead window: a second selection typed sooner would be
             # read as one long name.
             time.sleep(max(0.0, self._last_typeahead.get(t.pid, 0.0) + TYPEAHEAD_S - time.monotonic()))
             self.b.type_chars(t.pid, option)
             self._last_typeahead[t.pid] = time.monotonic()
-            return Outcome(True, "select", "type_select", BACKGROUND)
+            return Outcome(True, "select", "type_select", BACKGROUND, bundle=t.bundle)
         # AXPress opens a real menu on screen (above your windows, at the button) and an item press closes it with
         # a ~0.3 s fade. Pressing the button again during the fade leaves a menu stuck open, so wait it out.
         self._wait_menu_closed(t.pid)
         if not self.b.perform(t.ref, "AXPress"):
-            return Outcome(False, "select", detail="could not open the pop-up")
+            return Outcome(False, "select", detail="could not open the pop-up", bundle=t.bundle)
         items = self.b.popup_items(t.ref)
         wanted = option.strip().lower()
         match = next((r for title, r in items if title.strip().lower() == wanted), None) or \
             next((r for title, r in items if title.strip().lower().startswith(wanted)), None)
         if match is not None and self.b.perform(match, "AXPress"):
             self._wait_menu_closed(t.pid)
-            return Outcome(True, "select", "ax_menu_pick", BACKGROUND)
+            return Outcome(True, "select", "ax_menu_pick", BACKGROUND, bundle=t.bundle)
         from wingman.executor import KEYCODES
 
         self.b.key_event(t.pid, KEYCODES["escape"], True, 0)  # Esc to the app closes its open menu
         self.b.key_event(t.pid, KEYCODES["escape"], False, 0)
         self._wait_menu_closed(t.pid)
-        return Outcome(False, "select", detail=f"no item {option!r} in {[title for title, _ in items][:12]}")
+        return Outcome(False, "select", detail=f"no item {option!r} in {[title for title, _ in items][:12]}",
+                       bundle=t.bundle)
 
     def _wait_menu_closed(self, pid: int | None, timeout: float = 1.0) -> bool:
         deadline = time.monotonic() + timeout
@@ -423,9 +436,9 @@ class Driver:
         """Sliders, steppers, range inputs: AXIncrement / AXDecrement `steps` times (negative = down)."""
         action = "AXIncrement" if steps > 0 else "AXDecrement"
         if t.ref is None or action not in t.actions:
-            return Outcome(False, "adjust", detail=f"element has no {action}")
+            return Outcome(False, "adjust", detail=f"element has no {action}", bundle=t.bundle)
         ok = all(self.b.perform(t.ref, action) for _ in range(min(abs(steps), MAX_SCROLL_STEPS)))
-        return Outcome(ok, "adjust", "ax_increment", BACKGROUND)
+        return Outcome(ok, "adjust", "ax_increment", BACKGROUND, bundle=t.bundle)
 
 
 def _flags(mods) -> int:

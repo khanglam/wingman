@@ -43,6 +43,7 @@ MODIFIER_FLAGS = {"Command": 0x100000, "Shift": 0x20000, "Alternate": 0x80000, "
                   "SecondaryFn": 0x800000}  # kCGEventFlagMask*
 AX_MENU_MODIFIERS = {"Shift": 1, "Alternate": 2, "Control": 4}  # kAXMenuItemModifier*; cmd is implied
 CHAR_KEYCODES = {" ": 49, "\t": 48}
+FOREGROUND_ACTING_S = 0.1
 
 
 def parse_keys(combo: str) -> tuple[int, list[str]]:
@@ -81,7 +82,9 @@ class MacBackend:
 
     # --- reading the target ---
 
-    def inspect(self, pid: int | None, ref, point: tuple[float, float] | None) -> Target:
+    def inspect(self, pid: int | None, ref, point: tuple[float, float] | None, front: bool = True) -> Target:
+        """front=False skips the frontmost-app check (a 10 ms run-loop pump), for held keys in a fast loop; the
+        only cost is that a foreground fallback reports activated=True even if the app was already in front."""
         t = Target(pid=pid, ref=ref, point=point)
         if pid is None:
             return t
@@ -90,7 +93,7 @@ class MacBackend:
 
         app = NSRunningApplication.runningApplicationWithProcessIdentifier_(pid)
         t.bundle = str(app.bundleIdentifier() or "") if app is not None else ""
-        t.frontmost = _is_frontmost(pid)
+        t.frontmost = _is_frontmost(pid) if front else False
         if ref is None and point is not None:
             t.ref = element_at(AXUIElementCreateApplication(pid), point)
         if t.ref is None:
@@ -202,13 +205,16 @@ class MacBackend:
     # --- events ---
 
     def _post(self, event, pid: int | None) -> None:
+        """Every event carries WINGMAN_TAG, which is how the input watcher tells it from yours. Only real HID
+        events also mark a short acting window (FOREGROUND_ACTING_S), for what they set off that is not tagged;
+        events posted to a pid mark nothing, so a routine holding keys at 20 Hz never hides your own input."""
         import Quartz
 
         Quartz.CGEventSetIntegerValueField(event, Quartz.kCGEventSourceUserData, WINGMAN_TAG)
-        self._on_acting(0.25)
         if pid is not None:
             Quartz.CGEventPostToPid(pid, event)
         else:
+            self._on_acting(FOREGROUND_ACTING_S)
             Quartz.CGEventPost(Quartz.kCGHIDEventTap, event)
 
     def key_event(self, pid: int | None, code: int, down: bool, flags: int) -> None:
@@ -302,6 +308,7 @@ class MacExecutor:
         self.driver = Driver(self.backend, on_foreground)
         self.last_outcome: Outcome | None = None
         self._key_pid: int | None = None  # raw key()/type_text(): send keystrokes to this process directly
+        self._key_targets: dict[int, Target] = {}
 
     def execute(self, action: Action, point: tuple[float, float] | None, pid: int | None = None, ref=None) -> Outcome:
         """Run `action`. Returns the Outcome (method and lane used); raises if no method could do it."""
@@ -336,10 +343,19 @@ class MacExecutor:
 
     def key_down(self, keys: str, pid: int | None = None, ref=None) -> Outcome:
         """Hold a key (games). Released by key_up, release_all_keys, or automatically after lanes.MAX_HOLD_S."""
-        return self.driver.key_down(self.backend.inspect(pid, ref, None), keys)
+        return self.driver.key_down(self._key_target(pid, ref), keys)
 
     def key_up(self, keys: str, pid: int | None = None, ref=None) -> Outcome:
-        return self.driver.key_up(self.backend.inspect(pid, ref, None), keys)
+        return self.driver.key_up(self._key_target(pid, ref), keys)
+
+    def _key_target(self, pid: int | None, ref) -> Target:
+        """Held keys in a game loop: the bundle id is looked up once per pid, the frontmost check is skipped."""
+        if ref is not None or pid is None:
+            return self.backend.inspect(pid, ref, None, front=False)
+        cached = self._key_targets.get(pid)
+        if cached is None:
+            cached = self._key_targets[pid] = self.backend.inspect(pid, None, None, front=False)
+        return Target(pid=pid, bundle=cached.bundle)
 
     def release_all_keys(self) -> None:
         self.driver.release_all_keys()
@@ -349,6 +365,13 @@ class MacExecutor:
 
     def adjust(self, ref, steps: int, pid: int | None = None) -> Outcome:
         return self.driver.adjust(self.backend.inspect(pid, ref, None), steps)
+
+    def click_at(self, point: tuple[float, float], pid: int, button: str = "left", count: int = 1) -> Outcome:
+        """A real click at a screen point (points, like el.x/el.y and w.window()) inside app `pid`'s window: for
+        canvases and game boards, which have no background form. Always the foreground lane, with the guard:
+        on_foreground first, then the window raised and the app activated, then your pointer and app put back.
+        Refuses a point outside the app's windows, where the click would land in another app."""
+        return self.driver.click_at(self.backend.inspect(pid, None, point), button, count)
 
     def scroll_into_view(self, ref) -> bool:
         return self.backend.perform(ref, "AXScrollToVisible")

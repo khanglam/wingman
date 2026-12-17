@@ -21,7 +21,7 @@ class FakeBackend:
         self.in_foreground = False
         self.menus_open = 0
 
-    def inspect(self, pid, ref, point):
+    def inspect(self, pid, ref, point, front=True):
         t = self.target
         t.pid, t.point = pid, point
         if ref is not None:
@@ -336,3 +336,67 @@ def test_window_frame_maps_points_to_pixels_at_2x():
     assert f.pixel(555, 315) == (255, 0, 0) and f.pixel(501, 301) == (0, 0, 0)
     assert f.region(550, 310, 10, 10).shape == (20, 20, 3)
     assert close((234, 51, 35), (255, 0, 0), 60) and not close((0, 255, 0), (255, 0, 0))
+
+
+# --- follow-up: bundle on outcomes, click_at, acting marks ---
+
+def test_outcomes_carry_the_bundle_id():
+    fb = FakeBackend(button())
+    d = Driver(fb)
+    assert d.run("click", fb.inspect(7, None, (1, 1))).bundle == "com.example"
+    assert d.run("double_click", Target(bundle="com.x")).bundle == "com.x"  # failures too
+    assert d.adjust(button(actions=("AXIncrement",)), 1).bundle == "com.example"
+
+
+def test_click_at_always_uses_the_foreground_lane_with_the_guard():
+    fb = FakeBackend(button())  # a pressable button under the point: still a real click when asked for one
+    seen = []
+    ex = MacExecutor(backend=fb, on_foreground=lambda kind, m: seen.append((kind, m)))
+    o = ex.click_at((10, 10), pid=7)
+    assert (o.ok, o.method, o.lane, o.bundle) == (True, "hid_click", FOREGROUND, "com.example")
+    assert seen == [("click", "hid_click")] and ("hid_click", (10, 10), "left", 1, True) in fb.calls
+    assert ex.click_at((10, 10), pid=7, button="right").kind == "right_click"
+    assert ex.click_at((10, 10), pid=7, count=2).kind == "double_click"
+
+
+def test_click_at_refuses_a_point_outside_the_apps_windows():
+    fb = FakeBackend(Target(bundle="com.example"))  # nothing of the app under the point
+    o = MacExecutor(backend=fb).click_at((5000, 5000), pid=7)
+    assert not o.ok and "not inside" in o.detail and not any(c[0] == "hid_click" for c in fb.calls)
+
+
+def test_only_hid_events_mark_acting(monkeypatch):
+    import sys
+    import types
+
+    from wingman.executor import FOREGROUND_ACTING_S, MacBackend
+
+    posted = []
+    fake = types.SimpleNamespace(
+        kCGEventSourceUserData=42, kCGHIDEventTap=0,
+        CGEventSetIntegerValueField=lambda *a: None,
+        CGEventPostToPid=lambda pid, e: posted.append(("pid", pid)),
+        CGEventPost=lambda tap, e: posted.append(("hid", tap)))
+    monkeypatch.setitem(sys.modules, "Quartz", fake)
+    marks = []
+    b = MacBackend(on_acting=marks.append)
+    for _ in range(20):
+        b._post(object(), 7)
+    assert marks == [] and len(posted) == 20
+    b._post(object(), None)
+    assert marks == [FOREGROUND_ACTING_S] and FOREGROUND_ACTING_S <= 0.1
+
+
+def test_held_keys_look_the_app_up_once_and_skip_the_frontmost_check():
+    calls = []
+
+    class Counting(FakeBackend):
+        def inspect(self, pid, ref, point, front=True):
+            calls.append(front)
+            return super().inspect(pid, ref, point)
+
+    ex = MacExecutor(backend=Counting(Target(bundle="com.game")))
+    for _ in range(5):
+        assert ex.key_down("left", pid=7).bundle == "com.game"
+        ex.key_up("left", pid=7)
+    assert calls == [False]
