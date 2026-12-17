@@ -44,6 +44,7 @@ MODIFIER_FLAGS = {"Command": 0x100000, "Shift": 0x20000, "Alternate": 0x80000, "
 AX_MENU_MODIFIERS = {"Shift": 1, "Alternate": 2, "Control": 4}  # kAXMenuItemModifier*; cmd is implied
 CHAR_KEYCODES = {" ": 49, "\t": 48}
 FOREGROUND_ACTING_S = 0.1
+WHEEL_PX_PER_LINE = 120
 
 
 def parse_keys(combo: str) -> tuple[int, list[str]]:
@@ -104,7 +105,7 @@ class MacBackend:
         t.size = _size(t.ref)
         value = _ax(t.ref, "AXValue")
         t.value = value if isinstance(value, str) else None
-        t.web = _ancestor(t.ref, lambda e: _ax(e, "AXRole") == "AXWebArea") is not None
+        t.web = _page_of(t.ref) is not None or _ancestor(t.ref, lambda e: _ax(e, "AXRole") == "AXWebArea") is not None
         enabled = _ax(t.ref, "AXEnabled")
         t.enabled = enabled if isinstance(enabled, bool) else None
         if t.role in TEXT_ROLES:
@@ -181,6 +182,101 @@ class MacBackend:
         up, down = parts.get("AXDecrementArrow"), parts.get("AXIncrementArrow")
         return (up, down) if up is not None and down is not None else None
 
+    def scroll_probe(self, t: Target):
+        """A function returning a snapshot of the view's scroll state; it changes when the view scrolls. Uses the
+        on-screen positions of a few elements hit-tested inside the view (off-screen elements keep stale positions
+        in Chrome, so they are picked while visible), plus native scroll bar values and visible text ranges."""
+        view = self._view(t)
+        if view is None:
+            return lambda: None
+        refs = _visible_markers(view) if _frame(view) is not None else []
+        area = _ancestor(view, lambda e: _ax(e, "AXRole") == "AXScrollArea")
+        bar = _ax(area, "AXVerticalScrollBar") if area is not None else None
+        kids = (_ax(area, "AXChildren") or []) if area is not None else []
+        texts = [c for c in kids if _ax(c, "AXRole") == "AXTextArea"]
+        pixels = None if refs or bar is not None or texts else self._pixel_digest(t, view)
+
+        def snapshot():
+            return (tuple(_position(r) for r in refs), _ax(bar, "AXValue") if bar is not None else None,
+                    tuple(str(_ax(tx, "AXVisibleCharacterRange")) for tx in texts), pixels() if pixels else None)
+
+        return snapshot
+
+    def _pixel_digest(self, t: Target, view):
+        """Last resort for a view with nothing to watch: a digest of a small 1x capture of its middle (a playing
+        video would count as movement, hence only when no element can be watched)."""
+        import hashlib
+
+        import Quartz
+
+        from wingman.pixels import CaptureError, window_image
+
+        wid, f = self._window_id(t), _frame(view)
+        if wid is None or f is None:
+            return None
+        region = (f[0] + f[2] * 0.25, f[1] + f[3] * 0.25, f[2] * 0.5, f[3] * 0.5)
+        options = Quartz.kCGWindowImageBoundsIgnoreFraming | Quartz.kCGWindowImageNominalResolution
+
+        def digest():
+            try:
+                raw = window_image(region, Quartz.kCGWindowListOptionIncludingWindow, wid, options, srgb=False)
+            except CaptureError:
+                return None
+            return hashlib.md5(raw.data).hexdigest() if raw is not None else None
+
+        return digest
+
+    def _window_id(self, t: Target) -> int | None:
+        import Quartz
+
+        window = _ax(t.ref, "AXWindow") if t.ref is not None else None
+        frame = _frame(window) if window is not None else None
+        if t.pid is None or frame is None:
+            return None
+        infos = Quartz.CGWindowListCopyWindowInfo(Quartz.kCGWindowListOptionOnScreenOnly, Quartz.kCGNullWindowID)
+        for info in infos or []:
+            b = info.get("kCGWindowBounds") or {}
+            if info.get("kCGWindowOwnerPID") == t.pid and info.get("kCGWindowLayer") == 0 and \
+                    abs(b.get("X", 0) - frame[0]) < 2 and abs(b.get("Y", 0) - frame[1]) < 2:
+                return int(info["kCGWindowNumber"])
+        return None
+
+    def covered(self, t: Target) -> bool:
+        """Is the target's window fully covered by other windows (Chrome then defers scrolling and painting)?"""
+        from wingman.pixels import WindowPixels
+
+        wid = self._window_id(t)
+        frame = _frame(_ax(t.ref, "AXWindow")) if wid is not None else None
+        return frame is not None and WindowPixels(t.pid).fully_covered(wid, frame)
+
+    def visible(self, t: Target) -> bool:
+        """Is the element's frame inside the visible part of the view that scrolls it?"""
+        f = _frame(t.ref)
+        view = _view_of(t.ref)
+        v = _frame(view) if view is not None else None
+        if f is None or v is None or f[2] < 1 or f[3] < 1:
+            return False
+        return f[1] + f[3] > v[1] + 1 and f[1] < v[1] + v[3] - 1 and f[0] + f[2] > v[0] and f[0] < v[0] + v[2]
+
+    def frame_center(self, ref):
+        f = _frame(ref)
+        return (f[0] + f[2] / 2, f[1] + f[3] / 2) if f is not None else None
+
+    def _view(self, t: Target):
+        """The element that scrolls for this target: its web page, or its scroll area; with no element, the web
+        page of the app's main window."""
+        if t.ref is None:
+            if t.pid is None:
+                return None
+            window = _ax(AXApp(t.pid), "AXMainWindow") or _ax(AXApp(t.pid), "AXFocusedWindow")
+            if window is None:
+                return None
+            t.ref = _find(window, lambda e: _ax(e, "AXRole") == "AXWebArea", 25)
+            if t.ref is None:
+                return None
+            t.web, t.role = True, "AXWebArea"
+        return _view_of(t.ref)
+
     def scroll_focus(self, t: Target):
         """In a web page: the element arrow keys should go to so they scroll the content under the target (the
         nearest focusable ancestor that does not use arrows itself, else the page)."""
@@ -196,7 +292,11 @@ class MacBackend:
             err, ok = AXUIElementIsAttributeSettable(e, "AXFocused", None)
             return err == 0 and bool(ok) and role not in skip
 
-        return _ancestor(t.ref, focusable) if t.ref is not None else None
+        if t.ref is None:
+            self._view(t)
+        if t.ref is None:
+            return None
+        return _page_of(t.ref) or _ancestor(t.ref, focusable)
 
     def popup_items(self, ref, wait: float = 1.0) -> list[tuple[str, object]]:
         """Items of the menu a pop-up button has open (it takes a moment to appear after AXPress)."""
@@ -282,11 +382,16 @@ class MacBackend:
                    None)
 
     def hid_wheel(self, point: tuple[float, float] | None, dy: int) -> None:
+        """A real scroll wheel event of dy lines (negative = down). Sent in pixels (WHEEL_PX_PER_LINE per line):
+        line events are flipped by the "natural scrolling" setting, pixel events are not (measured: with it on,
+        -10 lines scrolled a page up, -400 px scrolled it down)."""
         import Quartz
 
         if point is not None:
             self.hid_move(point)
-        self._post(Quartz.CGEventCreateScrollWheelEvent(None, Quartz.kCGScrollEventUnitLine, 1, int(dy)), None)
+            time.sleep(0.05)
+        ev = Quartz.CGEventCreateScrollWheelEvent(None, Quartz.kCGScrollEventUnitPixel, 1, int(dy * WHEEL_PX_PER_LINE))
+        self._post(ev, None)
 
     @contextmanager
     def foreground(self, t: Target):
@@ -401,6 +506,10 @@ class MacExecutor:
     def scroll_into_view(self, ref) -> bool:
         return self.backend.perform(ref, "AXScrollToVisible")
 
+    def scroll_to(self, ref, pid: int | None = None) -> Outcome:
+        """Scroll until the element is visible; Outcome.verified says whether it is."""
+        return self.driver.scroll_to(self.backend.inspect(pid, ref, None))
+
     def capabilities(self) -> list[Capability]:
         return self.driver.learned()
 
@@ -473,6 +582,76 @@ def _contains(el, point: tuple[float, float]) -> bool:
         return False
     ok, p = AXValueGetValue(pos, kAXValueCGPointType, None)
     return bool(ok) and p.x - 1 <= point[0] <= p.x + size[0] + 1 and p.y - 1 <= point[1] <= p.y + size[1] + 1
+
+
+def _visible_markers(view, want: int = 8, budget: int = 600) -> list:
+    """Up to `want` elements whose top edge is inside the view now, for watching the view scroll. Chrome reports an
+    element scrolled out of view as clamped to the view's edge with a height of 1, so only elements with a real
+    height whose top lies inside the view count; big containers that span the view are searched inside. Several
+    are kept because fixed and sticky elements (a page's sticky header) never move."""
+    vx, vy, vw, vh = _frame(view)
+    found, queue, reads = [], [view], 0
+    while queue and len(found) < want and reads < budget:
+        el = queue.pop(0)
+        for child in _ax(el, "AXChildren") or []:
+            reads += 1
+            f = _frame(child)
+            if f is None or f[3] <= 2 or f[1] + f[3] <= vy or f[1] >= vy + vh:
+                continue  # off screen, or clamped to the edge
+            if vy + 1 < f[1] < vy + vh - 2:
+                found.append(child)
+                if len(found) == want:
+                    break
+            else:
+                queue.append(child)  # spans the top edge: look inside
+            if reads >= budget:
+                break
+    return found
+
+
+def AXApp(pid: int):
+    from ApplicationServices import AXUIElementCreateApplication
+
+    return AXUIElementCreateApplication(pid)
+
+
+def _page_of(el):
+    """The web page of a Chrome scroll area hit at its edge (an AXScrollArea whose child is the AXWebArea)."""
+    if _ax(el, "AXRole") != "AXScrollArea":
+        return None
+    return next((c for c in (_ax(el, "AXChildren") or []) if _ax(c, "AXRole") == "AXWebArea"), None)
+
+
+def _view_of(el):
+    """The element whose frame is the visible part of what scrolls `el`: its web area, else its scroll area."""
+    page = _page_of(el) or _ancestor(el, lambda e: _ax(e, "AXRole") == "AXWebArea")
+    return page or _ancestor(el, lambda e: _ax(e, "AXRole") == "AXScrollArea")
+
+
+def _frame(el) -> tuple[float, float, float, float] | None:
+    pos, size = _position(el), _size(el) if el is not None else None
+    return (pos[0], pos[1], size[0], size[1]) if pos is not None and size is not None else None
+
+
+def _position(el) -> tuple[float, float] | None:
+    from ApplicationServices import AXValueGetValue, kAXValueCGPointType
+
+    v = _ax(el, "AXPosition") if el is not None else None
+    if v is None:
+        return None
+    ok, p = AXValueGetValue(v, kAXValueCGPointType, None)
+    return (round(p.x, 1), round(p.y, 1)) if ok else None
+
+
+def _find(el, pred, depth: int):
+    if pred(el):
+        return el
+    if depth <= 0:
+        return None
+    for c in _ax(el, "AXChildren") or []:
+        if (r := _find(c, pred, depth - 1)) is not None:
+            return r
+    return None
 
 
 def _is_main(window) -> bool:

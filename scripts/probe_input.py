@@ -205,10 +205,15 @@ class ChromePage:
         return found[0] if found else None
 
     def close(self) -> None:
+        import os
+        import signal
+
         app = NSRunningApplication.runningApplicationWithProcessIdentifier_(self.pid)
         if app is not None:
             app.terminate()
-        time.sleep(1.0)
+        if wait_until(lambda: app is None or app.isTerminated(), 3, 0.1) is None:
+            os.kill(self.pid, signal.SIGTERM)  # terminate was ignored once (frontmost, after a foreground run)
+            time.sleep(1.0)
         shutil.rmtree(self.profile, ignore_errors=True)
 
 

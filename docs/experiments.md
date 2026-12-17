@@ -1183,3 +1183,66 @@ processes open. The `find` action itself was never exercised in this run (the br
 What this shows about the product: a request that says "this page" is carried out on whatever window is in
 front, and scrolling a web page currently goes through the real scroll wheel. Both are as designed; neither is
 safe when the wrong window is in front.
+
+### Scrolling web pages (2026-12-17)
+
+Why: on a live Wikipedia article (Chrome frontmost), several `scroll` actions failed with "ax_scroll_bar: no
+effect". Chrome's web area exposes no scroll bar to Accessibility: no AXScrollBar, no AXVerticalScrollBar, and
+nothing settable except AXFocused (actions: AXShowMenu, AXScrollToVisible). The scroll-bar method could never work
+there.
+
+Methods on a long test page (own Chrome process; the page's scrollY polled from its title as ground truth).
+"Background, visible" = our small TextEdit document frontmost, the Chrome window raised beside it; "partly" = that
+document over part of it.
+
+| Method | Covered | Background, visible | Partly covered | Frontmost | Amount |
+|---|---|---|---|---|---|
+| AXScrollToVisible on an element further down | yes | yes | yes | yes | to the element; ~60 ms |
+| PageDown / PageUp to the pid (web area focused, or not, or focus in a text field) | held until uncovered | yes | yes | yes | 693 px (~90 % of the view) |
+| Space to the pid | held | yes | yes | yes | 693 px |
+| Arrow down to the pid (web area focused) | held | yes | yes | yes | 40 px |
+| End to the pid | held | yes | yes | yes | to the bottom |
+| cmd+down to the pid | no | no | no | no | - |
+| real wheel, line units (foreground) | - | - | - | wrong direction | natural scrolling (on) flips line events: -10 lines scrolled up 120 px |
+| real wheel, pixel units (foreground) | after bringing it forward: yes, ~270 ms | - | - | yes | exactly the pixels (-400 → 400 px down) |
+
+Two traps found while measuring:
+- Chrome reports elements scrolled out of view as clamped to the view's edge (height 1), so their positions do not
+  change. Sticky and fixed elements (Wikipedia's sticky header, a floating widget) never move either.
+- A real wheel into a window just brought forward lands ~0.3 s later, so its effect must be watched after the
+  window is in front.
+
+Implemented (Driver.scroll / Driver.scroll_to, MacExecutor.scroll_to):
+- Web page, window not fully covered: focus the web area and post PageDown/PageUp (every 5 lines of dy) plus
+  arrow keys (the rest) to the pid. Background lane.
+- Web page, window fully covered: the real wheel in pixel units (120 px per line) through the foreground lane with
+  the guard. Chrome holds keys sent to a covered page and applies them when it is uncovered, so keys first and then
+  the wheel would scroll twice.
+- Native view: the scroll bar's arrow buttons (background), then the real wheel.
+- If a background method reached the view and nothing moved, the view is at its end: no real wheel, report it.
+- Verification: positions of up to 8 elements whose top edge is inside the view (searched inside containers that
+  span it), plus native scroll-bar values and visible text ranges. When nothing can be watched, a digest of a small
+  1x capture of the view's middle. A real wheel is watched from inside the guard, after the window is in front.
+- MacExecutor.scroll_to(ref, pid) is AXScrollToVisible, verified by the element's frame entering its view. It works
+  even when the window is covered.
+- The wheel (also the raw MacExecutor.scroll) now uses pixel units: the old line-unit wheel went the wrong way with
+  natural scrolling on.
+
+Results through MacExecutor.execute / scroll_to:
+
+| Case | Test page | Wikipedia ("History of the United Kingdom", new window of the user's Chrome) |
+|---|---|---|
+| frontmost, dy=-5 / -2 / +5 | pid_scroll_keys, ok, 195-216 ms | pid_scroll_keys, ok, 177-308 ms |
+| background visible, dy=-5 / -2 | pid_scroll_keys, ok, 215 ms | - |
+| partly covered, dy=-5 / +5 | pid_scroll_keys, ok, ~200 ms | pid_scroll_keys, ok, 142-160 ms |
+| fully covered, dy=-5 / -2 | hid_wheel (foreground, guard), ok, 530-770 ms, 600 / 240 px | hid_wheel (foreground), ok, 821 ms |
+| scroll_to an element far down, any condition | ax_scroll_to_visible, verified, 55-75 ms | ax_scroll_to_visible, verified, 50-56 ms |
+| dy=-5 at the bottom (visible) | refused to use the wheel, ok=False, ~0.9 s | - |
+| TextEdit dy=-10 / +5 / at the end | ax_scroll_bar verified / verified / ok=False, no wheel | - |
+
+Outcome details (MacExecutor.execute raises RuntimeError "could not scroll: <detail>"):
+- `the page did not move; it is probably already at the bottom` (or `top` for dy > 0)
+- `nothing moved; this view is probably already at the bottom, or it does not scroll` (native or unknown view)
+- `this view cannot be scrolled from here: <methods tried>`
+- scroll_to: `asked the app to scroll that element into view, but it is still not visible`,
+  `that element cannot be scrolled into view`, `no element to scroll to`

@@ -84,10 +84,15 @@ class GamePage:
     def close(self) -> None:
         from AppKit import NSRunningApplication
 
+        import os
+        import signal
+
         app = NSRunningApplication.runningApplicationWithProcessIdentifier_(self.pid)
         if app is not None:
             app.terminate()
-        time.sleep(1.0)
+        if wait_until(lambda: app is None or app.isTerminated(), 3, 0.1) is None:
+            os.kill(self.pid, signal.SIGTERM)
+            time.sleep(1.0)
         shutil.rmtree(self.profile, ignore_errors=True)
 
 

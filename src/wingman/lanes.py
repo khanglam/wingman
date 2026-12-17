@@ -23,6 +23,9 @@ input lane"; rerun with scripts/probe_input.py). The facts this module relies on
   run (cmd+a selects nothing). An enabled menu item with that shortcut can be pressed through Accessibility
   instead (works in the background for app-level items such as File > New; text items like Select All are
   disabled while the app is inactive).
+- Chrome's web area has no scroll bar in Accessibility. A web page scrolls in the background with PageDown /
+  PageUp / arrow keys posted to the pid (web area focused), but only while the window is not fully covered (the
+  scroll is applied when it is uncovered). AXScrollToVisible works in every case, covered included.
 - Setting AXValue on a text field fires `input` in web pages (React-style controlled inputs update too) and is
   the fastest way to fill an empty field. AXSelectedText inserts at the caret in native apps; Chrome ignores it.
 
@@ -45,6 +48,9 @@ POINT_SENSITIVE_ROLES = {"AXImage", "AXWebArea", "AXScrollArea", "AXLayoutArea",
 POINT_SENSITIVE_SIZE = 160.0  # points: a pressable element larger than this may care where it is clicked
 MAX_HOLD_S = 5.0  # a held key is released automatically after this, unless key_up comes first
 MAX_SCROLL_STEPS = 60
+LINES_PER_PAGE = 5  # scroll dy: every 5 lines is one PageDown/PageUp (~90 % of the view), the rest arrow keys (~40 px)
+SCROLL_SETTLE_S = 0.8  # how long to watch for the view to move
+FOREGROUND_SETTLE_S = 1.2  # a wheel into a window just brought forward lands ~0.3 s later
 TYPEAHEAD_S = 1.1  # Chrome resets a <select>'s type-ahead after ~1 s without keys
 
 # The methods each action kind can use, in the order measurements justify. Foreground methods come last.
@@ -153,6 +159,10 @@ class Backend(Protocol):
     def key_event(self, pid: int | None, code: int, down: bool, flags: int) -> None: ...
     def menu_item(self, pid: int, char: str, mods: list[str]): ...
     def scroll_arrows(self, target: Target) -> tuple[object, object] | None: ...
+    def scroll_probe(self, target: Target): ...  # () -> snapshot of the view's scroll state, compared for equality
+    def covered(self, target: Target) -> bool: ...
+    def visible(self, target: Target) -> bool: ...
+    def frame_center(self, ref) -> tuple[float, float] | None: ...
     def scroll_focus(self, target: Target): ...
     def hid_click(self, point: tuple[float, float], button: str, count: int) -> None: ...
     def hid_wheel(self, point: tuple[float, float] | None, dy: int) -> None: ...
@@ -331,6 +341,8 @@ class Driver:
             count: int = 1, only: tuple[str, ...] | None = None, append: bool = False) -> Outcome:
         if (refused := refusal(kind, t, text, append)) is not None:
             return refused
+        if kind == "scroll":
+            return self.scroll(t, dy)
         if kind == "type" and not append and replaceable(t, text):
             return self.set_text(t, text)
         mods: tuple[str, ...] = ()
@@ -463,6 +475,121 @@ class Driver:
                 return None if t.web or value is None else False
             time.sleep(0.02)
 
+    def scroll(self, t: Target, dy: int) -> Outcome:
+        """Scroll the view under the target by dy lines (negative = down; 5 lines = about a page) and check that it
+        moved. Web pages: PageDown/PageUp and arrow keys to the pid; native views: the scroll bar's arrow buttons;
+        last, a real scroll wheel through the foreground lane. A web page whose window is visible but did not move
+        is at its end: the real wheel would not move it either, so it is not used (same for a native view whose scroll
+        bar buttons were pressed). A fully covered web page gets the real wheel at once: Chrome holds keys sent to
+        it and would apply them on uncovering, on top of the wheel."""
+        down = dy < 0
+        if t.web and self.b.covered(t):
+            methods = ["hid_wheel"]  # keys to a fully covered page are held and applied on uncovering: no double scroll
+        elif t.web:
+            methods = ["pid_scroll_keys", "hid_wheel"]
+        elif t.pid is not None:
+            methods = ["ax_scroll_bar", "hid_wheel"]
+        else:
+            methods = ["hid_wheel"]
+        avoid = self.avoid.get((t.bundle, "scroll"), set())
+        methods = [m for m in methods if m not in avoid]
+        probe = self.b.scroll_probe(t)
+        before = probe()
+        tried: list[str] = []
+        background_ran = False
+        for m in methods:
+            if m == "hid_wheel":
+                if t.point is None and t.ref is not None:
+                    t.point = self.b.frame_center(t.ref)
+                if t.point is None:
+                    tried.append("hid_wheel: no point to scroll at")
+                    continue
+                if background_ran:
+                    break  # a background method reached the view and it did not move: it is at its end
+            lane = lane_of(m)
+            try:
+                if lane == FOREGROUND:
+                    self.on_foreground("scroll", m)
+                    with self.b.foreground(t):
+                        # watch from here: a window that was covered reports stale positions until it is in front
+                        fg_probe = self.b.scroll_probe(t)
+                        fg_before = fg_probe()
+                        done = self._scroll_step(m, t, dy)
+                        moved = done and self._moved(fg_probe, fg_before, FOREGROUND_SETTLE_S)
+                else:
+                    done = self._scroll_step(m, t, dy)
+                    moved = done and self._moved(probe, before)
+                    background_ran = background_ran or done
+            except Exception as e:  # noqa: BLE001 - try the next method
+                tried.append(f"{m}: {e}")
+                continue
+            if moved:
+                if t.bundle:
+                    self._learned[(t.bundle, "scroll")] = Capability(t.bundle, "scroll", m, lane, True, time.time())
+                return Outcome(True, "scroll", m, lane, lane == FOREGROUND and not t.frontmost, "; ".join(tried),
+                               t.bundle, verified=True)
+            tried.append(f"{m}: {'nothing moved' if done else 'not possible here'}")
+        where = "bottom" if down else "top"
+        if t.web and t.pid is not None and not self.b.covered(t):
+            detail = f"the page did not move; it is probably already at the {where}"
+        elif any("nothing moved" in x for x in tried):
+            detail = f"nothing moved; this view is probably already at the {where}, or it does not scroll"
+        else:
+            detail = "this view cannot be scrolled from here: " + "; ".join(tried)
+        return Outcome(False, "scroll", detail=detail, bundle=t.bundle, verified=False)
+
+    def scroll_to(self, t: Target) -> Outcome:
+        """Scroll until the element is visible (AXScrollToVisible: works in web pages even when the window is
+        covered, and in native lists). Verified by the element's frame entering its view."""
+        if t.ref is None:
+            return Outcome(False, "scroll", detail="no element to scroll to", bundle=t.bundle)
+        if self.b.visible(t):
+            return Outcome(True, "scroll", "already_visible", BACKGROUND, bundle=t.bundle, verified=True)
+        if not self.b.perform(t.ref, "AXScrollToVisible"):
+            return Outcome(False, "scroll", detail="that element cannot be scrolled into view", bundle=t.bundle)
+        deadline = time.monotonic() + SCROLL_SETTLE_S
+        while time.monotonic() < deadline:
+            if self.b.visible(t):
+                return Outcome(True, "scroll", "ax_scroll_to_visible", BACKGROUND, bundle=t.bundle, verified=True)
+            time.sleep(0.03)
+        return Outcome(False, "scroll", "ax_scroll_to_visible", BACKGROUND, bundle=t.bundle, verified=False,
+                       detail="asked the app to scroll that element into view, but it is still not visible")
+
+    def _moved(self, probe, before, settle: float | None = None) -> bool:
+        deadline = time.monotonic() + (SCROLL_SETTLE_S if settle is None else settle)
+        while True:
+            if probe() != before:
+                return True
+            if time.monotonic() >= deadline:
+                return False
+            time.sleep(0.03)
+
+    def _scroll_step(self, m: str, t: Target, dy: int) -> bool:
+        from wingman.executor import KEYCODES
+
+        b = self.b
+        if m == "ax_scroll_bar":
+            arrows = b.scroll_arrows(t)  # (up, down) arrow buttons of the vertical scroll bar under the target
+            if arrows is None:
+                return False
+            arrow = arrows[0] if dy > 0 else arrows[1]
+            return all(b.perform(arrow, "AXPress") for _ in range(min(abs(dy), MAX_SCROLL_STEPS)))
+        if m == "pid_scroll_keys":
+            el = b.scroll_focus(t)
+            if el is None or not b.make_key_target(Target(pid=t.pid, ref=el, web=True)):
+                return False
+            pages, lines = divmod(min(abs(dy), MAX_SCROLL_STEPS), LINES_PER_PAGE)
+            page_key, line_key = ("pageup", "up") if dy > 0 else ("pagedown", "down")
+            for code in [KEYCODES[page_key]] * pages + [KEYCODES[line_key]] * lines:
+                b.key_event(t.pid, code, True, 0)
+                b.key_event(t.pid, code, False, 0)
+            return True
+        if m == "hid_wheel":
+            for _ in range(min(abs(dy), MAX_SCROLL_STEPS)):
+                b.hid_wheel(t.point, 1 if dy > 0 else -1)
+            return True
+        return False
+
     def click_at(self, t: Target, button: str = "left", count: int = 1) -> Outcome:
         """A real click at t.point, foreground lane only (canvases). t.ref must be the app's element under the
         point: without one the point is outside the app's windows and the click would hit another app."""
@@ -513,28 +640,6 @@ class Driver:
                     time.sleep(0.02)
                 b.key_event(pid, code, False, flags)
                 self.held.up(pid, code)
-            return True
-        if m == "ax_scroll_bar":
-            arrows = b.scroll_arrows(t)  # (up, down) arrow buttons of the vertical scroll bar under the target
-            if arrows is None:
-                return False
-            arrow = arrows[0] if dy > 0 else arrows[1]
-            return all(b.perform(arrow, "AXPress") for _ in range(min(abs(dy), MAX_SCROLL_STEPS)))
-        if m == "pid_scroll_keys":
-            el = b.scroll_focus(t)
-            if el is None:
-                return False
-            if not b.make_key_target(Target(pid=t.pid, ref=el)):
-                return False
-            from wingman.executor import KEYCODES
-
-            code = KEYCODES["up" if dy > 0 else "down"]
-            for _ in range(min(abs(dy), MAX_SCROLL_STEPS)):
-                b.key_event(t.pid, code, True, 0)
-                b.key_event(t.pid, code, False, 0)
-            return True
-        if m == "hid_wheel":
-            b.hid_wheel(t.point, dy)
             return True
         return False
 

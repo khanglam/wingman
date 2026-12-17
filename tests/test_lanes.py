@@ -25,6 +25,13 @@ class FakeBackend:
         self.ignore_value_set = False  # an app that accepts AXValue but does not apply it
         self.stale_reads = False  # Chrome with a covered window: Accessibility keeps showing the old value
         self._selected_all = False
+        # A tiny scrolling model: keys/arrows/wheel move `scroll_pos` unless the view is at its end; keys posted to
+        # the pid do nothing while the window is covered (Chrome defers them).
+        self.scroll_pos = 0
+        self.at_end = False
+        self.window_covered = False
+        self.element_visible = False
+        self.becomes_visible = True
 
     def inspect(self, pid, ref, point, front=True):
         t = self.target
@@ -35,7 +42,12 @@ class FakeBackend:
 
     def perform(self, ref, action):
         self.calls.append(("perform", ref, action))
-        return self.results.get(action, True)
+        ok = self.results.get(action, True)
+        if ok and action == "AXPress" and ref in ("up", "down") and not self.at_end:
+            self.scroll_pos += 1 if ref == "up" else -1
+        if ok and action == "AXScrollToVisible" and self.becomes_visible:
+            self.element_visible = True
+        return ok
 
     def set_attr(self, ref, attr, value):
         self.calls.append(("set", attr, value))
@@ -61,6 +73,9 @@ class FakeBackend:
 
     def key_event(self, pid, code, down, flags):
         self.calls.append(("key", pid, code, down, flags, self.in_foreground))
+        moves = {KEYCODES["pagedown"]: -10, KEYCODES["pageup"]: 10, KEYCODES["down"]: -1, KEYCODES["up"]: 1}
+        if down and code in moves and not self.at_end and not (pid is not None and self.window_covered):
+            self.scroll_pos += moves[code]
         if down and flags & 0x100000 and code in (KEYCODES["down"], KEYCODES["a"]):
             self._selected_all = True
         elif down and code == KEYCODES["delete"] and self._selected_all:
@@ -81,6 +96,20 @@ class FakeBackend:
 
     def hid_wheel(self, point, dy):
         self.calls.append(("hid_wheel", point, dy, self.in_foreground))
+        if not self.at_end:
+            self.scroll_pos += dy
+
+    def scroll_probe(self, t):
+        return lambda: self.scroll_pos
+
+    def covered(self, t):
+        return self.window_covered
+
+    def visible(self, t):
+        return self.element_visible
+
+    def frame_center(self, ref):
+        return (50.0, 50.0)
 
     @contextmanager
     def foreground(self, t):
@@ -220,16 +249,70 @@ def test_shortcut_without_an_enabled_menu_item_uses_the_foreground():
     assert ("key", None, KEYCODES["a"], True, 0x100000, True) in fb.calls
 
 
-def test_scrolling_web_content_sends_arrow_keys_native_presses_scroll_bar_arrows():
+@pytest.fixture
+def quick_scroll(monkeypatch):
+    monkeypatch.setattr("wingman.lanes.SCROLL_SETTLE_S", 0.01)
+    monkeypatch.setattr("wingman.lanes.FOREGROUND_SETTLE_S", 0.01)
+
+
+def keys_down(fb):
+    return [c[2] for c in fb.calls if c[0] == "key" and c[3]]
+
+
+def test_web_scroll_pages_and_lines_with_keys_and_checks_it_moved(quick_scroll):
     fb = FakeBackend(button(web=True))
-    o = Driver(fb).run("scroll", fb.inspect(7, None, (1, 1)), dy=-3)
-    assert o.method == "pid_scroll_keys"
-    assert [c[2] for c in fb.calls if c[0] == "key" and c[3]] == [KEYCODES["down"]] * 3
+    o = Driver(fb).run("scroll", fb.inspect(7, None, (1, 1)), dy=-7)
+    assert (o.ok, o.method, o.lane, o.verified) == (True, "pid_scroll_keys", BACKGROUND, True)
+    assert keys_down(fb) == [KEYCODES["pagedown"], KEYCODES["down"], KEYCODES["down"]]  # 5 lines = a page
+    fb = FakeBackend(button(web=True))
+    Driver(fb).run("scroll", fb.inspect(7, None, (1, 1)), dy=5)
+    assert keys_down(fb) == [KEYCODES["pageup"]]
+
+
+def test_a_visible_page_that_does_not_move_is_at_its_end_and_the_cursor_is_not_used(quick_scroll):
+    fb = FakeBackend(button(web=True))
+    fb.at_end = True
+    seen = []
+    o = Driver(fb, on_foreground=lambda k, m: seen.append(m)).run("scroll", fb.inspect(7, None, (1, 1)), dy=-5)
+    assert (o.ok, o.verified, o.detail) == (False, False, "the page did not move; it is probably already at the bottom")
+    assert seen == [] and not any(c[0] == "hid_wheel" for c in fb.calls)
+    o = Driver(fb).run("scroll", fb.inspect(7, None, (1, 1)), dy=5)
+    assert o.detail.endswith("already at the top")
+
+
+def test_a_covered_page_falls_back_to_the_real_wheel_with_the_guard(quick_scroll):
+    fb = FakeBackend(button(web=True))
+    fb.window_covered = True
+    seen = []
+    o = Driver(fb, on_foreground=lambda k, m: seen.append(m)).run("scroll", fb.inspect(7, None, (1, 1)), dy=-2)
+    assert (o.ok, o.method, o.lane, o.activated) == (True, "hid_wheel", FOREGROUND, True)
+    assert seen == ["hid_wheel"] and [c[3] for c in fb.calls if c[0] == "hid_wheel"] == [True, True]
+    assert keys_down(fb) == []  # no keys: Chrome would apply them later, on top of the wheel
+
+
+def test_native_scroll_uses_the_scroll_bar_and_verifies(quick_scroll):
     fb = FakeBackend(button(web=False), results={"arrows": ("up", "down")})
     o = Driver(fb).run("scroll", fb.inspect(7, None, (1, 1)), dy=2)
-    assert o.method == "ax_scroll_bar" and fb.calls.count(("perform", "up", "AXPress")) == 2
+    assert (o.method, o.verified) == ("ax_scroll_bar", True) and fb.calls.count(("perform", "up", "AXPress")) == 2
     fb = FakeBackend(button(web=False), results={"arrows": None})
     assert Driver(fb).run("scroll", fb.inspect(7, None, (1, 1)), dy=2).method == "hid_wheel"
+    fb = FakeBackend(button(web=False), results={"arrows": ("up", "down")})
+    fb.at_end = True
+    o = Driver(fb).run("scroll", fb.inspect(7, None, (1, 1)), dy=-2)
+    assert not o.ok and o.detail == "nothing moved; this view is probably already at the bottom, or it does not scroll"
+    assert not any(c[0] == "hid_wheel" for c in fb.calls)  # the scroll bar reached it: no real wheel at the end
+
+
+def test_scroll_to_an_element(quick_scroll):
+    fb = FakeBackend(button(ref="m10"))
+    o = Driver(fb).scroll_to(fb.inspect(7, "m10", None))
+    assert (o.ok, o.method, o.verified) == (True, "ax_scroll_to_visible", True)
+    assert Driver(fb).scroll_to(fb.inspect(7, "m10", None)).method == "already_visible"
+    fb = FakeBackend(button(ref="m10"))
+    fb.becomes_visible = False
+    o = Driver(fb).scroll_to(fb.inspect(7, "m10", None))
+    assert (o.ok, o.verified) == (False, False) and "still not visible" in o.detail
+    assert MacExecutor(backend=FakeBackend(button(ref="x"))).scroll_to("x", pid=7).ok
 
 
 def test_no_applicable_method_is_a_failure():
