@@ -1,25 +1,14 @@
-"""Fakes for skills, routines and the World: a clock that advances when slept, a scriptable app, and an in-memory
-tic-tac-toe game behind a fake observer/executor pair."""
+"""Fakes for skills, routines and the World: a scriptable app, a scripted brain, slow models, a live session wired
+to them, and a reference tic-tac-toe routine. The clock and the tic-tac-toe game come from wingman.sims."""
 
 from __future__ import annotations
 
-import random
 from dataclasses import dataclass, field
 
 from wingman.perception import Element, Observation
 from wingman.runner import ActionRunner
+from wingman.sims import SimClock as FakeClock, TicTacToe  # noqa: F401 - re-exported for the tests
 from wingman.world import Budget, World
-
-
-class FakeClock:
-    def __init__(self):
-        self.now = 0.0
-
-    def __call__(self) -> float:
-        return self.now
-
-    def sleep(self, seconds: float) -> None:
-        self.now += max(seconds, 0.001)
 
 
 @dataclass
@@ -74,74 +63,12 @@ def make_world(app, *, clock=None, cancel=None, control=None, budget=None, confi
 # ---------------------------------------------------------------- tic-tac-toe
 
 
-LINES = [(0, 1, 2), (3, 4, 5), (6, 7, 8), (0, 3, 6), (1, 4, 7), (2, 5, 8), (0, 4, 8), (2, 4, 6)]
-
-
-class TicTacToe:
-    """9 buttons labelled "" / "X" / "O", a status text and a Reset button, in a browser page. The bot (O) moves
-    at random right after each X, like the Easy level of the benchmark page."""
-
-    pid = 42
-    name = "Google Chrome"
-
-    def __init__(self, seed: int = 3):
-        self.rng = random.Random(seed)
-        self.board = [""] * 9
-        self.status = "Your turn"
-        self.games = 0
-        self.x_wins = 0
-        self.presses = 0
-
-    def winner(self) -> str:
-        for a, b, c in LINES:
-            if self.board[a] and self.board[a] == self.board[b] == self.board[c]:
-                return self.board[a]
-        return "draw" if all(self.board) else ""
-
-    def finish_if_over(self) -> bool:
-        w = self.winner()
-        if not w:
-            return False
-        self.games += 1
-        self.status = {"X": "Player (X) has won!", "O": "AI (O) has won!", "draw": "It's a draw!"}[w]
-        self.x_wins += w == "X"
-        return True
-
-    def press(self, ref) -> bool:
-        self.presses += 1
-        kind, index = ref
-        if kind == "reset":
-            self.board, self.status = [""] * 9, "Your turn"
-        elif self.status == "Your turn" and not self.board[index]:
-            self.board[index] = "X"
-            if not self.finish_if_over():
-                self.board[self.rng.choice([i for i in range(9) if not self.board[i]])] = "O"
-                self.finish_if_over()
-        return True
-
-    # observer
-    def observe(self, vision, pid=None):
-        els = [Element(i + 1, "AXButton", self.board[i], "", 100 + 60 * (i % 3), 100 + 60 * (i // 3), 50, 50,
-                       ref=("cell", i)) for i in range(9)]
-        els.append(Element(10, "AXStaticText", self.status, "", 100, 300, 200, 20, interactive=False))
-        els.append(Element(11, "AXButton", "Reset", "", 100, 340, 80, 24, ref=("reset", 0)))
-        return Observation("Google Chrome", els, pid=42)
-
-    # executor
-    def execute(self, action, point, pid=None, ref=None):
-        if action.kind == "click" and ref is not None:
-            self.press(ref)
-
-    def press_element(self, ref):
-        return self.press(ref)
-
-
 TIC_TAC_TOE_ROUTINE = '''
 LINES = [(0, 1, 2), (3, 4, 5), (6, 7, 8), (0, 3, 6), (1, 4, 7), (2, 5, 8), (0, 4, 8), (2, 4, 6)]
 
 
 def cells(w):
-    return [b for b in w.find(role="Button") if b.label in ("", "X", "O")]
+    return [b for b in w.find(role="Button") if b.text in ("", "X", "O")]
 
 
 def pick(board):
@@ -158,20 +85,19 @@ def pick(board):
 
 def run(w):
     for _ in range(200):
-        if w.has_text("Player (X) has won"):
-            w.done("the page says Player (X) has won")
-        if w.has_text("has won") or w.has_text("draw"):
-            w.click(w.find(role="Button", label="Reset")[0])
+        if w.has_text("X wins"):
+            w.done("the page says X wins")
+        if w.has_text("O wins") or w.has_text("Draw"):
+            w.click(w.find(role="Button", text="New game")[0])
+            w.wait_change()
+            continue
+        if not w.has_text("Your turn"):
             w.wait_change()
             continue
         squares = cells(w)
         if len(squares) != 9:
             w.fail(f"expected 9 squares, found {len(squares)}")
-        board = [s.label for s in squares]
-        if board.count("X") > board.count("O"):
-            w.wait_change()
-            continue
-        move = pick(board)
+        move = pick([s.text for s in squares])
         if move is None:
             w.wait(0.5)
             continue

@@ -18,12 +18,17 @@ from wingman.routines import API_DOC, extract_code
 from wingman.skills import slugify
 
 ROUTINE_RULES = """Rules:
-- Define def run(w): and put everything in it (helper functions are fine).
+- Define def run(w): and put everything in it (helper functions are fine). Keep it short: under 80 lines.
+- Read what elements show from el.text only. An element that shows nothing has el.text == "".
+- Only test for texts that are on the screen now or that the request tells you. Never guess the wording of a
+  message you have not seen. If you do not know what a later message will say, detect the state from the
+  elements instead (e.g. no squares with text "" left, three equal marks in a line).
 - Re-read the screen (w.find / w.look / w.has_text) after EVERY action. Never assume an action worked.
 - Decide every move from what the screen shows now. Element ids change between reads: find elements by role,
-  label, value or position each time.
+  text or position each time.
 - Loop until the goal is visibly reached. Call w.done("...") only when the screen shows it, saying what it shows.
 - Where someone else acts (an opponent, a page loading), call w.wait_change() or w.wait(0.5), then read again.
+- Use w.note("...") to write down what you see at important points; it helps if the program has to be fixed.
 - If the screen shows something unexpected, or nothing changes after a few tries, call w.fail("why").
   Never loop forever.
 - Do the request and nothing more. Never type text the user did not give.
@@ -35,7 +40,7 @@ def run(w):
     for _ in range(50):
         if w.has_text("Finished"):
             w.done("the wizard says Finished")
-        buttons = w.find(role="Button", label="Next")
+        buttons = w.find(role="Button", text="Next")
         if not buttons:
             w.fail("no Next button and no Finished text")
         w.click(buttons[0])
@@ -56,8 +61,9 @@ The program gets `w`, the screen. Use only this API:
 
 REPAIR_SYSTEM = WRITE_SYSTEM + """
 
-You are fixing a program that did not reach the goal. Find the cause in the problem, the trace and the screen.
-Keep what worked, change what failed, and reply with the whole corrected program."""
+You are fixing a program that did not reach the goal. Find the cause in the facts given: the problem, the texts
+it looked for that never appeared, what it did, its notes and the screen. Change what caused the failure (do not
+return the same program) and reply with the whole corrected program."""
 
 GENERALIZE_SYSTEM = """You turn a recorded computer task into a reusable skill, or decide it is not reusable.
 Reply with one JSON object and nothing else:
@@ -80,8 +86,11 @@ class AuthorError(RuntimeError):
     """A slow model's reply could not be used."""
 
 
+SCREEN_HEADER = 'SCREEN NOW (one element per line: [id] role text="..." x=.. y=..; text="" = shows no text):'
+
+
 def screen_block(app: str, screen_text: str) -> str:
-    return f"APP: {app or 'unknown'}\nSCREEN NOW (one element per line: [id] role label value x y):\n{screen_text}"
+    return f"APP: {app or 'unknown'}\n{SCREEN_HEADER}\n{screen_text}"
 
 
 def write_routine_prompt(request: str, screen_text: str, app: str, tried: list[str], lessons: list[str]) -> str:
@@ -95,11 +104,16 @@ def write_routine_prompt(request: str, screen_text: str, app: str, tried: list[s
 
 
 def repair_routine_prompt(request: str, code: str, problem: str, trace: list[str], screen_text: str,
-                          app: str = "") -> str:
+                          app: str = "", notes: list[str] | None = None, grounding: str = "") -> str:
     numbered = "\n".join(f"{i:>3}| {line}" for i, line in enumerate(code.rstrip("\n").split("\n"), start=1))
     parts = [f"REQUEST: {request}", f"YOUR PROGRAM:\n{numbered}", f"PROBLEM: {problem}"]
-    if trace:
-        parts.append("WHAT IT DID (last steps):\n" + "\n".join(trace[-20:]))
+    if grounding:
+        parts.append(grounding)
+    steps = [t for t in trace if not t.startswith("note: ")]
+    if steps:
+        parts.append("WHAT IT DID (last steps):\n" + "\n".join(steps[-20:]))
+    if notes:
+        parts.append("ITS NOTES (last):\n" + "\n".join(f"- {n[:200]}" for n in notes[-10:]))
     parts.append(screen_block(app, screen_text))
     parts.append("Reply with the whole corrected program.")
     return "\n\n".join(parts)
@@ -119,8 +133,9 @@ def write_routine(client, request: str, screen_text: str, app: str = "", tried: 
 
 
 def repair_routine(client, request: str, code: str, problem: str, trace: list[str], screen_text: str,
-                   app: str = "") -> str:
-    reply = client.complete(REPAIR_SYSTEM, repair_routine_prompt(request, code, problem, trace, screen_text, app))
+                   app: str = "", notes: list[str] | None = None, grounding: str = "") -> str:
+    reply = client.complete(REPAIR_SYSTEM, repair_routine_prompt(request, code, problem, trace, screen_text, app,
+                                                                 notes, grounding))
     return _code_from(reply)
 
 

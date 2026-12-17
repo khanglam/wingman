@@ -221,5 +221,5 @@ def test_reference_tic_tac_toe_routine_beats_the_bot():
     world = make_world(game, budget=Budget(max_actions=400))
     r = run_routine(TIC_TAC_TOE_ROUTINE, world)
     assert r.success, r.error
-    assert game.x_wins == 1 and game.status == "Player (X) has won!"
+    assert game.x_wins == 1 and game.status == "X wins"
     assert os.getcwd()  # the routine did not touch the process

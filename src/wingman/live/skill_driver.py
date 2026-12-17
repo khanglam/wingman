@@ -16,13 +16,13 @@ from collections import Counter
 from dataclasses import dataclass, field
 from typing import Callable
 
-from wingman import author
+from wingman import author, grounding
 from wingman.actions import Action
+from wingman.develop import develop
 from wingman.perception import Observation
-from wingman.routines import run_routine
 from wingman.runner import resolve
 from wingman.skills import Skill, SkillStore, parameterize, run_skill, slugify
-from wingman.world import Budget, Halt, World, locator_for
+from wingman.world import Budget, World, locator_for
 
 MACRO_MIN_STEPS, MACRO_MAX_STEPS = 2, 25
 RECORDED_FIELDS = ("kind", "text", "keys", "dy", "app", "url", "risky")
@@ -79,7 +79,7 @@ class Task:
     skill_runs: dict = field(default_factory=dict)  # skill name -> [all ok, seconds]
     automate_tried: bool = False
     routine_attempts: int = 0
-    candidate: tuple | None = None        # (code, memory, goal, seconds) of a routine that says it finished
+    candidate: tuple | None = None        # (code, world, goal, seconds) of a routine that says it finished
     actions: int = 0
     passes: int = 0                       # brain passes, the verifying ones included
     fast_path: bool = False               # a saved skill ran before any model call
@@ -172,7 +172,8 @@ class SkillDriver:
         """Save a verified routine as a skill, and record each skill run with the task's verified outcome."""
         name = None
         if task.candidate is not None and success and self.skills is not None and self._learning:
-            code, memory, goal, routine_seconds = task.candidate
+            code, world, goal, routine_seconds = task.candidate
+            memory = world.memory
             # Found again by what you asked (the fast path matches your words), named after the routine's goal.
             saved = self.skills.save(Skill(name=slugify(goal), kind="routine", description=goal, app=task.app,
                                            request=task.goal or goal, code=code, memory=memory))
@@ -318,64 +319,45 @@ class SkillDriver:
     def unverified(self, check: str) -> int:
         """The brain looked after a routine said it finished, and the request is not complete."""
         task = self._task()
-        code, _, goal, _ = task.candidate
+        code, world, goal, _ = task.candidate
         task.candidate = None
-        problem = f"the routine reported success but the request is not complete: {check}"
         if task.routine_attempts >= self._s.routine_attempts:
             self.session.recent.append(f"ran a routine -> it said it finished, but: {check}")
             return 1  # out of repairs: carry on step by step
-        return self._routine_loop(goal, code, problem, [])
+        problem = f"the routine reported success but the request is not complete: {check}"
+        facts = grounding.check(code, world.seen_labels, world.seen_values).report()
+        return self._routine_loop(goal, code, problem, world.trace, world.notes, facts)
 
-    def _routine_loop(self, goal: str, code: str | None = None, problem: str = "",
-                      trace: list[str] | None = None) -> int:
+    def _routine_loop(self, goal: str, code: str | None = None, problem: str = "", trace: list[str] | None = None,
+                      notes: list[str] | None = None, facts: str = "") -> int:
         sess, task = self.session, self._task()
-        attempts = self._s.routine_attempts
-        actions = 0
-        while task.routine_attempts < attempts:
-            if sess._interrupted():
-                return actions
-            try:
-                look = self.world()
-                screen, app = look.describe(), look.app()
-            except Halt:
-                return actions
-            repairing = code is not None
-            sess._status("thinking", "fixing the routine" if repairing else "writing a routine")
-            sess.log("🤖 fixing the routine" if repairing else f"🤖 writing a routine for: {goal}")
-            try:
-                if repairing:
-                    code = author.repair_routine(self.coder, goal, code, problem, trace or [], screen, app)
-                else:
-                    tried = sess.recent[task.recent_start:]
-                    lessons = self.memory.lessons_for([app], limit=6) if self.memory is not None else []
-                    code = author.write_routine(self.coder, goal, screen, app, tried, lessons)
-            except Exception as e:  # noqa: BLE001 - a model failure ends automation, not the session
-                sess.log(f"❌ could not get a routine: {e}")
-                sess.recent.append(f"automate -> failed: the coder model did not answer ({e})")
-                return actions
-            task.routine_attempts += 1
-            if sess._interrupted():
-                return actions
-            sess._status("acting", "running the routine")
-            world = self.world(memory={})
-            r = run_routine(code, world)
-            actions += r.actions
-            task.actions += r.actions
+        left = self._s.routine_attempts - task.routine_attempts
+        if left <= 0:
+            sess.recent.append(f"automate -> not done: no routine attempts left for this request ({problem})")
+            return 1
+        lessons = self.memory.lessons_for([task.app], limit=6) if self.memory is not None and task.app else []
+        dev = develop(self.coder, goal, lambda memory: self.world(memory=memory), left, code=code, problem=problem,
+                      trace=trace, notes=notes, facts=facts, tried=sess.recent[task.recent_start:], lessons=lessons,
+                      stop=sess._interrupted, log=sess.log, status=sess._status)
+        task.routine_attempts += len(dev.attempts)
+        task.actions += dev.actions
+        if dev.result is not None:
             task.method = "routine"
-            if r.success:
-                task.candidate = (code, world.memory, goal, r.seconds)
-                line = f"ran a routine -> finished: {r.summary}"
-            elif r.halted:
-                line = f"ran a routine -> stopped: {r.error}"
-            else:
-                problem, trace = r.error or r.summary, world.trace
-                sess.log(f"⚠️  the routine failed: {problem}")
-                continue
-            sess.recent.append(line)
+        r = dev.result
+        if dev.success:
+            task.candidate = (dev.code, dev.world, goal, r.seconds)
+            line = f"ran a routine -> finished: {r.summary}"
+        elif dev.halted:
+            line = f"ran a routine -> stopped: {dev.problem or 'interrupted'}"
+        elif not dev.attempts:
+            sess.log(f"❌ could not get a routine: {dev.problem}")
+            line = f"automate -> failed: {dev.problem}"
+        else:
+            line = f"ran a routine -> failed after {task.routine_attempts} tries: {dev.problem}"
+        sess.recent.append(line)
+        if r is not None and (dev.success or dev.halted):
             sess.log(f"🤖 {line}  ({r.seconds:.1f}s, {r.actions} actions)")
-            return max(actions, 1)
-        sess.recent.append(f"ran a routine -> failed after {task.routine_attempts} tries: {problem}")
-        return max(actions, 1)
+        return max(dev.actions, 1)
 
     # ------------------------------------------------------------------ learning (learner thread)
 

@@ -1,6 +1,5 @@
 """The headless agent (a live session without the panel) and `wingman bench`, with fakes only."""
 
-import threading
 from argparse import Namespace
 from pathlib import Path
 

@@ -70,6 +70,13 @@ def relocate(obs: Observation, el: "El") -> Element | None:
     return min(twins, key=lambda e: (e.center[0] - el.x) ** 2 + (e.center[1] - el.y) ** 2, default=None)
 
 
+def _has(el: "El", text: str) -> bool:
+    if text == "":
+        return not el.label and not el.value
+    needle = text.lower()
+    return needle in el.label.lower() or needle in el.value.lower()
+
+
 def signature(obs: Observation) -> tuple:
     """The app's state as far as Accessibility shows it. Two equal signatures = nothing visible changed."""
     return tuple((e.role, e.label, e.value) for e in obs.elements)
@@ -94,14 +101,18 @@ class El:
         return self.label or self.value
 
     def describe(self) -> str:
-        s = f"[{self.id}] {self.role}"
-        if self.label:
-            s += f' label="{self.label[:70]}"'
-        if self.value and self.value != self.label:
-            s += f' value="{self.value[:50]}"'
-        if not self.label and not self.value:
-            s += " (empty)"
-        return s + f" x={self.x:.0f} y={self.y:.0f}"
+        """'[3] Button text="X" x=160 y=100', literally what el.text holds ("" when it has none). Label and value
+        are shown apart only when both are set and differ, the one case where el.text alone would hide one."""
+        if self.label and self.value and self.value != self.label:
+            shown = f'label="{_clip(self.label, 70)}" value="{_clip(self.value, 50)}"'
+        else:
+            shown = f'text="{_clip(self.text, 70)}"'
+        return f"[{self.id}] {self.role} {shown} x={self.x:.0f} y={self.y:.0f}"
+
+
+def _clip(text: str, n: int) -> str:
+    text = " ".join(text.split()).replace('"', "'")
+    return text if len(text) <= n else text[: n - 1] + "…"
 
 
 class World:
@@ -124,6 +135,11 @@ class World:
         self._on_retarget = on_retarget
         self.actions = 0
         self.trace: list[str] = []  # what the skill did, for the log and for repairing a routine that failed
+        self.notes: list[str] = []  # what the routine wrote down with w.note(): its own view, for a repair
+        # Every label and value read during the run, in the order first seen: shows a repair which texts really
+        # appeared on screen. Dicts, not sets, to keep that order.
+        self.seen_labels: dict[str, None] = {}
+        self.seen_values: dict[str, None] = {}
         self._started = clock()
         self._obs: Observation | None = None
         self._stale = True
@@ -135,17 +151,21 @@ class World:
     def look(self) -> list[El]:
         """Read the screen now. Returns every element, in reading order."""
         self.check()
-        self._obs = self._baseline = self.observer.observe(vision=False, pid=self.pid)
+        self._obs = self._baseline = self._observe()
         self._stale = False
         return self._els()
 
-    def find(self, role: str | None = None, label: str | None = None, value: str | None = None) -> list[El]:
+    def find(self, role: str | None = None, text: str | None = None, label: str | None = None,
+             value: str | None = None) -> list[El]:
         """Elements matching all given filters. role: exact, case-insensitive, AX prefix optional.
+        text: case-insensitive substring of the label or the value; "" finds elements with no text at all.
         label: case-insensitive substring of the label. value: exact ("" finds empty ones)."""
         want_role = role.lower().removeprefix("ax") if role else None
         out = []
         for e in self._current():
             if want_role is not None and e.role.lower() != want_role:
+                continue
+            if text is not None and not _has(e, str(text)):
                 continue
             if label is not None and label.lower() not in e.label.lower():
                 continue
@@ -188,7 +208,7 @@ class World:
         while True:
             self._sleep(0.1)
             self.check()
-            obs = self.observer.observe(vision=False, pid=self.pid)
+            obs = self._observe()
             self._obs, self._stale = obs, False
             sig, now = signature(obs), self.clock()
             if sig != last:
@@ -249,6 +269,7 @@ class World:
         self._say(str(text))
 
     def note(self, text: str) -> None:
+        self.notes.append(str(text))
         self.trace.append(f"note: {text}")
         self.log(f"   · {text}")
 
@@ -275,14 +296,14 @@ class World:
         """Run a recorded action (macro replay). The target is found by locator, waiting briefly for it to appear."""
         self.check()
         action = replace(action)  # the recorded step stays as it was; only this copy gets an element id
-        obs = self.observer.observe(vision=False, pid=self.pid)
+        obs = self._observe()
         if target is not None:
             deadline = self.clock() + appear_timeout
             found = locate(obs, target)
             while found is None and self.clock() < deadline:
                 self._sleep(0.15)
                 self.check()
-                obs = self.observer.observe(vision=False, pid=self.pid)
+                obs = self._observe()
                 found = locate(obs, target)
             if found is None:
                 return f"not done: no {target.role.removeprefix('AX')} \"{target.label}\" on screen"
@@ -291,7 +312,7 @@ class World:
 
     def _act(self, action: Action, el: El | None) -> bool:
         self.check()
-        obs = self.observer.observe(vision=False, pid=self.pid)
+        obs = self._observe()
         if el is not None:
             if not isinstance(el, El):
                 raise TypeError(f"expected an element from w.find()/w.look(), got {type(el).__name__}")
@@ -317,6 +338,18 @@ class World:
             if pid is not None:
                 self.pid = pid
         return outcome
+
+    def _observe(self) -> Observation:
+        obs = self.observer.observe(vision=False, pid=self.pid)
+        for e in obs.elements:
+            if e.label:
+                self.seen_labels.setdefault(e.label)
+            if e.value:
+                self.seen_values.setdefault(e.value)
+        return obs
+
+    def seen_texts(self) -> list[str]:
+        return list(dict.fromkeys([*self.seen_labels, *self.seen_values]))
 
     def _current(self) -> list[El]:
         if self._stale or self._obs is None:

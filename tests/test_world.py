@@ -26,7 +26,8 @@ def test_find_filters():
     assert w.find(role="TextField")[0].text == "Name"
     assert w.has_text("YOUR TURN") and not w.has_text("won")
     assert w.app() == "Google Chrome"
-    assert '[1] Button (empty) x=110 y=110' in w.describe()
+    assert '[1] Button text="" x=110 y=110' in w.describe()
+    assert len(w.find(text="")) == 3 and [e.text for e in w.find(text="TURN")] == ["Your turn"]
 
 
 def test_a_stale_element_is_found_again_by_role_label_and_position():

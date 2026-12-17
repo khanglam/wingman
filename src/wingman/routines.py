@@ -61,12 +61,15 @@ ALLOWED_DUNDERS = {
 }
 
 API_DOC = """\
-w.look() -> list of elements         read the screen now (every element, in reading order)
-w.find(role=None, label=None, value=None) -> list of elements
-                                     role: "Button", "TextField", "StaticText", "Link", "CheckBox", ... (exact)
-                                     label: case-insensitive substring; value: exact ("" = empty)
-w.texts() -> list of str             every text on screen;  w.has_text("won") -> bool (case-insensitive)
-w.app() -> name of the app;  w.describe() -> the screen as text, one element per line
+Every element has el.text: the words it shows ("" when it shows none). Read and compare el.text, nothing else.
+Also: el.role ("Button", "TextField", "StaticText", "Link", "CheckBox", ...), el.x, el.y (centre), el.w, el.h.
+(el.label and el.value are the two parts el.text comes from; you rarely need them.)
+
+w.find(role=None, text=None) -> list of elements, in reading order
+                                     role: exact; text: case-insensitive part of el.text; text="" = shows no text
+w.look() -> every element on screen now
+w.has_text("X wins") -> bool         True if any element's text contains it (case-insensitive)
+w.texts() -> list of str             every text on screen
 w.click(el) / w.double_click(el)     -> True if it was carried out
 w.type("text", el=None)              types into el (or wherever the cursor is); "\\n" presses Return
 w.key("return")                      also "esc", "tab", "space", "delete", arrows, "cmd+n", "cmd+shift+t"
@@ -76,12 +79,12 @@ w.wait(seconds)
 w.wait_change(timeout=3) -> bool     waits until the screen changes (compared with your last read, or with just
                                      before your last action), then until it is still; False if nothing changed
 w.wait_for("text", timeout=5) -> bool
-w.memory                             a dict saved between runs of this routine (numbers, strings, lists, dicts)
-w.note("text")                       write a line to the log
-w.done("what was achieved")          end successfully; ONLY when the screen shows the goal is reached
+w.note("what I see")                 write down what you observe (helps fix the program if it fails)
+w.done("what the screen shows")      end successfully; ONLY when the screen shows the goal is reached
 w.fail("why")                        end unsuccessfully
+w.memory                             a dict saved between runs of this program
+w.app() -> name of the app;  w.describe() -> the screen as text, one element per line
 
-An element has: el.role, el.label, el.value, el.text (label or value), el.x, el.y (centre), el.w, el.h, el.id.
 Elements are snapshots: after any action call w.find()/w.look() again to see the new state.
 Available without import: math, random, re, itertools, collections, time.sleep/time.time, and the usual
 builtins (len, range, sorted, min, max, sum, enumerate, zip, any, all, list, dict, set, tuple, str, int, float,
@@ -101,6 +104,15 @@ class RoutineResult:
     halted: bool = False  # stopped from outside (you, or a budget); not the routine's fault unless a budget
     actions: int = 0
     seconds: float = 0.0
+    line: int | None = None  # where it stopped: the w.fail() call, or the line that raised
+    gave_up: bool = False    # it ended itself with w.fail()
+
+    def problem(self) -> str:
+        """Why it did not succeed, in the words a repair needs."""
+        where = f" at line {self.line}" if self.line else ""
+        if self.gave_up:
+            return f"your program gave up{where} with: {self.summary}"
+        return self.error or self.summary or "it did not finish"
 
 
 def extract_code(reply: str) -> str:
@@ -186,7 +198,8 @@ class RoutineAPI:
             raise RuntimeError(f"{type(e).__name__}: {e}") from None
 
     def look(self): return self._call("look")
-    def find(self, role=None, label=None, value=None): return self._call("find", role, label, value)
+    def find(self, role=None, text=None, label=None, value=None):
+        return self._call("find", role, text, label, value)
     def texts(self): return self._call("texts")
     def has_text(self, text): return self._call("has_text", text)
     def app(self): return self._call("app")
@@ -276,24 +289,33 @@ def run_routine(code: str, world: World, max_lines: int = 20_000_000) -> Routine
         run(api)
         return result(False, "", "the routine returned without calling w.done() or w.fail()")
     except Finished as f:
-        return result(f.success, f.summary)
+        r = result(f.success, f.summary)
+        r.gave_up, r.line = not f.success, _line(f)
+        return r
     except Halt as h:
         reason = str(h)
         return result(False, "", reason, halted=not reason.startswith("budget"))
     except RecursionError:
         return result(False, "", "RecursionError: the routine recursed too deeply")
     except Exception as e:  # noqa: BLE001 - reported to the author for repair
-        return result(False, "", f"{type(e).__name__}: {e}{_where(e)}")
+        r = result(False, "", f"{type(e).__name__}: {e}{_where(e)}")
+        r.line = _line(e)
+        return r
     finally:
         sys.settrace(previous)
         api._closed = True  # a function the routine left behind must not act later
 
 
-def _where(e: BaseException) -> str:
-    tb = e.__traceback__
-    line = None
+def _line(e: BaseException) -> int | None:
+    """The innermost line of the routine in the exception's traceback."""
+    tb, line = e.__traceback__, None
     while tb is not None:
         if tb.tb_frame.f_code.co_filename == FILENAME:
             line = tb.tb_lineno
         tb = tb.tb_next
+    return line
+
+
+def _where(e: BaseException) -> str:
+    line = _line(e)
     return f" (line {line} of the routine)" if line else ""

@@ -137,7 +137,7 @@ def test_automate_success_is_verified_then_saved(tmp_path):
 
 def test_a_routine_that_raises_is_repaired_and_the_fixed_one_saved(tmp_path):
     app, count = counter_app()
-    broken = "```python\ndef run(w):\n    buttons = w.find(role='Button', label='Plus')\n    w.click(buttons[0])\n```"
+    broken = "```python\ndef run(w):\n    buttons = w.find(role='Button')\n    w.click(buttons[3])\n```"
     coder = FakeModel([broken, count_to(2)])
     sess, brain, logs = live_session(tmp_path, [[{"action": "automate", "goal": "count to 2"}], [COMPLETE]], app,
                                      coder=coder)
@@ -146,7 +146,7 @@ def test_a_routine_that_raises_is_repaired_and_the_fixed_one_saved(tmp_path):
     assert len(coder.prompts) == 2
     repair = coder.prompts[1][1]
     assert "PROBLEM: IndexError: list index out of range (line 3 of the routine)" in repair
-    assert "  2|     buttons = w.find(role='Button', label='Plus')" in repair and "Count 0" in repair
+    assert "  2|     buttons = w.find(role='Button')" in repair and 'text="Count 0"' in repair
     assert SkillStore(tmp_path).all()[0].code.count("Count 2") == 2
 
 
@@ -306,12 +306,12 @@ def test_tic_tac_toe_end_to_end(tmp_path):
     coder = FakeModel([f"Here is the program:\n```python\n{TIC_TAC_TOE_ROUTINE}\n```"], name="coder")
     sess, brain, logs = live_session(tmp_path, [
         [{"check": "an empty board, my turn", "complete": False}, {"action": "automate", "goal": request}],
-        [{"check": "the page says Player (X) has won!", "complete": True}],
+        [{"check": "the page says X wins", "complete": True}],
     ], game, coder=coder)
     sess.submit_text(request)
     run_until_idle(sess)
-    assert game.x_wins == 1 and game.status == "Player (X) has won!"
-    assert any(l.startswith("✅") and "has won" in l for l in logs) and not sess.task_active
+    assert game.x_wins == 1 and game.status == "X wins"
+    assert any(l.startswith("✅") and "X wins" in l for l in logs) and not sess.task_active
     [skill] = SkillStore(tmp_path).all()
     assert skill.kind == "routine" and skill.app == "Google Chrome" and skill.successes == 1
     [score] = scores(tmp_path)
