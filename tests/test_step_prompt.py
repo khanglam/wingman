@@ -82,7 +82,7 @@ def test_each_pass_logs_its_size(tmp_path):
     app.add("AXButton", "Go")
     sess, brain, logs = live_session(tmp_path, [[{"action": "done", "summary": "x"}]], app)
     sess.run_log = RunLog(tmp_path / "run.jsonl")
-    sess.submit_text("go")
+    sess.submit_text("start")  # not "go": that names the one Go button (an instant click, no pass)
     run_until_idle(sess)
     record = [json.loads(l) for l in (tmp_path / "run.jsonl").read_text().splitlines()][-1]
     assert record["tokens_est"]["total"] > record["tokens_est"]["system"] > 300
@@ -101,3 +101,11 @@ def test_probe_pass_prints_the_breakdown():
                                            ModelProfile(name="q", provider="ollama", model="m"), content=obs.content)
     line = probe.breakdown(system, ctx, reported=1234)
     assert line.startswith("tokens (est.): system ") and line.endswith("; reported input 1234")
+
+
+def test_the_check_line_is_asked_short_and_a_routine_only_for_timed_tasks():
+    # measured on qwen4 (docs/experiments.md, 2026-12-17 "Acting sooner"): the check line came before every first
+    # action and took 0.9-1.2 s to write; asked for under 10 words, the first action came ~0.5 s sooner
+    full = live_system_prompt(True, False, 1000, 3, True, True, True)
+    assert '"check": "<under 10 words: screen vs request>"' in full
+    assert '(a timed task: it must react within a second)' in full and "a loop or a game" not in full

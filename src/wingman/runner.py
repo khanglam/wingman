@@ -106,6 +106,26 @@ class ActionRunner:
             return f"ok (used your cursor/keyboard: {outcome.method})"
         return "ok"
 
+    def scroll_to(self, target: Element, obs: Observation) -> str:
+        """Bring an element into view (the instant "find"), under the same guards as a scroll: never in Wingman's own
+        console, and not on the user's own page while a task sets itself up."""
+        action = Action("scroll", element=target.id)
+        if obs.pid is not None and obs.pid in (self.host_pid, os.getpid()):
+            return f"not done: {obs.app} is Wingman's own console"
+        problem = self.guard(action, target, obs) if self.guard is not None else ""
+        if problem:
+            return f"not done: {problem}"
+        if not hasattr(self.executor, "scroll_to"):
+            return "not done: this executor cannot scroll to an element"
+        try:
+            result = self.executor.scroll_to(target.ref, pid=obs.pid)
+        except Exception as e:  # noqa: BLE001 - reported, not raised
+            return f"error: {e}"
+        if isinstance(result, Outcome):
+            self.last = (obs.pid, obs.app, result)
+            return "ok" if result.ok else f"not done: {result.detail}"
+        return "ok"
+
     def _execute(self, action: Action, target: Element | None, point, pid: int | None):
         ref = target.ref if target else None
         k, ex = action.kind, self.executor

@@ -119,17 +119,20 @@ def test_stuck_stepping_gets_advice_twice_then_stops_saying_what_it_is_stuck_on(
     deliberate = FakeModel(lambda system, text: next(advice) if "stuck" in system else '{"lessons": []}',
                            name="deliberate")
     said = []
-    sess, brain, logs = live_session(tmp_path, circling(9), app, deliberate=deliberate)
+    sess, brain, logs = live_session(tmp_path, circling(12), app, deliberate=deliberate)
     sess.say = said.append
     sess.submit_text("count to nine")
     run_until_idle(sess, limit=100)
     rethinks = [t for s, t in deliberate.prompts if "stuck" in s]
-    assert len(rethinks) == 2 and len(brain.calls) == 9  # 3 passes per chance: the guard starts over each time
+    # 4 passes per chance: two clicks that change nothing, then the same click refused twice (the brain is told after
+    # the first); the guards start over after each piece of advice
+    assert len(rethinks) == 2 and len(brain.calls) == 12
     assert "REQUEST: count to nine" in rethinks[0]
     assert "ITS OWN LAST LOOK AT THE SCREEN: the count is not 9" in rethinks[0]
     assert "Clicking “Nothing”" in rethinks[0] and '[3] Button text="Nothing"' in rethinks[0]
-    assert "ADVICE (you were stuck; follow this now):\n- Click Add, not Nothing." in brain.calls[3]["prompt"]
-    assert "- Use the Add button nine times." in brain.calls[6]["prompt"]
+    assert "you did exactly this 2 times and nothing changed" in brain.calls[3]["prompt"]
+    assert "ADVICE (you were stuck; follow this now):\n- Click Add, not Nothing." in brain.calls[4]["prompt"]
+    assert "- Use the Add button nine times." in brain.calls[8]["prompt"]
     assert not sess.task_active and said and said[0].startswith("I'm stuck: the count is not 9 yet.")
     assert "Last tries:" in said[0] and "Clicking “Nothing”" in said[0]
     assert any(l.startswith("🛑 I'm stuck") for l in logs)
@@ -140,7 +143,7 @@ def test_without_a_deliberate_model_the_old_stop_stays(tmp_path):
     sess, brain, logs = live_session(tmp_path, circling(6), app)
     sess.submit_text("count to nine")
     run_until_idle(sess)
-    assert len(brain.calls) == 3 and any("repeating the same action" in l for l in logs)
+    assert len(brain.calls) == 4 and any("repeating the same action" in l for l in logs)
 
 
 def test_automate_comes_first_and_a_routine_out_of_tries_leads_to_advice(tmp_path):
@@ -149,12 +152,12 @@ def test_automate_comes_first_and_a_routine_out_of_tries_leads_to_advice(tmp_pat
     coder = FakeModel([gives_up, gives_up + "\n", gives_up, fence("def run(w):\n    w.fail('still no idea')")],
                       name="coder")  # the second attempt returns the same program twice
     deliberate = FakeModel(lambda s, t: "Press Add until the count says 9." if "stuck" in s else '{"lessons": []}')
-    passes = circling(3) + [[{"action": "click", "element": 1}], [COMPLETE]]
+    passes = circling(4) + [[{"action": "click", "element": 1}], [COMPLETE]]
     sess, brain, logs = live_session(tmp_path, passes, app, coder=coder, deliberate=deliberate, routine_attempts=3)
     sess.submit_text("count to nine")
     run_until_idle(sess)
-    assert len(coder.prompts) == 4 and "ran a routine -> failed after 3 tries" in brain.calls[3]["prompt"]
-    assert "ADVICE (you were stuck; follow this now):\n- Press Add until the count says 9." in brain.calls[3]["prompt"]
+    assert len(coder.prompts) == 4 and "ran a routine -> failed after 3 tries" in brain.calls[4]["prompt"]
+    assert "ADVICE (you were stuck; follow this now):\n- Press Add until the count says 9." in brain.calls[4]["prompt"]
     assert not sess.task_active and count["n"] == 1
 
 

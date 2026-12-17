@@ -107,6 +107,7 @@ def judge(triage, verdicts=(), advice=("Open a new tab first.",)):
 
 
 def session(tmp_path, browser, passes, deliberate, coder, **settings):
+    settings.setdefault("triage_always", True)  # these start from triage's verdict (the hint gate: test_instant.py)
     sess, brain, logs = live_session(tmp_path, passes, browser, coder=coder, deliberate=deliberate, **settings)
     sess.windows = Windows(browser)
     sess.run_log = RunLog(tmp_path / "run.jsonl")

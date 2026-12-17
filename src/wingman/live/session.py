@@ -33,6 +33,7 @@ import numpy as np
 from wingman.actions import POINTER_KINDS, Action
 from wingman.config import Settings
 from wingman.control import Control
+from wingman.live import change, instant
 from wingman.live.protocol import (EARLY_SAFE_KINDS, QUESTION, SCREEN_REPLACING_KINDS, Automate, Check, Find,
                                    Heard, Invalid, LiveContext, Look, Say, SkillCall, Unknown, Watch, lines,
                                    live_system_prompt, parse_line, step_elements)
@@ -106,6 +107,22 @@ class LiveSession:
         self._last_stable: str | None = None  # the stable part of the last prompt: a change means a new prefix read
         self._empty_passes = 0  # passes in a row in which the brain did nothing
         self._unchanged_passes = 0  # passes in a row whose actions changed nothing in the app
+        self._instant_text: str | None = None  # a new request, tried against the instant table before anything else
+        self.apps: Callable[[], list[str]] = instant.installed_apps  # app names for "open <app>" (a seam for tests)
+        self._tabs_opened: dict[int, int] = {}  # browser pid -> tabs Wingman opened there (cmd+t, cmd+n, open_url)
+        self._own_titles: dict[int, set[str]] = {}  # ... the user's window titles before it opened the first
+        self._tab_titles: dict[int, set[str]] = {}  # ... and the titles its own tab showed (it opened or acted there)
+        self._in_own_tab = False  # the last action went to a tab Wingman opened: its next title is that tab's too
+        # "Nothing visibly changed": a print of the window's pixels just before the reply's first action, and the
+        # cells that were already changing on their own before it (change.py)
+        self._print_acted = None
+        self._busy = None
+        self._acted_keys: list[tuple] = []  # what the last reply's actions were (kind, target, text)
+        self._futile: dict[tuple, int] = {}  # an action -> times in a row it changed nothing
+        self._refusals = 0  # passes in a row whose action was refused for that: two climb the ladder
+        self._pass_no = 0
+        self._timing: dict = {}  # where this pass's time goes (written with the pass record)
+        self._fresh_read: tuple[Observation, float] | None = None  # a read just made for the instant check
         self.pixels = pixels
         self.uncover = uncover
         self.watchers = watchers  # a watchers.WatcherStore: "tell me when ..." requests
@@ -178,12 +195,14 @@ class LiveSession:
         if self.task_active:
             return
         self.requests, self.recent, self.typed = [], [], []
-        self._acted_on_sig = None
+        self._acted_on_sig = self._print_acted = self._busy = None
+        self._futile, self._acted_keys = {}, []
         self._guard_from = 0
 
     def reset_loop_guard(self) -> None:
         """Start the loop guard over: what was done before no longer counts as going in circles."""
         self._guard_from = len(self.recent)
+        self._futile, self._refusals = {}, 0
 
     def wait_for_learning(self, timeout: float = 10.0) -> bool:
         """Block until skills and lessons from finished tasks are written (they are learned in the background)."""
@@ -273,6 +292,9 @@ class LiveSession:
         if self._want_full:
             self._want_full = self._want_early = False
             self.cancel.clear()  # set by the input that asked for this pass; anything newer is still queued
+            text, self._instant_text = self._instant_text, None
+            if text and self._try_instant(text):  # needs no model: done, or refused, with no call at all
+                return
             if self.skills.fast is not None:
                 if self.skills.fast_ready():  # what it works on is on screen
                     self.skills.run_fast()  # a request it has done before: no model call for the actions
@@ -320,11 +342,15 @@ class LiveSession:
                     self._new_instruction()
                     continue
                 text = self._transcribe(payload)
+                if text and self._control(text):
+                    continue
                 if text:
                     self.typed.append(text)
                     self._new_instruction(text)  # first: a new task opens its run folder
                     self.log(f"🗣  {text}")
             elif kind == "text":
+                if self._control(payload):
+                    continue
                 self.typed.append(payload)
                 self._new_instruction(payload)  # first: a new task opens its run folder
                 self.log(f"⌨️  {payload}")
@@ -372,12 +398,14 @@ class LiveSession:
         if not was_active:
             self._dead_scrolls = set()
             self._user_pages = None
+            self._futile, self._acted_keys, self._refusals = {}, [], 0
         self.control.reset()  # a new instruction resumes from a takeover pause
         self._paused_announced = False
         self.task_active = True
         self.steps = 0
         self._empty_passes = self._unchanged_passes = 0
         self._want_full = True
+        self._instant_text = text if (text and not was_active) else None  # a correction is the brain's to read
         if not was_active:
             self._open_run(text or "speech")
             self._resolve_target(text or "")
@@ -389,6 +417,19 @@ class LiveSession:
     # ------------------------------------------------------------------ one pass
 
     def _pass(self, early: bool) -> None:
+        """One look, one reply with its actions as they stream, and the wait for the screen to settle. Where the time
+        went is recorded per pass (the pass record's "timing", one ⏱ line in agent.log) and per action (action
+        events)."""
+        self._pass_no += 1
+        self._timing = {"pass": self._pass_no, "early": early}
+        self._pass_at = self.clock()
+        self._pass_record = None
+        try:
+            self._one_pass(early, self._timing)
+        finally:
+            self._write_timing(self._timing)
+
+    def _one_pass(self, early: bool, t: dict) -> None:
         self.cancel.clear()
         self._status("thinking", "getting a head start while you talk" if early else "")
         if not early:
@@ -396,8 +437,11 @@ class LiveSession:
         frame = self.screen.latest()
         question = self.skills.task is not None and self.skills.is_question()
         obs = self._read_app(full=self._full_next, many_texts=question)
+        t["read_s"] = self._since_pass()
+        self._follow_own_tab(obs.pid)
+        seen = None if early else self._print(obs)  # the window's pixels now: did the last actions change them?
         self._last_app = obs.app
-        changed = self._note_if_nothing_changed(obs)
+        changed = self._note_if_nothing_changed(obs, seen)
         if changed is not None:
             self._unchanged_passes = 0 if changed else self._unchanged_passes + 1
         image = self._screenshot(obs, frame) if self._wants_screenshot(obs, changed) else None
@@ -444,12 +488,17 @@ class LiveSession:
         wait_enabled = False  # it pressed a disabled control: wait for the screen to change before looking again
         last_action_at = started
         raw: list[str] = []
+        cut: list[str] = []  # a last line the output cap cut off: never run
+        refused_repeat = False  # an action was refused for repeating one that changed nothing
         stable = ctx.stable_text()
         stable_changed = stable != self._last_stable
         self._last_stable = stable
+        self._acted_keys = []
+        t["prompt_s"] = self._since_pass()  # the read, the screenshot (if any) and the prompt, before the model
         try:
             prompt = ctx.render()
-            for line in lines(self._stream(system, ctx, image, audio)):
+            for line in lines(self._timed(self._stream(system, ctx, image, audio), t), cut=self._reply_cut,
+                              on_cut=cut.append):
                 if first_line_at is None:
                     first_line_at = self.clock() - started
                 raw.append(line)
@@ -472,6 +521,7 @@ class LiveSession:
                     if not early and (checked or executed):
                         break  # re-evaluating without a new look: the rest waits for the next pass
                     checked = True
+                    t.setdefault("check_s", self._since_pass())
                     if not early:
                         self.skills.checked(item.text)
                         self.plan = item.next
@@ -543,6 +593,7 @@ class LiveSession:
                         self.log(f"   (not done: {why_not})")
                         failed = why_not
                         continue
+                    checked_at = self.clock()
                     if executed:  # the rest of the reply was planned on `obs`: go on only while that still holds
                         why, view = _batch_broken(item, obs, self.observer.observe(vision=False, pid=self.target_pid),
                                                   last_target)
@@ -551,6 +602,24 @@ class LiveSession:
                             break
                     else:
                         view = obs
+                        # the model took seconds: is its target still the element it read? (a cheap read of just it)
+                        moved = self._target_moved(item, obs)
+                        if moved:
+                            self.recent.append(f"{friendly(item, obs)} -> not done: {moved}; look again")
+                            self.log(f"   (not done: {moved})")
+                            self.record_event({"event": "stale_target", "action": item.describe(), "why": moved})
+                            failed = moved
+                            continue
+                    key = _action_key(item, resolve(item, obs)[0])
+                    if self._futile.get(key, 0) >= SAME_ACTIONS:
+                        why = (f"you did exactly this {self._futile[key]} times and nothing changed; do something "
+                               "else, or say what is in the way")
+                        self.recent.append(f"{friendly(item, obs)} -> not done: {why}")
+                        self.log(f"   (not done: {why})")
+                        self.record_event({"event": "same_actions", "action": item.describe(),
+                                           "times": self._futile[key]})
+                        refused_repeat = True
+                        break  # the rest of this reply was written by the same plan
                     same = (item.kind, item.element, item.x, item.y, item.text, item.keys, item.app, item.url, item.dy)
                     if same in done_here and (item.kind in IDEMPOTENT_KINDS or done_here[same] == _state(view)):
                         self.log(f"   (dropped a repeat in the same reply: {item.describe()})")
@@ -560,16 +629,26 @@ class LiveSession:
                     if self.control.takeover_pauses and not self.control.wait_user_idle():
                         self.control.paused.set()  # you kept moving the mouse: treat it as taking over
                         break
+                    if not executed and not early:  # the pixels just before acting, and what changed on its own
+                        before = self._print(obs)
+                        self._busy, self._print_acted = change.moving(seen, before), before
+                    tabs = self._titles_before_new_tab(item, obs)
+                    self._in_own_tab = self._wingman_tab_in_front(obs.pid)
                     at = self.clock() - started
                     said = friendly(item, obs)
                     self._status("acting", said)
                     self.control.executing.set()
+                    acting_at = self.clock()
+                    t.setdefault("first_action_s", round(acting_at - self._pass_at, 3))
                     try:
                         outcome = self.runner.run(item, obs, profile.coord_scale)
                     finally:
                         self.control.executing.clear()
                     executed += 1
                     last_action_at = self.clock()
+                    self._acted_keys.append(key)
+                    self._note_new_tab(item, obs, tabs, outcome)
+                    self._record_action(t, executed, item, raw[-1], checked_at, acting_at, last_action_at, outcome)
                     self._acted_on_sig = getattr(self, "_current_sig", None)
                     self._retarget(item)
                     took = getattr((getattr(self.runner, "last", None) or (None, None, None))[2], "took_over", False)
@@ -611,8 +690,14 @@ class LiveSession:
             self.skills.finish(False, f"brain error: {e}")
             return
         finally:
+            t["model_s"] = round(t.get("_last_chunk", self.clock()) - started, 3)
+            t["executed"] = executed
             self._record(early, started, first_line_at, executed, heard, done, raw, locals().get("prompt"),
                          ctx.token_estimate(system), stable_changed)
+
+        if cut and not early:  # the output cap cut the last line short: it did not run, and the brain is told
+            self.log(f"   (reply cut off at the output cap; its last line did not run: {_short_text(cut[0], 80)})")
+            self.recent.append(f"(not run) your reply was cut off; its last line did not run: {_short_text(cut[0], 60)}")
 
         if gave_up and not early:
             self.log(f"💬 {gave_up}")
@@ -648,6 +733,19 @@ class LiveSession:
             if look or found_now:
                 self._want_full = True  # it asked to see the screen or find a text: that is not doing nothing
                 return
+            if refused_repeat:  # told to do something else: look again at once; told twice, the ladder decides
+                self._refusals += 1
+                if self._refusals < 2:
+                    self._want_full = self.task_active
+                    return
+                self._refusals = 0
+                rung = self.skills.next_rung()
+                if rung == "stop":
+                    self._give_up("I was repeating the same action without getting anywhere.")
+                    return
+                self._task_actions += self.skills.escalate() if rung == "automate" else self.skills.rethink()
+                self._want_full = self.task_active and not self._interrupted()
+                return
             if said and "?" not in said and self.skills.is_question():
                 self.skills.answered()  # the request was to be told something: the answer is the result
                 self._end_task(f"✅ answered: {said}", speak=False)  # it was said already
@@ -665,7 +763,7 @@ class LiveSession:
             self._nothing_done()
             return
         self._retried_after_heard = False
-        self._empty_passes = 0
+        self._empty_passes = self._refusals = 0
         self._task_actions += executed
         if self.skills.should_escalate(self.steps, self._unchanged_passes):
             self.log(f"🤖 {self.steps} passes and not done yet: asking for a routine")
@@ -675,14 +773,240 @@ class LiveSession:
         if self.s.live_max_steps and self.steps >= self.s.live_max_steps:
             self._end_task(f"🛑 stopped after {self.steps} passes without finishing")
             return
+        settle_at = self.clock()
         if wait_enabled:  # looking again at once would show the same disabled control
             self._status("watching", "waiting for it to be enabled")
             self._wait_for_change(3.0)
+            t["settle_s"] = round(self.clock() - settle_at, 3)
             self._want_full = self.task_active
             return
         self._status("watching", "checking the result")
         self.screen.wait_settled(after=last_action_at, timeout=1.5)
+        t["settle_s"] = round(self.clock() - settle_at, 3)
         self._want_full = self.task_active
+
+    # ------------------------------------------------------------------ requests that need no model
+
+    def _control(self, text: str) -> bool:
+        """"stop", "pause" or "resume" said or typed on its own: done to the task at once, with no model call. True if
+        it was one of those (a "continue" with no task to continue is a request like any other)."""
+        what = instant.control_intent(text)
+        if not what or (what == "resume" and not self.task_active):
+            return False
+        self.log(f"⌨️  {text}")
+        if not self.task_active:
+            self.log(f"   (nothing to {what}: no task is running)")
+            return True
+        self.record_event({"event": "instant", "intent": what, "request": text})
+        if what == "stop":
+            self.stops += 1  # a model call in flight ends on this
+            self._end_task("stopped: you said stop")
+        elif what == "pause":
+            self.control.paused.set()
+            self._paused_announced = True
+            self.log("⏸  paused: say or type resume to carry on")
+            self._status("paused", "you asked")
+        else:
+            self.control.reset()
+            self._paused_announced = False
+            self.log("▶️  resuming")
+            self._want_full = True
+        return True
+
+    def _try_instant(self, text: str) -> bool:
+        """A new request the instant table answers (instant.py): its actions run through the ActionRunner, like any
+        action, with no model call, and the task ends with their outcome. False: not one of those, or it does not
+        apply to this window; the request goes on as usual."""
+        if not instant.candidate(text):
+            return False
+        started = self.clock()
+        try:
+            obs = self._read_app()
+            self._fresh_read = (obs, self.clock())  # the first pass may use it instead of reading again
+            hit = instant.match(text, obs, self.apps)
+        except Exception as e:  # noqa: BLE001 - the usual path still works
+            self.log(f"   (instant check skipped: {e})")
+            return False
+        if hit is None:
+            return False
+        if hit.kind == "find":
+            return self._instant_find(hit.text, obs, started)
+        task = self.skills._task()
+        task.method, task.learnable = "instant", False
+        if hit.kind == "close tab" and not self._wingman_tab_in_front(obs.pid):
+            said = "I only close tabs I opened, and the tab in front is not one of them"
+            self.record_event({"event": "instant", "intent": hit.kind, "refused": said})
+            self._end_task(f"🛑 {said}")
+            return True
+        self.log(f"⚡ {hit.kind}: no model needed")
+        outcome, said = "ok", ""
+        for action in hit.actions:
+            tabs = self._titles_before_new_tab(action, obs)
+            said = friendly(action, obs)
+            self._status("acting", said)
+            self.control.executing.set()
+            try:
+                outcome = self.runner.run(action, obs)
+            finally:
+                self.control.executing.clear()
+            self._retarget(action)
+            self._note_new_tab(action, obs, tabs, outcome)
+            if hit.kind == "close tab" and succeeded(outcome) and obs.pid in self._tabs_opened:
+                self._tabs_opened[obs.pid] -= 1
+            self.recent.append(f"[{obs.app}] {said} -> {outcome}")
+            self.record_event({"event": "instant", "intent": hit.kind, "request": text, "action": action.describe(),
+                               "outcome": outcome, "seconds": round(self.clock() - started, 3)})
+            self._task_actions += 1
+            if not succeeded(outcome):
+                break
+        self.log(f"▶ {said}  ({self.clock() - started:.1f}s, no model call)"
+                 + ("" if outcome == "ok" else f"  → {outcome}"))
+        self._end_task(f"✅ {_done(said)}" if succeeded(outcome) else f"🛑 {said}: {outcome}")
+        return True
+
+    def _instant_find(self, text: str, obs: Observation, started: float) -> bool:
+        """"find <text>": one read of the whole page; the first match is brought into view and the matches are said.
+        Nothing on the page contains it: False, and the request goes to the model (it may mean something else)."""
+        read_all = getattr(self.observer, "read_all", None)
+        page = read_all(self.target_pid) if read_all is not None else obs
+        inside = page.elements[:page.content] if page.content is not None else page.elements
+        want = text.lower()
+        hits = [e for e in inside if want in f"{e.label} {e.value}".lower()]
+        if not hits:
+            self.log(f'   (find "{text}": not on the page; asking the model)')
+            return False
+        task = self.skills._task()
+        task.method, task.learnable = "instant", False
+        outcome = self.runner.scroll_to(hits[0], page)
+        first = _short_text(" ".join(x for x in (hits[0].label, hits[0].value) if x), 80)
+        said = f'found "{text}" {len(hits)} time{"s" if len(hits) > 1 else ""} on the page; the first: "{first}"'
+        self.log(f"🔍 {said}  ({self.clock() - started:.1f}s, no model call)")
+        self.record_event({"event": "instant", "intent": "find", "request": text, "matches": len(hits),
+                           "outcome": outcome, "seconds": round(self.clock() - started, 3)})
+        self._end_task(f"✅ {said}" + ("" if succeeded(outcome) else f" (could not bring it into view: {outcome})"))
+        return True
+
+    def _titles_before_new_tab(self, action: Action, obs: Observation) -> set[str] | None:
+        """The browser's window titles before an action that opens a tab or window there (None for any other)."""
+        opens = action.kind == "open_url" or (action.kind == "key" and (action.keys or "").replace(" ", "").lower()
+                                              in NEW_TAB_KEYS)
+        if not opens or obs.page is None or obs.pid is None or self.windows is None:
+            return None
+        return set(self.windows.titles(obs.pid))
+
+    def _note_new_tab(self, action: Action, obs: Observation, before: set[str] | None, outcome: str) -> None:
+        """Remember that Wingman opened a tab in this browser, which windows were the user's before the first, and
+        the title the new tab shows."""
+        if before is None or not succeeded(outcome):
+            return
+        self._own_titles.setdefault(obs.pid, before)
+        self._tabs_opened[obs.pid] = self._tabs_opened.get(obs.pid, 0) + 1
+        self._in_own_tab = True
+        self._follow_own_tab(obs.pid)
+
+    def _follow_own_tab(self, pid: int | None) -> None:
+        """After an action in a tab Wingman opened, the title in front is that tab's (it navigated, it loaded)."""
+        if not self._in_own_tab or pid is None or self.windows is None or pid not in self._tabs_opened:
+            return
+        self._in_own_tab = False
+        front = self.windows.titles(pid)[:1]
+        if front and front[0] not in self._own_titles.get(pid, set()):
+            self._tab_titles.setdefault(pid, set()).add(front[0])
+
+    def _wingman_tab_in_front(self, pid: int | None) -> bool:
+        """The browser's front window shows a tab Wingman opened: a title its own tab showed, never one of the user's
+        own pages (a page of the user's whose title changed is not taken for Wingman's)."""
+        if pid is None or self.windows is None or self._tabs_opened.get(pid, 0) <= 0:
+            return False
+        front = self.windows.titles(pid)[:1]
+        return (bool(front) and front[0] in self._tab_titles.get(pid, set())
+                and front[0] not in self._own_titles.get(pid, set()))
+
+    # ------------------------------------------------------------------ per action: still there, and timing
+
+    def _target_moved(self, item: Action, obs: Observation) -> str:
+        """Why the element an action targets is no longer the one the brain read (gone, another role or text, moved
+        more than STAYS_PUT), from a cheap read of just that element; "" if it is, or nothing can tell."""
+        recheck = getattr(self.observer, "recheck", None)
+        target = resolve(item, obs)[0] if item.element is not None else None
+        if recheck is None or target is None:
+            return ""
+        try:
+            now = recheck(target)
+        except Exception:  # noqa: BLE001 - cannot read it: the runner resolves it as before
+            return ""
+        what = f'[{target.id}] {target.role.removeprefix("AX")} "{_short_text(_shows(target) or "", 30)}"'
+        if now is None:
+            return f"{what} is gone since you looked"
+        if now.role != target.role or _shows(now) != _shows(target):
+            return f'{what} changed since you looked (now {now.role.removeprefix("AX")} "{_short_text(_shows(now), 30)}")'
+        (x0, y0), (x1, y1) = target.center, now.center
+        if abs(x1 - x0) > STAYS_PUT or abs(y1 - y0) > STAYS_PUT:
+            return f"{what} moved since you looked"
+        return ""
+
+    def _print(self, obs: Observation):
+        """A cheap print of the target window's pixels (change.py), or None when it cannot be captured."""
+        if obs.pid is None:
+            return None
+        at = self.clock()
+        try:
+            shot = self._grab_window(obs.pid)
+        except Exception:  # noqa: BLE001 - no pixels: the elements alone decide
+            shot = None
+        finally:
+            self._timing["print_s"] = round(self._timing.get("print_s", 0.0) + self.clock() - at, 3)
+        return change.fingerprint(shot[0]) if shot is not None else None
+
+    def _since_pass(self) -> float:
+        return round(self.clock() - self._pass_at, 3)
+
+    def _timed(self, chunks, t: dict):
+        """The brain's stream, noting when its first text arrived and its last."""
+        sent = self.clock()
+        for chunk in chunks:
+            now = self.clock()
+            if chunk and "first_token_s" not in t:
+                t["first_token_s"] = round(now - self._pass_at, 3)  # since the pass began
+                t["model_wait_s"] = round(now - sent, 3)  # since the request went out: reading the prompt
+            t["_last_chunk"] = now
+            yield chunk
+
+    def _reply_cut(self) -> bool:
+        usage = getattr(getattr(self.brain, "client", None), "last_usage", None)
+        return getattr(usage, "finish", None) == "length"
+
+    def _record_action(self, t: dict, index: int, item: Action, line: str, checked_at: float, acting_at: float,
+                       done_at: float, outcome: str) -> None:
+        t["actions_s"] = round(t.get("actions_s", 0.0) + done_at - acting_at, 3)
+        last = getattr(self.runner, "last", None)
+        how = last[2] if last else None
+        self.record_event({"event": "action", "in_pass": self._pass_no, "index": index, "action": item.describe(),
+                           "line": line[:200], "start_s": round(acting_at - self._pass_at, 3),
+                           "check_s": round(acting_at - checked_at, 3), "run_s": round(done_at - acting_at, 3),
+                           "outcome": outcome, "method": getattr(how, "method", None), "lane": getattr(how, "lane", None)})
+
+    def _write_timing(self, t: dict) -> None:
+        """The pass record, written once the pass is over (settle included) with its timing in "timing", and one ⏱
+        line in agent.log (not on screen)."""
+        t.pop("_last_chunk", None)
+        t["total_s"] = self._since_pass()
+        record, self._pass_record = self._pass_record, None
+        if record is not None and self.run_log:
+            self.record_event({**record, "timing": t})
+        parts = [("read", "read_s"), ("first token", "first_token_s"), ("first action", "first_action_s"),
+                 ("model", "model_s"), ("actions", "actions_s"), ("settle", "settle_s"), ("total", "total_s")]
+        shown = " · ".join(f"{name} {t[key]:.2f}" for name, key in parts if t.get(key) is not None)
+        self._log_file(f"⏱ pass {t['pass']}{' (early)' if t['early'] else ''}: {shown} s")
+
+    def _log_file(self, line: str) -> None:
+        """A line for agent.log only (timings): the panel and the terminal stay readable."""
+        if self.run_dir is not None and not self.pinned_log:
+            try:
+                with (self.run_dir / "agent.log").open("a", encoding="utf-8") as f:
+                    f.write(line + "\n")
+            except OSError:
+                pass
 
     def _watch(self, item: Watch) -> int:
         """Set up a watcher in the background, only when you asked to be told or to react to something later. It
@@ -792,8 +1116,20 @@ class LiveSession:
         if isinstance(item, SkillCall):
             return self.skills.run_skill(item.name, item.args)
         if isinstance(item, Automate):
+            if item.asked and self.skills.triaged_by_hints():
+                return self._routine_asked(item)
             return self.skills.escalate(item.goal)
         return self.skills.unverified(item.text)
+
+    def _routine_asked(self, item: Automate) -> int:
+        """The brain asked for a routine on a task that was stepped with no triage call: triage decides now, as it
+        would have at the start. "routine" goes the same way as then (a setup first when what it acts on is not on
+        screen); anything else goes on to the routine as it did after a "steps" triage."""
+        if self.skills.triage(why="the brain asked for a routine") != "routine":
+            return self.skills.escalate(item.goal)  # as when triage said "steps" at the start
+        if self.skills.ready_for_routine():
+            return self.skills.after_ready()
+        return 1 if self.task_active else 0
 
     def check_covered(self) -> None:
         """Before working in the target app: a fully covered Chrome window shows stale pixels and builds no page
@@ -814,6 +1150,10 @@ class LiveSession:
     def _read_app(self, full: bool = False, many_texts: bool = False) -> Observation:
         """The target app's elements. full: without leaving out a browser's own toolbar, bookmarks and menus.
         many_texts: far more of the page's static text (for a question; the usual read keeps the first 60 lines)."""
+        fresh, self._fresh_read = self._fresh_read, None
+        if (fresh is not None and not full and not many_texts and fresh[0].pid == self.target_pid
+                and self.clock() - fresh[1] <= FRESH_READ_S):
+            return fresh[0]
         trims = full and getattr(self.observer, "browser_trim", False)
         if trims:
             self.observer.browser_trim = False
@@ -854,17 +1194,28 @@ class LiveSession:
         obs.geometry = Geometry(img.width, img.height, frame.points_w, frame.points_h)
         return draw_marks(img, obs.elements, obs.geometry)
 
-    def _note_if_nothing_changed(self, obs: Observation) -> bool | None:
-        """Compare the app's state (every element's role, label and value) with the one the last actions ran
-        against. If nothing changed, tell the brain, or it assumes the actions worked. Returns whether it
-        changed (None when no actions ran since the last look)."""
+    def _note_if_nothing_changed(self, obs: Observation, seen=None) -> bool | None:
+        """Compare the app's state (every element's role, label and value) and the window's pixels with what the
+        last actions ran against. Pixel cells that were already changing before the actions (a video, a spinner)
+        do not count. If nothing changed, tell the brain, or it assumes the actions worked; an action that keeps
+        changing nothing is refused after SAME_ACTIONS tries (_futile). Returns whether it changed (None when no
+        actions ran since the last look)."""
         sig = tuple((e.role, e.label, e.value) for e in obs.elements)
         acted_on = getattr(self, "_acted_on_sig", None)
-        if acted_on is not None and sig == acted_on and self.recent and "NOTHING changed" not in self.recent[-1]:
+        pixels = change.changed(self._print_acted, seen, self._busy) if acted_on is not None else None
+        same = acted_on is not None and sig == acted_on and pixels is not True
+        if same and self.recent and "NOTHING changed" not in self.recent[-1]:
             self.recent[-1] += NO_CHANGE + " in the app: disabled, already done, or the wrong target)"
-        self._acted_on_sig = None
+        if acted_on is not None:
+            self.record_event({"event": "effect", "elements_changed": sig != acted_on, "pixels_changed": pixels})
+            if same:
+                for key in dict.fromkeys(self._acted_keys):
+                    self._futile[key] = self._futile.get(key, 0) + 1
+            else:
+                self._futile.clear()
+        self._acted_on_sig = self._print_acted = self._busy = None
         self._current_sig = sig
-        return None if acted_on is None else sig != acted_on
+        return None if acted_on is None else not same
 
     def _retarget(self, action: Action) -> None:
         """After opening an app or a URL, that app becomes the one Wingman works in (and it says so)."""
@@ -1125,15 +1476,16 @@ class LiveSession:
 
     def _record(self, early, started, first_line_at, executed, heard, done, raw, prompt=None, tokens=None,
                 stable_changed=None) -> None:
+        """The pass's record, kept until the pass is over (_write_timing adds its timing and writes it)."""
         if self.run_log:
             usage = getattr(getattr(self.brain, "client", None), "last_usage", None)
-            self.run_log.write({"event": "pass", "early": early, "total_s": round(self.clock() - started, 3),
-                                "first_line_s": None if first_line_at is None else round(first_line_at, 3),
-                                "executed": executed, "heard": heard, "done": done, "raw": raw, "prompt": prompt,
-                                "tokens_est": tokens, "input_tokens": getattr(usage, "input_tokens", None),
-                                "output_tokens": getattr(usage, "output_tokens", None),
-                                "finish": getattr(usage, "finish", None), "nudged": bool(self.nudge),
-                                "stable_changed": stable_changed})
+            self._pass_record = {"event": "pass", "early": early, "total_s": round(self.clock() - started, 3),
+                                 "first_line_s": None if first_line_at is None else round(first_line_at, 3),
+                                 "executed": executed, "heard": heard, "done": done, "raw": raw, "prompt": prompt,
+                                 "tokens_est": tokens, "input_tokens": getattr(usage, "input_tokens", None),
+                                 "output_tokens": getattr(usage, "output_tokens", None),
+                                 "finish": getattr(usage, "finish", None), "nudged": bool(self.nudge),
+                                 "stable_changed": stable_changed}
 
 
 def _params(fn) -> set[str]:
@@ -1149,6 +1501,16 @@ def _takes_stable(stream) -> bool:
     except (TypeError, ValueError):
         return False
     return "stable" in params or any(p.kind is inspect.Parameter.VAR_KEYWORD for p in params.values())
+
+
+DONE_WORDS = {"Clicking": "clicked", "Double-clicking": "double-clicked", "Right-clicking": "right-clicked",
+              "Typing": "typed", "Pressing": "pressed", "Scrolling": "scrolled", "Opening": "opened"}
+
+
+def _done(said: str) -> str:
+    """'Clicking “Go”' -> 'clicked “Go”': what an instant action did, as its result."""
+    first, _, rest = said.partition(" ")
+    return f"{DONE_WORDS[first]} {rest}".strip() if first in DONE_WORDS else said
 
 
 def friendly(action: Action, obs: Observation) -> str:
@@ -1192,6 +1554,19 @@ STAYS_PUT = 4.0  # points: a target found again farther than this from where it 
 INPUT_ROLES = {"AXTextField", "AXTextArea", "AXComboBox", "AXSearchField", "AXPopUpButton", "AXCheckBox",
                "AXRadioButton", "AXSlider"}
 IDEMPOTENT_KINDS = {"type", "select"}  # doing these twice with the same text changes nothing: a repeat is dropped
+FRESH_READ_S = 0.5  # a read this recent is still the screen (the instant check's read, reused by the first pass)
+SAME_ACTIONS = 2  # the same action on the same target, changing nothing this many times in a row: the next is refused
+
+
+def _action_key(item: Action, target: Element | None) -> tuple:
+    """What makes two actions "the same": the kind, the target (its role, text and rough place, so a renumbered
+    element is still the same one), and what was typed, pressed, scrolled or opened."""
+    if target is not None:
+        cx, cy = target.center
+        where = (target.role, _shows(target), round(cx / (2 * STAYS_PUT)), round(cy / (2 * STAYS_PUT)))
+    else:
+        where = (item.element, item.x, item.y)
+    return item.kind, where, item.text, item.keys, item.dy, item.app, item.url
 
 
 def _texts_of(el: Element) -> list[str]:

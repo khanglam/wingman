@@ -17,6 +17,7 @@ scout = true                      # before a routine's first program, try its fi
 scout_actions = 2
 scout_seconds = 30
 triage_model = ""                 # steps, routine or watch: one short call per request; empty = live_model
+# triage_always = false           # true: the triage call for every request, not only when the request hints at one
 verify_model = ""                 # checks "it is done" from the screen; empty = deliberate_model
 
 live_max_steps = 0        # passes per request; 0 = until done or stuck

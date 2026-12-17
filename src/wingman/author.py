@@ -159,6 +159,40 @@ TRIAGE_PREVIOUS = ("PREVIOUS REQUEST (asked before this task): {previous}\n"
 
 GOAL_CHARS = 400
 
+# What makes a triage call worth its seconds: stepping is the default, so the call is made only when the request
+# hints at one of the other outcomes. A false hint costs one call (the old behaviour); a missed one is caught by the
+# step brain, which can still ask for a routine, a watcher or answer, and those lines are triaged then.
+TRIAGE_HINTS = (
+    ("a timed task or a program", re.compile(
+        r"\b(scripts?|automat\w*|programs?|macros?|reaction|react|reflex\w*|timed|timer|countdown|arcade|whack\w*|"
+        r"catch\w*|dodge|falling|as (?:fast|quickly) as|faster than|per second|within (?:a|one) second|"
+        r"every \d+\s*(?:s|secs?|seconds?|minutes?|ms)|milli ?seconds?|\d+\s*ms)\b", re.IGNORECASE)),
+    ("something to watch for", re.compile(
+        r"\b(?:tell|let) me (?:know|when|once|if)\b|\b(?:notify|alert|remind|ping) me\b|\bwhenever\b|"
+        r"\bkeep an eye\b|\bwatch (?:for|out)\b|\bmonitor\b|\bwhen(?:ever)? (?:a|an|the|it|my|new)\b.*"
+        r"\b(?:arrives?|finish(?:es|ed)?|completes?|done|changes?|appears?|turns?|goes|comes?|is (?:green|red|ready|back))\b",
+        re.IGNORECASE)),
+)
+ASKS = re.compile(r"^(what|which|who|whom|whose|where|when|why|how|is|are|was|were|does|do|did|tell me|find out)\b",
+                  re.IGNORECASE)
+POLITE_START = re.compile(r"^(?:(?:please|hey|ok|okay|so|now)[,\s]+|(?:can|could|would|will) you\s+)+", re.IGNORECASE)
+REFERS_BACK = re.compile(r"\b(again|retry|redo|same|that|it|this|those|them|previous|last time|earlier|continue|"
+                         r"keep going|one more|another|instead)\b", re.IGNORECASE)
+
+
+def triage_hint(request: str, previous: str = "") -> str:
+    """Why this request needs the triage call (a short phrase), or "" when it reads as steps: no hint of a timed
+    task, a watch, a question, or (with a previous request) a follow-up that triage must restate."""
+    for why, rx in TRIAGE_HINTS:
+        if rx.search(request):
+            return why
+    plain = POLITE_START.sub("", " ".join(request.split()))
+    if ASKS.match(plain):
+        return "a question"
+    if previous and (REFERS_BACK.search(plain) or len(plain.split()) <= 4):
+        return "a follow-up to the previous request"
+    return ""
+
 
 class Triage(NamedTuple):
     """Triage's verdict on a request. ready/setup matter for a routine: whether what it acts on is on screen now,

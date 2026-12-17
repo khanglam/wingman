@@ -226,7 +226,8 @@ def test_a_question_to_the_user_ends_the_task_waiting_for_the_answer(tmp_path):
 def test_a_loop_is_recognised_up_front_and_goes_straight_to_a_routine(tmp_path):
     app, count = counter_app()
     deliberate = judge(kinds=["routine"], verdicts=[(True, "Count 3", "")])
-    sess, brain, logs = live_session(tmp_path, [], app, coder=FakeModel([COUNT_TO_3]), deliberate=deliberate)
+    sess, brain, logs = live_session(tmp_path, [], app, coder=FakeModel([COUNT_TO_3]), deliberate=deliberate,
+                                     triage_always=True)  # no hint in these words: the call is made only when asked
     sess.submit_text("keep clicking Add until it says Count 3")
     run_until_idle(sess)
     assert brain.calls == [] and count["n"] == 3 and "🧭 routine: fake" in logs

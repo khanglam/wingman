@@ -14,7 +14,7 @@ from __future__ import annotations
 import json
 import re
 from dataclasses import dataclass, field
-from typing import Iterable, Iterator
+from typing import Callable, Iterable, Iterator
 
 from wingman.actions import KINDS, SKILL_KINDS, Action, ActionParseError, parse_action
 
@@ -23,7 +23,7 @@ You get their request and the app's elements: [id] Role text="..."; inputs show 
 (value="" means EMPTY); checkboxes say checked or unchecked; greyed ones say disabled.{vision_note} {audio_note}
 
 JSON lines only. No explanations.
-{heard_rule}First: {{"check": "<the screen, against the request>", "complete": false, "next": "<rest of your plan>"}}
+{heard_rule}First: {{"check": "<under 10 words: screen vs request>", "complete": false, "next": "<rest of plan>"}}
 "complete": true ONLY when the screen shows it all done; then nothing else.
 Then up to {max_batch} actions whose targets stay put (keys, fields); a screen change stops them.
 A second check line ends the reply. Repeat an action only on purpose.
@@ -47,7 +47,7 @@ SKILL_ACTION = """
 WATCH_ACTION = """
 {"action": "watch", "when": "it finishes", "then": "open it"}   ("tell me when ...")"""
 AUTOMATE_ACTION = """
-{"action": "automate", "goal": "<the request>"}   (a loop or a game: a program does it fast)"""
+{"action": "automate", "goal": "<the request>"}   (a timed task: it must react within a second)"""
 
 # A request phrased as a question: it asks to be told something.
 QUESTION = re.compile(r"^\s*(what|which|who|whom|whose|where|when|why|how|is|are|was|were|does|do|did|can|could|"
@@ -205,6 +205,7 @@ class SkillCall:
 @dataclass
 class Automate:
     goal: str
+    asked: bool = False  # the brain's own line asked for it (not the ladder): its kind is checked first
 
 
 @dataclass
@@ -261,8 +262,11 @@ def reactive_profile(profile, max_tokens: int):
     return replace(profile, max_tokens=min(profile.max_tokens, max_tokens))
 
 
-def lines(chunks: Iterable[str]) -> Iterator[str]:
-    """Reassemble streamed text chunks into complete lines, yielding each as soon as its newline arrives."""
+def lines(chunks: Iterable[str], cut: Callable[[], bool] | None = None,
+          on_cut: Callable[[str], None] | None = None) -> Iterator[str]:
+    """Reassemble streamed text chunks into complete lines, yielding each as soon as its newline arrives. The text
+    after the last newline is yielded when the stream ends, unless `cut()` says the reply stopped at its output cap:
+    then that line is unfinished (a number cut short is still a number) and goes to `on_cut` instead."""
     buf = ""
     for chunk in chunks:
         buf += chunk
@@ -271,6 +275,10 @@ def lines(chunks: Iterable[str]) -> Iterator[str]:
             if line.strip():
                 yield line.strip()
     if buf.strip():
+        if cut is not None and cut():
+            if on_cut is not None:
+                on_cut(buf.strip())
+            return
         yield buf.strip()
 
 
@@ -301,7 +309,7 @@ def parse_line(line: str) -> Action | Heard | Say | Check | SkillCall | Automate
     if isinstance(data, dict) and data.get("action") == "find" and str(data.get("text") or "").strip():
         return Find(" ".join(str(data["text"]).split())[:80])
     if isinstance(data, dict) and data.get("action") == "automate":
-        return Automate(" ".join(str(data.get("goal") or "").split()))
+        return Automate(" ".join(str(data.get("goal") or "").split()), asked=True)
     try:
         return parse_action(line)
     except ActionParseError as e:

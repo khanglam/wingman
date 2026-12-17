@@ -1412,3 +1412,82 @@ down" and a booking all came back "routine". Cause: the reply example in the pro
 `"steps"`: 14 of 15 on both profiles (1.1–2.9 s per call); the miss is whack-a-mole → steps, which the ladder can
 still escalate. Model calls only; no real-desktop run. Lesson: a prompt change is checked on the real model before
 it is committed; the fake tests passed both wordings.
+
+### 2026-12-17 (evening): acting sooner, and no model at all where none is needed
+
+Direction: the step loop is the product; ordinary requests must feel responsive on a local model. Ideas were taken
+from freefall (MIT; read only, not run): streamed lines run as they complete, a table of commands with no model call,
+a re-check of the target before acting, "no visible change" feedback with a guard on repeated actions, and per-action
+clocks. Wingman's own design was kept.
+
+**Why first_line_s was close to total_s.** The passes with first_line_s ≈ total_s ≈ 10-14 s are in
+`~/.wingman/live/20261216-2225*.jsonl` (2026-12-16, 22:26-22:31, an older engine): one-line replies with no check
+line, so the whole pass was the wait for the first token. Today's passes (`runs/20261217-*`) show first_line_s
+1.4-5.8 s. Nothing was buffered and thinking was off (`qwen4` has `think: false`): on the real model, text only,
+lines arrived 0.2-0.3 s apart and each action ran as its line completed (the session already did this). What held
+the first action back was what came before it:
+- the triage call before the first pass: 1.2-3.3 s per call on warm qwen4 (mean 1.8 s over 15 sample requests;
+  11.6 s and 5.2 s in this morning's real runs);
+- the check line, which every reply writes first: 45-75 tokens, 0.9-1.2 s of writing after the first token (the
+  first token itself came 0.7-1.1 s after the request). first_line_s is the time to that line, so it equals total_s
+  for any reply of a check and one action.
+
+**Changes.**
+1. Step prompt: the check line is asked for "under 10 words" (the "next" plan kept), and `automate` is described as
+   "a timed task: it must react within a second" instead of "a loop or a game". Still within 520 tokens (520). A line
+   cut off at the output cap no longer runs (a JSON line usually fails to parse when cut, but one that parses is
+   still unfinished), and the brain is told. Duplicate lines: one HTTP stream per reply, no retries, so no repeated
+   chunks; repeated actions inside one reply were already dropped when nothing changed.
+2. Instant requests (`live/instant.py`), before triage or any pass, no model call: scroll up/down (a bit), page
+   up/down, scroll to the top/bottom (home/end), go back/forward, reload, new tab (cmd+[ / cmd+] / cmd+r / cmd+t, in
+   a browser only), close tab (cmd+w, only a tab whose title Wingman's own tab showed and that was not one of the
+   pages open before it opened one), find <text> (one read of the whole page, first match brought into view; no
+   match goes to the model), open <bare domain>, open <installed app>, and "click/press/tap/open <label>" (whole
+   words) or just the label (exact) when exactly one enabled control shows it. Stop, pause and resume act on the
+   running task. Politeness and speech punctuation are stripped. Actions go through the ActionRunner; `instant`
+   events in run.jsonl. The words alone decide whether the window is read at all, and the first pass reuses that
+   read (≤ 0.5 s old), so a request that is not instant costs no extra read.
+3. Triage only when hinted (`author.triage_hint`): a timed task or a script, a watch, a question, or (with a previous
+   request) a follow-up. Otherwise "steps" with no call (`triage` event `by: "hints"`, 0 s). If the brain writes
+   `automate` on such a task, triage is called then: "routine" takes the same path as at the start (setup first when
+   not on screen); anything else escalates as it did after a "steps" verdict. A watch line on such a task is
+   triaged per request, as before. `triage_always = true` restores the old call. Trade-off: a routine task with no
+   hint word now spends one step pass before its routine (if the brain asks for one); a hint word on a step task
+   costs the call, as before.
+4. Per-action checks: before a reply's first action its target is read again on its own (`MacObserver.recheck`:
+   role, text, place within 4 points); moved, changed or gone → not run, `stale_target` event, the brain told. Later
+   actions were already re-read. After the reply, "nothing changed" now also needs the window's pixels unchanged:
+   a 32 x 20 grid of mean colours (`live/change.py`), ignoring cells that changed between the read and the first
+   action. Same-actions guard: the same action on the same target that changed nothing twice in a row is refused
+   ("you did exactly this 2 times and nothing changed; do something else"); two refused passes in a row climb the
+   escalation ladder (which used to be reached by three identical actions in a row, still in place).
+5. Timing: each pass record carries `timing` (read_s, print_s, prompt_s, first_token_s, model_wait_s, check_s,
+   first_action_s, model_s, actions_s, settle_s, total_s, all from the start of the pass), each action an `action`
+   event (start_s, check_s, run_s, outcome, method, lane), and agent.log one line per pass
+   ("⏱ pass 3: read 0.21 · first token 0.85 · first action 1.42 · model 1.90 · actions 0.31 · settle 0.40 · total
+   2.62 s"), not shown in the panel.
+
+**Measured with real model calls (qwen4, text only, synthetic screens; no desktop, no screenshots, no actions).**
+- Step prompt, 14 requests (Calculator, a form, done-checks for both, a new tab, tic-tac-toe, a reaction test, a
+  download watch, a question, Notes, Wi-Fi, a Wikipedia search, TextEdit, a wizard): old wording 13 of 14 as
+  intended, new 13 of 14. First token to first action: 1.23-1.40 s with the old wording (four runs), 0.77-1.07 s
+  with the new (two full runs; 0.80-0.87 s in three runs of a wording that differed only in the automate line).
+  Misses: the old wording never answered the question with `say` (0 of 5 runs), the new one in 1 of 2. The reaction
+  test got `automate` in 2 of 3 runs with the new wording (all runs with the old; 0 of 4 with "only if it must react
+  in under a second", which was dropped); such requests carry a hint and get the triage call up front, which said
+  "routine".
+- Triage gate, the 15 requests of this afternoon's triage check: 6 get the call (mean 1.5 s), 9 skip it (they would
+  have cost 16.0 s, mean 1.8 s each); final kinds right 14 of 15, the same miss as with the call (whack-a-mole, the
+  model says "steps"). Benchmark requests: reaction, whack and catch get the call; tic-tac-toe, the form, Calculator
+  and TextEdit do not.
+- Request to first action through the real `LiveSession` with the real qwen4 brain and triage, driving a fake app
+  (no desktop), two runs each, HEAD f0db86f versus this change: Calculator 2.8 and 3.1 s → 1.7 and 1.7 s; the form
+  3.0 and 3.0 s → 1.4 and 1.6 s; a Wikipedia search 3.0 and 3.0 s → 1.6 and 1.7 s; "scroll down" 2.6 and 2.7 s →
+  0.0 s (instant); "click Sign in" 3.0 and 3.0 s → 0.0 s (instant).
+
+**Not checked.** None of this has run on the real desktop: the instant actions on real apps (home/end and the
+browser keys sent to a background window, `scroll_to` for find, the installed-app list), `recheck` against real
+Accessibility elements (Chrome clamps elements scrolled out of view, so their places do not change), the cost of
+the two window captures per pass for the pixel print, and the timings of a real pass. Fakes only (833 tests pass).
+Known limits: "close tab" tells Wingman's tab apart by window title; a "find" whose words appear on the page is
+taken as a page search even if a task was meant; the hint words are English.

@@ -122,6 +122,7 @@ class Task:
     routine_problem: str = ""             # why the last routine attempt failed, for advice when stuck
     unclean: str = ""                     # why its steps are not a clean demonstration to save as a macro
     triaged: bool = False
+    triage_by: str = ""                   # "model" (the triage call) or "hints" (stepped with no call: no hint)
     kinds: dict = field(default_factory=dict)  # request text -> its triage: steps, routine or watch
     realtime: bool = False                # triaged "routine": a loop or a game, never stepped
     extra_attempts: int = 0               # routine attempts granted after advice (real-time tasks)
@@ -623,13 +624,26 @@ class SkillDriver:
         return (self.coder is not None and t is not None and not t.triaged and not t.fast_path and bool(t.goal)
                 and t.passes == 0 and not t.automate_tried)
 
-    def triage(self) -> str:
-        """One short call at the start of a request: "routine" (a loop, a game, "until ...") goes straight to a
-        routine instead of spending slow passes first; "steps" (or any doubt) steps as usual. Judged against the
-        window the task starts in, so a routine whose subject is not on screen yet gets a setup goal first."""
+    def triage(self, why: str = "") -> str:
+        """At the start of a request: "routine" (a timed task) goes straight to a routine instead of spending slow
+        passes first; "steps" (or any doubt) steps as usual. Judged against the window the task starts in, so a routine
+        whose subject is not on screen yet gets a setup goal first. The call is made only when the request hints at
+        something other than steps (author.triage_hint), or `why` says why it is needed now (the brain asked for a
+        routine); otherwise the task is stepped with no call first, which saves the call's seconds before the first
+        action."""
         task = self._task()
         task.triaged = True
-        verdict = self._classify(task.goal, self._triage_screen(), self.previous)
+        why = why or ("triage_always" if self._s.triage_always else author.triage_hint(task.goal, self.previous))
+        if not why:
+            task.kinds[task.goal], task.triage_by = "steps", "hints"
+            task.realtime, task.ready, task.setup = False, True, ""
+            self.session.log("🧭 steps (no triage call: nothing in the request hints at a timed task, a watch, a "
+                             "question or a follow-up)")
+            self.session.record_event({"event": "triage", "request": task.goal, "kind": "steps", "by": "hints",
+                                       "seconds": 0.0, "previous": self.previous or None})
+            return "steps"
+        task.triage_by = "model"
+        verdict = self._classify(task.goal, self._triage_screen(), self.previous, why=why)
         if verdict.goal and len(task.requests) == 1:  # a follow-up: from here on the task works on the restated goal
             task.restated[task.requests[0]] = verdict.goal
             self.session.log(f"🧭 taken as: {verdict.goal}")
@@ -655,7 +669,8 @@ class SkillDriver:
         head = f"APP: {obs.app or 'unknown'}" + (f"\nWINDOW TITLE: {sess.target_title}" if sess.target_title else "")
         return head + "\n" + ("\n".join(lines) or "(no readable elements)")
 
-    def _classify(self, request: str, screen: str = "", previous: str = "") -> author.Triage:
+    def _classify(self, request: str, screen: str = "", previous: str = "", why: str = "") -> author.Triage:
+        started = self.session.clock()
         try:
             verdict = author.triage(self.triager, request, screen, previous)
         except Exception as e:  # noqa: BLE001 - no triage: step as usual
@@ -665,8 +680,13 @@ class SkillDriver:
             self.session.log(f"🧭 {verdict.kind}" + (f": {verdict.reason}" if verdict.reason else ""))
         self.session.record_event({"event": "triage", "request": request, "kind": verdict.kind,
                                    "reason": verdict.reason, "ready": verdict.ready, "setup": verdict.setup,
-                                   "previous": previous or None, "goal": verdict.goal or None})
+                                   "previous": previous or None, "goal": verdict.goal or None, "by": "model",
+                                   "why": why or None, "seconds": round(self.session.clock() - started, 3)})
         return verdict
+
+    def triaged_by_hints(self) -> bool:
+        """This task is being stepped with no triage call made (no hint in the request)."""
+        return self.task is not None and self.task.triage_by == "hints"
 
     # ------------------------------------------------------------------ setup before a routine
 
@@ -725,8 +745,10 @@ class SkillDriver:
         if self.triager is None:
             return False, False
         for request in task.requests:  # each on its own: "do X, and tell me when Y" is not only a watch
-            if request not in task.kinds:
-                task.kinds[request] = self._classify(request).kind
+            if request not in task.kinds or task.triage_by == "hints":  # stepped with no call: ask now
+                task.kinds[request] = self._classify(request, why="the brain asked for a watcher").kind
+        if task.triage_by == "hints":
+            task.triage_by = "model"
         verdicts = [task.kinds[r] for r in task.requests]
         return "watch" in verdicts, bool(verdicts) and all(v == "watch" for v in verdicts)
 

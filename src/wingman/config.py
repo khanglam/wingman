@@ -112,6 +112,9 @@ class Settings:
     scout_actions: int = 2
     scout_seconds: float = 30.0
     triage_model: str = ""              # steps or routine? one short call per request; empty = the reactive model
+    # The triage call is made only when the request hints at something other than steps (a timed task, a watch, a
+    # question, a follow-up) or the brain asks for a routine; otherwise the task is stepped with no call first.
+    triage_always: bool = False
     verify_model: str = ""              # is it really done? empty = the deliberate model
     # Output caps for the short judgment calls, so a thinking profile cannot think for minutes on a yes/no.
     verify_max_tokens: int = 4000       # is it really done?

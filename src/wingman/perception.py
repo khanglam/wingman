@@ -210,6 +210,14 @@ class MacObserver:
             obs.image_jpeg = to_jpeg(draw_marks(img, elements, geo))
         return obs
 
+    def recheck(self, el: Element) -> Element | None:
+        """`el` read again through its own handle: its role, text and place now, in a handful of Accessibility reads
+        instead of the whole tree (before acting on it). None when it is gone or cannot be read."""
+        if el.ref is None:
+            return el  # nothing to read it through: cannot tell, so as it was
+        role = _ax(el.ref, "AXRole")
+        return None if role is None else _make_element(el.ref, str(role), el.id, el.interactive)
+
     def read_all(self, pid: int | None, max_text: int = 1000, budget_s: float = 4.0) -> Observation:
         """One read with a far higher cap on static text (and more time): for finding a text anywhere on a long
         page, where the usual read keeps the first max_text lines."""

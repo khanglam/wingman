@@ -40,7 +40,7 @@ def test_a_repeat_that_changed_nothing_is_dropped(tmp_path):
     app = FakeApp()
     app.add("AXButton", "Refresh")
     sess, _, logs = live_session(tmp_path, [[{"action": "click", "element": 1}] * 2, STOP], app)
-    sess.submit_text("refresh")
+    sess.submit_text("refresh the list")  # "refresh" alone names the one Refresh button: an instant click
     run_until_idle(sess)
     assert [entry[1] for entry in app.log] == ["Refresh"]
     assert any("dropped a repeat in the same reply" in line for line in logs)

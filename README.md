@@ -12,19 +12,45 @@ uv run wingman live          # a small panel: type or hold right ⌥ to talk
 
 ## How it acts
 
-Every request ends one of three ways, fastest first:
+Every request ends one of four ways, fastest first:
 
 | | What happens | When |
 |---|---|---|
+| **instant** | A small table turns the request into actions with no model call at all ("⚡ scroll down: no model needed"). | "scroll up/down", "scroll to the top/bottom", "go back", "go forward", "reload", "new tab", "close tab" (only a tab it opened), "find <text>", "open <app>", "open <domain>", and "click <label>" (or just the label) when exactly one control on the window shows it. |
 | **saved skill** | A recorded run or a program it wrote earlier is replayed, with no model call for the actions ("⚡ I know this one"). | You ask for something it has done before. |
-| **routine** | A model writes a small Python program (`def run(w): ...`) that reads the screen and acts at machine speed; Wingman runs it, repairs it when it fails, and saves it as a skill. | Loops, games, reaction tasks, "until ...", many similar items. A short triage call at the start sends these here directly. |
-| **step** | The live brain looks at the screen (the app's elements as text, a screenshot only when that is not enough) and decides the next actions, pass after pass. | Everything else: a few distinct actions, like filling in a form or using Calculator. |
+| **step** | The live brain looks at the screen (the app's elements as text, a screenshot only when that is not enough) and decides the next actions, pass after pass. | The default: forms, pages, apps, turn-based games, repetition over a list. |
+| **routine** | A model writes a small Python program (`def run(w): ...`) that reads the screen and acts at machine speed; Wingman runs it, repairs it when it fails, and saves it as a skill. | Rare: only a task that must react within a second or two (a reaction test, an arcade game), or when you ask for a script. |
+
+**Instant requests.** Speech punctuation and politeness are ignored ("Open amazon.com.", "please scroll down"). Their
+actions go through the same runner as the brain's (the safety gate, the guard on your own page, the input lanes) and
+are logged as `instant` events; the task ends with what the action did, and nothing is learned from it. Anything
+longer, anything ambiguous ("click Save" with "Save" and "Save As…" on screen), and a match that does not apply
+("back" outside a browser, a "find" with no match on the page) goes on to the usual path. The browser keys only fire
+in a browser; elsewhere "back" may still name the app's one Back button. "Close tab" closes only a tab whose title
+Wingman's own tab showed, never one of the pages that were open before it opened one. Typed or said on their own,
+"stop", "pause" and "resume" act on the running task.
+
+**Triage only when hinted.** Stepping is the default, so the triage call (1.2-3.3 s on Qwen4) is made only when the
+request hints at something else: a timed task or a script, something to watch for, a question, or a follow-up to the
+previous request (which triage restates). Otherwise the task is stepped with no call first. If the brain then asks
+for a routine (`automate`) or a watcher, triage is called at that point and decides as it would have at the start (a
+routine whose subject is not on screen still gets its setup first). `triage_always = true` brings back the call for
+every request.
 
 A step's reply can carry several actions (up to 6) as long as their targets stay where they are: the digits and
-operators of a calculation, the fields of a form. Before each further action the app is read again, and the
-reply stops when the last action changed what it acted on (a game square became "X"), when the next target is
-gone or has moved, or when a dialog appears. The brain can leave itself a one-line plan ("then 7, then Equals"),
-which the next pass shows as "YOUR PLAN FROM THE LAST LOOK".
+operators of a calculation, the fields of a form. Each action runs as soon as its line has streamed, while the model
+writes the next. Before the first action its target is read again on its own (role, text, place within 4 points);
+if it moved or went while the model was writing, it is not acted on and the brain is told. Before each further
+action the app is read again, and the reply stops when the last action changed what it acted on (a game square
+became "X"), when the next target is gone or has moved, or when a dialog appears. A line cut off at the output cap
+never runs. The brain can leave itself a one-line plan ("then 7, then Equals"), which the next pass shows as "YOUR
+PLAN FROM THE LAST LOOK"; its check line is asked to be under 10 words, because the first action waits for it.
+
+After a reply's actions, "nothing changed" is judged from the elements and from a 32 x 20 print of the window's
+pixels; cells that were already changing between the read and the first action (a video, a spinner) are ignored, so
+a canvas that changed counts as a change and a ticking clock does not. The same action on the same target that
+changed nothing twice in a row is refused the third time ("you did exactly this 2 times and nothing changed; do
+something else"); refused twice in a row, the escalation ladder decides.
 
 A task ends only when it is done, when you stop it, or when it is stuck. "Done" is checked: the brain's claim
 is verified by a second model from the screen (every part of the request needs on-screen evidence) before the
@@ -95,7 +121,7 @@ tried (pressing a disabled button through Accessibility reports success and does
 | coder (`coder_model`) | repairs routines, fast | `qwen4-code` (thinking off, temperature 0.7, top_p 0.8, presence_penalty 1.5) |
 | deliberate (`deliberate_model`) | lessons, skill names, advice when stuck | `qwen4-think` |
 | verify (`verify_model`) | checks "it is done" from the screen | the deliberate model |
-| triage (`triage_model`) | steps, routine or watch, one short call per request | the reactive model |
+| triage (`triage_model`) | steps, routine, watch or answer: one short call, only when the request hints at one of the last three or follows up the previous one | the reactive model |
 
 All Qwen4 profiles are the same weights (`qwen4:35b-a3b-q4_K_M` in Ollama), so only one model is loaded. Other
 built-in profiles: `qwen3-vl-fast` and `claude` (`wingman models` lists them and whether each is reachable).
@@ -162,7 +188,8 @@ region, +10 ms per full display, about 0.7 s once at start).
 
 ## Stopping it
 
-- **Esc Esc** (within a second), anywhere, or the panel's stop button: ends the task.
+- **Esc Esc** (within a second), anywhere, or the panel's stop button: ends the task. So does typing or saying
+  "stop" on its own; "pause" and "resume" pause and resume it.
 - **Talk or type over it**: it stops what it is doing and follows the newest instruction.
 - Risky actions (send, delete, buy, submit, ...) ask first in a dialog; `--confirm all|never` changes that.
 
@@ -203,7 +230,7 @@ Everything is under `~/.wingman/`:
 | `lessons.json` | up to 3 short lessons per finished task, per app, shown in later runs in that app | `wingman apps` |
 | `capabilities.json` | which background input method works in which app (so it is not relearned) | `wingman apps` |
 | `scores.jsonl` | one line per task: how it was done, verified or not, seconds, passes | the file |
-| `runs/` | one folder per task: every pass, routine attempt (its code too), verdict and escalation step (`run.jsonl`), the printed log (`agent.log`), each routine attempt as a file (`routines/`); the newest 50 are kept (`keep_runs`) | `wingman run` prints the folder when a task fails |
+| `runs/` | one folder per task: every pass with where its time went (`timing`: read, first token, first action, model, actions, settle), every action with its own timing and input lane, routine attempts (their code too), verdicts and escalation steps (`run.jsonl`); the printed log plus one `⏱` line per pass (`agent.log`); each routine attempt as a file (`routines/`); the newest 50 are kept (`keep_runs`) | `wingman run` prints the folder when a task fails |
 | `watchers/` | your watchers and their state | `wingman watch` |
 | `bench/` | benchmark results and each benchmark run's log and routine attempts | `wingman bench --table` |
 
@@ -222,6 +249,9 @@ Measured on a MacBook Pro M3 Max, 64 GB, macOS 27.2, Qwen4-35B-A3B (q4_K_M, Olla
 
 - **A step:** 1.0-1.7 s to the first action, 1.2-1.9 s per pass, at about 1,000 input tokens without a
   screenshot.
+- **From the request to the first action** (the real session and the real Qwen4 brain and triage, driving a fake
+  app, no desktop, 2026-12-17): 2.6-3.1 s before the changes of that evening, 1.4-1.7 s after (no triage call for an
+  ordinary request, a shorter check line); an instant request about 0 s.
 - **Full benchmark, cold, local models only: 7, 8 and 8 of 8** in three runs on consecutive commits (catch 28,
   29 and 28 of 29). The latest: tic-tac-toe against the medium opponent won the first game (57 s) and against the
   random one (50 s); reaction 10 of 10, median 43 ms (91 s); whack 35 of 35 down to the 250 ms window, median
@@ -286,8 +316,11 @@ checks them):
 - **Not yet acted in a real run** (`docs/experiments.md` has no run where they did): watchers, the no-stepping
   rule for real-time tasks, the blind-run check, the setup before a routine or a saved skill and the guard on your
   own page, exact-request-only macros, the "already done" and "answered" outcomes, the settle wait before a
-  saved skill, trying before writing, the bounds on a deep write, follow-ups restated by triage, and refusing a
-  repair that repeats an empty search. They are tested with simulated apps and fakes only.
+  saved skill, trying before writing, the bounds on a deep write, follow-ups restated by triage, refusing a
+  repair that repeats an empty search, instant requests, triage only when hinted, the target re-check before
+  acting, the pixel print for "nothing changed", the same-actions refusal, and the per-pass timings. They are tested
+  with simulated apps and fakes only (the prompt changes and the triage gate were also checked against the real
+  model, text only).
 - **"The same actions before a search" is read from the source**, in the order the lines are written, not traced
   at run time: an action later in a loop body that runs before the search on the next round does not count.
 - **Every benchmark task starts with its page already open**, so the 8 of 8 results say nothing about a request

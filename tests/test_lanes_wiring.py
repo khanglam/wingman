@@ -345,7 +345,7 @@ def test_the_session_checks_for_a_covered_window_before_each_pass(tmp_path):
     sess, brain, logs = live_session(tmp_path, [[{"action": "key", "keys": "tab"}], [{"action": "done", "summary": "x"}]],
                                      app)
     sess.uncover = policy
-    sess.submit_text("go")
+    sess.submit_text("go ahead")  # "go" alone names the one Go button: an instant click, no pass
     run_until_idle(sess)
     assert checked == [42, 42]
 

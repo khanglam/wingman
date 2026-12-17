@@ -326,7 +326,7 @@ def test_a_follow_up_is_resolved_to_a_self_contained_goal_used_everywhere(tmp_pa
     deliberate = triage_and_verify(goals=[goal])
     coder = FakeModel([COUNT_TO.format(n=3), COUNT_TO.format(n=6)])
     app = counter()
-    sess, brain, logs = live_session(tmp_path, [], app, coder=coder, deliberate=deliberate)
+    sess, brain, logs = live_session(tmp_path, [], app, coder=coder, deliberate=deliberate, triage_always=True)
     sess.run_log = RunLog(tmp_path / "run.jsonl")
     sess.submit_text(first)
     run_until_idle(sess)
@@ -353,7 +353,7 @@ def test_a_follow_up_that_restates_a_known_request_replays_its_skill(tmp_path):
     deliberate = triage_and_verify(goals=[first])
     coder = FakeModel([COUNT_TO.format(n=3)])
     app = counter()
-    sess, brain, logs = live_session(tmp_path, [], app, coder=coder, deliberate=deliberate)
+    sess, brain, logs = live_session(tmp_path, [], app, coder=coder, deliberate=deliberate, triage_always=True)
     sess.submit_text(first)
     run_until_idle(sess)
     app.elements[1].label = "Count 0"  # the page was reset

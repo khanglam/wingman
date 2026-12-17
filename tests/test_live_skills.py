@@ -180,7 +180,7 @@ def test_without_a_triage_verdict_it_escalates_to_a_routine_after_automate_after
 
     sess, brain, logs = live_session(tmp_path, [[{"action": "click", "element": 1}], [{"action": "key", "keys": "tab"}],
                                                 [COMPLETE]], app, coder=coder, deliberate=FakeModel(judge),
-                                     automate_after=2)
+                                     automate_after=2, triage_always=True)
     sess.submit_text("count to four")
     run_until_idle(sess)
     assert len(brain.calls) == 2 and count["n"] == 4  # the routine's finish was confirmed by the verifier

@@ -200,7 +200,7 @@ def test_takeover_pauses_and_enter_resumes():
     control = Control()
     sess, brain, ex, logs = session([[{"action": "key", "keys": "cmd+n"}], [{"action": "done", "summary": "ok"}]],
                                     control=control)
-    sess.submit_text("new note")
+    sess.submit_text("make a note")  # "new note" would name the one "New Note" button: instant, no pass
     sess.tick(0)
     control.paused.set()
     sess.tick(0)
@@ -234,7 +234,7 @@ def test_new_speech_while_working_replaces_the_plan():
 def test_a_brain_that_cannot_hear_gets_your_speech_as_text():
     class FakeEars:
         def transcribe(self, audio):
-            return "open notes"
+            return "write it in notes"  # "open notes" alone opens the app with no model call (instant.py)
 
     sess, brain, ex, logs = session([[{"action": "open_app", "app": "Notes"}], [{"action": "done", "summary": "ok"}]],
                                     hears_audio=False)
@@ -243,8 +243,8 @@ def test_a_brain_that_cannot_hear_gets_your_speech_as_text():
     sess.on_speech_end(VOICE)
     run_until_idle(sess)
     assert brain.calls[0]["audio"] is None
-    assert "NEW FROM THE USER: open notes" in brain.calls[0]["prompt"]
-    assert ex.calls == [("open_app", None)] and "🗣  open notes" in logs
+    assert "NEW FROM THE USER: write it in notes" in brain.calls[0]["prompt"]
+    assert ex.calls == [("open_app", None)] and "🗣  write it in notes" in logs
 
 
 def test_without_ears_a_deaf_brain_says_so_and_typing_still_works():
@@ -332,11 +332,13 @@ def test_when_the_brain_does_nothing_you_are_told():
     assert len(brain.calls) == 4 and any("didn't find anything to do" in l for l in logs)
 
 
-def test_repeating_the_same_action_stops_the_task():
-    sess, brain, ex, logs = session([[{"action": "click", "element": 1}]] * 6)
+def test_repeating_the_same_action_that_changes_nothing_is_refused_then_the_task_stops():
+    sess, brain, ex, logs = session([[{"action": "click", "element": 1}]] * 8)
     sess.submit_text("play the game")
-    run_until_idle(sess)
-    assert len(ex.calls) == 3 and not sess.task_active
+    run_until_idle(sess, limit=40)
+    assert len(ex.calls) == 2 and not sess.task_active  # the third identical click that changed nothing is not run
+    assert "you did exactly this 2 times and nothing changed" in brain.calls[3]["prompt"]
+    assert len(brain.calls) == 4  # refused twice in a row: the ladder (no coder, no advice here) stops it
     assert any("repeating the same action" in l for l in logs)
 
 

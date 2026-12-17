@@ -87,7 +87,7 @@ def test_an_action_that_cannot_be_carried_out_is_reported_back(tmp_path):
     app = Calculator()
     sess, brain, _ = live_session(tmp_path, [[{"action": "click", "element": [6, 7]}],
                                              [{"action": "done", "summary": "x", "success": False}]], app)
-    sess.submit_text("press 3")
+    sess.submit_text("work out 3")  # "press 3" names the one 3 key: an instant click, no pass
     run_until_idle(sess)
     assert 'click -> not done: "element" must be one number, got [6, 7]: one element per action' in \
         brain.calls[1]["prompt"]

@@ -130,7 +130,7 @@ def test_the_session_verifies_with_the_verify_client_when_one_is_given(tmp_path)
     sess, brain, logs = live_session(tmp_path, [[{"action": "click", "element": 1}],
                                                 [{"check": "done", "complete": True}]], app, deliberate=deliberate)
     sess.skills.verifier = verifier
-    sess.submit_text("press go")
+    sess.submit_text("push go")  # "press go" names the one Go button: an instant click, with no pass to verify
     run_until_idle(sess)
     assert [s for s, _ in verifier.prompts] == [author.VERIFY_SYSTEM]
     assert all(s != author.VERIFY_SYSTEM for s, _ in deliberate.prompts)
