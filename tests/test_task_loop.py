@@ -321,7 +321,7 @@ def test_repeated_actions_that_change_nothing_stall_after_eight():
     assert r.error == "stalled: nothing on screen changed for 8 actions" and r.actions == 8
 
 
-def test_guessed_messages_get_one_warning_before_the_first_run():
+def test_a_message_not_on_screen_is_a_later_state_text_when_the_rest_is_known():
     from wingman.develop import develop
 
     app, count = counter_app()
@@ -329,8 +329,8 @@ def test_guessed_messages_get_one_warning_before_the_first_run():
                   '        w.wait_change(timeout=1)\n        if w.has_text("Count 3"):\n            w.done("3")')
     coder = FakeModel([guess, COUNT_TO_3])
     dev = develop(coder, "count to three", lambda m: make_world(app, clock=SimClock(), memory=m), 3)
-    assert dev.success and dev.attempts[0].result is None
-    assert 'these texts are not on the screen: "Congratulations"' in coder.prompts[1][1]
+    # "Add" is on screen: it runs at once, no warning
+    assert dev.success and dev.attempts[0].result is not None and len(coder.prompts) == 1
 
 
 # ---------------------------------------------------------------- run log and kept artifacts

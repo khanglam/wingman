@@ -144,8 +144,11 @@ def test_an_action_that_changed_nothing_is_said_plainly(tmp_path):
     sess.submit_text(REQUEST)
     run_until_idle(sess)
     written = coder.prompts[0][1]
-    assert '1. click on Heading "Statistics" at 10,10 (carried out) ->' in written
-    assert "   NOTHING changed in 6.0 s (same texts and colours): this action did nothing" in written
+    # nothing was observed: one line that says so, and no "OBSERVED BY TRYING" claim
+    assert "OBSERVED BY TRYING" not in written
+    assert ("TRIED FIRST, NOTHING OBSERVED: Wingman's 1 first action(s) changed nothing, so nothing is known yet "
+            'about how the task behaves (click on Heading "Statistics" at 10,10: carried out, nothing changed in '
+            "6.0 s).") in written
     assert "(stopped trying after 1 action(s): the brain's next action was done, not one to watch)" in written
     nothing = '🔭 try 1: click on Heading "Statistics" at 10,10: nothing changed in 6.0 s'
     assert any(l.startswith(nothing) for l in logs)

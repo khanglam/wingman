@@ -1,24 +1,19 @@
-"""The menu-bar interface (ui = "popover", the default): a menu-bar item whose panel holds the ask box, the mode
-switch, the task in progress as a step timeline, and the last few tasks. Its layout and interaction follow
-Freefall's popover (MIT, github.com/walidboulanouar/freefall, PopoverView.swift); the marker, colours and words are Wingman's own.
+"""The menu-bar interface (ui = "popover", the default): a menu-bar item whose panel holds the ask box and the task
+in progress with its live log. Settings live in their own window (settings_window.py): the gear opens it, and so
+does the menu-bar item's right-click menu.
 
     ◆ Wingman                         ● Working  ⚙
     ╭────────────────────────────────────────────╮
     │ (🎙) Ask Wingman to do something   Right ⌥ │      typing here never takes focus from the app it works in
     ╰────────────────────────────────────────────╯
-    [ Dry-run | Background | Drive ]
-    May borrow your cursor when needed. Move it to take over.
-    ──────────────────────────────────────────────
-    Now
     ╭ Search for Jev                 0:08 [■ Stop] ╮
-    │ ✓ Typed "search for Jev"                     │
-    │ ✓ Clicked "Search field"              1.1 s  │
-    │ ◌ Thinking                            1.2 s  │      live timers while a model call runs
+    │ ✓ Typed “search for Jev”                     │
+    │ · the search box is empty                    │      the model's check line, quiet
+    │ ✓ Clicked “Search field”              1.1 s  │
+    │ ◌ Thinking                            1.2 s  │      live timers while something runs
     │ ○ Press Search                               │      the brain's stated next step
+    │                                   Open log ↗ │      agent.log: the full technical detail
     ╰──────────────────────────────────────────────╯      (asking first: the question, [Deny] [Allow ↩])
-    ──────────────────────────────────────────────
-    Recent
-    ✓ Open notes                         4.0 s  2 m   click: its timeline
 
 The panel is a non-activating NSPanel, like the pill: clicking or typing in it never activates Wingman, so the app
 you were in stays in front. What it shows comes from timeline.Timeline (no AppKit there); this file only draws it.
@@ -27,6 +22,7 @@ Methods without a leading underscore are safe to call from any thread.
 
 from __future__ import annotations
 
+import subprocess
 import threading
 import time
 from pathlib import Path
@@ -34,25 +30,22 @@ from typing import Callable
 
 import objc
 from AppKit import (NSApplication, NSAppearance, NSBackingStoreBuffered, NSColor, NSEvent, NSImage,
-                    NSImageSymbolConfiguration, NSMakeRect, NSObject, NSScreen, NSScrollView, NSStatusBar,
-                    NSTextField, NSTextView, NSTimer, NSVariableStatusItemLength)
+                    NSImageSymbolConfiguration, NSMakeRect, NSMenu, NSMenuItem, NSObject, NSScreen, NSScrollView,
+                    NSStatusBar, NSTextField, NSTimer, NSVariableStatusItemLength)
 from PyObjCTools import AppHelper
 
 from wingman.live import drawing as d
 from wingman.live.drawing import BOLD, MEDIUM, SEMIBOLD, Flipped, Tap, canvas, font, label
-from wingman.live.panel import KeyablePanel, SettingsMenu
-from wingman.live.timeline import (ACTIVE, DONE, FAILED, MODES, UPCOMING, WAITING, Recent, Timeline, ago, duration,
-                                   replay)
+from wingman.live.panel import KeyablePanel
+from wingman.live.timeline import ACTIVE, UPCOMING, WAITING, Timeline
 
 W = 360
 PAD = 14
 ROW_H = 24
-MAX_ROWS = 9              # timeline rows shown before it scrolls (the newest stays in view)
-RECENT_ROW_H = 26
-MAX_RECENT_ROWS = 8       # rows of an expanded Recent task
-TRANSCRIPT_H = 150
-CARD_KEEP_S = 90.0
-DETAIL_LINES = 12         # lines of a model's thinking shown when its row is opened (all of it is in run.jsonl)        # a finished task stays on the card this long (it is in Recent as well)
+MAX_ROWS = 10             # log lines shown before it scrolls (the newest stays in view)
+CARD_KEEP_S = 120.0       # a finished task stays on the card this long
+DETAIL_LINES = 12         # lines of a model's thinking shown when its row is opened (all of it is in run.jsonl)
+TOP = 96.0                # where the card starts, under the header and the ask box
 
 
 def symbol_image(name: str, size: float, colour, weight: float = 0.0):
@@ -90,11 +83,16 @@ def menu_bar_image():
     return img
 
 
+def reveal(path: str) -> None:
+    """Show a file in Finder (never opens or runs it)."""
+    if path:
+        subprocess.Popen(["open", "-R", path])
+
+
 class Popover(NSObject):
     # ------------------------------------------------------------------ construction (main thread)
 
-    def initWithModels_current_askMode_talkLabel_showTranscript_(self, models, current, ask_mode, talk_label,
-                                                                   show_transcript):
+    def initWithTalkLabel_(self, talk_label):
         self = objc.super(Popover, self).init()
         if self is None:
             return None
@@ -102,73 +100,58 @@ class Popover(NSObject):
         self.on_submit: Callable[[str], None] = noop
         self.on_stop: Callable[[], None] = noop
         self.on_resume: Callable[[], None] = noop
-        self.on_model: Callable[[str], None] = noop
-        self.on_ask_mode: Callable[[str], None] = noop
-        self.on_mode: Callable[[str], None] = noop
         self.on_talk_press: Callable[[], None] = noop
         self.on_talk_release: Callable[[], None] = noop
-        self.on_talk_key_preset: Callable[[str], None] = noop
-        self.on_record_talk_key: Callable[[], None] = noop
-        self.on_transcript_toggled: Callable[[bool], None] = noop
-        self.on_speak_toggled: Callable[[bool], None] = noop
-        self.on_marker_toggled: Callable[[bool], None] = noop
-        self.on_ui_choice: Callable[[str], None] = noop
+        self.on_settings: Callable[[], None] = noop
         self.on_quit: Callable[[], None] = noop
-        self._models, self._current_model, self._ask_mode = models, current, ask_mode
         self._talk_label = talk_label
-        self._show_transcript = show_transcript
-        self._speak_replies = False
         self._show_marker = True
         self._ui = "popover"
         self._mode = "drive"
-        self._mode_locked = False  # started with --dry-run: the switch shows it and does not change it
-        self.menu = SettingsMenu.alloc().initWithOwner_(self)
         self.tl = Timeline()
         self.dark: bool | None = None  # None: follow the system's appearance
         self.clock: Callable[[], float] = time.time
         self.phase = 0.0  # drives the pulsing glyph (offscreen renders set it)
-        self._expanded: Recent | None = None
         self._open_rows: set = set()  # rows opened to show the model's thinking
         self._confirm_event: threading.Event | None = None
         self._confirm_answer = False
         self._recording_key = False
         self._is_key = False
         self._live = False
-        self._rendered = (-1, None, None)
+        self._rendered = None
         self._live_labels: list = []
         self._frame_cg = None
         self.marker = None
         self.window = None
+        self.anchor = None
         return self
 
     @objc.python_method
-    def build(self, live: bool = True, runs: Path | None = None) -> None:
+    def build(self, live: bool = True) -> None:
         """Make the views. live: also the menu-bar item, the capture anchor, the marker and the timers (never in an
         offscreen render)."""
         self._live = live
         self.window = KeyablePanel.alloc().initWithContentRect_styleMask_backing_defer_(
-            NSMakeRect(0, 0, W, 400), 0 | (1 << 7), NSBackingStoreBuffered, False)  # borderless | non-activating
+            NSMakeRect(0, 0, W, 200), 0 | (1 << 7), NSBackingStoreBuffered, False)  # borderless | non-activating
         self.window.setLevel_(25)  # NSStatusWindowLevel
         self.window.setOpaque_(False)
         self.window.setBackgroundColor_(NSColor.clearColor())
         self.window.setHasShadow_(True)
         self.window.setHidesOnDeactivate_(False)
         self.window.setCollectionBehavior_((1 << 0) | (1 << 8))
-        self.window.setSharingType_(0)  # NSWindowSharingNone: never in a screen capture
+        # Not hidden from screen capture (NSWindowSharingNone made it invisible in your own screenshots); Wingman's
+        # captures leave it out through the capture anchor below instead.
         self.window.allows_key = True
         self.window.setDelegate_(self)
-        self.root = canvas(NSMakeRect(0, 0, W, 400), self._paint_root)
+        self.root = canvas(NSMakeRect(0, 0, W, 200), self._paint_root)
         self.window.setContentView_(self.root)
         self._build_fixed()
-        self.dynamic = Flipped.alloc().initWithFrame_(NSMakeRect(0, 0, W, 10))
+        self.dynamic = Flipped.alloc().initWithFrame_(NSMakeRect(0, TOP, W, 10))
         self.root.addSubview_(self.dynamic)
-        self._build_transcript()
-        if runs is not None:
-            self.tl.load_recent(runs)
         self.render()
         if not live:
             return
-        # Screen captures leave out everything from this window up (ScreenStream.exclude_window_id): an invisible
+        # Full-screen captures leave out everything from this window up (screen_stream.OWN_UI_ANCHOR): an invisible
         # window at the panel's level, ordered in first, so the panel and the marker (higher) are always above it.
         self.anchor = KeyablePanel.alloc().initWithContentRect_styleMask_backing_defer_(
             NSMakeRect(0, 0, 1, 1), 0 | (1 << 7), NSBackingStoreBuffered, False)
@@ -179,11 +162,15 @@ class Popover(NSObject):
         self.anchor.setHasShadow_(False)
         self.anchor.setCollectionBehavior_((1 << 0) | (1 << 8))
         self.anchor.orderFrontRegardless()
+        from wingman.live import screen_stream
+
+        screen_stream.OWN_UI_ANCHOR = int(self.anchor.windowNumber())
         self.status_item = NSStatusBar.systemStatusBar().statusItemWithLength_(NSVariableStatusItemLength)
         button = self.status_item.button()
         button.setImage_(menu_bar_image())
         button.setTarget_(self)
-        button.setAction_("toggle:")
+        button.setAction_("statusClicked:")
+        button.sendActionOn_((1 << 2) | (1 << 4))  # left and right mouse up
         from wingman.live.marker import MarkerOverlay
 
         self.marker = MarkerOverlay.alloc().initWithTimeline_(self.tl)
@@ -208,7 +195,7 @@ class Popover(NSObject):
         p = self._palette()
         d.fill_rounded(b, 12, p.surface, p.hairline_strong, 0.5)
 
-    # ------------------------------------------------------------------ the fixed part: header, ask box, modes
+    # ------------------------------------------------------------------ the fixed part: header and ask box
 
     @objc.python_method
     def _build_fixed(self):
@@ -219,7 +206,8 @@ class Popover(NSObject):
         self.state_dot = canvas(NSMakeRect(0, 20, 7, 7), self._paint_state_dot)
         self.state_label = NSTextField.labelWithString_("")
         self.gear = canvas(NSMakeRect(W - PAD - 24, 11, 24, 24), self._paint_gear, Tap)
-        self.gear.on_click = lambda: self.menu.popUp(self.gear)
+        self.gear.on_click = lambda: self.on_settings()
+        self.gear.setToolTip_("Settings")
         self.askbox = canvas(NSMakeRect(PAD, 46, W - 2 * PAD, 40), self._paint_askbox)
         self.mic = canvas(NSMakeRect(PAD + 6, 52, 28, 28), self._paint_mic, Tap)
         self.mic.on_press = lambda: self.on_talk_press()
@@ -236,21 +224,9 @@ class Popover(NSObject):
         self.input.cell().setUsesSingleLineMode_(True)
         self.input.cell().setLineBreakMode_(4)
         self.keycap = canvas(NSMakeRect(0, 56, 60, 22), self._paint_keycap)
-        self.segments = []
-        for i, (mode, title, _) in enumerate(MODES):
-            seg = canvas(NSMakeRect(0, 96, 10, 28), lambda v, b, m=mode, t=title: self._paint_segment(v, b, m, t),
-                         Tap)
-            seg.on_click = lambda m=mode: self._pick_mode(m)
-            self.segments.append(seg)
-        self.mode_track = canvas(NSMakeRect(PAD, 96, W - 2 * PAD, 28), self._paint_track)
-        self.mode_note = NSTextField.labelWithString_("")
-        self.mode_note.setFrame_(NSMakeRect(PAD - 2, 131, W - 2 * PAD + 4, 17))
         for v in (self.mark, self.title, self.state_dot, self.state_label, self.gear, self.askbox, self.mic,
-                  self.input, self.keycap, self.mode_track, *self.segments, self.mode_note):
+                  self.input, self.keycap):
             r.addSubview_(v)
-        track_w = W - 2 * PAD - 4
-        for i, seg in enumerate(self.segments):
-            seg.setFrame_(NSMakeRect(PAD + 2 + i * track_w / 3, 98, track_w / 3, 24))
 
     @objc.python_method
     def _style_fixed(self, p, state, word):
@@ -264,22 +240,17 @@ class Popover(NSObject):
         hint = self._talk_label if not self._recording_key else "press a key…"
         kw = d.text_width(hint, font(11.5, 0, mono=True)) + 14
         self.keycap.setFrame_(NSMakeRect(W - PAD - 8 - kw, 55, kw, 22))
+        self.keycap.setToolTip_(f"Hold {self._talk_label} to talk")
         self.input.setFrame_(NSMakeRect(PAD + 44, 56, W - 2 * PAD - 44 - kw - 16, 20))
         self.input.setTextColor_(d.ns(p.ink))
         placeholder = "Waiting for your OK…" if self.tl.confirm else "Ask Wingman to do something"
         self.input.setPlaceholderAttributedString_(d.styled([(placeholder, font(14), p.ink3)]))
-        note = next(n for m, _, n in MODES if m == self._mode)
-        if self._mode_locked:
-            note = "Started with --dry-run: nothing is carried out."
-        self.mode_note.setAttributedStringValue_(d.styled([(note, font(12), p.ink2)]))
-        for v in (self.mark, self.state_dot, self.gear, self.askbox, self.mic, self.keycap, self.mode_track,
-                  *self.segments):
+        for v in (self.mark, self.state_dot, self.gear, self.askbox, self.mic, self.keycap):
             v.setNeedsDisplay_(True)
 
     @objc.python_method
     def _paint_mark(self, view, b):
-        p = self._palette()
-        d.draw_mark(9, 9, 17, p.accent, outline=None)
+        d.draw_mark(9, 9, 17, self._palette().accent, outline=None, shine=False)
 
     @objc.python_method
     def _paint_state_dot(self, view, b):
@@ -318,34 +289,17 @@ class Popover(NSObject):
         s = d.styled([(hint, font(11.5, 0, mono=True), p.ink2)], align=1)
         s.drawInRect_(NSMakeRect(0, 3.5, b.size.width, 16))
 
-    @objc.python_method
-    def _paint_track(self, view, b):
-        d.fill_rounded(b, 9, self._palette().sunken)
-
-    @objc.python_method
-    def _paint_segment(self, view, b, mode, title):
-        p = self._palette()
-        on = mode == self._mode
-        if on:
-            shadow = d.with_alpha((0, 0, 0, 1), 0.35 if p.dark else 0.08)
-            d.fill_rounded(NSMakeRect(0, 1, b.size.width, b.size.height - 0.5), 7, shadow)
-            d.fill_rounded(NSMakeRect(0, 0, b.size.width, b.size.height - 1), 7, p.raised)
-        disabled = self._mode_locked and not on
-        colour = p.ink3 if disabled else (p.ink if on else p.ink2)
-        s = d.styled([(title, font(12.5, SEMIBOLD if on else 0), colour)], align=1)
-        s.drawInRect_(NSMakeRect(0, 4, b.size.width, 17))
-
-    # ------------------------------------------------------------------ the dynamic part: the card and Recent
+    # ------------------------------------------------------------------ the dynamic part: the task card
 
     @objc.python_method
     def render(self, force: bool = False) -> None:
-        """Redraw. The card and Recent are rebuilt only when the timeline changed; timers update in place."""
+        """Redraw. The card is rebuilt only when the timeline changed; timers update in place."""
         now = self.clock()
         p = self._palette()
         state, word = self.tl.header(now)
         self._style_fixed(p, state, word)
-        key = (self.tl.version, id(self._expanded), frozenset(self._open_rows), (p.dark, self._show_transcript, self._mode, state,
-                                                     self._card_shown(now) is not None))
+        key = (self.tl.version, frozenset(self._open_rows), p.dark, self._mode, state,
+               self._card_shown(now) is not None)
         if force or key != self._rendered:
             self._rendered = key
             self._rebuild(p, now)
@@ -367,35 +321,22 @@ class Popover(NSObject):
             v.removeFromSuperview()
         self._live_labels = []
         y = 0.0
-        top = 160.0
-        self.dynamic.addSubview_(canvas(NSMakeRect(0, y, W, 1), lambda v, b: self._hairline(b)))
-        y += 12
+        if self._mode == "dry_run":
+            self.dynamic.addSubview_(label(NSMakeRect(PAD + 2, y, W - 2 * PAD, 16),
+                                           [("Dry run is on: it shows what it would do and does nothing.",
+                                             font(12), p.accent)]))
+            y += 22
         card = self._card_shown(now)
         if card is not None or self.tl.confirm is not None:
-            caption = "Now" if card is None or card.running else "Last task"
-            hidden = len(card.shown_rows()) - MAX_ROWS if card is not None and not self._open_rows else 0
-            if hidden > 0:
-                caption += f"  ·  {hidden} earlier step{'s' if hidden > 1 else ''} above"
-            self.dynamic.addSubview_(label(NSMakeRect(PAD, y, W - 2 * PAD, 16), [(caption, font(11.5, MEDIUM), p.ink3)]))
-            y += 22
-            y += self._build_card(p, now, card, y) + 14
-            self.dynamic.addSubview_(canvas(NSMakeRect(0, y, W, 1), lambda v, b: self._hairline(b)))
-            y += 12
-        y += self._build_recent(p, now, y)
-        y += 6
-        if self._show_transcript:
-            self.transcript.setFrame_(NSMakeRect(PAD, top + y, W - 2 * PAD, TRANSCRIPT_H))
-            self.transcript.setHidden_(False)
-            y += TRANSCRIPT_H + 10
-        else:
-            self.transcript.setHidden_(True)
-        self.dynamic.setFrame_(NSMakeRect(0, top, W, y))
-        self._resize(top + y)
-
-    @objc.python_method
-    def _hairline(self, b):
-        d.ns(self._palette().hairline_strong).set()
-        d.rounded(0, 0, b.size.width, 0.5, 0).fill()
+            y += self._build_card(p, now, card, y)
+        elif not y:
+            self.dynamic.addSubview_(label(NSMakeRect(PAD + 2, y, W - 2 * PAD, 16),
+                                           [(f"Type above, or hold {self._talk_label} and say what to do.",
+                                             font(12), p.ink3)]))
+            y += 20
+        y += PAD - 2
+        self.dynamic.setFrame_(NSMakeRect(0, TOP, W, y))
+        self._resize(TOP + y)
 
     @objc.python_method
     def _build_card(self, p, now, card, y0) -> float:
@@ -409,8 +350,7 @@ class Popover(NSObject):
             right = inner_x + inner_w
             if card.running:
                 stop_w = d.text_width("Stop", font(12.5, SEMIBOLD)) + 30
-                stop = canvas(NSMakeRect(right - stop_w, y, stop_w, 24),
-                              lambda v, b: self._paint_stop(v, b), Tap)
+                stop = canvas(NSMakeRect(right - stop_w, y, stop_w, 24), self._paint_stop, Tap)
                 stop.on_click = lambda: self.on_stop()
                 box.addSubview_(stop)
                 right -= stop_w + 8
@@ -429,10 +369,9 @@ class Popover(NSObject):
                               lambda v, b, c=colour, t=text: self._paint_chip(v, b, c, t))
                 box.addSubview_(chip)
                 right -= tw + 8
-            clock = card.clock(now)
             cw = d.text_width("00:00", font(13, 0, mono=True))
-            self._clock_label = label(NSMakeRect(right - cw, y + 3, cw, 18), [(clock, font(13, 0, mono=True), p.ink2)],
-                                      align=2)
+            self._clock_label = label(NSMakeRect(right - cw, y + 3, cw, 18),
+                                      [(card.clock(now), font(13, 0, mono=True), p.ink2)], align=2)
             box.addSubview_(self._clock_label)
             self._live_labels.append(("clock", self._clock_label, card))
             box.addSubview_(label(NSMakeRect(inner_x, y + 2, right - cw - 8 - inner_x, 20),
@@ -444,23 +383,31 @@ class Popover(NSObject):
             y += 4
             rows = card.shown_rows()
             if rows:
-                total = self._rows_height(rows, inner_w)
-                opened = sum(self._detail_height(r, inner_w) for r in rows)  # an opened thought adds its own room
-                view_h = min(total, MAX_ROWS * ROW_H + opened)
+                heights = [self._row_height(r, inner_w) for r in rows]
+                total = sum(heights)
+                newest = sum(heights[-MAX_ROWS:])
+                view_h = min(total, max(newest, MAX_ROWS * ROW_H))
                 scroll = NSScrollView.alloc().initWithFrame_(NSMakeRect(inner_x, y, inner_w, view_h))
                 scroll.setDrawsBackground_(False)
                 scroll.setBorderType_(0)
-                scroll.setHasVerticalScroller_(False)  # it scrolls; the caption says how many rows are above
+                scroll.setHasVerticalScroller_(total > view_h)
                 scroll.setAutohidesScrollers_(True)
                 scroll.setScrollerStyle_(1)  # overlay
-                doc_w = inner_w
-                doc = Flipped.alloc().initWithFrame_(NSMakeRect(0, 0, doc_w, total))
-                self._build_rows(p, now, doc, rows, doc_w)
+                doc = Flipped.alloc().initWithFrame_(NSMakeRect(0, 0, inner_w, total))
+                self._build_rows(p, now, doc, rows, heights, inner_w)
                 scroll.setDocumentView_(doc)
                 box.addSubview_(scroll)
-                if total > view_h:  # the newest row stays in view
+                if total > view_h:  # the newest line stays in view
                     doc.scrollPoint_((0, total - view_h))
                 y += view_h
+            if card.log_path:
+                lw = d.text_width("Open log ↗", font(11.5, MEDIUM)) + 8
+                link = canvas(NSMakeRect(inner_x + inner_w - lw, y + 4, lw, 18),
+                              lambda v, b: self._paint_link(v, b, "Open log"), Tap)
+                link.on_click = lambda c=card: reveal(str(Path(c.log_path) / "agent.log"))
+                link.setToolTip_("Show the detailed log (agent.log) in Finder")
+                box.addSubview_(link)
+                y += 22
         if self.tl.confirm is not None:
             y += 6 if card is not None else 0
             y += self._build_confirm(p, box, inner_x, y, inner_w)
@@ -469,61 +416,76 @@ class Popover(NSObject):
         return y
 
     @objc.python_method
-    def _rows_height(self, rows, width) -> float:
-        return sum(ROW_H + self._detail_height(r, width) for r in rows)
+    def _text_w(self, width, row=None, now=None) -> float:
+        """The room for a line's words: the whole width unless it shows a duration or a live timer."""
+        timed = row is None or row.live or bool(row.right(now if now is not None else self.clock()))
+        return width - 24 - (50 if timed else 0)
 
     @objc.python_method
-    def _detail_height(self, row, width) -> float:
-        if not row.detail or id(row) not in self._open_rows:
-            return 0.0
-        return d.text_height([(row.detail, font(11.5), (0, 0, 0, 1))], width - 24, DETAIL_LINES) + 6
+    def _lines(self, row) -> int:
+        return 1 if row.state == UPCOMING else max(2, row.lines)
 
     @objc.python_method
-    def _build_rows(self, p, now, doc, rows, width) -> float:
-        """The rows into `doc` (flipped), one ROW_H each, plus the thinking of the rows that are open; returns the
-        height. A row whose model call left its thinking has a ▸ and opens on a click."""
+    def _row_parts(self, p, row):
+        quiet = row.kind in ("reason", "noted", "advisor")
+        emphasis = row.state in (ACTIVE, WAITING)
+        colour = p.ink3 if row.state == UPCOMING else (p.ink2 if quiet else p.ink)
+        opener = ("▾ " if id(row) in self._open_rows else "▸ ") if row.detail else ""
+        parts = [(opener + row.text, font(12.5 if quiet else 13, SEMIBOLD if emphasis else 0), colour)]
+        if row.count > 1:
+            parts.append((f"  ×{row.count}", font(12, MEDIUM), p.ink3))
+        if row.note:
+            parts.append(("   " + row.note, font(12), p.hold if row.warn else p.ink3))
+        return parts
+
+    @objc.python_method
+    def _row_height(self, row, width) -> float:
+        h = float(ROW_H)
+        if self._lines(row) > 1:
+            parts = self._row_parts(d.palette(True), row)
+            h = max(h, d.text_height(parts, self._text_w(width, row), self._lines(row)) + 7)
+        if row.detail and id(row) in self._open_rows:
+            h += d.text_height([(row.detail, font(11.5), (0, 0, 0, 1))], width - 24, DETAIL_LINES) + 6
+        return h
+
+    @objc.python_method
+    def _build_rows(self, p, now, doc, rows, heights, width) -> None:
+        """The log lines into `doc` (flipped). A line whose model call left its thinking has a ▸ and opens on a
+        click; a line about a rejected key opens Settings."""
         tops, y = [], 0.0
-        for row in rows:
+        for h in heights:
             tops.append(y)
-            y += ROW_H + self._detail_height(row, width)
+            y += h
         if len(rows) > 1:
             doc.addSubview_(canvas(NSMakeRect(7.5, ROW_H / 2, 1, tops[-1]),
-                                   lambda v, b: (d.ns(p.hairline_strong).set(), d.rounded(0, 0, 1, b.size.height,
-                                                                                         0).fill())))
+                                   lambda v, b: (d.ns(p.hairline_strong).set(),
+                                                 d.rounded(0, 0, 1, b.size.height, 0).fill())))
         for row, top in zip(rows, tops):
             glyph = canvas(NSMakeRect(0, top + 4, 16, 16), lambda v, b, s=row.state: self._paint_glyph(v, b, s))
             doc.addSubview_(glyph)
-            right = row.right(now)
-            emphasis = row.state in (ACTIVE, WAITING)
-            reason = row.kind == "reason"
-            colour = p.ink3 if row.state == UPCOMING else (p.ink2 if reason else p.ink)
-            right_colour = p.hold if row.state == WAITING else (p.accent if row.state == ACTIVE else p.ink3)
-            rw = 58
-            opener = ""
-            if row.detail:
-                opener = "▾ " if id(row) in self._open_rows else "▸ "
-            parts = [(opener + row.text, font(12.5 if reason else 13, SEMIBOLD if emphasis else 0), colour)]
-            if row.note:
-                parts.append(("   " + row.note, font(12), p.hold if row.warn else p.ink3))
-            text_label = label(NSMakeRect(24, top + 3.5, width - 24 - rw - 4, 18), parts)
+            parts = self._row_parts(p, row)
+            text_w, lines = self._text_w(width, row, now), self._lines(row)
+            text_h = max(ROW_H - 6, d.text_height(parts, text_w, lines)) if lines > 1 else ROW_H - 6
+            text_label = label(NSMakeRect(24, top + 3.5, text_w, text_h), parts, lines=lines)
             text_label.setToolTip_(row.text + (f" — {row.note}" if row.note else ""))
             doc.addSubview_(text_label)
-            if row.detail:
-                tap = canvas(NSMakeRect(24, top, width - 24 - rw - 4, ROW_H), lambda v, b: None, Tap)
-                tap.on_click = lambda r=row: self._toggle_row(r)
+            if row.detail or row.opens:
+                tap = canvas(NSMakeRect(24, top, text_w, ROW_H), lambda v, b: None, Tap)
+                tap.on_click = (lambda r=row: self._toggle_row(r)) if row.detail else (lambda: self.on_settings())
                 doc.addSubview_(tap)
-                if id(row) in self._open_rows:
-                    h = self._detail_height(row, width) - 6
-                    doc.addSubview_(label(NSMakeRect(24, top + ROW_H, width - 24, h),
-                                          [(row.detail, font(11.5), p.ink2)], lines=DETAIL_LINES))
-            r_label = label(NSMakeRect(width - rw, top + 4, rw, 17), [(right, font(12, 0, mono=True), right_colour)],
+            if row.detail and id(row) in self._open_rows:
+                dh = d.text_height([(row.detail, font(11.5), (0, 0, 0, 1))], width - 24, DETAIL_LINES)
+                doc.addSubview_(label(NSMakeRect(24, top + max(ROW_H, text_h + 7), width - 24, dh),
+                                      [(row.detail, font(11.5), p.ink2)], lines=DETAIL_LINES))
+            right = row.right(now)
+            right_colour = p.hold if row.state == WAITING else (p.accent if row.state == ACTIVE else p.ink3)
+            r_label = label(NSMakeRect(width - 50, top + 4.5, 50, 16), [(right, font(11, 0, mono=True), right_colour)],
                             align=2)
             doc.addSubview_(r_label)
             if row.live and row.state in (ACTIVE, WAITING):
                 self._live_labels.append(("row", r_label, row))
             if row.state == ACTIVE:
                 self._live_labels.append(("glyph", glyph, row))
-        return y
 
     @objc.python_method
     def _toggle_row(self, row):
@@ -557,52 +519,6 @@ class Popover(NSObject):
         return h
 
     @objc.python_method
-    def _build_recent(self, p, now, y0) -> float:
-        y = y0
-        self.dynamic.addSubview_(label(NSMakeRect(PAD, y, 200, 16), [("Recent", font(11.5, MEDIUM), p.ink3)]))
-        y += 22
-        if not self.tl.recent:
-            self.dynamic.addSubview_(label(NSMakeRect(PAD, y + 4, W - 2 * PAD, 18),
-                                           [("Nothing yet. Ask for something above.", font(12.5), p.ink2)]))
-            return y + RECENT_ROW_H - y0
-        for item in self.tl.recent:
-            row = canvas(NSMakeRect(PAD - 6, y, W - 2 * PAD + 12, RECENT_ROW_H),
-                         lambda v, b, it=item: self._paint_recent_bg(v, b, it), Tap)
-            row.on_click = lambda it=item: self._toggle_recent(it)
-            self.dynamic.addSubview_(row)
-            glyph_state = DONE if item.ok else (WAITING if item.outcome == "waiting" else FAILED)
-            row.addSubview_(canvas(NSMakeRect(6, 5, 16, 16), lambda v, b, s=glyph_state: self._paint_glyph(v, b, s)))
-            when = ago(item.ended, now)
-            aw = 40
-            dw = 54
-            rw = W - 2 * PAD + 12
-            row.addSubview_(label(NSMakeRect(rw - 6 - aw, 5, aw, 16), [(when, font(11.5), p.ink3)], align=2))
-            row.addSubview_(label(NSMakeRect(rw - 6 - aw - 4 - dw, 5, dw, 16),
-                                  [(duration(item.seconds), font(12, 0, mono=True), p.ink3)], align=2))
-            row.addSubview_(label(NSMakeRect(30, 4.5, rw - 30 - aw - dw - 20, 18), [(item.title, font(13), p.ink)]))
-            y += RECENT_ROW_H
-            if item is self._expanded:
-                card = item.card or (replay(item.path) if item.path is not None else None)
-                item.card = card
-                rows = card.rows[-MAX_RECENT_ROWS:] if card is not None else []
-                if not rows:
-                    self.dynamic.addSubview_(label(NSMakeRect(PAD + 24, y, W - 2 * PAD - 24, 18),
-                                                   [("No steps were recorded for this task.", font(12), p.ink3)]))
-                    y += 22
-                else:
-                    total = self._rows_height(rows, W - 2 * PAD - 16)
-                    doc = Flipped.alloc().initWithFrame_(NSMakeRect(PAD + 16, y, W - 2 * PAD - 16, total))
-                    self._build_rows(p, now, doc, rows, W - 2 * PAD - 16)
-                    self.dynamic.addSubview_(doc)
-                    y += total + 6
-        return y - y0
-
-    @objc.python_method
-    def _paint_recent_bg(self, view, b, item):
-        if item is self._expanded:
-            d.fill_rounded(b, 7, self._palette().sunken)
-
-    @objc.python_method
     def _paint_glyph(self, view, b, state):
         d.draw_glyph(self._palette(), state, 8, 8, self.phase)
 
@@ -627,6 +543,12 @@ class Popover(NSObject):
         d.styled([("Resume", font(12.5, SEMIBOLD), p.ink)]).drawInRect_(NSMakeRect(22, 4, b.size.width - 22, 17))
 
     @objc.python_method
+    def _paint_link(self, view, b, text):
+        p = self._palette()
+        d.styled([(text + " ↗", font(11.5, MEDIUM), p.accent)], align=2).drawInRect_(
+            NSMakeRect(0, 1.5, b.size.width, 16))
+
+    @objc.python_method
     def _paint_chip(self, view, b, colour, text):
         d.fill_rounded(b, b.size.height / 2, d.with_alpha(colour, 0.16))
         d.styled([(text, font(12, SEMIBOLD), colour)], align=1).drawInRect_(NSMakeRect(0, 2.5, b.size.width, 16))
@@ -644,38 +566,15 @@ class Popover(NSObject):
 
     @objc.python_method
     def _update_live(self, now):
+        p = self._palette()
         for kind, view, obj in self._live_labels:
-            p = self._palette()
             if kind == "clock":
                 view.setAttributedStringValue_(d.styled([(obj.clock(now), font(13, 0, mono=True), p.ink2)], align=2))
             elif kind == "row":
                 colour = p.hold if obj.state == WAITING else p.accent
-                view.setAttributedStringValue_(d.styled([(obj.right(now), font(12, 0, mono=True), colour)], align=2))
+                view.setAttributedStringValue_(d.styled([(obj.right(now), font(11, 0, mono=True), colour)], align=2))
             else:
                 view.setNeedsDisplay_(True)
-
-    # ------------------------------------------------------------------ transcript (optional)
-
-    @objc.python_method
-    def _build_transcript(self):
-        self.transcript = NSScrollView.alloc().initWithFrame_(NSMakeRect(PAD, 0, W - 2 * PAD, TRANSCRIPT_H))
-        self.transcript.setHasVerticalScroller_(True)
-        self.transcript.setDrawsBackground_(False)
-        self.transcript.setBorderType_(0)
-        self.text = NSTextView.alloc().initWithFrame_(NSMakeRect(0, 0, W - 2 * PAD, TRANSCRIPT_H))
-        self.text.setEditable_(False)
-        self.text.setDrawsBackground_(False)
-        self.text.setAutoresizingMask_(2)
-        self.transcript.setDocumentView_(self.text)
-        self.transcript.setHidden_(True)
-        self.root.addSubview_(self.transcript)
-
-    @objc.python_method
-    def _append_transcript(self, line):
-        p = self._palette()
-        storage = self.text.textStorage()
-        storage.appendAttributedString_(d.styled([(line + "\n", font(11.5), p.ink2)], truncate=False))
-        self.text.scrollRangeToVisible_((storage.length(), 0))
 
     # ------------------------------------------------------------------ window placement
 
@@ -694,9 +593,10 @@ class Popover(NSObject):
     def _place_under_status_item(self):
         button = self.status_item.button()
         bw = button.window().frame()
-        screen = NSScreen.mainScreen().visibleFrame()
+        screen = button.window().screen() or NSScreen.mainScreen()
+        vis = screen.visibleFrame()
         x = bw.origin.x + bw.size.width / 2 - W / 2
-        x = max(screen.origin.x + 8, min(x, screen.origin.x + screen.size.width - W - 8))
+        x = max(vis.origin.x + 8, min(x, vis.origin.x + vis.size.width - W - 8))
         h = self.window.frame().size.height
         top = bw.origin.y - 6
         self.window.setFrame_display_(NSMakeRect(x, top - h, W, h), True)
@@ -724,11 +624,32 @@ class Popover(NSObject):
         self.window.orderOut_(None)
         self._frame_cg = None
 
-    def toggle_(self, sender):
-        if self.window.isVisible():
+    def statusClicked_(self, sender):
+        event = NSApplication.sharedApplication().currentEvent()
+        if event is not None and (event.type() == 4 or event.modifierFlags() & (1 << 18)):  # right-up or ctrl
+            self._status_menu()
+        elif self.window.isVisible():
             self._close()
         else:
             self._open()
+
+    @objc.python_method
+    def _status_menu(self):
+        menu = NSMenu.alloc().init()
+        for title, action in (("Settings…", "settingsClicked:"), (None, None), ("Quit Wingman", "quitClicked:")):
+            if title is None:
+                menu.addItem_(NSMenuItem.separatorItem())
+                continue
+            item = NSMenuItem.alloc().initWithTitle_action_keyEquivalent_(title, action, "")
+            item.setTarget_(self)
+            menu.addItem_(item)
+        self.status_item.popUpStatusItemMenu_(menu)
+
+    def settingsClicked_(self, sender):
+        self.on_settings()
+
+    def quitClicked_(self, sender):
+        self.on_quit()
 
     @objc.python_method
     def _outside_click(self, event):
@@ -753,17 +674,6 @@ class Popover(NSObject):
         return False
 
     @objc.python_method
-    def _pick_mode(self, mode):
-        if self._mode_locked or mode == self._mode:
-            return
-        self.on_mode(mode)
-
-    @objc.python_method
-    def _toggle_recent(self, item):
-        self._expanded = None if self._expanded is item else item
-        self.render(force=True)
-
-    @objc.python_method
     def _answer(self, ok):
         if self._confirm_event is not None:
             self._confirm_answer = ok
@@ -772,12 +682,6 @@ class Popover(NSObject):
     @objc.python_method
     def begin_record_talk_key(self):
         self._recording_key = True
-        self.render(force=True)
-
-    @objc.python_method
-    def toggle_transcript(self):
-        self._show_transcript = not self._show_transcript
-        self.on_transcript_toggled(self._show_transcript)
         self.render(force=True)
 
     def tick_(self, timer):
@@ -812,8 +716,6 @@ class Popover(NSObject):
     def append(self, line: str) -> None:
         def apply():
             self.tl.log(line, self.clock())
-            if self._show_transcript:
-                self._append_transcript(line)
             self.render()
         AppHelper.callAfter(apply)
 
@@ -847,15 +749,9 @@ class Popover(NSObject):
         AppHelper.callAfter(apply)
 
     @objc.python_method
-    def set_model(self, name: str) -> None:
-        def apply():
-            self._current_model = name
-        AppHelper.callAfter(apply)
-
-    @objc.python_method
     def set_mode(self, mode: str, locked: bool = False) -> None:
         def apply():
-            self._mode, self._mode_locked = mode, locked
+            self._mode = mode
             self.render(force=True)
         AppHelper.callAfter(apply)
 

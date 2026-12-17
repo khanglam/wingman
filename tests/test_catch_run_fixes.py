@@ -390,16 +390,16 @@ def test_a_routine_that_keeps_losing_is_reviewed_halted_and_replaced(tmp_path):
             return '{"complete": false, "missing": "no win"}'
         return "keep trying"
 
-    # warned about "X wins" (not on screen yet), it insists; then the hopeless program runs until the reviews stop it
-    coder = FakeModel([HOPELESS, HOPELESS, '```python\ndef run(w):\n    w.fail("second program")\n```'], name="coder")
+    # "X wins" is a later-state text (the board is on screen): the hopeless program runs until the reviews stop it
+    coder = FakeModel([HOPELESS, '```python\ndef run(w):\n    w.fail("second program")\n```'], name="coder")
     sess, _, logs = live_session(tmp_path, [], game, coder=coder, deliberate=FakeModel(judge), routine_attempts=3,
                                  review_seconds=5, skill_max_actions=5000, rethinks=0)
     game.clock = sess.clock
     sess.run_log = RunLog(tmp_path / "run.jsonl")
     sess.submit_text("play tic tac toe as X until you win a game")
     run_until_idle(sess)
-    assert len(coder.prompts) == 3  # replaced
-    assert "PROBLEM: not getting anywhere: lost" in coder.prompts[2][1]
+    assert len(coder.prompts) == 3  # replaced, then the replacement repaired
+    assert "PROBLEM: not getting anywhere: lost" in coder.prompts[1][1]
     assert game.games >= 2 and game.x_wins == 0
     events = [json.loads(line) for line in (tmp_path / "run.jsonl").read_text().splitlines()]
     logged = [e for e in events if e["event"] == "review"]

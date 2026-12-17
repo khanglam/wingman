@@ -55,12 +55,20 @@ def run_panel_app(s: Settings, model: str | None, dry_run: bool, confirm_flag: s
     menu-bar item with the task timeline and the marker) or "pill". Both get the same wiring below."""
     from wingman.live import panel as ui
 
+    from wingman.settings_model import apply_role_prefs, profile_for
+
     prefs = Prefs.load(s.home)
+    notes = list(prefs.notes)  # what loading the prefs changed (a one-time migration), said once below
+    if notes:
+        prefs.save(s.home)
+    notes += apply_role_prefs(s, prefs)  # the Careful brain and Coder chosen in Settings
     try:
         talk_key = parse_talk_key(prefs.talk_key)
     except ValueError:
         talk_key = parse_talk_key("right_option")
     ask_mode = confirm_flag or prefs.confirm or s.confirm
+    if prefs.live_model:
+        profile_for(s, prefs.live_model)  # a local Ollama model chosen in Settings becomes a profile
     chosen = model or (prefs.live_model if prefs.live_model in s.models else None) or s.live_model
     profile = s.profile(chosen)
 
@@ -76,10 +84,9 @@ def run_panel_app(s: Settings, model: str | None, dry_run: bool, confirm_flag: s
     else:
         from wingman.live.popover import Popover
 
-        panel = Popover.alloc().initWithModels_current_askMode_talkLabel_showTranscript_(
-            models, profile.name, ask_mode, talk_key.label, prefs.show_transcript)
+        panel = Popover.alloc().initWithTalkLabel_(talk_key.label)
         panel._show_marker = marker_on
-        panel.build(live=True, runs=s.home / "runs")
+        panel.build(live=True)
     panel._ui = kind
     panel.set_mode(mode, locked=dry_run)
     speaker = Speaker(say or s.speak or prefs.speak_replies)
@@ -89,6 +96,9 @@ def run_panel_app(s: Settings, model: str | None, dry_run: bool, confirm_flag: s
     def log(line: str) -> None:
         print(line, flush=True)
         panel.append(line)
+
+    for note in notes:
+        log(f"⚙️  {note}")
 
     control = Control(moves_pause=False, takeover_pauses=False)
     control.set_talk_key(talk_key)
@@ -203,15 +213,24 @@ def run_panel_app(s: Settings, model: str | None, dry_run: bool, confirm_flag: s
         prefs.save(s.home)
         log(f"⚙️  speak replies: {'on' if on else 'off'}")
 
-    def set_mode(new: str) -> None:
-        if dry_run:
-            log("⚙️  started with --dry-run: the mode stays Dry-run for this run")
-            return
+    def apply_mode() -> None:
+        new = "dry_run" if dry_run else prefs.mode
         runner.mode = new  # from the next action on, also mid-task
-        prefs.mode = new
-        prefs.save(s.home)
-        panel.set_mode(new)
-        log(f"⚙️  mode: {dict(dry_run='Dry-run', background='Background', drive='Drive')[new]}")
+        panel.set_mode(new, locked=dry_run)
+
+    def apply_roles() -> None:
+        """The Careful brain / Coder changed in Settings: new clients, used from their next call."""
+        deliberate, coder = role_clients(s, log)
+        triager, verifier = checker_clients(s, log)
+
+        def swap(sess):
+            from wingman.live.skill_driver import stoppable
+
+            k = sess.skills
+            k.deliberate, k.coder = deliberate, coder or deliberate
+            k.verifier = stoppable(verifier) or deliberate
+            k.triager = stoppable(triager) or deliberate or coder
+        with_session(swap)
 
     def marker_toggled(on: bool) -> None:
         prefs.show_marker = on
@@ -246,9 +265,24 @@ def run_panel_app(s: Settings, model: str | None, dry_run: bool, confirm_flag: s
     panel.on_record_talk_key = record_talk_key
     panel.on_transcript_toggled = transcript_toggled
     panel.on_speak_toggled = speak_toggled
-    panel.on_mode = set_mode
     panel.on_marker_toggled = marker_toggled
     panel.on_ui_choice = ui_chosen
+
+    from wingman.live.settings_window import SettingsWindow
+
+    actions = SettingsActions(s, prefs, runner, control, speaker, panel, dry_run, log)
+    actions.on_role_live = switch_model
+    actions.on_roles_changed = lambda: threading.Thread(target=apply_roles, name="wingman-roles", daemon=True).start()
+    actions.on_mode = apply_mode
+    actions.on_confirm = set_ask_mode
+    actions.on_speak = speak_toggled
+    actions.on_marker = marker_toggled
+    actions.on_ui = ui_chosen
+    actions.on_talk_preset = lambda name: use_talk_key(parse_talk_key(name))
+    actions.on_record_talk_key = record_talk_key
+    actions.on_quit = quit_all
+    settings_window = SettingsWindow.alloc().initWithActions_(actions)
+    panel.on_settings = lambda: settings_window.show()
     control.on_talk_key = lambda down: on_talk_press() if down else on_talk_release()
 
     threading.Thread(target=boot, name="wingman-session", daemon=True).start()
@@ -268,3 +302,111 @@ def _load_brain(profile, log):
     except Exception as e:  # noqa: BLE001 - shown in the panel; the session keeps its previous brain
         log(f"❌ could not load {profile.name}: {e}")
         return None
+
+
+class SettingsActions:
+    """What the Settings window reads and changes: the prefs (saved at once) and the running pieces they steer."""
+
+    def __init__(self, s: Settings, prefs: Prefs, runner, control, speaker, panel, dry_run_locked: bool, log):
+        from wingman.live.panel import TALK_PRESETS
+
+        self.settings, self.prefs, self.runner, self.control = s, prefs, runner, control
+        self.speaker, self.panel, self.dry_run_locked, self.log = speaker, panel, dry_run_locked, log
+        self.talk_presets = TALK_PRESETS
+        noop = lambda *a: None  # noqa: E731
+        self.on_role_live = self.on_roles_changed = self.on_mode = self.on_confirm = noop
+        self.on_speak = self.on_marker = self.on_ui = self.on_talk_preset = noop
+        self.on_record_talk_key = self.on_quit = noop
+
+    # what the window shows
+    @property
+    def confirm_mode(self) -> str:
+        return self.runner.confirm_mode
+
+    @property
+    def dry_run(self) -> bool:
+        return self.runner.mode == "dry_run"
+
+    @property
+    def talk_label(self) -> str:
+        return self.control.talk_key.label
+
+    @property
+    def speak(self) -> bool:
+        return self.speaker.enabled
+
+    @property
+    def marker_on(self) -> bool:
+        return bool(getattr(self.panel, "_show_marker", False))
+
+    # what it changes
+    def set_role(self, role: str, value: str) -> None:
+        from wingman.settings_model import ROLE_SETTING, profile_for
+
+        if role == "advisor":
+            self.prefs.advisor_model = value
+            self.prefs.save(self.settings.home)
+            self.log(f"⚙️  advisor: {value or 'none'}")
+            return
+        if not value or profile_for(self.settings, value) is None:
+            return
+        if role == "reactive":
+            self.on_role_live(value)  # saves prefs.live_model and loads the brain
+            return
+        setattr(self.prefs, ROLE_SETTING[role], value)
+        setattr(self.settings, ROLE_SETTING[role], value)
+        self.prefs.save(self.settings.home)
+        self.log(f"⚙️  {'careful brain' if role == 'deliberate' else 'coder'}: {value}")
+        self.on_roles_changed()
+
+    def set_pref(self, name: str, value) -> None:
+        p = self.prefs
+        if name in ("advisor_enabled", "advisor_when", "advisor_view"):
+            setattr(p, name, value)
+            p.save(self.settings.home)
+        elif name == "cursor":
+            p.cursor = value
+            p.save(self.settings.home)
+            self.on_mode()
+            self.log(f"⚙️  use my cursor and keyboard: {'never' if value == 'never' else 'when nothing else works'}")
+        elif name == "dry_run" and not self.dry_run_locked:
+            p.dry_run = bool(value)
+            p.save(self.settings.home)
+            self.on_mode()
+            self.log(f"⚙️  dry run: {'on' if value else 'off'}")
+        elif name == "confirm":
+            self.on_confirm(value)
+        elif name == "speak":
+            self.on_speak(bool(value))
+        elif name == "marker":
+            self.on_marker(bool(value))
+        elif name == "ui":
+            self.on_ui(value)
+        elif name == "talk_key" and value:
+            self.on_talk_preset(value)
+
+    def test(self, role: str) -> tuple[bool, str]:
+        from wingman.settings_model import current_role, profile_for, test_advisor, test_model
+
+        if role == "advisor":
+            if not self.prefs.advisor_model:
+                return False, "No advisor model is chosen."
+            return test_advisor(self.prefs.advisor_model)
+        profile = profile_for(self.settings, current_role(self.settings, role))
+        if profile is None:
+            return False, "No model is chosen for this role."
+        if profile.provider == "mlx-omni":
+            return False, "This model runs only inside the live session; it cannot be tested here."
+        return test_model(profile)
+
+    def keys_changed(self, provider: str) -> None:
+        from wingman import secrets
+
+        self.log(f"⚙️  {secrets.PROVIDERS[provider].label} key: {'saved' if secrets.has(provider) else 'removed'}")
+
+    def record_talk_key(self) -> None:
+        self.panel.begin_record_talk_key()
+        self.on_record_talk_key()
+
+    def quit(self) -> None:
+        self.on_quit()

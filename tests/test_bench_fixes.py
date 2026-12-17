@@ -36,14 +36,13 @@ def catch_page():
 def test_a_find_filter_with_a_role_must_match_that_role_before_running():
     w = make_world(catch_page())
     w.look()
-    problems = grounding.precheck(CATCH_ROUTINE, w.seen_labels, w.seen_values, "press Start ...", w.seen_roles)
-    assert problems == ['line 16: w.find(role="StaticText", text="Ready") matches nothing on the screen now',
-                        'line 52: w.find(role="StaticText", text="Ready") matches nothing on the screen now']
-    # without the role, "ready" in another element's text (the link) would let it run
-    assert grounding.precheck(CATCH_ROUTINE, w.seen_labels, w.seen_values, "press Start ...") == []
-    coder = FakeModel([f"```python\n{CATCH_ROUTINE}```", "```python\ndef run(w):\n    w.fail('x')\n```"])
-    dev = develop(coder, "press Start, then catch", lambda m: make_world(catch_page(), clock=SimClock(), memory=m), 2)
-    assert dev.attempts[0].result is None and 'role="StaticText", text="Ready") matches nothing' in coder.prompts[1][1]
+    # "Start" is on screen (and in the request): "Ready" is a text of a later state, so it runs
+    assert grounding.precheck(CATCH_ROUTINE, w.seen_labels, w.seen_values, "press Start ...", w.seen_roles) == []
+    ready_only = 'def run(w):\n    w.find(role="StaticText", text="Ready")\n'
+    # the role counts: "ready" on the link does not ground a StaticText filter
+    assert grounding.precheck(ready_only, w.seen_labels, w.seen_values, "", w.seen_roles) == \
+        ['line 2: w.find(role="StaticText", text="Ready")']
+    assert grounding.precheck(ready_only, w.seen_labels, w.seen_values, "") == []
 
 
 def test_a_role_filter_is_matched_against_that_role_only():
@@ -51,8 +50,7 @@ def test_a_role_filter_is_matched_against_that_role_only():
     code = 'def run(w):\n    w.find(role="AXButton", text="start")\n    w.find("StaticText", "Score")\n'
     assert grounding.precheck(code, {"Score 0": None, "Start": None}, {}, "", roles) == []
     code = 'def run(w):\n    w.find(role="Button", text="Score")\n'
-    assert grounding.precheck(code, {"Score 0": None}, {}, "", roles) == \
-        ['line 2: w.find(role="Button", text="Score") matches nothing on the screen now']
+    assert grounding.precheck(code, {"Score 0": None}, {}, "", roles) == ['line 2: w.find(role="Button", text="Score")']
 
 
 def test_a_browser_window_reads_one_page_and_leaves_side_panels_out():

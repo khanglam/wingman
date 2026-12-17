@@ -99,6 +99,7 @@ CASES = {
 @pytest.fixture(autouse=True)
 def _key(monkeypatch):
     monkeypatch.setenv("ANTHROPIC_API_KEY", "k")
+    monkeypatch.setattr("wingman.models.RETRY_WAIT", 0.0)
 
 
 @pytest.mark.parametrize("provider", CASES)
@@ -164,9 +165,10 @@ def test_cancel_returns_while_the_server_is_still_reading_the_prompt():
 @pytest.mark.parametrize("provider", CASES)
 def test_error_statuses_become_model_errors(provider):
     profile, _, _ = CASES[provider]
-    _, t = transport(httpx.Response(503, text="overloaded"))
+    seen, t = transport(httpx.Response(503, text="overloaded"), httpx.Response(503, text="overloaded"))
     with pytest.raises(ModelError, match="HTTP 503.*overloaded"):
         list(make_client(profile, t).stream("s", "u"))
+    assert len(seen) == (1 if provider == "ollama" else 2)  # a cloud call is retried once; a local server's is not
 
 
 def test_errors_inside_a_stream_become_model_errors():

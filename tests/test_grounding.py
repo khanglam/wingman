@@ -112,10 +112,31 @@ def run(w):
     assert grounding.check('def run(w):\n    w.has_text("X wins")\n', {"X wins": None}, {}).report() == ""
 
 
-def test_precheck_rejects_filters_for_texts_not_on_screen_unless_told():
+def test_precheck_holds_a_program_back_only_when_nothing_it_looks_for_is_known():
     code = 'def run(w):\n    w.find(text="Submit")\n    w.find(text="Invoice 4242")\n    w.has_text("Thanks")\n'
-    problems = grounding.precheck(code, {"Next": None}, {}, request='open the row "Invoice 4242"')
-    assert problems == ['line 2: w.find(text="Submit") matches nothing on the screen now']
+    # "Invoice 4242" is in the request: the rest are texts of later states, and it runs
+    assert grounding.precheck(code, {"Next": None}, {}, request='open the row "Invoice 4242"') == []
+    assert grounding.precheck(code, {"Next": None}, {}) == ['line 2: w.find(text="Submit")',
+                                                           'line 3: w.find(text="Invoice 4242")', 'line 4: "Thanks"']
+    # seen by an earlier run of the task, or by trying the first actions: known
+    assert grounding.precheck(code, {"Next": None}, {}, seen=["Thanks for your order"]) == []
+    assert grounding.precheck(code, {"Next": None}, {}, observed='1. click (carried out) -> added "Submit"') == []
+
+
+def test_later_state_texts_run_when_anything_else_is_on_screen():
+    code = ('def run(w):\n    w.click(w.find(text="Start")[0])\n    while True:\n'
+            '        if w.find(text="Too soon"):\n            w.click(w.find(text="Click to start")[0])\n'
+            '        w.wait_for("Click to keep going")\n')
+    assert grounding.precheck(code, {"Start": None}, {}) == []
+
+
+def test_the_humanbenchmark_program_refused_on_the_real_run_is_accepted():
+    # Routine attempt 2 of the owner's run at 12:41 on 2026-12-17: refused unrun for w.find(text="Click to start"),
+    # a text of a later state of the page. Its screen showed the last result; the scout had seen the rest.
+    code = (Path(__file__).parent / "data" / "humanbenchmark_reaction_attempt2.py").read_text()
+    labels = {t: None for t in ("HUMAN BENCHMARK", "DASHBOARD", "SIGN UP", "LOGIN", "Reaction Time", "9291 ms")}
+    assert grounding.precheck(code, labels, {}, "get under 100 milliseconds on the reaction test") == []
+    assert grounding.precheck(code, {}, {}, "", observed='before: texts "Click to keep going"') == []
 
 
 # ---------------------------------------------------------------- the write/run/repair loop
@@ -150,7 +171,8 @@ def test_a_repair_gets_the_give_up_line_the_texts_that_never_appeared_notes_and_
     coder = FakeModel([gives_up, gives_up, GOOD])  # "Ready" is not on screen: warned once, it insists
     dev = loop(app, coder)
     assert dev.success and state["n"] == 2 and len(dev.attempts) == 3
-    assert 'WARNING, not run yet: these texts are not on the screen: "Ready"' in coder.prompts[1][1]
+    assert ('WARNING, not run yet: nothing your program looks for is on the screen now, in the request or seen so '
+            'far: line 3: "Ready"') in coder.prompts[1][1]
     repair = coder.prompts[2][1]
     assert "PROBLEM: your program gave up at line 4 with: the app is not ready" in repair
     assert 'NEVER APPEARED ON SCREEN:\n- "Ready"' in repair and '"Add", "Count 0"' in repair
@@ -168,12 +190,18 @@ def test_the_same_program_returned_is_not_run_again():
     assert coder.prompts[2][1].count(SAME_PROGRAM) == 1 and coder.prompts[3][1].count(SAME_PROGRAM) == 1
 
 
-def test_a_filter_for_a_text_not_on_screen_is_sent_back_before_running():
+def test_a_program_looking_only_for_unknown_texts_is_warned_once_then_runs_if_it_insists():
     app, state = counter()
-    coder = FakeModel([fence('def run(w):\n    w.click(w.find(text="Increment")[0])\n    w.done("ok")'), GOOD])
+    guess = fence('def run(w):\n    w.click(w.find(text="Increment")[0])\n    w.done("ok")')
+    coder = FakeModel([guess, GOOD])
     dev = loop(app, coder)
     assert dev.success and dev.attempts[0].result is None and app.log[:1] == [("click", "Add", None)]
-    assert 'not run, because line 2: w.find(text="Increment") matches nothing' in coder.prompts[1][1]
+    assert 'WARNING, not run yet: nothing your program looks for' in coder.prompts[1][1]
+    assert 'line 2: w.find(text="Increment")' in coder.prompts[1][1]
+    app, state = counter()
+    coder = FakeModel([guess, guess])  # the same reply again: it runs (and fails on its own)
+    dev = loop(app, coder, attempts=2)
+    assert dev.attempts[0].result is None and dev.attempts[1].result is not None
 
 
 def test_a_false_success_is_repaired_when_verify_says_so():
@@ -234,7 +262,7 @@ def test_probe_reports_solved_from_the_sim_not_the_routine():
     r = probe.probe(FakeModel([liar] * 5), "pagination", 1, 3)  # attempts 2 and 3 each ask twice
     assert not r["solved"] and "no row was opened" in r["problem"]
     r = probe.probe(FakeModel([fence(TIC_TAC_TOE_ROUTINE)] * 2), "tictactoe-random", 4, 3)
-    assert r["solved"] and r["attempts"] == 2  # warned once about "X wins", then the same program ran
+    assert r["solved"] and r["attempts"] == 1  # "X wins" is a later-state text: the cells are on screen, so it runs
 
 
 def test_probe_accepts_profiles_and_raw_ollama_tags():

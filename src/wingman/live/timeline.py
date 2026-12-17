@@ -1,14 +1,18 @@
 """The popover's view of what Wingman is doing, with no AppKit in it, so it is testable: the session's status
 changes, log lines and events (session.on_event: the run-log records plus a few for the panel only) go in; the
-header's state, the task card with its step timeline, the marker's state and the Recent list come out. popover.py
-and marker.py only draw it.
+header's state, the task card with its live log, the marker's state and the history come out. popover.py, marker.py
+and settings_window.py only draw it.
 
     Search for Jev                                0:08  [■ Stop]
-    ✓ Heard "search for Jev"                             0.9 s
-    ✓ Clicked "Search field"                             1.1 s
-    ✓ Typed "Jev"                                        0.8 s
-    ◌ Thinking                                           1.2 s      a model call, with a live timer
+    ✓ Typed “search for Jev”
+    · field is empty, the search box is in view                     the model's own check line (quiet)
+    ✓ Clicked “Search field”                             1.1 s      an action, past tense, by its visible name
+    ✗ Click “Search”   it is not on screen now                       a refusal, with a plain reason
+    ◌ Thinking                                           1.2 s      in progress: a live timer
     ○ Press Search                                                  the brain's stated next step
+
+The live log is plain words only: no element ids, lanes, JSON or per-pass timings (those go to agent.log and
+run.jsonl, which the card's "Open log" reveals). Consecutive identical lines collapse ("Waited ×3").
 
 Times are wall-clock seconds (time.time), so a run log read back (its records carry "ts") gives the same rows as
 the live session did: Recent expands a finished task by replaying its run.jsonl through a fresh Timeline.
@@ -19,7 +23,7 @@ from __future__ import annotations
 import json
 import re
 import time
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Callable
 
@@ -34,11 +38,8 @@ STATE_WORDS = {"idle": "Idle", "listening": "Listening", "thinking": "Thinking",
                "done": "Done"}
 RESULT_SHOWN_S = 6.0  # "Done" / "Error" stay in the header and on the marker this long, then it is Idle again
 
-MODES = [  # (runner mode, title, the one line under the switch)
-    ("dry_run", "Dry-run", "Shows the steps it would take. Nothing is carried out."),
-    ("background", "Background", "Never uses your cursor or keys. Says what needs them."),
-    ("drive", "Drive", "May use your cursor when needed. Move it to take over."),
-]
+TIMED = {"action", "instant", "routine", "run", "setup", "scout"}  # kinds whose duration is worth showing
+PROVIDER_NAMES = {"anthropic": "Anthropic", "openai": "OpenAI", "openrouter": "OpenRouter", "ollama": "Ollama Cloud"}
 
 # friendly() in session.py words an action as "Clicking “Search”"; a finished one reads "Clicked “Search”", one not
 # carried out "Click “Search”", one in a dry run "Would click “Search”".
@@ -72,22 +73,69 @@ REPORTED_BY_EVENTS = re.compile(r"changed since you looked|moved since you looke
                                 r"you did exactly this")
 
 
+_URL = re.compile(r"https?://(?:www\.)?([^\s”\"']+)")
+_POINT = re.compile(r"\bat -?\d+(?:\.\d+)?, ?-?\d+(?:\.\d+)?")
+
+
+def readable(said: str) -> str:
+    """An action's words for people: a web address without its scheme, a point as "a spot in the window"."""
+    said = _URL.sub(lambda m: short(m.group(1).rstrip("/"), 48), said)
+    return _POINT.sub("a spot in the window", said)
+
+
 def past(said: str) -> str:
     """'Clicking “Go”' -> 'Clicked “Go”'."""
-    first, _, rest = said.partition(" ")
-    return f"{VERBS[first][0]} {rest}".strip() if first in VERBS else said
+    first, _, rest = readable(said).partition(" ")
+    return f"{VERBS[first][0]} {rest}".strip() if first in VERBS else readable(said)
 
 
 def imperative(said: str) -> str:
     """'Clicking “Go”' -> 'Click “Go”' (an action that was not carried out)."""
-    first, _, rest = said.partition(" ")
-    return f"{VERBS[first][1]} {rest}".strip() if first in VERBS else said
+    first, _, rest = readable(said).partition(" ")
+    return f"{VERBS[first][1]} {rest}".strip() if first in VERBS else readable(said)
 
 
 def would(said: str) -> str:
     """'Clicking “Go”' -> 'Would click “Go”' (a dry run)."""
-    first, _, rest = said.partition(" ")
-    return f"Would {VERBS[first][1].lower()} {rest}".strip() if first in VERBS else f"Would do: {said}"
+    first, _, rest = readable(said).partition(" ")
+    return f"Would {VERBS[first][1].lower()} {rest}".strip() if first in VERBS else f"Would do: {readable(said)}"
+
+
+_REASONS = [  # engine wording (written for the model) -> plain words for you
+    (re.compile(r"needs your real cursor or keyboard|Background mode never uses them"),
+     "it needs your cursor, and cursor use is set to Never in Settings"),
+    (re.compile(r"coordinates need a screenshot"), "it had to see the screen first, so it looks again"),
+    (re.compile(r"(?:moved|changed|is gone) since you looked"), "the page changed while it was thinking"),
+    (re.compile(r"\d+ elements show"), "more than one thing on the page has that name"),
+    (re.compile(r"you did exactly this (\d+) times"), "it already did that {0} times and nothing changed"),
+    (re.compile(r"the user DENIED"), "you said no"),
+    (re.compile(r"\bnot on screen\b"), "it is not on screen now"),
+    (re.compile(r"scrolling did not move the page|scroll already failed"), "scrolling did not move the page"),
+]
+
+
+def reason(why: str, limit: int = 90) -> str:
+    """Why something was not done, in plain words: known engine refusals reworded, otherwise the first clause (what
+    follows a ';' is advice to the model) without element ids."""
+    why = str(why or "").strip().strip("()")
+    why = re.sub(r"^(?:not done|error)\s*:\s*", "", why)
+    for pattern, words in _REASONS:
+        m = pattern.search(why)
+        if m:
+            return words.format(*m.groups())
+    return plain(why.split(";")[0], limit)
+
+
+_AUTH = re.compile(r"\b(?:401|403)\b|invalid[ _-]?(?:x-)?api[ _-]?key|authenticat|unauthori[sz]ed|incorrect api key",
+                   re.I)
+
+
+def key_problem(text: str) -> str:
+    """The provider whose API key was rejected, when `text` reads like that ("" otherwise)."""
+    if not _AUTH.search(text or ""):
+        return ""
+    low = text.lower()
+    return next((name for key, name in PROVIDER_NAMES.items() if key in low), "The cloud provider")
 
 
 def duration(seconds: float) -> str:
@@ -153,12 +201,15 @@ class Row:
     warn: bool = False              # the note is a warning ("nothing changed")
     said: str = ""                  # an action's friendly wording, to match its record
     detail: str = ""                # what the model thought, in full (shown when the row is expanded)
+    count: int = 1                  # identical lines in a row, shown once as "×3"
+    lines: int = 1                  # lines it may wrap to (the result: 2)
+    opens: str = ""                 # a click opens this ("settings": a rejected API key)
 
     def right(self, now: float) -> str:
-        """The right column: a live timer while it runs, its duration when it is over, else nothing."""
+        """The right column: a live timer while it runs, the duration of an action when it is over, else nothing."""
         if self.state in (ACTIVE, WAITING) and self.live:
             return duration(max(0.0, now - self.started))
-        if self.state in (DONE, FAILED, NOTE):
+        if self.kind in TIMED and self.state in (DONE, FAILED, NOTE):
             took = self.seconds if self.seconds is not None else \
                 (self.ended - self.started if self.ended is not None else None)
             return duration(took) if took is not None and took >= 0.05 else ""
@@ -184,6 +235,9 @@ class Card:
     message: str = ""   # how it ended, in its own words
     rows: list[Row] = field(default_factory=list)
     next: str = ""      # the brain's stated next step (the check line's "next"), shown as the upcoming row
+    log_path: str = ""  # its run folder (agent.log, run.jsonl), for "Open log"
+    request: str = ""   # what was asked (its title); a later typed or spoken line is a correction, shown as a line
+    asked: bool = False  # the request's own typed/spoken line has been seen
 
     @property
     def running(self) -> bool:
@@ -196,8 +250,19 @@ class Card:
         return (self.ended if self.ended is not None else now) - self.started
 
     def shown_rows(self) -> list[Row]:
-        """The rows to draw: every step, then the stated next step as an upcoming row while it runs."""
-        rows = list(self.rows)
+        """The rows to draw: every step (identical finished lines in a row as one, "×n"), then the stated next step
+        as an upcoming row while it runs."""
+        rows: list[Row] = []
+        for row in self.rows:
+            last = rows[-1] if rows else None
+            if (last is not None and row.state not in (ACTIVE, WAITING) and last.state == row.state
+                    and (last.kind, last.text, last.note) == (row.kind, row.text, row.note) and not row.detail):
+                def took_of(r: Row) -> float:
+                    return r.seconds if r.seconds is not None else (r.ended or r.started) - r.started
+                took = took_of(last) + took_of(row)
+                rows[-1] = replace(last, count=last.count + 1, seconds=took if took else None)
+                continue
+            rows.append(row)
         if self.running and self.next:
             rows.append(Row("next", short(self.next[:1].upper() + self.next[1:], 70), UPCOMING, 0.0))
         return rows
@@ -299,13 +364,13 @@ class Timeline:
             self._transcribing_at = None
             if card is None:
                 return
-            first = card.rows[0] if card.rows else None
-            if first is not None and first.kind == "request" and first.said == said and len(card.rows) == 1:
-                first.text = f"{'Heard' if heard else 'Typed'} {_quote(said)}"
-                first.seconds = took
-            else:
-                self._add(Row("request", f"{'Heard' if heard else 'Typed'} {_quote(said)}", DONE, at, at,
-                              seconds=took, said=said))
+            if not card.asked and said and card.request in (said, "", "speech"):
+                card.asked = True  # the request itself: it is the card's title, not a line of its own
+                card.request, card.title = said, title_of(said)
+                self.version += 1
+                return
+            self._add(Row("request", f"{'Heard' if heard else 'Typed'} {_quote(said)}", DONE, at, at,
+                          seconds=took, said=said))
         elif card is None:
             return
         elif text.startswith("💬"):
@@ -320,12 +385,20 @@ class Timeline:
                           at, at))
         elif text.startswith("⚡ I know this one:"):
             self._add(Row("note", "Replaying a saved skill", DONE, at, at, note=text.split(":", 1)[1].strip()))
-        elif text.startswith("❌ brain error:"):
+        elif text.startswith("❌"):
             self._close_active(at, FAILED)
-            self._add(Row("note", "The brain failed", FAILED, at, at, note=short(text.split(":", 1)[1], 80)))
+            body = text.lstrip("❌ ").split(":", 1)[-1].strip()
+            who = key_problem(text)
+            if "advisor" in text.lower() and not who:
+                self._add(Row("note", "The advisor could not help", FAILED, at, at, note=reason(body, 80)))
+            elif who:
+                self._add(Row("note", f"{who} did not accept the saved API key", FAILED, at, at,
+                              note="click to open Settings", opens="settings"))
+            else:
+                self._add(Row("note", "The model failed", FAILED, at, at, note=reason(body, 80)))
         elif text.startswith("(not done:") and not REPORTED_BY_EVENTS.search(text):
             self._close_think(at)
-            self._add(Row("note", "Not done", FAILED, at, at, note=short(text[len("(not done:"):].rstrip(")"), 90)))
+            self._add(Row("note", "Didn't do it", FAILED, at, at, note=reason(text[len("(not done:"):].rstrip(")"))))
 
     def event(self, record: dict, at: float | None = None) -> None:
         at = self._at(at if at is not None else record.get("ts"))
@@ -358,11 +431,19 @@ class Timeline:
 
     def _on_task_start(self, r: dict, at: float) -> None:
         request = str(r.get("request") or "")
-        self.card = Card(title_of(request) or "Listening", at)
+        self.card = Card(title_of(request) if request != "speech" else "Listening", at,
+                         request="" if request == "speech" else request)
         self.point, self._think, self.confirm = None, None, None
         self._result_at, self._result = None, ""
-        if request and request != "speech":
-            self._add(Row("request", f"Asked {_quote(request)}", DONE, at, at, said=request))
+
+    def _on_run_dir(self, r: dict, at: float) -> None:
+        if self.card is not None:
+            self.card.log_path = str(r.get("path") or "")
+
+    def _on_noted(self, r: dict, at: float) -> None:
+        if self._card():
+            where = r.get("site") or (r.get("app") if r.get("app") not in (None, "", "*") else "every app")
+            self._add(Row("noted", f"Noted for {where}: {plain(r.get('text') or '', 140)}", NOTE, at, at))
 
     def _on_target(self, r: dict, at: float) -> None:
         if self.card is not None:
@@ -426,7 +507,7 @@ class Timeline:
             return
         intent = r.get("intent")
         if r.get("refused"):
-            self._add(Row("instant", "Not done", FAILED, at, at, note=short(r["refused"], 90)))
+            self._add(Row("instant", "Didn't do it", FAILED, at, at, note=reason(r["refused"])))
         elif intent == "find":
             n = r.get("matches") or 0
             self._add(Row("instant", f"Found {_quote(r.get('request') or '')} {n} time{'s' if n != 1 else ''}",
@@ -513,16 +594,41 @@ class Timeline:
             self._add(Row("note", "Handing it to a routine", DONE, at, at))
         elif step == "rethink":
             row = self._active("rethink") or self._add(Row("rethink", "", ACTIVE, at))
-            row.finish(at, DONE, "Got a second opinion", short(r.get("advice") or "", 80))
-            row.detail = str(r.get("thinking") or "")
+            who = str(r.get("advisor") or r.get("by_name") or "")
+            advice = plain(r.get("advice") or "", 400)
+            row.finish(at, DONE, f"Second opinion{f' from {who}' if who else ''}: {advice or 'none given'}", "")
+            row.lines = 2
+            row.detail = "\n\n".join(x for x in (advice if len(advice) > 110 else "",
+                                                 str(r.get("thinking") or "")) if x)
+        elif step == "advisor":
+            row = self._active("think") or self._active("rethink")
+            if row is not None and row.state == ACTIVE:
+                self._drop(row)
+            plan = [plain(str(x), 160) for x in (r.get("steps") or [])]
+            text = plain(r.get("diagnosis") or "", 300) or (plan[0] if plan else "")
+            row = self._add(Row("rethink", f"The advisor's advice: {text}", DONE, at, at, lines=2))
+            row.detail = "\n".join(f"{i}. {s}" for i, s in enumerate(plan, start=1))
+        elif step == "advisor_takes_over":
+            n = r.get("passes") or 0
+            self._add(Row("note", f"The advisor takes over for up to {n} step{'s' if n != 1 else ''}", DONE, at, at))
+        elif step == "advisor_hands_back":
+            self._add(Row("note", "The advisor handed back", DONE, at, at, note=plain(r.get("why") or "", 80)))
         elif step == "stop":
-            self._add(Row("note", "Stopped trying", FAILED, at, at, note=short(r.get("why") or "", 80)))
+            self._add(Row("note", "Stopped trying", FAILED, at, at, note=reason(r.get("why") or "")))
+
+    def _on_advisor(self, r: dict, at: float) -> None:
+        """What was sent to the cloud advisor, in its own plain line ("Asked the advisor (…) for advice: sent …")."""
+        if self._card() and r.get("line"):
+            self._close_think(at)
+            self._add(Row("advisor", plain(r["line"], 200), NOTE, at, at, lines=2))
 
     def _on_triage(self, r: dict, at: float) -> None:
         if not self._card() or r.get("by") == "hints":
             return
-        words = TRIAGE_WORDS.get(r.get("kind"), "Taken step by step")
-        self._add(Row("reason", words, NOTE, at - float(r.get("seconds") or 0), at, note=plain(r.get("reason"), 90),
+        why = plain(r.get("reason"), 160)
+        words = TRIAGE_WORDS.get(r.get("kind"))
+        text = f"{words}: {why}" if words and why else (words or why or "Doing it step by step")
+        self._add(Row("reason", text, NOTE, at - float(r.get("seconds") or 0), at,
                       detail=str(r.get("thinking") or "")))
 
     def _on_review(self, r: dict, at: float) -> None:
@@ -543,18 +649,17 @@ class Timeline:
     def _on_same_actions(self, r: dict, at: float) -> None:
         if self._card():
             self._close_think(at)
-            self._add(Row("note", "Not repeated", FAILED, at, at,
-                          note=f"it changed nothing {r.get('times') or 2} times"))
+            self._add(Row("note", "Didn't repeat it", FAILED, at, at,
+                          note=f"it already did that {r.get('times') or 2} times and nothing changed"))
 
     def _on_stale_target(self, r: dict, at: float) -> None:
         if self._card():
             self._close_think(at)
-            self._add(Row("note", "Not done: the screen changed while it thought", FAILED, at, at,
-                          note=short(r.get("why") or "", 60)))
+            self._add(Row("note", "Didn't do it", FAILED, at, at, note="the page changed while it was thinking"))
 
     def _on_refused(self, r: dict, at: float) -> None:
         if self._card() and self._active("action") is None:  # an action's own refusal shows on its row
-            self._add(Row("note", "Refused", FAILED, at, at, note=short(r.get("why") or "", 90)))
+            self._add(Row("note", "Didn't do it", FAILED, at, at, note=reason(r.get("why") or "")))
 
     def _on_task_end(self, r: dict, at: float) -> None:
         card = self.card
@@ -584,7 +689,8 @@ class Timeline:
         if self._think is not None:
             self._drop(self._think)
             self._think = None
-        self._add(Row("end", text, state, at, at, note=plain(body, 120)))
+        body = plain(body, 220)
+        self._add(Row("end", f"{text}: {body}" if body else text, state, at, at, lines=2))
         card.ended, card.outcome, card.message, card.next = at, outcome, body, ""
         self.confirm = None
         self._result_at = at
@@ -610,7 +716,9 @@ class Timeline:
                  "working": "Working", "waiting": "Waiting for you", "paused": "Paused", "done": "Done"}.get(state, "")
         if state == "error":
             failed = next((r for r in reversed(self.card.rows) if r.state == FAILED), None) if self.card else None
-            label = short(failed.note or failed.text, 32) if failed is not None else "Something went wrong"
+            words = (self.card.message if self.card is not None else "") or \
+                (failed.note or failed.text if failed is not None else "")
+            label = short(words, 32) if words else "Something went wrong"
         point = self.point if running or state in ("done", "error") else None
         return Marker(state, label, point if state not in ("idle", "listening") else None,
                       running and state != "idle")
@@ -654,7 +762,7 @@ class Timeline:
         rows = self.card.rows
         rows.append(row)
         if len(rows) > self.max_rows:
-            del rows[1:len(rows) - self.max_rows + 1]  # the request row stays
+            del rows[:len(rows) - self.max_rows]  # the newest stay (the request is the card's title)
         self.version += 1
         return row
 
@@ -694,12 +802,7 @@ class Timeline:
         elif outcome.startswith("ok"):
             row.finish(at, DONE, past(said), "used your cursor" if "used your cursor" in outcome else row.note)
         else:
-            why = outcome.removeprefix("not done:").removeprefix("error:").strip()
-            if why.startswith("the user DENIED"):
-                why = "you said no"
-            elif "Background mode never uses them" in why:
-                why = "needs your cursor (Background)"
-            row.finish(at, FAILED, imperative(said), short(why, 90))
+            row.finish(at, FAILED, imperative(said), reason(outcome))
 
 
 def recent_runs(runs: Path, limit: int = 5) -> list[Recent]:
@@ -826,10 +929,7 @@ def action_line(said: str, outcome: str, thought: float | None = None) -> str:
     elif outcome.startswith("ok"):
         head = past(said)
     else:
-        why = outcome.removeprefix("not done:").removeprefix("error:").strip()
-        if why.startswith("the user DENIED"):
-            why = "you said no"
-        head = f"{imperative(said)}: not done, {plain(why, 100)}"
+        head = f"{imperative(said)}: not done, {reason(outcome, 100)}"
     parts = [head]
     if outcome.startswith("ok") and "used your cursor" in outcome:
         parts.append("used your cursor")

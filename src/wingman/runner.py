@@ -203,7 +203,7 @@ class ActionRunner:
         """After typing into a field: does the field now show the text? A method can report success and type into
         nothing (or into another window); the brain and the no-change logic must hear the truth."""
         if (action.kind != "type" or target is None or not action.text or target.role not in TEXT_INPUT_ROLES
-                or target.role == "AXSecureTextField" or "\n" in action.text):
+                or getattr(target, "masked", target.role == "AXSecureTextField") or "\n" in action.text):
             return None
         verified = getattr(outcome, "verified", None)
         if verified is True:

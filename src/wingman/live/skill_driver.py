@@ -151,6 +151,11 @@ class Task:
     scouted: bool = False                 # the first actions were tried before the first program (scout.py)
     observed: str = ""                    # ... and what they showed: given to every coder call of the task
     dry_run: bool = False                 # it ran (partly) in dry-run mode: nothing scored, credited or learned
+    advisor_calls: int = 0                # calls to the cloud advisor in this task (advisor.py), all purposes
+    advisor_ok: bool | None = None        # advisor_when "ask": your answer, asked once per task (None: not asked)
+    advisor_stage: str = ""               # "" | "advised" | "driving" (it takes over) | "done" (it handed back)
+    advisor_advice: object = None         # advisor.Advice: shown to the brain on every pass, points in its pixels
+    takeover_left: int = 0                # passes the advisor still drives
 
     @property
     def goal(self) -> str:
@@ -176,8 +181,14 @@ class Task:
 
 class SkillDriver:
     def __init__(self, session, skills: SkillStore | None = None, memory=None, deliberate=None, coder=None,
-                 triager=None, verifier=None, coder_deep=None):
+                 triager=None, verifier=None, coder_deep=None, advisor=None):
         self.session = session
+        if advisor is None:
+            from wingman.advisor import Advisor
+
+            advisor = Advisor(session.s)
+        self.advisor = advisor  # the cloud advisor (advisor.py): consulted only when stuck, and for first programs
+        self._local_brain = None  # the step brain while the advisor drives
         self.skills = skills
         self.memory = memory
 
@@ -324,6 +335,7 @@ class SkillDriver:
     def finish(self, success: bool, summary: str) -> None:
         task, self.task = self.task, None
         self.fast = self._start_obs = None
+        self._hand_back(None)
         if task is None:
             return
         task.window = self.session.target_title
@@ -357,6 +369,8 @@ class SkillDriver:
             self.memory.add_score(score)
         if self._learning and not task.already_done and not task.answered and not dry:
             self._learn(task, success, summary)
+            if task.advisor_advice is not None and self._trusted(task, success) and task.verified:
+                self._learn_advice(task)
         self.last_score = score
         self.finished += 1  # last: whoever waits on it also finds the learning jobs already queued
 
@@ -479,7 +493,16 @@ class SkillDriver:
                 self.session.log(f"(skipped lessons/skills: {e})")
             task.prompt_cache[key] = (lessons, skills)
         lessons, skills = task.prompt_cache[key]
-        return list(lessons), list(skills), list(task.advice)
+        if task.advisor_stage == "driving":  # one more pass driven by the advisor, or the hand-back
+            if task.takeover_left <= 0:
+                self._hand_back("its passes are used up")
+            else:
+                task.takeover_left -= 1
+        advice = list(task.advice)
+        if task.advisor_advice is not None:  # its points in this pass's own screenshot pixels
+            scale = getattr(getattr(self.session.brain, "profile", None), "coord_scale", 0) or 0
+            advice = [task.advisor_advice.render(obs.geometry if obs is not None else None, scale)]
+        return list(lessons), list(skills), advice
 
     # ------------------------------------------------------------------ recording steps
 
@@ -1020,6 +1043,7 @@ class SkillDriver:
         if left <= 0:
             return 0
         sess.log(f"🔧 the skill {skill.name} failed ({result.ended}): repairing it")
+        deep, deep_after, coder_first = self._coders()
         verify = None
         if self.verifier is not None:
             def verify(world):
@@ -1028,9 +1052,9 @@ class SkillDriver:
         dev = develop(self.coder, goal, lambda memory: self.world(memory=memory), left, code=skill.code,
                       problem=evidence["problem"], trace=evidence["trace"], notes=evidence["notes"], facts=facts,
                       verify=verify, stop=sess._interrupted, log=sess.log, status=sess._status,
-                      retry_temperature=self._s.retry_temperature, deep=self.coder_deep,
-                      deep_after=self._s.coder_deep_after, fast_fails=task.fast_fails, deep_off=task.deep_off,
-                      coder_first=self._s.coder_first,
+                      retry_temperature=self._s.retry_temperature, deep=deep,
+                      deep_after=deep_after, fast_fails=task.fast_fails, deep_off=task.deep_off,
+                      coder_first=coder_first,
                       record=sess.record_event)
         task.fast_fails, task.deep_off = dev.fast_fails, dev.deep_off
         task.routine_attempts += len(dev.attempts)
@@ -1107,14 +1131,93 @@ class SkillDriver:
         return "stop"
 
     def can_rethink(self) -> bool:
-        return self.deliberate is not None and self._task().rethinks < self._s.rethinks
+        task = self._task()
+        if task.advisor_stage in ("driving", "done"):  # the advisor advised and drove: nobody left to ask
+            return False
+        if task.advisor_stage == "advised":
+            return self._advisor_next(task) is not None
+        if self._advisor_choice(quiet=True).profile is not None and task.advisor_ok is not False:
+            return task.advisor_calls < self._s.advisor_max_calls
+        return self.deliberate is not None and task.rethinks < self._s.rethinks
+
+    def _advisor_next(self, task: Task) -> str | None:
+        """After its advice: "take over" while it may still drive, else None."""
+        s = self._s
+        if s.advisor_takeover_passes > 0 and task.advisor_calls < s.advisor_max_calls and not task.realtime:
+            return "take over"
+        return None
+
+    def _advisor_choice(self, quiet: bool = False):
+        """Settings' advisor now (advisor.Choice). Without one, says once per session that one could help (unless
+        you turned it off)."""
+        try:
+            choice = self.advisor.choice()
+        except Exception as e:  # noqa: BLE001 - an unreadable prefs file: no advisor, as before
+            from wingman.advisor import Choice
+
+            choice = Choice(None, why_not=f"advisor unavailable: {e}")
+        if choice.profile is None and not quiet and not choice.chose_none and not self.advisor.suggested:
+            self.advisor.suggested = True
+            self.session.log(f"   ({choice.why_not})")
+        return choice
+
+    def _advisor(self, purpose: str):
+        """The advisor to call now for `purpose` ("advice" | "code"), or None: none configured, no key, turned off,
+        you said no ("ask"), or the task's calls are used up. In "ask" mode you are asked once per task, through the
+        same confirmation as a risky action."""
+        task = self._task()
+        choice = self._advisor_choice()
+        if choice.profile is None or task.advisor_ok is False or self.session.dry_run:
+            return None
+        if task.advisor_calls >= self._s.advisor_max_calls:
+            self.session.detail(f"   (the advisor's {self._s.advisor_max_calls} calls for this task are used up)")
+            return None
+        if choice.when == "ask" and task.advisor_ok is None:
+            from wingman.models import provider_label
+
+            what = "the whole screen" if choice.view == "screen" else "the window"
+            question = (f"Wingman is stuck. Send {what} to {provider_label(choice.profile)} for advice?"
+                        if purpose == "advice" else
+                        f"Send {what} to {provider_label(choice.profile)} to write the program?")
+            confirm = getattr(self.session.runner, "confirm", None)
+            try:
+                task.advisor_ok = bool(confirm(question, "the advisor is a cloud model")) if confirm else False
+            except Exception:  # noqa: BLE001 - no answer is no
+                task.advisor_ok = False
+            self.session.record_event({"event": "advisor_asked", "question": question, "allowed": task.advisor_ok})
+            if not task.advisor_ok:
+                self.session.log("   (not asking the advisor: you said no; carrying on locally)")
+                return None
+        task.advisor_ok = True
+        return choice
+
+    def _count_call(self) -> int | None:
+        """One more advisor call in this task: its number, or None past the cap."""
+        task = self._task()
+        if task.advisor_calls >= self._s.advisor_max_calls:
+            return None
+        task.advisor_calls += 1
+        return task.advisor_calls
 
     def rethink(self, for_routine: bool = False) -> int:
-        """Ask the deliberate model what is going wrong; its advice goes into every later pass, and the loop guard
-        starts over so the brain gets a real second chance. for_routine: the advice is for the next program, so it
-        is given the routine API and must speak in its terms."""
+        """Ask for a second opinion: the cloud advisor when one is set up (advice first, then it takes over for a
+        few passes), else the deliberate model. The advice goes into every later pass, and the loop guard starts over
+        so the brain gets a real second chance. for_routine: the advice is for the next program, so it is given the
+        routine API and must speak in its terms."""
         sess, task = self.session, self._task()
         task.rethinks += 1
+        if task.advisor_stage == "advised" and not for_routine and self._advisor_next(task):
+            choice = self._advisor("advice")
+            if choice is not None:
+                return self._take_over(choice)
+        elif task.advisor_stage == "":
+            choice = self._advisor("advice")
+            if choice is not None:
+                done = self._ask_advisor(choice, for_routine)
+                if done is not None:
+                    return done
+        if self.deliberate is None:
+            return 1
         sess._status("thinking", "rethinking")
         sess.log("💡 I'm stuck: asking for a second opinion")
         try:
@@ -1137,6 +1240,124 @@ class SkillDriver:
         sess.reset_loop_guard()
         return 1
 
+    # ------------------------------------------------------------------ the cloud advisor
+
+    def _ask_advisor(self, choice, for_routine: bool) -> int | None:
+        """The advisor's diagnosis and plan in place of the local second opinion. None if the call failed (the
+        local second opinion is asked instead)."""
+        from wingman import advisor as adv
+
+        sess, task = self.session, self._task()
+        n = self._count_call()
+        if n is None:
+            return None
+        sess._status("thinking", "asking the advisor")
+        sess.log(f"💡 I'm stuck: asking the advisor ({choice.label})")
+        try:
+            obs = sess.observer.observe(vision=False, pid=sess.target_pid)
+            image, geo, what, masked = self.advisor.screenshot(choice.view, sess, obs)
+            lessons = [l.prompt_line() for l in self.memory.lesson_store.for_prompt(task.app, task.site, limit=6)] \
+                if self.memory is not None and task.app else []
+            elements = [e.line(geo) for e in obs.elements[:adv.MAX_ELEMENTS]]
+            note = (f"THE SCREENSHOT ({image.width} x {image.height} px) shows {what}"
+                    + (", Wingman's own panel left out" if choice.view == "screen" else "")
+                    + (f"; {masked} password field(s) are blacked out" if masked else "") + ".")
+            earlier = task.advisor_advice.render() if task.advisor_advice is not None else ""
+            request = "; ".join(task.requests) or "; ".join(sess.requests[-1:])
+            text = adv.advice_prompt(request, task.aim, obs.app or task.app, sess.target_title or "",
+                                     sess.recent[task.recent_start:], task.last_check, task.routine_problem, lessons,
+                                     earlier, note, elements, api=API_DOC if for_routine else "")
+            client = author.Interruptible(self.advisor.client(choice.profile), sess.interrupter)
+            started = time.monotonic()
+            try:
+                reply = client.complete(adv.SYSTEM, text, adv.to_jpeg(image, adv.JPEG_QUALITY))
+            finally:
+                adv.Sent(sess, choice)("advice", adv.SYSTEM, text, image, what, masked, n, client=client.inner,
+                                       started=started)
+        except Halt:
+            return 0
+        except Exception as e:  # noqa: BLE001 - no advice from it: the local second opinion
+            sess.log(f"❌ the advisor could not help: {e}")
+            return None
+        advice = adv.parse_advice(reply, geo)
+        sess.record_event({"event": "ladder", "step": "advisor", "for_routine": for_routine, "reply": reply,
+                           "diagnosis": advice.diagnosis, "steps": advice.steps,
+                           "points": [[round(x), round(y)] for x, y in advice.points]})
+        if not advice.diagnosis and not advice.steps:
+            sess.log("❌ the advisor's reply had no diagnosis or plan")
+            return None
+        task.advisor_stage, task.advisor_advice, task.advice = "advised", advice, []
+        sess.log(f"💡 advisor: {plain(advice.diagnosis, 200)}")
+        for i, step in enumerate(advice.steps, start=1):
+            sess.log(f"   {i}. {plain(advice.step_text(i - 1), 120)}")
+        sess.recent.append(f"asked the advisor -> {advice.render()}")
+        if advice.points:
+            sess._shot_next = True  # its point is shown in the next screenshot's pixels
+        sess.reset_loop_guard()
+        return 1
+
+    def _take_over(self, choice) -> int:
+        """Still stuck after the advice: the advisor drives the step loop for settings.advisor_takeover_passes passes
+        (the same protocol, guards and confirmations), then hands back."""
+        from wingman.advisor import AdvisorBrain
+
+        sess, task = self.session, self._task()
+        passes = min(self._s.advisor_takeover_passes, self._s.advisor_max_calls - task.advisor_calls)
+        if passes <= 0:
+            return 1
+        self._local_brain = sess.brain
+        sess.brain = AdvisorBrain(self.advisor.client(choice.profile), self.advisor, sess, choice, self._count_call)
+        task.advisor_stage, task.takeover_left = "driving", passes
+        sess.log(f"🧭 still stuck: the advisor ({choice.label}) takes over for up to {passes} passes")
+        sess.record_event({"event": "ladder", "step": "advisor_takes_over", "passes": passes})
+        sess.reset_loop_guard()
+        return 1
+
+    def _hand_back(self, why: str | None) -> None:
+        """The local brain drives again (why: said in the log; None at the end of a task)."""
+        if self._local_brain is None:
+            return
+        from wingman.advisor import AdvisorBrain
+
+        sess = self.session
+        if isinstance(sess.brain, AdvisorBrain):  # unless you picked another brain meanwhile
+            sess.brain = self._local_brain
+        self._local_brain = None
+        task = self.task
+        if task is not None and task.advisor_stage == "driving":
+            task.advisor_stage, task.takeover_left = "done", 0
+        if why:
+            sess.log(f"🧭 the advisor hands back ({why})")
+            sess.record_event({"event": "ladder", "step": "advisor_hands_back", "why": why})
+
+    def advisor_coder(self):
+        """The advisor as the coder of first programs, wrapped to be stoppable and logged, or None."""
+        from wingman.advisor import AdvisorCoder
+
+        choice = self._advisor("code")
+        if choice is None:
+            return None
+        inner = AdvisorCoder(self.advisor.client(choice.profile), self.advisor, self.session, choice,
+                             self._count_call)
+        return author.Interruptible(inner, self.session.interrupter)
+
+    def _learn_advice(self, task: Task) -> None:
+        """Advice that led to a verified success becomes a lesson for this app and site, so the same stuck point does
+        not need the advisor next time."""
+        where = f"On {task.site}" if task.site and not task.site.startswith("*.") else f"In {task.app or 'this app'}"
+        text = task.advisor_advice.lesson(where)
+        if not text or self.memory is None or not task.app:
+            return
+        try:
+            added = self.memory.lesson_store.add(task.app, [text], success=True, site=task.site, source="advisor")
+        except Exception as e:  # noqa: BLE001 - a lesson is best-effort
+            self.session.log(f"(could not save the advisor's lesson: {e})")
+            return
+        if added:
+            self.session.log(f"📝 learned from the advisor: {plain(text, 160)}")
+            self.session.record_event({"event": "lessons", "app": task.app, "site": task.site, "added": [text],
+                                       "source": "advisor"})
+
     def stuck_message(self) -> str:
         """What it is stuck on, in plain words: its last look at the screen and the last tries that failed."""
         task = self._task()
@@ -1145,6 +1366,8 @@ class SkillDriver:
         tries = "; ".join(l.split(NO_CHANGE_MARK)[0] for l in (failed or lines)[-3:])
         where = task.last_check or "the request is not done"
         stuck = f"I'm stuck: {where}." + (f" Last tries: {tries}." if tries else "")
+        if task.advisor_stage in ("driving", "done"):
+            stuck = "The advisor could not do it either. " + stuck
         return f"{self.setup_failed()} {stuck}" if task.setup_state == "running" else stuck
 
     @property
@@ -1227,12 +1450,13 @@ class SkillDriver:
                 verdict = self.verify("the routine says it finished", world.activity_line())
                 return None if verdict["complete"] else verdict["missing"]
         tried = sess.recent[max(task.recent_start, task.setup_end):]  # the setup's steps were not tries at this
+        deep, deep_after, coder_first = self._coders()
         dev = develop(self.coder, goal, lambda memory: self.world(memory=memory), left, code=code, problem=problem,
                       trace=trace, notes=notes, facts=facts, tried=tried, lessons=lessons,
                       verify=verify, stop=sess._interrupted, log=sess.log, status=sess._status,
-                      retry_temperature=self._s.retry_temperature, deep=self.coder_deep,
-                      deep_after=self._s.coder_deep_after, fast_fails=task.fast_fails, deep_off=task.deep_off,
-                      coder_first=self._s.coder_first, observed=task.observed, failed_run=failed,
+                      retry_temperature=self._s.retry_temperature, deep=deep,
+                      deep_after=deep_after, fast_fails=task.fast_fails, deep_off=task.deep_off,
+                      coder_first=coder_first, observed=task.observed, failed_run=failed,
                       record=sess.record_event)
         task.fast_fails, task.deep_off = dev.fast_fails, dev.deep_off
         task.routine_attempts += len(dev.attempts)
@@ -1267,6 +1491,17 @@ class SkillDriver:
             if self.can_rethink():
                 self.rethink()  # the routine is out of tries and the request is still not done: next rung
         return max(dev.actions, 1)
+
+    def _coders(self) -> tuple:
+        """(deep coder, failed repairs before it writes afresh, who writes first). With the advisor set up, it is the
+        deep coder: it writes the first program, the fast local coder repairs, and two failed repairs in a row go
+        back to it. Otherwise the local deep coder, as settings say."""
+        s, task = self._s, self._task()
+        if not task.deep_off:
+            cloud = self.advisor_coder()
+            if cloud is not None:
+                return cloud, 2, "deep"
+        return self.coder_deep, s.coder_deep_after, s.coder_first
 
     def _routine_again(self, goal: str, dev) -> int:
         """A real-time task's routines are out of tries: once, advice in the routine API's terms and as many attempts

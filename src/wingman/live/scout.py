@@ -86,6 +86,8 @@ def block(tried: list[Tried], before: Sample | None, note: str = "") -> str:
     """The OBSERVED BY TRYING block for the coder: what was there before, then each action and what it changed."""
     if not tried and not note:
         return ""
+    if tried and not any(t.worked and t.changes for t in tried):  # nothing seen: say so, claim nothing
+        return unobserved(tried, note)
     lines = [HEADER]
     if before is not None:
         lines.append(f"before: texts {_quoted(before.texts, 6) or '(none)'}"
@@ -103,6 +105,22 @@ def block(tried: list[Tried], before: Sample | None, note: str = "") -> str:
         lines.append(note)
     text = "\n".join(lines)
     return text if len(text) <= BLOCK_CHARS else text[:BLOCK_CHARS - 1] + "…"
+
+
+NOTHING_OBSERVED = "TRIED FIRST, NOTHING OBSERVED:"
+
+
+def unobserved(tried: list[Tried], note: str = "") -> str:
+    """One line for a scout whose every action was refused or changed nothing: there are no observations, and the
+    coder must not be told there are."""
+    refused = [t for t in tried if not t.worked]
+    kind = ("were refused" if len(refused) == len(tried) else "changed nothing" if not refused
+            else "were refused or changed nothing")
+    parts = [f"{t.action}{t.target}: " + (f"refused ({t.outcome.removeprefix('not done: ')[:80]})" if not t.worked
+                                          else f"carried out, nothing changed in {t.watched:.1f} s") for t in tried]
+    line = (f"{NOTHING_OBSERVED} Wingman's {len(tried)} first action(s) {kind}, so nothing is known yet about how "
+            f"the task behaves ({'; '.join(parts)})." + (f" {note}" if note else ""))
+    return line if len(line) <= BLOCK_CHARS else line[:BLOCK_CHARS - 1] + "…"
 
 
 class Scout:

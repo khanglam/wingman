@@ -2,6 +2,8 @@
 nothing), Background (the foreground lane off: what needs the real cursor or keyboard is refused and reported, no
 window brought forward) and Drive (as before). Fakes only."""
 
+import json
+
 import pytest
 
 from fakes import FakeApp, FakeModel, live_session, run_until_idle
@@ -215,14 +217,40 @@ def test_the_panel_hears_every_step_through_on_event(tmp_path):
 # ---------------------------------------------------------------- prefs
 
 
-def test_the_mode_the_interface_and_the_marker_are_remembered(tmp_path):
+def test_cursor_use_dry_run_the_interface_and_the_marker_are_remembered(tmp_path):
     assert Prefs.load(tmp_path).mode == "drive" and Prefs.load(tmp_path).ui is None
-    Prefs(mode="background", ui="pill", show_marker=False).save(tmp_path)
+    Prefs(cursor="never", ui="pill", show_marker=False).save(tmp_path)
     p = Prefs.load(tmp_path)
-    assert (p.mode, p.ui, p.show_marker) == ("background", "pill", False)
-    (tmp_path / "prefs.json").write_text('{"mode": "guide", "ui": "window"}')
+    assert (p.mode, p.cursor, p.ui, p.show_marker, p.notes) == ("background", "never", "pill", False, [])
+    Prefs(cursor="never", dry_run=True).save(tmp_path)
+    assert Prefs.load(tmp_path).mode == "dry_run"  # dry run wins over cursor use
+    (tmp_path / "prefs.json").write_text('{"cursor": "guide", "ui": "window", "advisor_when": "x"}')
     p = Prefs.load(tmp_path)
-    assert (p.mode, p.ui) == ("drive", None)  # never an unknown mode or interface
+    assert (p.mode, p.ui, p.advisor_when) == ("drive", None, "auto")  # never an unknown value
+
+
+def test_the_old_background_default_is_reset_once_and_said(tmp_path):
+    (tmp_path / "prefs.json").write_text('{"mode": "background", "confirm": "never", "talk_key": "mouse:4"}')
+    p = Prefs.load(tmp_path)
+    assert p.mode == "drive" and p.cursor == "fallback" and p.confirm == "never" and p.talk_key == "mouse:4"
+    assert len(p.notes) == 1 and "When nothing else works" in p.notes[0]
+    p.save(tmp_path)
+    saved = json.loads((tmp_path / "prefs.json").read_text())
+    assert "mode" not in saved and "notes" not in saved and saved["cursor"] == "fallback"
+    again = Prefs.load(tmp_path)
+    assert again.notes == [] and again.mode == "drive"  # once only
+    (tmp_path / "prefs.json").write_text('{"mode": "dry_run"}')
+    assert Prefs.load(tmp_path).dry_run is True and Prefs.load(tmp_path).notes == []
+
+
+def test_prefs_keep_keys_written_by_others_and_never_hold_a_key(tmp_path):
+    (tmp_path / "prefs.json").write_text('{"something_new": 3}')
+    Prefs(advisor_model="anthropic:claude-opus-5-5", advisor_view="window").save(tmp_path)
+    saved = json.loads((tmp_path / "prefs.json").read_text())
+    assert saved["something_new"] == 3
+    assert (saved["advisor_model"], saved["advisor_when"], saved["advisor_view"], saved["advisor_enabled"]) == \
+        ("anthropic:claude-opus-5-5", "auto", "window", True)
+    assert not any("key" in k and "api" in k for k in saved)
 
 
 def test_ui_setting_is_validated(tmp_path):

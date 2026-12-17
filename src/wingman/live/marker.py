@@ -1,13 +1,15 @@
-"""The companion marker: a small diamond that shows where Wingman is and what it is doing.
+"""The companion marker: a small diamond that shows where Wingman is working and what it needs from you. It shows
+only states that tell you something, and is hidden while Wingman is idle:
 
-     ◆                      idle: beside your cursor               listening: rings that follow your voice
-     ◆ ● Working  ■         working: glides to what it acts on     thinking: a light shimmer
-     ◆ ● Paused   ■         paused: amber and still                error: one shake, red, in plain words
-     ◆ ● Done     ■         done: green, with a tick
+     ◆ ● Listening          listening: beside your cursor, rings that follow your voice
+     ◆ ● Working  ■         working (thinking included): glides to the spot it acts on
+     ◆ ● Waiting for you ■  waiting for you / paused: amber
+     ◆ ● Can't find Search  error: one shake, red, in plain words
+     ◆ ● Done               done: green, with a tick; then it hides
 
 It is an overlay that never takes input (the mark is click-through; only the small pill's stop button takes a
 click, and Wingman's own clicks pass through it too), is left out of Wingman's screen captures (it sits above the
-capture anchor and is never shared), and it only ever moves itself: it never moves your cursor. What it shows comes
+capture anchor), and it only ever moves itself: it never moves your cursor. What it shows comes
 from timeline.Timeline.marker(); its movement from timeline.marker_spot / glide. The painters are plain functions
 so a state can be drawn offscreen.
 """
@@ -34,9 +36,9 @@ LEVEL = 101          # NSPopUpMenuWindowLevel: above the panel (and so above the
 
 
 def paint_mark(p: d.Palette, view_size: float, kind: str, phase: float, level: float = 0.0,
-               trail: list | None = None, shake_t: float | None = None) -> None:
-    """Draw the marker for `kind` at the centre of a square view. phase: seconds (animations); level: the mic level
-    while listening; trail: earlier centres (view coordinates) while it flies; shake_t: seconds since an error."""
+               shake_t: float | None = None) -> None:
+    """Draw the marker for `kind` at the centre of a square view. phase: seconds (the listening rings); level: the
+    mic level while listening; shake_t: seconds since an error."""
     c = view_size / 2
     cx, cy = c, c
     if kind == "error" and shake_t is not None and shake_t < SHAKE_S:
@@ -50,26 +52,7 @@ def paint_mark(p: d.Palette, view_size: float, kind: str, phase: float, level: f
             ring.setLineWidth_(2.0)
             d.ns(colour, 0.55 * (1 - t)).set()
             ring.stroke()
-    if trail:  # working: a short fading trail behind it as it flies
-        for i, (tx, ty) in enumerate(trail):
-            a = 0.10 + 0.25 * (i + 1) / len(trail)
-            d.ns(colour, a).set()
-            d.diamond(tx, ty, MARK_SIZE * (0.45 + 0.35 * (i + 1) / len(trail))).fill()
-    for r, a in ((MARK_SIZE * 0.66, 0.06), (MARK_SIZE * 0.56, 0.10)):  # a faint glow, not a badge
-        d.ns(colour, a).set()
-        d.circle(cx, cy, r).fill()
-    d.draw_mark(cx, cy, MARK_SIZE, colour)
-    if kind == "thinking":  # a light band sweeping across
-        from AppKit import NSGraphicsContext
-
-        ctx = NSGraphicsContext.currentContext()
-        ctx.saveGraphicsState()
-        d.diamond(cx, cy, MARK_SIZE).addClip()
-        x = cx - MARK_SIZE + ((phase * 0.8) % 1.0) * MARK_SIZE * 2
-        band = d.rounded(x - 3, cy - MARK_SIZE, 6, MARK_SIZE * 2, 3)
-        d.ns((1, 1, 1, 0.38)).set()
-        band.fill()
-        ctx.restoreGraphicsState()
+    d.draw_mark(cx, cy, MARK_SIZE, colour, shine=False)
     white = (1, 1, 1, 1)
     if kind in ("paused", "waiting"):
         for dx in (-2.6, 2.6):
@@ -80,6 +63,13 @@ def paint_mark(p: d.Palette, view_size: float, kind: str, phase: float, level: f
         d.circle(cx, cy + 4.2, 1.5).fill()
     elif kind == "done":
         d.check(cx, cy + 0.5, 9, white, 2.0)
+
+
+def shown_marker(m: Marker) -> Marker:
+    """The marker's states that carry information: thinking and loading look like working (no shimmer), paused like
+    waiting for you."""
+    kind = {"thinking": "working", "loading": "working", "paused": "waiting"}.get(m.kind, m.kind)
+    return Marker(kind, m.label, m.point, m.stop)
 
 
 def pill_width(text: str, stop: bool = True) -> float:
@@ -110,7 +100,6 @@ class MarkerOverlay(NSObject):
         self.enabled = False
         self.level = 0.0
         self.pos: tuple[float, float] | None = None  # the mark's centre, screen points, top-left origin
-        self.trail: list[tuple[float, float]] = []
         self.shown = Marker("idle", "", None, False)
         self._error_at: float | None = None
         self._last_tick = time.monotonic()
@@ -129,7 +118,6 @@ class MarkerOverlay(NSObject):
         win.setHasShadow_(False)
         win.setHidesOnDeactivate_(False)
         win.setCollectionBehavior_((1 << 0) | (1 << 4) | (1 << 8))  # all spaces | stationary | full-screen aux.
-        win.setSharingType_(0)  # never in a screen capture
         win.allows_key = False
         return win
 
@@ -156,10 +144,8 @@ class MarkerOverlay(NSObject):
 
     @objc.python_method
     def _paint_mark(self, view, b):
-        origin = self._origin()
-        trail = [(tx - origin[0], ty - origin[1]) for tx, ty in self.trail] if self.shown.kind == "working" else None
         shake = time.monotonic() - self._error_at if self._error_at is not None else None
-        paint_mark(self._palette(), MARK_BOX, self.shown.kind, time.monotonic(), self.level, trail, shake)
+        paint_mark(self._palette(), MARK_BOX, self.shown.kind, time.monotonic(), self.level, shake)
 
     @objc.python_method
     def _paint_pill(self, view, b):
@@ -198,19 +184,21 @@ class MarkerOverlay(NSObject):
         dt, self._last_tick = now - self._last_tick, now
         if not self.enabled:
             return
-        m = self.tl.marker()
+        m = shown_marker(self.tl.marker())
         if m.kind == "error" and self.shown.kind != "error":
             self._error_at = now
         self.shown = m
+        if m.kind == "idle":  # nothing to tell you: out of the way
+            if self.mark_win.isVisible():
+                self.mark_win.orderOut_(None)
+            if self.pill_win.isVisible():
+                self.pill_win.orderOut_(None)
+            self._pill_cg, self.pos = None, None
+            return
         main_h = NSScreen.screens()[0].frame().size.height
         mouse = NSEvent.mouseLocation()  # reads where your cursor is; never moves it
         target = marker_spot(m, (mouse.x, main_h - mouse.y))
-        before = self.pos
         self.pos = target if self.pos is None else glide(self.pos, target, dt, rate=7.0 if m.point else 14.0)
-        if m.kind == "working" and before is not None and before != self.pos:
-            self.trail = (self.trail + [before])[-4:]
-        elif self.trail:
-            self.trail = self.trail[1:]
         x, y = self._origin()
         self.mark_win.setFrameOrigin_((x, main_h - y - MARK_BOX))
         if not self.mark_win.isVisible():

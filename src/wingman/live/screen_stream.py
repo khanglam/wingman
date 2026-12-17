@@ -118,11 +118,18 @@ class ScreenStream:
             time.sleep(max(0.0, wait - (time.monotonic() - started)))
 
 
+# Wingman's own capture anchor (popover.Popover.build): an invisible window ordered in below the panel and the marker.
+# Every full-screen capture leaves out what is above it, so the model (and the advisor) never see Wingman's own UI,
+# while your screenshots still do (its windows are not hidden from capture).
+OWN_UI_ANCHOR: int | None = None
+
+
 def grab_main_display(exclude_window_id: int | None = None, srgb: bool = True) -> tuple[Image.Image, float, float]:
-    """The main display, in sRGB (srgb=False: the display's own colour values). With `exclude_window_id`, only
-    windows below that one (so a floating panel and anything above it are left out)."""
+    """The main display, in sRGB (srgb=False: the display's own colour values). Only windows below
+    `exclude_window_id` (default: OWN_UI_ANCHOR), so Wingman's panel and marker are left out."""
     import Quartz
 
+    exclude_window_id = exclude_window_id or OWN_UI_ANCHOR
     did = Quartz.CGMainDisplayID()
     bounds = Quartz.CGDisplayBounds(did)
     if exclude_window_id:

@@ -1,26 +1,45 @@
-"""Choices you make in the panel (talk key, brain, ask-before mode, Dry-run / Background / Drive, the interface and
-the marker), remembered between launches in ~/.wingman/prefs.json. Command-line flags still win for that run; a
-choice left unset (None) falls back to the config file."""
+"""Choices you make in the panel and the Settings window, remembered between launches in ~/.wingman/prefs.json.
+Command-line flags still win for that run; a choice left unset (None) falls back to the config file.
+
+API keys are never stored here: they are in the macOS Keychain (wingman.secrets)."""
 
 from __future__ import annotations
 
 import json
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
 UIS = ("popover", "pill")
+CURSOR_CHOICES = ("fallback", "never")         # use my cursor and keyboard: when nothing else works / never
+ADVISOR_WHEN = ("auto", "ask", "never")
+ADVISOR_VIEW = ("screen", "window")
 
 
 @dataclass
 class Prefs:
     talk_key: str = "right_option"
-    live_model: str | None = None
+    live_model: str | None = None        # Everyday brain (the reactive role); None: the config file's live_model
+    deliberate_model: str | None = None  # Careful brain (triage when needed, checking, second opinion)
+    coder_model: str | None = None       # Coder
     confirm: str | None = None
     show_transcript: bool = False
     speak_replies: bool = False
-    mode: str = "drive"               # runner.MODES: "dry_run" | "background" | "drive"
-    ui: str | None = None             # "popover" | "pill"; None: the config file's `ui`
-    show_marker: bool | None = None   # the companion marker; None: the config file's `marker`
+    cursor: str = "fallback"             # "fallback": when nothing else works; "never": never (was "Background")
+    dry_run: bool = False                # show what it would do, do nothing
+    ui: str | None = None                # "popover" | "pill"; None: the config file's `ui`
+    show_marker: bool | None = None      # the companion marker; None: the config file's `marker`
+    advisor_enabled: bool = True
+    advisor_model: str = ""              # "provider:model" (or a bare provider id = its default); "" = none
+    advisor_when: str = "auto"           # "auto" (when stuck) | "ask" (ask me first) | "never"
+    advisor_view: str = "screen"         # "screen" (whole screen) | "window" (only the window being worked in)
+    notes: list[str] = field(default_factory=list, repr=False)  # what load() changed, for the log (never saved)
+
+    @property
+    def mode(self) -> str:
+        """The runner's mode (runner.MODES) these choices add up to."""
+        if self.dry_run:
+            return "dry_run"
+        return "background" if self.cursor == "never" else "drive"
 
     @classmethod
     def load(cls, home: Path) -> "Prefs":
@@ -31,15 +50,41 @@ class Prefs:
             data = json.loads(path.read_text())
         except json.JSONDecodeError:
             return cls()
-        prefs = cls(**{k: v for k, v in data.items() if k in cls.__dataclass_fields__})
-        from wingman.runner import MODES
-
-        if prefs.mode not in MODES:  # a file from a newer or older Wingman: the default, never an unknown mode
-            prefs.mode = cls.mode
+        if not isinstance(data, dict):
+            return cls()
+        known = set(cls.__dataclass_fields__) - {"notes"}
+        prefs = cls(**{k: v for k, v in data.items() if k in known})
+        old_mode = data.get("mode")
+        if old_mode is not None and "cursor" not in data:  # written before cursor use became a setting
+            if old_mode == "dry_run":
+                prefs.dry_run = True
+            elif old_mode == "background":
+                # Background was the panel's default, not a choice: it refused every click that needs the real
+                # cursor. Back to the default once; "Never" in Settings is the same thing when it is wanted.
+                prefs.notes.append("Cursor use was reset to “When nothing else works” (the old Background mode was "
+                                   "the panel's default, not your choice). Choose “Never” in Settings to change it.")
+        if prefs.cursor not in CURSOR_CHOICES:
+            prefs.cursor = cls.cursor
         if prefs.ui not in (None, *UIS):
             prefs.ui = None
+        if prefs.advisor_when not in ADVISOR_WHEN:
+            prefs.advisor_when = cls.advisor_when
+        if prefs.advisor_view not in ADVISOR_VIEW:
+            prefs.advisor_view = cls.advisor_view
+        if not isinstance(prefs.advisor_model, str):
+            prefs.advisor_model = ""
         return prefs
 
     def save(self, home: Path) -> None:
         home.mkdir(parents=True, exist_ok=True)
-        (home / "prefs.json").write_text(json.dumps(asdict(self), indent=1))
+        data = asdict(self)
+        data.pop("notes", None)
+        path = home / "prefs.json"
+        try:  # keep keys another part of Wingman wrote that this version does not know
+            old = json.loads(path.read_text()) if path.exists() else {}
+        except (OSError, json.JSONDecodeError):
+            old = {}
+        extra = {k: v for k, v in old.items() if k not in data and k != "mode"} if isinstance(old, dict) else {}
+        tmp = path.with_suffix(".json.tmp")
+        tmp.write_text(json.dumps({**extra, **data}, indent=1))
+        tmp.replace(path)

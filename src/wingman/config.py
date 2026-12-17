@@ -13,7 +13,13 @@ from pathlib import Path
 DEFAULT_CONFIG_PATH = Path(os.environ.get("WINGMAN_CONFIG", "~/.config/wingman/config.toml")).expanduser()
 DEFAULT_HOME = Path(os.environ.get("WINGMAN_HOME", "~/.wingman")).expanduser()
 
-PROVIDERS = ("ollama", "openai", "anthropic", "mlx-omni")
+PROVIDERS = ("ollama", "openai", "anthropic", "openrouter", "ollama-cloud", "mlx-omni")
+# Cloud providers whose API keys Settings keeps in the Keychain (wingman.secrets), by the environment variable a
+# profile names: a key saved in Settings works for a profile in any role, not just the advisor.
+KEY_PROVIDERS = {"ANTHROPIC_API_KEY": "anthropic", "OPENAI_API_KEY": "openai", "OPENROUTER_API_KEY": "openrouter",
+                 "OLLAMA_API_KEY": "ollama-cloud"}
+ADVISOR_WHEN = ("auto", "ask", "never")
+ADVISOR_VIEW = ("screen", "window")
 SPEEDS = {"deliberate": 1.0, "balanced": 0.5, "fast": 0.2}
 CONFIRM_MODES = ("risky", "all", "never")
 ROLES = ("reactive", "deliberate", "coder", "triage", "verify")
@@ -53,17 +59,33 @@ class ModelProfile:
                 "ollama": "http://localhost:11434",
                 "openai": "https://api.openai.com/v1",
                 "anthropic": "https://api.anthropic.com",
+                "openrouter": "https://openrouter.ai/api/v1",
+                "ollama-cloud": "https://ollama.com",
                 "mlx-omni": "",
             }[self.provider]
         if not self.max_tokens:
             self.max_tokens = 16000 if self.provider == "anthropic" else 600
 
+    @property
+    def key_provider(self) -> str | None:
+        """The Settings provider id whose saved key this profile uses ("anthropic", "openai", "openrouter",
+        "ollama-cloud"), or None for a profile that needs no key (a local server)."""
+        if self.provider in ("openrouter", "ollama-cloud"):
+            return self.provider
+        return KEY_PROVIDERS.get(self.api_key_env or "")
+
     def api_key(self) -> str | None:
-        if not self.api_key_env:
+        """The key from the environment variable, else the one saved in Settings (the Keychain)."""
+        if not self.api_key_env and self.key_provider is None:
             return None
-        key = os.environ.get(self.api_key_env)
+        key = os.environ.get(self.api_key_env) if self.api_key_env else None
+        if not key and self.key_provider is not None:
+            from wingman import secrets
+
+            key = secrets.get(self.key_provider)
         if not key:
-            raise RuntimeError(f"model profile {self.name!r} needs the {self.api_key_env} environment variable")
+            where = f"the {self.api_key_env} environment variable or " if self.api_key_env else ""
+            raise RuntimeError(f"model profile {self.name!r} needs an API key: {where}a key saved in Settings")
         return key
 
 
@@ -168,6 +190,16 @@ class Settings:
     speak: bool = False                 # say short replies aloud: questions, "done", "I'm stuck", watcher alerts
     ui: str = "popover"                 # `wingman live`: "popover" (menu-bar item, task timeline) or "pill"
     marker: bool = True                 # popover: the small marker that shows where Wingman is working
+    # The advisor: a much stronger cloud model, asked only when the local models are stuck, and for writing a
+    # routine's first program (advisor.py). Settings (prefs.json) wins over these; its key is in the Keychain.
+    advisor_model: str = ""             # "provider:model" or a bare provider id (its default model); "" = none
+    advisor_when: str = "auto"          # "auto" (when stuck) | "ask" (ask before the first call of a task) | "never"
+    advisor_view: str = "screen"        # what its screenshots show: "screen" (the whole main display) | "window"
+    advisor_takeover_passes: int = 6    # still stuck after its advice: passes it drives itself (0 = never)
+    advisor_max_calls: int = 10         # advisor calls per task, all purposes together
+    advisor_effort: str = "medium"      # Anthropic effort / OpenAI reasoning_effort for its calls ("" = provider's)
+    advisor_max_tokens: int = 16000     # its output cap (thinking counts toward it)
+    advisor_timeout: float = 180.0      # seconds without a byte before a call is given up
     home: Path = DEFAULT_HOME
     voice_model: str = "mlx-community/whisper-large-v3-turbo"
     models: dict[str, ModelProfile] = field(default_factory=dict)
@@ -207,6 +239,10 @@ class Settings:
             raise ValueError(f"coder_first must be deep or fast, got {self.coder_first!r}")
         if self.confirm not in CONFIRM_MODES:
             raise ValueError(f"confirm must be one of {CONFIRM_MODES}, got {self.confirm!r}")
+        if self.advisor_when not in ADVISOR_WHEN:
+            raise ValueError(f"advisor_when must be one of {ADVISOR_WHEN}, got {self.advisor_when!r}")
+        if self.advisor_view not in ADVISOR_VIEW:
+            raise ValueError(f"advisor_view must be one of {ADVISOR_VIEW}, got {self.advisor_view!r}")
         if self.ui not in ("popover", "pill"):
             raise ValueError(f"ui must be popover or pill, got {self.ui!r}")
         self.profile()

@@ -39,6 +39,20 @@ learn = true
 # practice_margin = 0.0       # `wingman practice` keeps a new version only if it scores more than this above the old one
 # score_from_screen = false   # practice: when a routine reports no score, the verifier may read one number off the final screen
 
+# The advisor: a much stronger cloud model, asked only when the local models are stuck and to write a routine's first
+# program. Usually set in the panel's Settings (which wins over these); its API key lives in the macOS Keychain, or in
+# ANTHROPIC_API_KEY / OPENAI_API_KEY / OPENROUTER_API_KEY / OLLAMA_API_KEY.
+# advisor_model = ""                # "" = none. "anthropic", "openai", "openrouter", "ollama-cloud" (that provider's
+#                                   # default model) or "provider:model", e.g. "anthropic:claude-opus-5-5",
+#                                   # "openai:gpt-6.3-astra", "openrouter:anthropic/claude-opus-5.5", "ollama-cloud:kimi-k3.1-pro"
+# advisor_when = "auto"             # "auto" (when stuck) | "ask" (ask before the first call of a task) | "never"
+# advisor_view = "screen"           # its screenshots: "screen" (the whole main display) | "window" (the target window)
+# advisor_takeover_passes = 6       # still stuck after its advice: passes it drives itself (0 = never)
+# advisor_max_calls = 10            # advisor calls per task, all purposes together
+# advisor_effort = "medium"         # Anthropic effort / OpenAI reasoning_effort ("" = the provider's default)
+# advisor_max_tokens = 16000        # its output cap (thinking counts toward it)
+# advisor_timeout = 180             # seconds without a byte before a call is given up
+
 # Override a built-in profile: only the keys you change. The built-in coder profiles look like this:
 # [models.qwen4-code]
 # provider = "ollama"

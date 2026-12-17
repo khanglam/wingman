@@ -42,7 +42,7 @@ def test_plain_words_drop_element_ids_and_end_at_a_sentence():
 
 def test_one_line_per_action_with_cursor_use_and_model_time_as_suffixes():
     assert tl.action_line("Clicking at 381, 226", "ok (used your cursor/keyboard: hid_click)", 2.6) == \
-        "▶ Clicked at 381, 226 · used your cursor · thought 2.6 s"
+        "▶ Clicked a spot in the window · used your cursor · thought 2.6 s"
     assert tl.action_line("Waiting 1 s", "ok") == "▶ Waited 1 s"
     assert tl.action_line("Clicking “Send”", "the user DENIED this action; do not retry it") == \
         "▶ Click “Send”: not done, you said no"
@@ -172,3 +172,25 @@ def test_a_verdict_keeps_the_verifiers_thinking_and_says_not_done_plainly(tmp_pa
         t.status("thinking", "checking it is really done")
         t.event(v)
     assert t.card.rows[-1].detail.startswith("I see the results page")  # opened from the popover's row
+
+
+def test_agent_log_has_one_technical_line_per_action_and_the_screen_one_plain_line(tmp_path):
+    from fakes import FakeApp, live_session, run_until_idle
+
+    app = FakeApp()
+    app.add("AXTextField", "Search")
+    app.add("AXButton", "Go")
+    sess, brain, logs = live_session(tmp_path, [
+        [{"check": "search is empty", "next": "press Go"}, {"action": "type", "element": 1, "text": "Jev"}],
+        [{"action": "click", "element": 2}],
+        [{"action": "done", "summary": "searched for Jev"}]], app)
+    sess.submit_text("search for Jev")
+    run_until_idle(sess)
+    log = next((tmp_path / "runs").iterdir()) / "agent.log"
+    lines = log.read_text().splitlines()
+    actions = [line for line in lines if line.startswith("▶")]
+    assert len(actions) == 2  # one per action, not a plain one and a technical one
+    assert all("→" in line and "[" in line for line in actions)  # the technical form: element ids, outcome
+    plain_lines = [line.split(" · ")[0] for line in logs if line.startswith("▶") and "→" not in line]
+    assert plain_lines == ["▶ Typed “Jev”", "▶ Clicked “Go”"]  # what the screen shows
+    assert not any(p in log.read_text() for p in plain_lines)  # and what agent.log does not repeat

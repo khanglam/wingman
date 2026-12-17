@@ -155,6 +155,9 @@ def develop(coder, goal: str, new_world: Callable[[dict | None], World], attempt
     last_run, last_facts = failed_run, facts  # the last failed run (code, World) and its facts: the evidence
     refused = 0  # programs in a row refused for repeating a search that found nothing
     fresh_next = False  # the next program is written afresh, not repaired
+    seen_before: set[str] = set()  # texts the runs of this call saw: a later program may look for them
+    if failed_run is not None:
+        seen_before.update(t for t in [*failed_run[1].seen_labels, *failed_run[1].seen_values] if t)
 
     def note(attempt: Attempt, ended: str, world: World | None = None) -> None:
         r = attempt.result
@@ -293,25 +296,24 @@ def develop(coder, goal: str, new_world: Callable[[dict | None], World], attempt
                 log("   (it repeated it again: the next program is written afresh)")
             continue
         told = " | ".join([goal, *author.suggested_texts(goal)])  # what the request and its guidance name
-        unfounded = grounding.precheck(new, look.seen_labels, look.seen_values, told, look.seen_roles)
-        if unfounded:
-            attempt.problem = problem = ("not run, because " + "; ".join(unfounded)
-                                         + ". Use only texts shown in SCREEN NOW or given in the request.")
-            trace, notes, facts = [], [], ""
-            log(f"⚠️  the routine was not run: {'; '.join(unfounded)}")
-            note(attempt, "not run")
-            continue
+        # Refused only when nothing it looks for can be grounded (not on screen, not in the request, not seen by
+        # trying or by an earlier run of this task); then warned once, and the same program runs if it insists.
+        # Texts of later states (absent now, searched after an action or in a loop) are not held against it: which
+        # of them never appeared is in the facts after the run.
+        unfounded = grounding.precheck(new, look.seen_labels, look.seen_values, told, look.seen_roles,
+                                       seen=sorted(seen_before), observed=observed)
         guessed = grounding.unseen_messages(new, look.seen_labels, look.seen_values, told)
-        if guessed and not warned and not any(a.result for a in dev.attempts):
-            warned = warned_now = True  # once, before the first run: a later message can be legitimate
+        if unfounded and not warned:
+            warned = warned_now = True
             attempt.problem = problem = (
-                "WARNING, not run yet: these texts are not on the screen: "
-                + ", ".join(f'"{t}"' for t in guessed[:8])
+                "WARNING, not run yet: nothing your program looks for is on the screen now, in the request or seen "
+                "so far: " + "; ".join(unfounded[:8])
                 + ". If you are guessing the wording, detect the state from the elements instead (for example: no"
                 " empty squares left, three equal marks in a line). If you are sure they will appear, reply with the"
                 " same program.")
             trace, notes, facts = [], [], ""
-            log(f"⚠️  the routine waits for texts not on screen: {', '.join(guessed[:8])}; asking for a rewrite")
+            log(f"⚠️  nothing the routine looks for is on screen or known: {'; '.join(unfounded[:4])}; asking once "
+                "for a rewrite")
             note(attempt, "not run (warning)")
             continue
         if stop():
@@ -322,6 +324,7 @@ def develop(coder, goal: str, new_world: Callable[[dict | None], World], attempt
         world.guessed = set(guessed)  # it insisted on texts never seen: a wrong guess costs seconds, not minutes
         r = run_routine(new, world)
         attempt.result, dev.result, dev.world = r, r, world
+        seen_before.update(t for t in [*world.seen_labels, *world.seen_values] if t)
         acted, refused = r.actions, 0
         if r.halted:
             dev.halted, dev.problem = True, r.error

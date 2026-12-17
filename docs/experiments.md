@@ -1589,3 +1589,149 @@ edits, passing the observation to `context`, the app name to `set_target`, and "
 utterance lessons help a later run, the told-lesson judge racing the end of a task (then its "what came next"
 evidence is missing), and whether the templates read well in real prompts. The proposed cleaned version of the
 owner's file is in the scratchpad for review, not applied. Fakes only (see the test count in the commit).
+
+## 2026-12-17 (night): a cloud advisor for when the local model is stuck, and later-state texts in routines
+
+Khang decided to add a much stronger cloud model as an advisor (Anthropic, OpenAI, OpenRouter or Ollama Cloud; key
+entered once in Settings, kept in the Keychain), and that it sees the whole screen by default.
+
+**What was built** (`advisor.py`; `models.py`, `config.py`, `perception.py`, `skill_driver.py`; three small hooks in
+`session.py`).
+- Providers. `openrouter` (OpenAI-compatible at `https://openrouter.ai/api/v1`, `X-OpenRouter-Title: Wingman`;
+  mid-stream errors arrive as a chunk with an `error` object, which the OpenAI parser already raised on) and
+  `ollama-cloud` (`https://ollama.com/api/chat` with `Authorization: Bearer`, the documented direct route; no local
+  daemon). Every cloud call is retried once on a transient failure (connection, 408/409/429/5xx/529, honouring
+  `retry-after` up to 10 s); a local server's calls are not. Cloud errors are said plainly ("Anthropic rejected the API
+  key (HTTP 401); check or replace it in Settings"; rate limit or spend cap; out of credits; unknown model; "cannot reach
+  ollama.com (no network, or Ollama Cloud is down)"), and every `ModelError` is passed through `secrets.redact`.
+  `ModelProfile.api_key()` falls back to the key saved in Settings for any role, not only the advisor. OpenAI's own API
+  now gets `max_completion_tokens` (and no temperature for a profile with an effort) from the first call: the real
+  calls showed two free 400s otherwise.
+- Defaults, looked up today: `claude-opus-5-5` (Anthropic's models overview and the API skill), `gpt-6.3-astra`
+  (developers.openai.com models page: the flagship, image input), `anthropic/claude-opus-5.5` (openrouter.ai/api/v1/models),
+  `kimi-k3.1-pro` (ollama.com/api/show: vision and thinking). Effort "medium" for Anthropic and OpenAI.
+- When it is called: the ladder's rethink rung (it replaces the local second opinion), then a take-over of up to 6
+  passes with the same step protocol and guards, then stop ("The advisor could not do it either"); and the first
+  program of a routine (the fast local coder repairs; two failed repairs go back to it). At most 10 calls per task.
+  "ask" uses the runner's confirmation once per task; "never" never.
+- What is sent: the screenshot from `screen_stream.grab_main_display()` (which leaves out Wingman's own panel and
+  marker) or the target window, scaled to a 1568-px long edge: the largest image every current Claude model reads
+  without resizing it (Anthropic vision docs: standard tier 1568 px; high-resolution tier 2576 px), about one image
+  pixel per point on a 14" MacBook. Password fields: perception now reads `AXSubrole` for text fields, so native and web
+  password inputs (role AXTextField, subrole AXSecureTextField) are marked `secure`; their value is replaced by bullets
+  at the source and their rectangles are blacked out before scaling. Each call: one transcript line, an `advisor` record
+  in run.jsonl (the whole text, no image bytes), the image saved as `advisor-NN-<purpose>.jpg`.
+- Advice that led to a verified success is saved as a lesson (source `advisor`) through `LessonStore.add`.
+
+**Real calls** (OpenAI key from the environment; no screenshot of the real desktop: a drawn 3024 x 1964 fake screen
+with an "Export settings" dialog and a blue "Continue" button, sent at 1568 x 1018). Settings' test call: "OK" in
+3.2 s (20 input, 4 output tokens). Advice call at low effort, streamed in 48 chunks, first text 2.3 s, done 3.1 s,
+2,360 input and 51 output tokens. Its reply followed the format; its one point, (1021, 669) on the screenshot, converted
+to (985, 645) screen points: the button's centre exactly. No Anthropic, OpenRouter or Ollama Cloud key was present, so
+those three were not called (request shapes are from their docs and tested against fakes).
+
+**Not verified:** a real stuck task; whether the local model follows the plan; the take-over driving a real app;
+the advisor writing a real routine; the "ask" card in the popover; Keychain reads in the running app; a password
+field read from a real app (the subrole read is untested on a real tree).
+
+**Later-state texts no longer refuse a routine** (the owner's 12:41 run, `20261217-124154-…`, read from its
+`routine_attempt` events: 4 of 8 attempts on humanbenchmark's reaction test were refused unrun for `w.find(text="Click
+to start")`, "Too soon", "Wait", "Click to keep going": texts of later states of the page). `grounding.precheck` now
+holds a program back only when none of the texts it looks for is on screen, in the request, in the scout's block, or
+seen by an earlier run in the same `develop` call; then the coder is warned once and the same reply runs. Attempt 2 of
+that run is a test fixture and is accepted. The same run's scout contributed nothing (both actions refused); its block
+claimed "OBSERVED BY TRYING … facts" all the same. Now a scout whose actions were all refused or changed nothing gives
+one line, "TRIED FIRST, NOTHING OBSERVED: …". Fakes only.
+
+## 2026-12-17 (late): the panel on screen, a plain live log, a Settings window, keys in the Keychain
+
+After the owner's first live use of the popover: "keep only what's necessary, the live logs should be human-readable,
+more detailed logs in a log file", plus "our own Settings page" with model selectors and secure key fields.
+
+**The see-through panel was NSWindowSharingNone, not a drawing fault.** The popover and the marker were created with
+`setSharingType_(0)` so that Wingman's own captures would leave them out. That setting hides a window from every
+capture, the owner's screenshots included: a screenshot of the panel's area shows whatever is under it (his terminal).
+Shown on screen and captured by window id (`screencapture -l`), the same panel window alternated ReadOnly / None /
+ReadOnly / None: captured, "could not create image from window", captured, "could not create image from window".
+With sharing allowed, the on-screen capture matches the offscreen render. The fix keeps it out of Wingman's own
+captures another way: `screen_stream.grab_main_display()` now leaves out everything at or above the capture anchor by
+default (`OWN_UI_ANCHOR`, set by the popover), which also covers `perception.observe(vision=True)` and the advisor's
+whole-screen capture (it calls `grab_main_display()`). Checked on screen through window metadata only: the panel and
+both marker windows were on screen and none of them was in the window list below the anchor.
+
+Also found from his run of 12:58 (`~/.wingman/runs/20261217-125829-…`): prefs had `"mode": "background"` (the
+panel's default, never chosen), so the click the reaction test needed was refused ("needs your real cursor … Background
+mode never uses them") and the task wandered until he pressed Esc. Cursor use is now a setting, "Use my cursor and
+keyboard: When nothing else works (default) / Never", and dry run a checkbox. `Prefs.load` resets a saved
+`"background"` once, with a line in the log saying so, and drops the old key on the next save. The app does this at its
+next start; the file was not touched here.
+
+**The main panel** now holds the header (marker, Wingman, state, a gear for Settings), the ask box and the task card
+(title, clock, Stop, the live log, "Open log ↗"). Removed from it: the Dry-run / Background / Drive switch and its
+caption, Recent (moved to Settings ▸ History, the last 25 tasks with a "Log" button each), the optional raw transcript
+pane, the "Asked …" line that repeated the title, and the shine on the header mark.
+
+**The live log is the timeline's own wording, made plain** (`timeline.py`; no AppKit): actions in the past tense by the
+visible name of their target, web addresses without the scheme, a point as "a spot in the window"; refusals reworded
+(`timeline.reason`; otherwise the clause before the first ";", since what follows is advice to the model); a
+duration only for actions, plus live timers; identical lines collapsed ("Waited 1 s ×3", times added); a second
+opinion, the advisor's call and advice, and a "Noted for <site>: …" lesson as one line each; a rejected key named
+by provider, clicking it opens Settings; the result in up to two lines; every line may wrap to two lines.
+The 12:58 run's events, replayed, live log versus agent.log:
+
+```
+live log (the card)                                               agent.log (the same run, after this change)
+The task requires interacting with a human benchmark test…        🧭 steps: The task requires interacting with …
+No Human Benchmark visible; need to open it                       💭 No Human Benchmark visible; … → next: …
+✓ Opened humanbenchmark.com/tests/reactiontime          0.2 s     ▶ open https://www.humanbenchmark.com/tests/reactiontime  (2.4s)  → ok
+                                                                  ⏱ pass 1: read 0.01 · first token 1.26 · … · total 3.28 s
+✓ Clicked “Human Benchmark - Reaction Time Test”        0.1 s     ▶ click element [16]  (6.2s)  → ok
+                                                                     (stopped the reply there: something new appeared on screen; looking again)
+✗ Click a spot in the window  it had to see the screen first,     ▶ click (1334, 770)  (4.5s)  → not done: coordinates need a screenshot, and this
+  so it looks again                                                 look had none; use an element id, or look again
+✗ Click a spot in the window  it needs your cursor, and cursor    ▶ click (384, 203)  (3.7s)  → not done: that needs your real cursor or keyboard
+  use is set to Never in Settings                                   (click by hid_click), and Background mode never uses them; …
+✗ Didn't do it  the page changed while it was thinking               (not done: [16] Image "To get missing image descript…" moved since you looked)
+✗ ▸ Checked: not done yet  A completed trial with an actual …     🔎 not done yet: A completed trial with an actual measured reaction time …
+✓ Handing it to a routine                                         🤖 writing a routine (deep) for: …
+✗ Stopped: you pressed Esc twice                                  stopped: you pressed Esc twice
+```
+
+Before, agent.log held every action twice ("▶ Click at 384, 203: not done, … · thought 3.7 s" and "▶ click (384, 203)
+(3.7s) → not done: …"), and "↻ … looking again" next to "(stopped the reply there: …)". The plain line now goes only
+to the screen and the terminal (`session._out`), the technical one only to agent.log (`detail`); a fake-session test
+counts one "▶" line per action in agent.log.
+
+**Settings window** (`live/settings_window.py`, view-model `settings_model.py`): Models (one menu per role, Everyday
+brain / Careful brain / Coder / Advisor, listing config profiles, local Ollama models from `/api/tags` with size and
+a vision hint, and cloud providers for the Advisor; a Test button per role: one tiny text-only call, plain result),
+API keys, Advisor (on/off, when, what it sees, what leaves the Mac), Behaviour, Memory (lessons and skills with Forget),
+History. The Careful brain and Coder chosen there are applied to the running session's clients at once
+(`SettingsActions`); the Everyday brain reloads the brain as before. The advisor prefs are stored as `advisor_model`
+("provider:model"), `advisor_when`, `advisor_view` and `advisor_enabled`, which the advisor engine reads at each
+decision; its Test button calls `advisor.test_key`.
+
+**Keys** (`secrets.py`): Keychain generic passwords, service "wingman", account = provider id, through
+Security.framework with ctypes (`SecKeychainAddGenericPassword` / `FindGenericPassword` / `ItemModify…` /
+`ItemDelete`), so a key never appears on a command line. `has()` asks for no data, so it never decrypts or prompts;
+`get()` falls back to the provider's environment variable; `redact()` hides known keys, key-shaped tokens and auth
+header values. Checked against the real login Keychain with one item of its own only (service "wingman-selftest"):
+created, read back, updated, read back, deleted, gone; `security find-generic-password` saw it while it existed (no
+secret printed) and not after. No other real item was created, read or deleted.
+
+**What was shown on screen** (each window for under two seconds, captured by window id only; no input posted, no app
+driven, no task run, no model or Ollama called, fake Keychain): the panel with the 12:58 run in dark and light, the
+panel with a running task and with a question, the marker (mark and pill, Working and Waiting for you) beside the
+panel, and all six Settings tabs in light and dark (`ui2/onscreen/` in the scratchpad). Fixed from looking at them:
+the plain reasons were cut off at 360 pt (lines now wrap to two), "Use my cursor and keyboard" and the model menus
+were cut off (the window is wider, labels shorter), "Needs a Anthropic". The first capture right after start failed
+because the menu-bar item had no position before the run loop ran (frame 0, 0), so the panel opened off screen; a
+real click needs the item to exist, so this affects only a script that opens the panel at once.
+The marker shows only states that tell you something: it is hidden while idle; thinking looks like working (the
+shimmer and the trail are gone); paused looks like waiting for you.
+
+**Not verified:** a real task with the new panel (nothing was driven); typing into the panel and the gear and
+right-click menu by hand; the Settings window's controls by hand (Save/Remove a key, Test against a real model, Forget,
+Record…); a key rejected by a real provider showing its line; whether the advisor statement stays true if the advisor
+engine changes what it sends; the Settings window in the model's screenshots (it is a normal window below the anchor,
+so a screenshot taken while it is open shows it, password fields as dots). Fakes only for the tests.

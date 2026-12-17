@@ -45,6 +45,11 @@ class Element:
     interactive: bool = True
     ref: object = field(default=None, repr=False, compare=False)
     enabled: bool = True  # AXEnabled; False for a greyed-out control
+    secure: bool = False  # a password field (role or subrole AXSecureTextField): its value is never read out
+
+    @property
+    def masked(self) -> bool:
+        return self.secure or self.role == "AXSecureTextField"
 
     @property
     def center(self) -> tuple[float, float]:
@@ -57,11 +62,13 @@ class Element:
         """The element as the brain sees it (element_line). With `geo`, its centre in screenshot pixels, so the
         model can relate it to the image; otherwise in screen points."""
         x, y = geo.to_image(*self.center) if geo is not None else self.center
-        return element_line(self.id, self.role, self.label, self.value, self.enabled, x, y, coords, clip)
+        role = "AXSecureTextField" if self.masked else self.role
+        return element_line(self.id, role, self.label, self.value, self.enabled, x, y, coords, clip)
 
 
 # Roles whose state must always be visible, empty included: a blank field and a field whose content is not shown
 # must not look alike (both models took an empty form for a filled one when they did).
+SECURE_MARK = "•"
 TEXT_INPUT_ROLES = {"AXTextField", "AXTextArea", "AXSearchField", "AXComboBox", "AXSecureTextField"}
 CHOICE_ROLES = {"AXPopUpButton"}
 VALUE_ROLES = {"AXSlider", "AXIncrementor", "AXValueIndicator", "AXProgressIndicator"}
@@ -377,12 +384,18 @@ def _make_element(el, role: str, eid: int, interactive: bool) -> Element | None:
         return None
     label = next((str(v) for a in ("AXTitle", "AXDescription", "AXPlaceholderValue", "AXHelp")
                   if (v := _ax(el, a)) not in (None, "")), "")
+    # A password field: Cocoa's NSSecureTextField and a web page's <input type=password> both report role
+    # AXTextField with subrole AXSecureTextField (one extra read, text fields only). Its value is never kept: only
+    # bullets for how many characters it holds, so no prompt, log or advisor request can carry it.
+    secure = role == "AXSecureTextField" or (role == "AXTextField" and _ax(el, "AXSubrole") == "AXSecureTextField")
     value = _ax(el, "AXValue")
     value = str(int(value)) if isinstance(value, bool) else str(value) if isinstance(value, (str, int, float)) else ""
+    if secure:
+        value = SECURE_MARK * min(len(value), 8)
     if not interactive and not (label or value):
         return None
     enabled = _ax(el, "AXEnabled") is not False if interactive else True  # one extra read, controls only
-    return Element(eid, role, label, value, p.x, p.y, s.width, s.height, interactive, el, enabled)
+    return Element(eid, role, label, value, p.x, p.y, s.width, s.height, interactive, el, enabled, secure)
 
 
 def frontmost_app() -> tuple[str, int | None]:

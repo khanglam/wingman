@@ -4,6 +4,13 @@
              Ollama's small default context and silently truncates screenshots + element lists).
 - openai:    any OpenAI-compatible /chat/completions server: LM Studio, llama.cpp, MLX, vLLM, OpenAI.
 - anthropic: the Anthropic Messages API.
+- openrouter:   OpenRouter's OpenAI-compatible /chat/completions (https://openrouter.ai/api/v1).
+- ollama-cloud: Ollama's cloud models through ollama.com's own /api/chat, with an API key.
+
+Cloud calls (any server that is not on this Mac) are retried once on a transient failure (no connection, a timeout
+before the reply starts, HTTP 408/409/429/5xx/529), and their errors say in plain words what went wrong and who to
+blame: a rejected key names the provider and points to Settings. No key ever appears in an error: every ModelError
+is passed through secrets.redact.
 
 Every client streams, so live mode can run the first action line while the model is still writing the rest, and
 stops reading (closing the connection, which makes a local server stop generating) when `cancel` is set.
@@ -49,7 +56,42 @@ def thinking_of(client) -> str:
 
 
 class ModelError(RuntimeError):
-    pass
+    def __init__(self, message: object = ""):
+        from wingman.secrets import redact
+
+        super().__init__(redact(str(message)))
+
+
+TRANSIENT = {408, 409, 429, 500, 502, 503, 504, 529}
+RETRY_WAIT = 1.0      # seconds before the one retry of a cloud call (a retry-after header wins, up to RETRY_MAX)
+RETRY_MAX = 10.0
+
+
+def provider_label(profile: ModelProfile) -> str:
+    """The provider's name as Settings shows it ("Anthropic", "OpenRouter"), else the profile's name."""
+    from wingman.secrets import PROVIDERS
+
+    p = PROVIDERS.get(profile.key_provider or "")
+    return p.label if p is not None else profile.name
+
+
+def plain_http_error(profile: ModelProfile, status: int, body: str, url: str) -> str:
+    """A cloud error in plain words, with the provider's own message after it."""
+    label, (_, message) = provider_label(profile), _error_message(body)
+    detail = " ".join(str(message).split())[:300]
+    if status in (401, 403) and not ("moderation" in detail.lower() or "guardrail" in detail.lower()):
+        said = f"{label} rejected the API key (HTTP {status}); check or replace it in Settings"
+    elif status == 402:
+        said = f"{label} says the account is out of credits (HTTP {status}); add credits on its website"
+    elif status == 429:
+        said = f"{label} is limiting requests right now (HTTP 429: rate limit or spend cap); try again later"
+    elif status == 404:
+        said = f"{label} does not know the model {profile.model!r} (HTTP 404); pick another in Settings"
+    elif status in TRANSIENT:
+        said = f"{label} is having trouble (HTTP {status}); try again in a moment"
+    else:
+        said = f"{label} refused the request (HTTP {status} from {url})"
+    return f"{profile.name}: {said}: {detail}"
 
 
 @dataclass
@@ -192,21 +234,44 @@ class _HttpClient:
             if event == "connection.connect_tcp.complete" and sockets is not None:
                 sockets.append(info["return_value"].get_extra_info("socket"))
 
-        for _ in range(4):
+        retried = self._local  # a cloud call gets one retry on a transient failure; a local server none
+        tries = 0
+        while tries < 4:
+            tries += 1
             self._apply_learned(payload)
             request = self._http.build_request("POST", url, json=payload, headers=self._headers(payload),
                                                extensions={"trace": trace} if self._local else {})
             try:
                 r = self._http.send(request, stream=True)
             except httpx.HTTPError as e:
-                raise ModelError(f"{self.profile.name}: cannot reach {url}: {e}") from e
+                if not retried:
+                    retried = True
+                    time.sleep(RETRY_WAIT)
+                    continue
+                if self._local:
+                    raise ModelError(f"{self.profile.name}: cannot reach {url}: {e}") from e
+                raise ModelError(f"{self.profile.name}: cannot reach {urlsplit(url).hostname} (no network, or "
+                                 f"{provider_label(self.profile)} is down): {e}") from e
             if r.status_code < 400:
                 return r
             body = r.read().decode("utf-8", "replace")
             r.close()
+            if r.status_code in TRANSIENT and not retried:
+                retried = True
+                time.sleep(self._retry_after(r))
+                continue
             if not self._heal(r.status_code, body, payload):
-                raise ModelError(f"{self.profile.name}: HTTP {r.status_code} from {url}: {body[:500]}")
+                if self._local:
+                    raise ModelError(f"{self.profile.name}: HTTP {r.status_code} from {url}: {body[:500]}")
+                raise ModelError(plain_http_error(self.profile, r.status_code, body, url))
         raise ModelError(f"{self.profile.name}: {url} kept rejecting the request's parameters")
+
+    @staticmethod
+    def _retry_after(r: httpx.Response) -> float:
+        try:
+            return min(max(float(r.headers.get("retry-after", RETRY_WAIT)), 0.0), RETRY_MAX)
+        except ValueError:
+            return RETRY_WAIT
 
     def _pump(self, url: str, payload: dict, cancel: threading.Event | None) -> Iterator[tuple[str, str]]:
         """Read the response on a worker thread, so a cancel returns at once even while the server is still
@@ -323,6 +388,10 @@ class OllamaClient(_HttpClient):
         payload["options"] = {**payload["options"], "num_predict": 1}
         return url, payload
 
+    def _headers(self, payload):
+        key = self.profile.api_key()  # ollama.com (Ollama Cloud) only; a local Ollama needs none
+        return {"Authorization": f"Bearer {key}"} if key else {}
+
     def _parse(self, kind, data, usage, state):
         if not data.strip():
             return
@@ -349,6 +418,15 @@ class OpenAICompatClient(_HttpClient):
     ADAPTABLE = ("max_tokens", "temperature", "response_format", "stream_options", "reasoning_effort",
                  "top_k", "repeat_penalty", "top_p", "presence_penalty")
     RENAMES = {"max_tokens": "max_completion_tokens"}
+
+    def __init__(self, profile: ModelProfile, transport: httpx.BaseTransport | None = None):
+        super().__init__(profile, transport)
+        if urlsplit(profile.base_url).hostname == "api.openai.com":
+            # OpenAI's own API: max_tokens is deprecated for max_completion_tokens (its Chat Completions reference),
+            # and its reasoning models reject a temperature; asked right the first time, not after two 400s.
+            self._renamed["max_tokens"] = "max_completion_tokens"
+            if profile.effort:
+                self._dropped.add("temperature")
 
     def _request(self, system, stable, text, image_jpeg, temperature=None, max_tokens=None):
         p = self.profile
@@ -440,6 +518,14 @@ class OpenAICompatClient(_HttpClient):
             details = u.get("completion_tokens_details")
             if isinstance(details, dict) and details.get("reasoning_tokens") is not None:
                 usage.thinking_tokens = details["reasoning_tokens"]
+
+
+class OpenRouterClient(OpenAICompatClient):
+    """OpenRouter: OpenAI-compatible, plus its optional app attribution header. A failure after the reply has
+    started arrives as a chunk with an "error" object (handled by the OpenAI parser)."""
+
+    def _headers(self, payload):
+        return {**super()._headers(payload), "X-OpenRouter-Title": "Wingman"}
 
 
 class AnthropicClient(_HttpClient):
@@ -546,7 +632,8 @@ class AnthropicClient(_HttpClient):
 def make_client(profile: ModelProfile, transport: httpx.BaseTransport | None = None) -> ModelClient:
     if profile.provider == "mlx-omni":
         raise ModelError(f"{profile.name} is a live-only brain: use it with `wingman live`")
-    cls = {"ollama": OllamaClient, "openai": OpenAICompatClient, "anthropic": AnthropicClient}[profile.provider]
+    cls = {"ollama": OllamaClient, "openai": OpenAICompatClient, "anthropic": AnthropicClient,
+           "openrouter": OpenRouterClient, "ollama-cloud": OllamaClient}[profile.provider]
     return cls(profile, transport)
 
 
@@ -564,12 +651,19 @@ def check_reachable(profile: ModelProfile, transport: httpx.BaseTransport | None
             found = try_to_load_from_cache(profile.model, "config.json")
             return "downloaded (live only)" if isinstance(found, str) else f"not downloaded (hf download {profile.model})"
         with httpx.Client(timeout=5, transport=transport) as http:
+            if profile.provider == "ollama-cloud":
+                key = profile.api_key()
+                r = http.post(f"{base}/api/show", json={"model": profile.model},
+                              headers={"Authorization": f"Bearer {key}"} if key else {})
+                if r.status_code == 200:
+                    return "ready (model found, no tokens spent; the key is checked on the first call)"
+                return f"HTTP {r.status_code}: {r.text[:100]}"
             if profile.provider == "ollama":
                 names = {m["name"] for m in http.get(f"{base}/api/tags").json().get("models", [])}
                 if profile.model in names or f"{profile.model}:latest" in names:
                     return "ready"
                 return f"Ollama is up but {profile.model} is not pulled (ollama pull {profile.model})"
-            if profile.provider == "openai":
+            if profile.provider in ("openai", "openrouter"):
                 key = profile.api_key()
                 r = http.get(f"{base}/models", headers={"Authorization": f"Bearer {key}"} if key else {})
                 if r.status_code >= 400:
@@ -589,4 +683,6 @@ def check_reachable(profile: ModelProfile, transport: httpx.BaseTransport | None
                 return f"unknown model {profile.model}"
             return f"HTTP {r.status_code}"
     except Exception as e:  # noqa: BLE001 - a status line, not control flow
-        return f"unavailable: {e}"
+        from wingman.secrets import redact
+
+        return f"unavailable: {redact(str(e))}"

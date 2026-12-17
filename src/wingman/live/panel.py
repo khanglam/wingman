@@ -6,8 +6,8 @@
                  “open notes and make a groceries list”                    captions: what you said,
                  Opening Notes                                             what it's doing; they fade
                                                                            (click-through window)
-  ⋯ menu (SettingsMenu, shared with the popover): Model ▸ · Ask before ▸ · Mode ▸ · Talk key ▸ · Show transcript ·
-  Speak replies · Interface ▸ · Quit
+  ⋯ menu (SettingsMenu): Model ▸ · Ask before ▸ · Talk key ▸ · Show transcript · Speak replies · Settings… · Quit
+  (everything else, cursor use and dry run included, is in the Settings window)
   Asking for your OK turns the pill amber:  ●  Allow clicking “Send”?        [Deny] [Allow ↩]
 
 The pill is a non-activating panel: clicking or typing in it never takes focus away from the app Wingman is
@@ -181,6 +181,7 @@ class Panel(NSObject):
         self.on_mode: Callable[[str], None] = noop
         self.on_marker_toggled: Callable[[bool], None] = noop
         self.on_ui_choice: Callable[[str], None] = noop
+        self.on_settings: Callable[[], None] = noop
         self._models, self._current_model, self._ask_mode = models, current, ask_mode
         self._mode = "drive"
         self._ui = "pill"
@@ -594,14 +595,9 @@ class Panel(NSObject):
         done.wait(1.0)
 
 
-MODE_TITLES = [("Dry-run: show the steps, do nothing", "dry_run"), ("Background: never use my cursor", "background"),
-               ("Drive: may use my cursor", "drive")]
-UI_TITLES = [("Menu-bar popover", "popover"), ("Slim pill", "pill")]
-
-
 class SettingsMenu(NSObject):
-    """The settings menu (the pill's ⋯, the popover's gear): model, ask before, mode, talk key, transcript, speech,
-    the marker and the interface, quit. It reads and sets the owner's _fields and calls its on_* callbacks."""
+    """The pill's ⋯ menu: model, ask before, talk key, transcript, speech, Settings…, quit. It reads and sets the
+    owner's _fields and calls its on_* callbacks."""
 
     def initWithOwner_(self, owner):
         self = objc.super(SettingsMenu, self).init()
@@ -635,7 +631,6 @@ class SettingsMenu(NSObject):
         submenu("Model", [item(f"{n}   {'— hears audio directly' if hears else ''}".rstrip(), "modelPicked:", n,
                                n == o._current_model) for n, hears in o._models])
         submenu("Ask before", [item(t, "askPicked:", v, v == o._ask_mode) for t, v in ASK_MODES])
-        submenu("Mode", [item(t, "modePicked:", v, v == o._mode) for t, v in MODE_TITLES])
         talk = [item(t, "talkPresetPicked:", v, t == o._talk_label) for t, v in TALK_PRESETS]
         if o._talk_label not in [t for t, _ in TALK_PRESETS]:
             talk.insert(0, item(o._talk_label, None, None, True))
@@ -644,9 +639,7 @@ class SettingsMenu(NSObject):
         menu.addItem_(NSMenuItem.separatorItem())
         menu.addItem_(item("Show transcript", "toggleTranscript:", None, o._show_transcript))
         menu.addItem_(item("Speak replies", "toggleSpeak:", None, o._speak_replies))
-        if o._show_marker is not None:
-            menu.addItem_(item("Show marker", "toggleMarker:", None, o._show_marker))
-        submenu("Interface (next launch)", [item(t, "uiPicked:", v, v == o._ui) for t, v in UI_TITLES])
+        menu.addItem_(item("Settings…", "settingsClicked:"))
         menu.addItem_(NSMenuItem.separatorItem())
         menu.addItem_(item("Quit Wingman", "quitClicked:"))
         menu.popUpMenuPositioningItem_atLocation_inView_(None, (0, sender.bounds().size.height + 4)
@@ -659,9 +652,6 @@ class SettingsMenu(NSObject):
     def askPicked_(self, it):
         self.owner._ask_mode = str(it.representedObject())
         self.owner.on_ask_mode(self.owner._ask_mode)
-
-    def modePicked_(self, it):
-        self.owner.on_mode(str(it.representedObject()))
 
     def talkPresetPicked_(self, it):
         self.owner.on_talk_key_preset(str(it.representedObject()))
@@ -677,12 +667,8 @@ class SettingsMenu(NSObject):
         self.owner._speak_replies = not self.owner._speak_replies
         self.owner.on_speak_toggled(self.owner._speak_replies)
 
-    def toggleMarker_(self, it):
-        self.owner.on_marker_toggled(not self.owner._show_marker)
-
-    def uiPicked_(self, it):
-        self.owner._ui = str(it.representedObject())
-        self.owner.on_ui_choice(self.owner._ui)
+    def settingsClicked_(self, it):
+        self.owner.on_settings()
 
     def quitClicked_(self, it):
         self.owner.on_quit()

@@ -100,6 +100,13 @@ what the region showed instead; if the next program repeats it again, the one af
 after a changed action runs (the fixed click may be what makes the colour appear), and so does one for a colour or
 text the scout saw appear. The facts of a failed run lead with what was there ("the regions you captured showed blue 92 %").
 
+**Texts of later states are allowed.** A program for a page that changes state has to look for texts that are not
+on screen yet ("Click to start", "Too soon"). It is held back only when nothing it looks for is known at all: not on
+screen, not in the request, not seen while trying the first actions, not seen by an earlier run of the task. Then
+the coder is warned once, and the same program runs if it sends it again. Which of its texts never appeared is told
+to the repair after the run. When the first actions tried were all refused or changed nothing, the coder is told that
+in one line instead of being given "observations".
+
 **Follow-ups.** Triage is shown the previous request and how it ended, and restates a follow-up ("try again") as
 a request that stands alone; the setup, the scout, the coder, the verifier and the skills work on that, never on
 the follow-up's own words.
@@ -157,6 +164,57 @@ uv run wingman bench --coder mine       # or --model / --deliberate for the othe
 uv run wingman bench --compare "qwen4+qwen4-code" "qwen4+mine"
 ```
 
+## The advisor (optional, cloud)
+
+A much stronger cloud model that the local models can call on when they are in trouble: Anthropic, OpenAI,
+OpenRouter or Ollama Cloud. Pick one in Settings and enter its API key once; the key is kept in the macOS Keychain
+(or read from `ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, `OPENROUTER_API_KEY`, `OLLAMA_API_KEY`) and never written to
+prefs, config or logs. Defaults per provider: `claude-opus-5-5`, `gpt-6.3-astra`, `anthropic/claude-opus-5.5`
+(OpenRouter), `kimi-k3.1-pro` (Ollama Cloud, called through ollama.com's own `/api/chat`); any other model can be
+named (`advisor_model = "provider:model"`). Settings' Test button makes one tiny text-only call.
+
+**When it is called.** Never on the fast path, never in a task that is going fine. Only:
+- **Stuck:** at the escalation ladder's second opinion, in place of the local deliberate model. It replies with a
+  one- or two-sentence diagnosis and a short numbered plan naming elements by their visible text, or a point on its
+  screenshot, which Wingman converts to screen points and shows the local model in its own screenshot's pixels.
+- **Taking over briefly:** still stuck after that advice, it drives the step loop itself for up to
+  `advisor_takeover_passes` (6) passes with the same step protocol, guards and confirmations, then hands back; if
+  the task is still stuck it stops and says the advisor could not do it either.
+- **Code:** when a routine must be written (timed tasks, or on request) it writes the first program; the fast local
+  coder repairs it, and two failed repairs in a row go back to it.
+
+At most `advisor_max_calls` (10) calls per task, all purposes together. `advisor_when = "ask"` asks before the first
+call of each task ("Wingman is stuck. Send the whole screen to Anthropic for advice?"), through the same Allow/Deny
+card as a risky action; no means the local models carry on alone. `"never"` (or turning it off in Settings) means it
+is never used. With no advisor set up, everything works as before, and the transcript says once per session "an
+advisor could help here: add one in Settings".
+
+**What is sent, and what is not.** A screenshot of the whole main display (`advisor_view = "screen"`, the default;
+Wingman's own panel and marker are left out of it) or only the window being worked in (`"window"`), scaled to at
+most 1568 pixels on its long edge (about one image pixel per screen point on a 14" MacBook, so interface text stays
+legible); the window's elements as text; the request; what was tried and how each try ended (refusals and "nothing
+changed" included); its last check line; the lessons for that app and site; and, for code, the routine API and what
+trying the first actions showed. Password fields (Accessibility role or subrole `AXSecureTextField`, which covers
+native and web password inputs) are blacked out in the screenshot and their values never appear in the text, in both
+views. In the whole-screen view only the target app's password fields are known, so other windows on screen are
+sent as they are: close what you do not want sent. API keys, audio and the files under `~/.wingman` are never sent.
+Every call is logged: one plain line in the transcript ("🧭 Asked the advisor (Anthropic claude-opus-5-5) for
+advice: sent a screenshot of the whole screen and the window's text"), and an `advisor` record in the task's
+`run.jsonl` with the whole request text, the image saved beside it (`advisor-01-advice.jpg`).
+
+**It teaches the local model.** Advice that led to a verified success is saved as a lesson for that app and site
+(source `advisor`), so the next time the local model meets the same point it is told what worked and the advisor is
+not needed.
+
+**Cost.** Each call is billed by the provider at its own prices. Measured on 2026-12-17 (OpenAI `gpt-6.3-astra`, low
+effort, a synthetic 1568 x 1018 screenshot): an advice call read about 2,400 input tokens and wrote 51. A takeover
+pass is a similar call with a step prompt, so a fully used task (advice, 6 passes, a program) is around ten such
+calls. Thinking models bill their thinking as output.
+
+**Errors** say who to blame in plain words: a rejected key names the provider and points to Settings, a rate limit
+or spend cap, out of credits, an unknown model, no network. A transient failure (no connection, 408/429/5xx/529) is
+retried once. If the advisor fails, the local second opinion is asked instead.
+
 ## Ways to use it
 
 ```bash
@@ -171,55 +229,99 @@ While it works, a line you type (or something you say) is a correction, and `--d
 ## The panel
 
 `wingman live` puts a small diamond in the menu bar. Click it for the panel (click again, or Esc, to close it; a
-click in another app closes it unless a task is running or it is asking you something):
+click in another app closes it unless a task is running or it is asking you something). Right-click the diamond for
+Settings… and Quit.
 
-- **Header:** the state (Idle, Listening, Thinking, Working, Waiting for you, Paused, Error, Done) and a gear for
-  the settings menu: model, ask before, mode, talk key, show transcript, speak replies, show marker, interface, quit.
+- **Header:** the state (Idle, Listening, Thinking, Working, Waiting for you, Paused, Error, Done) and a gear that
+  opens the Settings window.
 - **Ask box:** type a request and press Return, or hold the mic button (or the talk key shown on the right). The
   panel never activates Wingman, so the app you are in stays in front while you type.
-- **Mode**, remembered between launches:
+- **The task card:** the request as the title, a running clock and Stop (Resume when paused), then the live log,
+  and "Open log ↗", which shows the task's detailed log in Finder. When it asks before a risky action the card shows
+  the question with Deny and Allow (Return allows; no answer in a minute is Deny). A line "Dry run is on" sits above
+  the card while dry run is on.
 
-  | | What it does |
-  |---|---|
-  | **Dry-run** | Decides and shows the steps, carries out none ("Would click “Send”"). Every guard still runs, nothing is asked, the task ends at its first decision, no routine is written, no saved skill or watcher runs, and nothing is scored or learned. `--dry-run` fixes this mode for the run. |
-  | **Background** | Never uses your cursor or keyboard and never brings a window forward: the foreground lane is off. What only they could do (a click on a canvas, a double-click, a covered page's scroll) is not done; the step says "needs your cursor (Background)" and the brain is told why. Apps and pages open behind your window. |
-  | **Drive** | As described under "Your input and its input": the background lane first, your cursor only when nothing else can do it, after a quiet moment, and given back. |
+**The live log** is plain words, one line per thing that happened, in order:
 
-- **Now:** the request as the title, a running clock and Stop (Resume when paused), then one row per step with its
-  duration: what you said or typed, each action in plain words ("Clicked “Search field” · 1.1 s"), "Thinking" with
-  a live timer while the model decides, setup, trying first, writing and running a routine (and why an attempt
-  stopped), checking it is done, refusals and "nothing changed", and how it ended (with the checker's evidence).
-  The brain's stated next step is the last, hollow row. Long lists scroll and the newest step stays in view.
-  When it asks before a risky action the card shows the question with Deny and Allow (Return allows; no answer in
-  a minute is Deny).
-- **Recent:** the last few tasks from `~/.wingman/runs`, with how they ended and how long they took; click one for
-  its steps.
+```
+  The task requires interacting with a human benchmark test (likely a reaction-time test)…   its understanding (quiet)
+  No Human Benchmark visible; need to open it                                     the model's own check line (quiet)
+✓ Opened humanbenchmark.com/tests/reactiontime                            0.2 s
+✗ Click a spot in the window   it needs your cursor, and cursor use is set to Never in Settings
+✗ Didn't do it   the page changed while it was thinking
+✓ Waited 1 s ×3                                                           3.0 s   identical lines collapse
+✓ Second opinion: click the box itself, and wait for green              (the cloud advisor: "The advisor's advice: …")
+  Noted for humanbenchmark.com: Wait for the box to turn green before clicking
+✗ Anthropic did not accept the saved API key   click to open Settings
+✗ Stopped: you pressed Esc twice
+```
 
-**What it prints, and where the detail is.** The transcript (the panel, the popover's steps, `wingman chat`) is
-plain words: one line per action ("▶ Clicked “Search” · used your cursor · thought 2.6 s"; the model time is
-labelled, a wait says how long it waited), a quiet "↻ ... looking again" when a reply's remaining actions are
-dropped, and one result line without element ids. Each model call shows what the model itself wrote, as a 💭 line:
-the step brain's check line (what it sees, and "→ next:" its plan), triage's reason, the checker's "not done yet:
-...", a running routine's progress check, and the first sentences of a coder's thinking. Lessons learned are listed
-under "📝 learned for <app>:". Nothing is made up: a model that wrote no reason shows none. `agent.log` and
-`run.jsonl` in the task's folder keep everything else: element ids, input methods and lanes, timings, raw replies,
-the checker's whole evidence, and each thinking model's full thinking (the `thinking` field of `triage`,
-`verdict`, `review`, `ladder` and `routine_attempt` records), which the popover shows when you click a step marked
-▸.
+Actions are in the past tense with the visible name of their target; refusals and failures give a plain reason
+(what follows a ";" in the engine's message is advice to the model and is left out); a line still in progress shows a
+live timer; durations are shown only for actions (the card's clock is the total). Lines with the model's thinking
+behind them have a ▸ and open on a click. There are no element ids, input methods, JSON, coordinates or per-pass
+timings here.
 
-**The marker:** a small diamond beside your cursor that shows what Wingman is doing: rings while it listens, a
-shimmer while it thinks, it glides to what it acts on while it works (with a label: Working, Paused, what went wrong,
-Done, and a stop button), amber when paused, a red shake on an error, a green tick when done. It never moves your
-cursor, ignores clicks except on its stop button (and lets Wingman's own clicks through), and is kept out of what
-Wingman sees. Turn it off with Show marker in the settings menu, or `marker = false`.
+**Where the detail is.** Everything else goes to the task's folder, `~/.wingman/runs/<run>/`: `agent.log` (one
+technical line per action, e.g. `▶ click element [16]  (6.2s)  → ok`, with the ⏱ timing of each pass, refusal
+details, element ids and lanes) and `run.jsonl` (every record, including each thinking model's full thinking).
+`agent.log` holds each action once. The terminal and `wingman chat` print the plain lines.
 
-**The old pill:** `wingman live --ui pill`, Interface ▸ Slim pill in the settings menu (from the next launch), or
-`ui = "pill"` in the config. Both interfaces run on the same session wiring.
+## Settings
 
-The panel and the marker have been drawn offscreen only (`docs/experiments.md`, "The popover interface"); they have
-not been used live yet.
-`--say` (or "Speak replies" in the panel's menu, or `speak = true`) reads short replies aloud: its questions,
-"done", "I'm stuck", watcher alerts. Logs are never read aloud.
+A normal window (the panel's gear, or right-click the menu-bar diamond ▸ Settings…), in tabs:
+
+- **Models:** one menu per role: Everyday brain (the reactive role), Careful brain (deciding how to approach a task
+  when needed, checking it is done, a second opinion), Coder, and Advisor (cloud only). The lists hold the profiles
+  in your config file, the models pulled into the local Ollama (with their size, and "sees images" when the name
+  hints at it), and for the Advisor each cloud provider. The line under each menu says where it runs and whether
+  its key is saved. **Test** makes one tiny text-only call and says "Works: answered in 1.2 s" or what went wrong in
+  plain words. Changes apply from the next model call; a local model no profile names is stored as `ollama:<model>`.
+- **API keys:** Anthropic, OpenAI, OpenRouter and Ollama Cloud, each with a secure field, Save, Remove and where the
+  key comes from ("Saved in Keychain", "From the … environment variable", "Not set").
+- **Advisor:** on/off; when to ask it (Automatically when stuck / Ask me first / Never); what it sees (Whole screen /
+  Only the window being worked in); and a plain statement of what leaves the Mac when it is used.
+- **Behaviour:** ask before risky actions; **Use my cursor and keyboard: When nothing else works** (the default) or
+  **Never**; **Dry run: show what it would do, do nothing**; the talk key (presets or Record…); speak replies; show
+  the marker; the interface (panel or pill, from the next launch); Quit.
+- **Memory:** where it is stored (Reveal in Finder), how many lessons and saved skills, each lesson ("you said this"
+  for the ones you told it) and each skill, with Forget.
+- **History:** the last 25 tasks, how they ended and how long they took, each with "Log" for its `agent.log`.
+
+Choices are kept in `~/.wingman/prefs.json`. Prefs written before cursor use was a setting had a `"mode"`; a saved
+`"background"` (the old panel's default, which refused every click that needs the real cursor) is reset once to
+"When nothing else works", and the log says so.
+
+| Setting | What it does |
+|---|---|
+| Use my cursor and keyboard: When nothing else works | As described under "Your input and its input": the background lane first, your cursor only when nothing else can do it, after a quiet moment, and given back. |
+| Use my cursor and keyboard: Never | The foreground lane is off and no window is brought forward. What only your cursor could do (a click on a canvas, a double-click, a covered page's scroll) is not done; the log says "it needs your cursor, and cursor use is set to Never in Settings" and the brain is told why. Apps and pages open behind your window. |
+| Dry run | Decides and shows the steps, carries out none ("Would click “Send”"). Every guard still runs, nothing is asked, the task ends at its first decision, no routine is written, no saved skill or watcher runs, and nothing is scored or learned. `--dry-run` keeps it on for the run. |
+
+**API keys are kept in the macOS login Keychain**, as generic passwords with service `wingman` and the provider as
+the account (`anthropic`, `openai`, `openrouter`, `ollama-cloud`). They are handed to Security.framework in memory,
+never on a command line, never written to prefs, the config file or a log, and never shown again in the field. A key
+is used whenever a call needs it; when there is none in the Keychain, the provider's environment variable is used
+(`ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, `OPENROUTER_API_KEY`, `OLLAMA_API_KEY`). Error messages pass through
+`secrets.redact`, which hides any known key and anything shaped like one. A key that a provider rejects shows as
+"<Provider> did not accept the saved API key" in the live log; click it to open Settings.
+
+**The marker:** a small diamond that appears only when it has something to tell you: beside your cursor with rings
+while it listens, at the spot it acts on while it works (with a label and a stop button), amber when it waits for you
+or is paused, a red shake and the reason on an error, a green tick when done. It is hidden while Wingman is idle,
+never moves your cursor, ignores clicks except on its stop button (and lets Wingman's own clicks through). Turn it
+off in Settings, or `marker = false`.
+
+**Kept out of what Wingman sees, not out of your screenshots.** Every full-screen capture Wingman makes (for its
+models and the advisor) leaves out the windows at or above an invisible anchor window ordered in below the panel and
+the marker. The panel and the marker are not hidden from screen capture, so they show in your own screenshots (they
+used to be, which made the panel look see-through in them).
+
+**The old pill:** `wingman live --ui pill`, Settings ▸ Behaviour ▸ Interface (from the next launch), or `ui = "pill"`
+in the config. Its ⋯ menu has Settings… too. Both interfaces run on the same session wiring.
+
+`--say` (or "Speak replies" in Settings, or `speak = true`) reads short replies aloud: its questions, "done", "I'm
+stuck", watcher alerts. Logs are never read aloud.
 
 **Watchers.** Ask "tell me when the download finishes" or "when the build is green, open the report": a model
 writes a small read-only check, Wingman runs it every few seconds while it is not busy, and notifies you (or does
@@ -396,8 +498,9 @@ checks them):
   own page, exact-request-only macros, the "already done" and "answered" outcomes, the settle wait before a
   saved skill, trying before writing, the bounds on a deep write, follow-ups restated by triage, refusing a
   repair that repeats an empty search, instant requests, triage only when hinted, the target re-check before
-  acting, the pixel print for "nothing changed", the same-actions refusal, the per-pass timings, the Dry-run and
-  Background modes, and the panel and marker (drawn offscreen only). They are tested
+  acting, the pixel print for "nothing changed", the same-actions refusal, the per-pass timings, dry run and cursor
+  use "Never", and the panel, marker and Settings window (shown on screen and captured, but not yet used for a real
+  task). They are tested
   with simulated apps and fakes only (the prompt changes and the triage gate were also checked against the real
   model, text only).
 - **"The same actions before a search" is read from the source**, in the order the lines are written, not traced
@@ -410,7 +513,9 @@ checks them):
 - **Every number here is from one machine:** a MacBook Pro M3 Max, 64 GB, macOS 27.2, local models only.
 - A native combo box that ignores its value cannot have its text replaced in the background; that typing is
   refused rather than sent elsewhere.
-- Hosted connectors (Anthropic, OpenAI) are built but not yet verified against the real APIs.
+- Hosted connectors: OpenAI was called for real (text and an image, streamed, 2026-12-17); Anthropic, OpenRouter
+  and Ollama Cloud are built from their docs and tested with fakes only. The advisor has not yet run in a real stuck
+  task.
 - Main display only. It runs as you, on your desktop: close password managers and anything private first.
 
 ## Develop

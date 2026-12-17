@@ -12,7 +12,7 @@ from __future__ import annotations
 
 import ast
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 FIELDS = ("text", "label", "value")
 CASE_FOLDS = ("lower", "upper", "casefold", "strip")
@@ -169,18 +169,38 @@ def check(code: str, labels, values) -> Grounding:
     return Grounding(missing, appeared, hints)
 
 
-def precheck(code: str, labels, values, request: str = "", roles: dict | None = None) -> list[str]:
-    """Problems found before running: w.find filters for texts that are not on the screen now and that the
-    request does not mention. With `roles`, a filter with a role must match an element of that role (on the catch
-    page, find(role="StaticText", text="Ready") ran because "ready" was somewhere else on screen). Messages
-    (has_text, wait_for) are left alone: they may appear later."""
+def precheck(code: str, labels, values, request: str = "", roles: dict | None = None, seen=(),
+             observed: str = "") -> list[str]:
+    """Problems found before running, only for a program that cannot be grounded at all: NONE of the texts it looks
+    for (w.find filters, has_text / wait_for messages, comparisons with el.text) is on the screen now, in the
+    request, among `seen` (texts earlier runs in this task saw) or in `observed` (what trying the first actions
+    showed). A program for a page that changes state must look for texts of later states that are not on screen
+    yet ("Click to start", "Too soon"): when anything it looks for is grounded, the rest are taken as later-state
+    texts and it runs; which of them never appeared is reported after the run (check). With `roles`, a filter with
+    a role is grounded only by an element of that role. [] when it may run."""
+    lits = [l for l in screen_literals(code) if re.search(r"\w", l.text)]
+    if not lits:
+        return []
+    told, known, watched = request.lower(), [str(t) for t in seen], observed.lower()
+
+    def grounded(lit: Literal) -> bool:
+        if found(lit, labels, values, roles if lit.kind == "filter" else None) or lit.text.lower() in told:
+            return True
+        if lit.text.lower() in watched or found(replace(lit, role=""), known, known):
+            return True
+        return False
+
+    if any(grounded(l) for l in lits):
+        return []
     problems = []
-    told = request.lower()
-    for lit in screen_literals(code):
-        if lit.kind != "filter" or found(lit, labels, values, roles) or lit.text.lower() in told:
-            continue
-        on = f'role="{lit.role}", ' if lit.role else ""
-        problem = f'line {lit.line}: w.find({on}{lit.field}="{lit.text}") matches nothing on the screen now'
+    for lit in lits:
+        if lit.kind == "filter":
+            on = f'role="{lit.role}", ' if lit.role else ""
+            problem = f'line {lit.line}: w.find({on}{lit.field}="{lit.text}")'
+        elif lit.kind == "message":
+            problem = f'line {lit.line}: "{lit.text}"'
+        else:
+            problem = f'line {lit.line}: el.{lit.field} compared with "{lit.text}"'
         if problem not in problems:
             problems.append(problem)
     return problems

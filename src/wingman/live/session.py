@@ -57,7 +57,7 @@ class LiveSession:
                  on_status: Callable[[str, str], None] | None = None, ears=None, skills=None, memory=None,
                  deliberate=None, coder=None, foreground=None, uncover=None, pixels=None, triager=None,
                  verifier=None, watchers=None, coder_deep=None, windows=None,
-                 on_event: Callable[[dict], None] | None = None):
+                 on_event: Callable[[dict], None] | None = None, advisor=None):
         """foreground / uncover: etiquette.ForegroundPolicy / UncoverPolicy (how it shares the cursor with you, and
         what it does about a covered Chrome window); pixels: a world.WindowPixelSource for skills that read
         pixels. on_event: every run-log record as it happens, plus a few for the panel's timeline only (a pass and
@@ -148,7 +148,8 @@ class LiveSession:
         self._user_pages: tuple[int, set[str]] | None = None
         if foreground is not None:
             foreground.where = self.current_title
-        self.skills = SkillDriver(self, skills, memory, deliberate, coder, triager, verifier, coder_deep)
+        self.skills = SkillDriver(self, skills, memory, deliberate, coder, triager, verifier, coder_deep,
+                                  advisor=advisor)  # advisor: the cloud advisor (advisor.py); None = from Settings
         if hasattr(runner, "check_typing_with"):
             runner.check_typing_with(lambda pid: self.observer.observe(vision=False, pid=pid))
         if hasattr(runner, "guard"):
@@ -243,6 +244,7 @@ class LiveSession:
             return
         self._run_log = RunLog(self.run_dir / "run.jsonl")
         self.record_event({"event": "task_start", "request": request})
+        self._notify({"event": "run_dir", "path": str(self.run_dir)})  # the panel's "Open log"
 
     @property
     def run_log(self):
@@ -620,7 +622,7 @@ class LiveSession:
                         why, view = _batch_broken(item, obs, self.observer.observe(vision=False, pid=self.target_pid),
                                                   last_target)
                         if why:
-                            self.log(stopped_note(why))
+                            self._out(stopped_note(why))  # plain on screen; agent.log gets the detail only
                             self.detail(f"   (stopped the reply there: {why}; looking again)")
                             break
                     else:
@@ -699,8 +701,8 @@ class LiveSession:
                             self._give_up("I was repeating the same action without getting anywhere.")
                             done = True
                         break
-                    self.log(action_line(said, outcome, acting_at - started if executed == 1 else None))
-                    self.detail(f"▶ {item.describe()}  ({at:.1f}s)  → {outcome}")
+                    self._out(action_line(said, outcome, acting_at - started if executed == 1 else None))
+                    self.detail(f"▶ {item.describe()}  ({at:.1f}s)  → {outcome}")  # agent.log: one line per action
                     if outcome.startswith(f"not done: {NO_SCREENSHOT}"):
                         self._shot_next = self.brain.profile.vision and self.s.vision != "never"
                     if not succeeded(outcome):
@@ -894,7 +896,7 @@ class LiveSession:
             self._task_actions += 1
             if not succeeded(outcome):
                 break
-        self.log(action_line(said, outcome) + " · no model needed")
+        self._out(action_line(said, outcome) + " · no model needed")
         self.detail(f"▶ {said}  ({self.clock() - started:.1f}s, no model call)  → {outcome}")
         if self.dry_run and succeeded(outcome):
             self.end_dry_run(f"would be {_done(said)}, no model needed")
@@ -1257,6 +1259,8 @@ class LiveSession:
         screenshot goes along when the list is poor (a canvas, custom UI), the last actions changed nothing, or the
         brain asked to look; settings.vision can force it on or off."""
         mode = self.s.vision
+        if getattr(self.brain, "always_looks", False):  # the advisor driving: it sees every pass
+            return True
         if not self.brain.profile.vision or mode == "never":
             return False
         if mode == "always" or self._look_next or changed is False:
@@ -1267,6 +1271,9 @@ class LiveSession:
 
     def _screenshot(self, obs: Observation, frame):
         """The target app's window (or the screen), with the element ids drawn on it; sets obs.geometry."""
+        own = getattr(self.brain, "screenshot", None)
+        if own is not None:  # the advisor driving: what Settings says it sees, password fields masked
+            return own(obs)
         if obs.pid is not None and obs.pid != self._frontmost()[1]:
             shot = self._grab_window(obs.pid)  # working in the background: look at just that app's window
             if shot is not None:
