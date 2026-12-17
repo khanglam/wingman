@@ -20,7 +20,7 @@ from typing import Callable
 from wingman import author, grounding
 from wingman.actions import Action
 from wingman.develop import blind, develop, loop_rate
-from wingman.live.protocol import QUESTION
+from wingman.live.protocol import QUESTION, step_elements
 from wingman.perception import Observation
 from wingman.practice import Trial
 from wingman.routines import API_DOC
@@ -36,6 +36,11 @@ UNCHANGED_PASSES = 3  # stepped passes in a row that changed nothing in the app 
 MEMORY_SAVE_EVERY = 30.0  # seconds: a skill running for hours keeps its memory if Wingman crashes
 RECORDED_FIELDS = ("kind", "text", "keys", "dy", "app", "url", "risky", "append")
 RELOAD_KEYS = {"cmd+r", "cmd+shift+r", "f5"}
+TRIAGE_CONTROLS, TRIAGE_TEXTS = 30, 15  # what triage sees of the window: enough to tell what is open, kept short
+# What the step passes are told while the setup runs: the setup, in a new tab, and nothing of the request after it
+SETUP_REQUEST = ("SET UP FIRST, only this: {setup}. In a browser use a new tab (key cmd+t, or open_url); leave the page "
+                 'that was open as it is. When it is on screen, ready to use, write "complete": true; do not use it.')
+SETUP_FAILED = "I could not get it on screen first ({setup}), so I wrote no program for it."
 RESET_WORDS = re.compile(r"\b(reload|refresh|reset|new game|start over|play again|try again|retry|clear form|undo)\b",
                          re.IGNORECASE)
 
@@ -122,10 +127,19 @@ class Task:
     activity: str = ""                    # what the last saved routine did (keys, clicks, typing), for the verifier
     prompt_cache: dict = field(default_factory=dict)  # app -> (lessons, skills) shown in its step prompts
     used_skills: list = field(default_factory=list)  # saved skills that ran (not one written in this task)
+    ready: bool = True                    # triage: what a routine acts on is on screen now
+    setup: str = ""                       # ... if not, the goal that puts it there first (triage's words)
+    setup_state: str = ""                 # "" | "running" (stepping on setup) | "verified" | "done"
+    setup_end: int = 0                    # where the lines after the setup begin in session.recent
 
     @property
     def goal(self) -> str:
         return "; ".join(self.requests)
+
+    @property
+    def aim(self) -> str:
+        """What the steps now work toward: the setup while it runs, else the request."""
+        return self.setup if self.setup_state == "running" else self.goal
 
     @property
     def app(self) -> str:
@@ -192,6 +206,10 @@ class SkillDriver:
         self.fast = None
         if task is None:
             return
+        if task.setup_state == "running":
+            self.session.log(f"🧰 setup not done, so no program was written: {task.setup}")
+            self.session.record_event({"event": "setup", "stage": "failed", "goal": task.setup,
+                                       "why": summary.lstrip("✅🛑 ")})
         task.steps.extend(task.batch if success else [])
         seconds = self.session.clock() - task.started
         skill_name = None if task.already_done or task.answered else self._credit(task, success)  # nothing credited
@@ -436,7 +454,7 @@ class SkillDriver:
         try:
             look = self.world()
             screen, app = look.describe(), look.app()
-            verdict = author.verify_completion(self.verifier, task.goal or "; ".join(sess.requests[-1:]), screen,
+            verdict = author.verify_completion(self.verifier, task.aim or "; ".join(sess.requests[-1:]), screen,
                                                sess.recent[task.recent_start:], claim, app, activity, nothing_done)
         except Halt:
             return {"complete": False, "evidence": "", "missing": "interrupted"}
@@ -492,23 +510,87 @@ class SkillDriver:
 
     def triage(self) -> str:
         """One short call at the start of a request: "routine" (a loop, a game, "until ...") goes straight to a
-        routine instead of spending slow passes first; "steps" (or any doubt) steps as usual."""
+        routine instead of spending slow passes first; "steps" (or any doubt) steps as usual. Judged against the
+        window the task starts in, so a routine whose subject is not on screen yet gets a setup goal first."""
         task = self._task()
         task.triaged = True
-        task.kinds[task.goal] = kind = self._classify(task.goal)
+        verdict = self._classify(task.goal, self._triage_screen())
+        task.kinds[task.goal] = kind = verdict.kind
         task.realtime = kind == "routine"
+        task.ready, task.setup = verdict.ready, verdict.setup
         return kind
 
-    def _classify(self, request: str) -> str:
+    def _triage_screen(self) -> str:
+        """The window the task starts in, briefly: app, window title, its controls and some of its text."""
+        sess = self.session
         try:
-            kind, reason = author.triage(self.triager, request)
+            obs = sess.observer.observe(vision=False, pid=sess.target_pid)
+        except Exception as e:  # noqa: BLE001 - triage from the request alone
+            sess.log(f"(triage without the screen: {e})")
+            return ""
+        lines = step_elements(obs, False, TRIAGE_CONTROLS, TRIAGE_TEXTS)
+        head = f"APP: {obs.app or 'unknown'}" + (f"\nWINDOW TITLE: {sess.target_title}" if sess.target_title else "")
+        return head + "\n" + ("\n".join(lines) or "(no readable elements)")
+
+    def _classify(self, request: str, screen: str = "") -> author.Triage:
+        try:
+            verdict = author.triage(self.triager, request, screen)
         except Exception as e:  # noqa: BLE001 - no triage: step as usual
             self.session.log(f"(skipped triage: {e})")
-            kind, reason = "unknown", f"no triage: {e}"  # stepped as usual, with no verdict to go by
+            verdict = author.Triage("unknown", f"no triage: {e}")  # stepped as usual, with no verdict to go by
         else:
-            self.session.log(f"🧭 {kind}" + (f": {reason}" if reason else ""))
-        self.session.record_event({"event": "triage", "request": request, "kind": kind, "reason": reason})
-        return kind
+            self.session.log(f"🧭 {verdict.kind}" + (f": {verdict.reason}" if verdict.reason else ""))
+        self.session.record_event({"event": "triage", "request": request, "kind": verdict.kind,
+                                   "reason": verdict.reason, "ready": verdict.ready, "setup": verdict.setup})
+        return verdict
+
+    # ------------------------------------------------------------------ setup before a routine
+
+    def setup_running(self) -> str:
+        """The setup goal while the steps work on it, else ""."""
+        t = self.task
+        return t.setup if t is not None and t.setup_state == "running" else ""
+
+    @property
+    def setup_verified(self) -> bool:
+        return self.task is not None and self.task.setup_state == "verified"
+
+    def ready_for_routine(self) -> bool:
+        """May a routine be written now? Only for something on screen: triage said it is, or the setup that put it
+        there was confirmed from the screen (then the task re-targets to the window the setup left). Otherwise the
+        setup starts here and the step loop works on it; with no setup goal the task stops. No coder call either way."""
+        sess, task = self.session, self._task()
+        if task.setup_state == "verified":
+            task.setup_state, task.setup_end = "done", len(sess.recent)
+            sess.after_setup()
+            return sess.task_active
+        if task.ready or task.setup_state == "done":
+            return True
+        if task.setup_state == "running":
+            return False
+        if not task.setup:
+            sess.record_event({"event": "setup", "stage": "skipped", "goal": task.goal})
+            sess._end_task("🛑 What this request works on is not on screen, and I have no way to open it first, so I "
+                           "wrote no program for it.")
+            return False
+        task.setup_state = "running"
+        sess.requests.extend(sess.typed)  # the request stays on record; the passes are shown the setup goal
+        sess.typed = []
+        sess.protect_user_pages()
+        sess.log(f"🧰 not on screen yet; setting it up first: {task.setup}")
+        sess.record_event({"event": "setup", "stage": "start", "goal": task.setup})
+        return False
+
+    def shown_requests(self, requests: list[str]) -> list[str]:
+        """What a step pass is told the user asked: while the setup runs, only the setup goal."""
+        setup = self.setup_running()
+        return [SETUP_REQUEST.format(setup=setup)] if setup else requests
+
+    def setup_confirmed(self, evidence: str) -> None:
+        task = self._task()
+        task.setup_state = "verified"
+        self.session.log(f"🧰 set up: {evidence or task.setup}")
+        self.session.record_event({"event": "setup", "stage": "done", "goal": task.setup, "evidence": evidence})
 
     def watch_asked(self) -> tuple[bool, bool]:
         """(a request of this task asks to be told or to react when something happens later, every request does).
@@ -518,7 +600,7 @@ class SkillDriver:
             return False, False
         for request in task.requests:  # each on its own: "do X, and tell me when Y" is not only a watch
             if request not in task.kinds:
-                task.kinds[request] = self._classify(request)
+                task.kinds[request] = self._classify(request).kind
         verdicts = [task.kinds[r] for r in task.requests]
         return "watch" in verdicts, bool(verdicts) and all(v == "watch" for v in verdicts)
 
@@ -691,7 +773,8 @@ class SkillDriver:
     def can_escalate(self) -> bool:
         """A routine may take over (never for a request that only asks to be told something)."""
         return (self.coder is not None and self.task is not None and not self.task.automate_tried
-                and self.session.task_active and self.task.kinds.get(self.task.goal) != "answer")
+                and self.session.task_active and self.task.kinds.get(self.task.goal) != "answer"
+                and self.task.setup_state != "running")
 
     def should_escalate(self, passes: int, unchanged: int = 0) -> bool:
         """Hand a stepped task to a routine? After triage said "steps", never for the number of passes: only when
@@ -739,7 +822,7 @@ class SkillDriver:
         try:
             look = self.world()
             screen, app = look.describe(), look.app()
-            advice = author.rethink(self.deliberate, task.goal or "; ".join(sess.requests[-1:]), screen,
+            advice = author.rethink(self.deliberate, task.aim or "; ".join(sess.requests[-1:]), screen,
                                     sess.recent[task.recent_start:], task.last_check, app, task.routine_problem,
                                     api=API_DOC if for_routine else "")
         except Halt:
@@ -762,7 +845,8 @@ class SkillDriver:
         failed = [l for l in lines if NO_CHANGE_MARK in l or "-> not done" in l or "-> error" in l or "failed" in l]
         tries = "; ".join(l.split(NO_CHANGE_MARK)[0] for l in (failed or lines)[-3:])
         where = task.last_check or "the request is not done"
-        return f"I'm stuck: {where}." + (f" Last tries: {tries}." if tries else "")
+        stuck = f"I'm stuck: {where}." + (f" Last tries: {tries}." if tries else "")
+        return f"{SETUP_FAILED.format(setup=task.setup)} {stuck}" if task.setup_state == "running" else stuck
 
     @property
     def verifying(self) -> bool:
@@ -774,6 +858,10 @@ class SkillDriver:
             self.session.recent.append("automate -> not done: no coder model is set up; carry on step by step")
             return 1
         task = self._task()
+        if task.setup_state == "running":  # never a program for something that is not on screen yet
+            self.session.log(f"   (no routine yet: first {task.setup})")
+            self.session.recent.append(f"automate -> not done: first get it on screen step by step: {task.setup}")
+            return 1
         task.automate_tried = True
         task.learnable = False
         self.session.record_event({"event": "ladder", "step": "automate", "goal": goal or task.goal})
@@ -808,8 +896,9 @@ class SkillDriver:
             def verify(world):
                 verdict = self.verify("the routine says it finished", world.activity_line())
                 return None if verdict["complete"] else verdict["missing"]
+        tried = sess.recent[max(task.recent_start, task.setup_end):]  # the setup's steps were not tries at this
         dev = develop(self.coder, goal, lambda memory: self.world(memory=memory), left, code=code, problem=problem,
-                      trace=trace, notes=notes, facts=facts, tried=sess.recent[task.recent_start:], lessons=lessons,
+                      trace=trace, notes=notes, facts=facts, tried=tried, lessons=lessons,
                       verify=verify, stop=sess._interrupted, log=sess.log, status=sess._status,
                       retry_temperature=self._s.retry_temperature, deep=self.coder_deep,
                       deep_after=self._s.coder_deep_after, fast_fails=task.fast_fails, deep_off=task.deep_off,

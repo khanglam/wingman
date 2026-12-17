@@ -44,6 +44,14 @@ its searches found and what the screen really showed. Stuck means no progress:
 - A loop or a game is never stepped through: when its routine attempts run out, it gets advice written in terms
   of the routine API and as many attempts again, then it stops and says what failed last.
 
+A routine is written only for something on screen. Triage judges the request against the window it starts in;
+when what the routine would act on is not there (a game you asked it to play, with a different page open), it
+gets a setup goal ("open ... in a new browser tab"), which is stepped and verified like any step task. The task
+then works in the window the setup left, and the routine is written against that screen. If the setup fails, or
+triage gives none, it stops and says so, and no program is written. While a task sets itself up, nothing it does
+lands on your own page in a browser: with your page in front it may only open a new tab or window, so typing
+(the address bar too), clicks, scrolls and keys there are refused, and so is switching to your other tabs.
+
 Routines find things on a canvas by colour name (`grid.box("red")`, any shade, in any colour space) or by an
 exact (r, g, b).
 
@@ -246,7 +254,7 @@ checks them):
   runs each version twice and keeps a candidate only if it beats the current average by more than half that
   version's own spread, and the thinking coder proposes the first candidate. Neither change has run for real yet.
 - **Not yet acted in a real run** (`docs/experiments.md` has no run where they did): watchers, the no-stepping
-  rule for real-time tasks, the blind-run check, exact-request-only macros, the "already done" and "answered"
+  rule for real-time tasks, the blind-run check, the setup before a routine and the guard on your own page, exact-request-only macros, the "already done" and "answered"
   outcomes, and the settle wait before a saved skill. They are tested with simulated apps and fakes only.
 - **Every number here is from one machine:** a MacBook Pro M3 Max, 64 GB, macOS 27.2, local models only.
 - A native combo box that ignores its value cannot have its text replaced in the background; that typing is

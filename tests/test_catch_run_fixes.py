@@ -28,7 +28,7 @@ def test_triage_knows_watch_requests():
     def says(text):
         return FakeModel(lambda s, t: text)
 
-    assert author.triage(says('{"kind": "watch", "reason": "tell me when"}'), "x") == ("watch", "tell me when")
+    assert author.triage(says('{"kind": "watch", "reason": "tell me when"}'), "x")[:2] == ("watch", "tell me when")
     assert author.triage(says("watch"), "x")[0] == "watch"
     assert '"watch"' in author.TRIAGE_SYSTEM and "Doing something now is never" in author.TRIAGE_SYSTEM
 

@@ -231,15 +231,16 @@ def test_a_loop_is_recognised_up_front_and_goes_straight_to_a_routine(tmp_path):
     run_until_idle(sess)
     assert brain.calls == [] and count["n"] == 3 and "🧭 routine: fake" in logs
     triage = [t for s, t in deliberate.prompts if s == author.TRIAGE_SYSTEM]
-    assert triage == ["TASK: keep clicking Add until it says Count 3"]
+    assert triage == ['TASK: keep clicking Add until it says Count 3\n\nWINDOW NOW:\nAPP: Counter\n'
+                      '[1] Button text="Add"\n[2] StaticText text="Count 0"']  # judged against the window too
 
 
 def test_triage_defaults_to_steps_on_doubt():
     def says(text):
         return FakeModel(lambda system, prompt: text)
 
-    assert author.triage(says("I am not sure."), "x") == ("steps", "")
-    assert author.triage(says('{"kind": "routine", "reason": "a game"}'), "x") == ("routine", "a game")
+    assert author.triage(says("I am not sure."), "x")[:2] == ("steps", "")
+    assert author.triage(says('{"kind": "routine", "reason": "a game"}'), "x")[:2] == ("routine", "a game")
     assert author.triage(says("routine"), "x")[0] == "routine"
     assert author.triage(says("steps or routine?"), "x")[0] == "steps"
 

@@ -13,7 +13,7 @@ import json
 import re
 import threading
 from dataclasses import replace
-from typing import Callable
+from typing import Callable, NamedTuple
 
 from wingman.actions import ActionParseError, _extract_json
 from wingman.routines import API_DOC, extract_code
@@ -134,14 +134,31 @@ while. From what it has done and the screen now, judge: is it getting closer to 
 losing, or repeating the same thing with no result, is not getting closer. Reply with one JSON object and nothing
 else: {"progressing": true, "why": "one short reason"}"""
 
-TRIAGE_SYSTEM = """Classify a computer task. Reply with one JSON object: {"kind": "steps", "reason": "..."}
+TRIAGE_SYSTEM = """Classify a computer task. You get the task and, when known, the window it starts in.
+Reply with one JSON object: {"kind": "routine", "reason": "...", "ready": true, "setup": ""}
+"kind":
 "steps": a few distinct actions (fill in a form, open a page, send a message, change a setting).
 "routine": a loop, a game, a reaction test, "until", "keep doing", "every time", or many similar items.
 "watch": the user asks to be told, or to have something done, when something happens later ("tell me when the
 download finishes", "when a new email arrives, open it"). Doing something now is never "watch".
 "answer": the user only asks to be told something, about what is on screen or otherwise ("what does this error
-say?", "how many unread messages are there?"); nothing is to be done."""
+say?", "how many unread messages are there?"); nothing is to be done.
+"ready" (for "routine"): true only if WINDOW NOW already shows the thing the routine acts on (the game, the test,
+the list); false if it shows something else.
+"setup": when not ready, one short goal that gets that thing on screen, ready to use, without touching what is
+open now: in a browser, in a new tab (e.g. "open an online typing test in a new browser tab"). "" when ready."""
 TRIAGE_KINDS = ("steps", "routine", "watch", "answer")
+TRIAGE_SCREEN = "WINDOW NOW"
+
+
+class Triage(NamedTuple):
+    """Triage's verdict on a request. ready/setup matter for a routine: whether what it acts on is on screen now,
+    and if not, the goal that puts it there first."""
+
+    kind: str
+    reason: str
+    ready: bool = True
+    setup: str = ""
 
 
 class AuthorError(RuntimeError):
@@ -525,9 +542,12 @@ def _strings_in(data) -> list[str]:
     return []
 
 
-def triage(client, request: str) -> tuple[str, str]:
-    """("steps" | "routine" | "watch" | "answer", reason). Anything unclear is "steps"."""
-    reply = client.complete(TRIAGE_SYSTEM, f"TASK: {request}")
+def triage(client, request: str, screen: str = "") -> Triage:
+    """kind ("steps" | "routine" | "watch" | "answer"), reason, and for a routine judged against `screen` (the window
+    it starts in), whether what it acts on is there (ready) and the goal that gets it there (setup). Anything
+    unclear is "steps"; only an explicit "ready": false makes a routine not ready, and only with a screen to judge."""
+    text = f"TASK: {request}" + (f"\n\n{TRIAGE_SCREEN}:\n{screen}" if screen else "")
+    reply = client.complete(TRIAGE_SYSTEM, text)
     reply = re.sub(r"<think>.*?</think>", "", reply, flags=re.DOTALL)
     data = _loose_json(reply)
     kind = str(data.get("kind") or "").strip().lower()
@@ -535,7 +555,11 @@ def triage(client, request: str) -> tuple[str, str]:
         words = re.findall(r"\b(steps|routine|watch|answer)\b", reply.lower())
         kind = words[0] if len(set(words)) == 1 else "steps"
     reason = " ".join(str(data.get("reason") or "").split())[:160]
-    return kind, reason
+    said = data.get("ready")
+    not_ready = said is False or (isinstance(said, str) and said.strip().lower() == "false")
+    if kind != "routine" or not screen or not not_ready:
+        return Triage(kind, reason)
+    return Triage(kind, reason, False, " ".join(str(data.get("setup") or "").split())[:200])
 
 
 def name_skill(client, request: str, code: str = "") -> dict:

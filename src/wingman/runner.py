@@ -46,6 +46,9 @@ class ActionRunner:
         self._saved: list | None = None
         self._observe: Callable[[int | None], Observation] | None = None  # for checking that typed text landed
         self.sleep: Callable[[float], None] = time.sleep
+        # A last say before an action runs: (action, its target, the read it was planned on) -> why it must not run,
+        # or "". The live session uses it to keep a task that had to set itself up off the user's own page.
+        self.guard: Callable[[Action, Element | None, Observation], str] | None = None
         if capabilities is not None and hasattr(executor, "load_capabilities"):
             executor.load_capabilities(capabilities.load())
             self._saved = self._snapshot()
@@ -68,6 +71,8 @@ class ActionRunner:
             target, point, problem = resolve(action, obs)
         if not problem and action.element is None and point is not None:
             problem = _browser_chrome_at(obs, point, target)
+        if not problem and self.guard is not None:
+            problem = self.guard(action, target, obs) or None
         if problem:
             self.log(f"    ⚠️  {problem}")
             return f"not done: {problem}"

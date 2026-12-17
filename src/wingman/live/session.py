@@ -37,7 +37,7 @@ from wingman.live.protocol import (EARLY_SAFE_KINDS, QUESTION, SCREEN_REPLACING_
                                    Heard, Invalid, LiveContext, Look, Say, SkillCall, Unknown, Watch, lines,
                                    live_system_prompt, parse_line, step_elements)
 from wingman.live.screen_stream import ScreenStream
-from wingman.live.skill_driver import SkillDriver
+from wingman.live.skill_driver import SETUP_FAILED, SkillDriver
 from wingman.memory import RunLog
 from wingman.perception import (CHOICE_ROLES, TEXT_INPUT_ROLES, Element, Geometry, Observation, draw_marks,
                                 resize_to_width)
@@ -119,11 +119,15 @@ class LiveSession:
         self.foreground = foreground
         self.target_title = ""  # the target's focused window, as last announced
         self._refusal = ""  # the request named a window that is not there: say so instead of acting
+        # (pid, window titles) of the user's own pages when a task had to set itself up: kept out of (_guard)
+        self._user_pages: tuple[int, set[str]] | None = None
         if foreground is not None:
             foreground.where = lambda: self.target_title
         self.skills = SkillDriver(self, skills, memory, deliberate, coder, triager, verifier, coder_deep)
         if hasattr(runner, "check_typing_with"):
             runner.check_typing_with(lambda pid: self.observer.observe(vision=False, pid=pid))
+        if hasattr(runner, "guard"):
+            runner.guard = self._guard
 
     # ------------------------------------------------------------------ inputs (any thread)
 
@@ -274,10 +278,14 @@ class LiveSession:
                 self._task_actions += 1
                 if self._interrupted() or not self.task_active:
                     return
-            elif self.skills.should_triage() and self.skills.triage() == "routine":
-                self._task_actions += self.skills.automate()  # a loop or a game: no slow passes first
-                if self._interrupted() or not self.task_active:
-                    return
+            elif (self.skills.should_triage() and self.skills.triage() == "routine") or self.skills.setup_verified:
+                if self.skills.ready_for_routine():  # what it acts on is on screen: no slow passes first
+                    self._task_actions += self.skills.automate()
+                    if self._interrupted() or not self.task_active:
+                        return
+                elif not self.task_active:
+                    return  # it is not on screen and cannot be set up: stopped, no program written
+                # else the setup runs through the passes below
             self._pass(early=False)
         elif self._want_early:
             self._want_early = False
@@ -359,6 +367,7 @@ class LiveSession:
         self.plan = self.nudge = ""  # planned for what you said before
         if not was_active:
             self._dead_scrolls = set()
+            self._user_pages = None
         self.control.reset()  # a new instruction resumes from a takeover pause
         self._paused_announced = False
         self.task_active = True
@@ -395,7 +404,8 @@ class LiveSession:
         lessons, skills, advice = self.skills.context(obs.app)
         ctx = LiveContext(
             # the request is in the stable part from the first pass on, so the second pass does not re-read it
-            requests=list(self.requests) + ([] if early else list(self.typed)), recent=list(self.recent), app=obs.app,
+            requests=self.skills.shown_requests(list(self.requests) + ([] if early else list(self.typed))),
+            recent=list(self.recent), app=obs.app,
             # a question is answered from the page's text: more of it, within about 2,000 tokens
             elements=step_elements(obs, image is not None, self.s.step_max_controls,
                                    self.s.answer_max_text if question else self.s.step_max_text,
@@ -702,6 +712,12 @@ class LiveSession:
         so (the screen may show an earlier run's result), and a confirmed claim ends as "already done", which is
         not work: it saves and credits nothing."""
         verdict = self.skills.verify(claim, nothing_done=nothing_done)
+        if verdict["complete"] and self.skills.setup_running():
+            if self._user_page_in_front():  # nothing was opened, and it is there: it was on the user's page already
+                self._user_pages = None
+            self.skills.setup_confirmed(verdict.get("evidence") or claim)
+            self._want_full = True  # the next tick writes the routine, against this screen
+            return True
         if verdict["complete"]:
             if nothing_done:
                 self.skills.already_done()
@@ -784,7 +800,9 @@ class LiveSession:
     def _give_up(self, reason: str) -> None:
         """The last rung: stop, and say plainly what it is stuck on."""
         if self.skills.deliberate is None:
-            self._end_task(f"🛑 Stopped: {reason}")
+            setup = self.skills.setup_running()
+            self._end_task(f"🛑 Stopped: {SETUP_FAILED.format(setup=setup)} {reason}" if setup else
+                           f"🛑 Stopped: {reason}")
             return
         message = self.skills.stuck_message()
         self.say(message)
@@ -901,6 +919,55 @@ class LiveSession:
                 self.foreground.before_foreground("raise", "window")
             self.windows.raise_window(pid, title)
 
+    # ------------------------------------------------------------------ setup before a routine
+
+    def protect_user_pages(self) -> None:
+        """A task is setting itself up: remember the target app's windows as they are now (the user's own pages), so
+        nothing it does lands on them (_guard)."""
+        titles = set(self.windows.titles(self.target_pid)) if self.windows is not None and self.target_pid else set()
+        self._user_pages = (self.target_pid, titles) if self.target_pid is not None else None
+
+    def _user_page_in_front(self, pid: int | None = None) -> bool:
+        """The target app's front window is still one of the user's own pages (as it was when the setup began)."""
+        if self._user_pages is None or self.windows is None:
+            return False
+        own_pid, titles = self._user_pages
+        pid = self.target_pid if pid is None else pid
+        return pid == own_pid and bool(titles) and self.windows.titles(pid)[:1] in [[t] for t in titles]
+
+    def after_setup(self) -> None:
+        """The setup was confirmed: work where it left the screen. The app is the one its last open_app / open_url
+        moved to (else the same one), the window that app's front window now (the new tab or window); say so."""
+        self._announce_target()
+
+    def _guard(self, action: Action, target: Element | None, obs: Observation) -> str:
+        """Why an action must not run, or "": while a task that had to set itself up is under way, nothing goes to the
+        user's own page in a browser. With that page in front only a new tab or window may be opened (open_url,
+        open_app, cmd+t / cmd+n, the browser's own buttons); typing (the address bar too), clicks, scrolls and keys
+        on it are refused. Switching to one of the user's other tabs is refused throughout."""
+        if self._user_pages is None or self.skills.task is None or obs.page is None or obs.pid != self._user_pages[0]:
+            return ""
+        content = obs.content if obs.content is not None else len(obs.elements)
+        index = next((i for i, e in enumerate(obs.elements) if target is not None and e.id == target.id), None)
+        chrome = target if index is not None and index >= content else None  # the browser's own UI, not the page
+        why = ""
+        if chrome is not None and chrome.role in TAB_ROLES and action.kind in POINTER_KINDS:
+            why = "that is one of your own tabs; work in the new tab"
+        elif self._user_page_in_front(obs.pid):
+            opens = action.kind in ("open_url", "open_app", "wait") or (
+                action.kind == "key" and (action.keys or "").replace(" ", "").lower() in NEW_TAB_KEYS)
+            browser_button = (chrome is not None and action.kind in POINTER_KINDS
+                              and chrome.role not in TEXT_INPUT_ROLES)
+            if not (opens or browser_button):
+                bar = " (its address bar)" if chrome is not None and chrome.role in TEXT_INPUT_ROLES else ""
+                # the instruction first: the brain's history shows only the start of a long line
+                why = (f'open a new tab first (key "cmd+t", or open_url): that is the user\'s own page{bar}, '
+                       f'"{_short_text(self.windows.titles(obs.pid)[0], 50)}"')
+        if why:
+            self.log(f"🛡  not done: {why}")
+            self.record_event({"event": "refused", "action": action.describe(), "why": why})
+        return why
+
     def _announce_target(self) -> None:
         """Say which app and window the task works in: the log, the status, the run log and the score."""
         name = ""
@@ -971,6 +1038,7 @@ class LiveSession:
             self.record_event({"event": "task_end", "success": message.startswith("✅"), "message": message})
         self.task_active = False
         self._want_full = self._want_early = False
+        self._user_pages = None
         self.plan = ""
         self.pending_audio, self.partial_audio, self.typed = [], None, []
         self.runner.release_keys()
@@ -1220,6 +1288,8 @@ def _claims_done(said: str, request: str) -> bool:
     return "?" not in said and not request.strip().endswith("?") and not QUESTION.match(request)
 
 
+TAB_ROLES = {"AXRadioButton", "AXTab", "AXTabButton"}  # a browser's tabs (outside the page)
+NEW_TAB_KEYS = {"cmd+t", "cmd+n"}
 SCROLL_INSTEAD = 'use find, or page down with the key "pagedown"'
 QUESTION_FOREGROUND = 2  # actions with your cursor or keyboard after which a question stops and says what it sees
 FIND_LIMIT = 12  # matches a find shows
