@@ -257,3 +257,31 @@ All four scored as success by the pages' own reports. Two defects showed up:
 
 Screen capture during this run: 939 of 940 frames captured, none slower than 1 s (the two earlier startup
 failures did not recur).
+
+### Catch loop on a canvas, frontmost and partly covered (2026-12-17)
+
+`scripts/probe_game_loop.py --seconds 10 --where frontmost,partly`: a 480x360 canvas (`scripts/probe_game.html`)
+with a green square moving on a timetable and a blue paddle moved by held arrow keys, played for 10 s per run
+through the real World -> ActionRunner -> MacExecutor path. Each iteration captures the canvas region, finds both
+colours, and calls w.key_down / w.key_up on direction changes. Two capture variants were run: "world" (w.pixels +
+PixelGrid.box) and "numpy" (pixels.WindowPixels + numpy masks). One display attached. "Partly covered" = our own
+TextEdit window in front, over the left part of the canvas, with the Chrome window raised just below it. The
+first partly-covered pass is discarded: the window was still fully covered during the world run (stale_risk True,
+no keys seen). The rerun is shown.
+
+| Condition | Variant | Loop rate | CPU (this process) | Key call -> page keydown (median, n) | Captured frame age | Empty captures |
+|---|---|---|---|---|---|---|
+| frontmost | world | 36.5 Hz | 24 % | 27.3 ms (25) | -5 ms | 0 / 366 |
+| frontmost | numpy | 35.3 Hz | 22 % | 28.2 ms (25) | -5 ms | 0 / 354 |
+| partly covered | world | 35.7 Hz | 24 % | 25.6 ms (27) | -11 ms | 0 / 358 |
+| partly covered | numpy | 36.6 Hz | 22 % | 26.9 ms (26) | -13 ms | 0 / 367 |
+
+Frame age is the capture start time minus the time at which the captured square position was drawn. It is
+negative because the capture itself takes ~15-20 ms and returns a frame drawn during the call. So the picture is
+the newest rendered frame, within about one display frame (16.7 ms), in both conditions. Earlier with the same
+loop, the fully covered window gave frames hundreds of ms old (stale_risk True). Key latency here is through the
+World path; the executor alone measured 0.5 ms (see above). About 5 direction changes per second at 36 Hz; with
+almost no key calls the loop ran at 42-43 Hz.
+
+Verdict: a canvas catch game is feasible for a routine at 30 Hz when the Chrome window is frontmost or only partly
+covered. Captures are fresh and none came back empty. It is not feasible when the window is fully covered.
