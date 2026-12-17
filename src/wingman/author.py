@@ -272,6 +272,22 @@ def reflect(client, request: str, outcome: str, history: list[str]) -> list[str]
     return out[:3]
 
 
+def checker_clients(settings, log: Callable[[str], None] = print, factory: Callable | None = None):
+    """(triage, verify) clients: the short judgment calls. None for a role that cannot be filled; the session then
+    falls back to the deliberate model."""
+    from wingman.models import ModelError, make_client
+
+    factory = factory or make_client
+    out = []
+    for role in ("triage", "verify"):
+        try:
+            out.append(factory(settings.role_profile(role)))
+        except (ModelError, KeyError, RuntimeError) as e:
+            log(f"(no separate {role} model: {e}; the deliberate model does it)")
+            out.append(None)
+    return out[0], out[1]
+
+
 def role_clients(settings, log: Callable[[str], None] = print, factory: Callable | None = None):
     """(deliberate, coder) clients for the live session, or None for a role that cannot be filled (e.g. a
     live-only profile). The coder writes code, not JSON, and needs room for a whole program."""

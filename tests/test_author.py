@@ -1,5 +1,6 @@
 """Prompts for the slow models carry what they need, and their sloppy replies are read correctly."""
 
+import json
 from dataclasses import replace
 
 import pytest
@@ -96,3 +97,41 @@ def test_role_clients_give_the_coder_room_and_plain_text():
     deliberate, coder = author.role_clients(s, log=logs.append, factory=factory)
     assert deliberate is None and coder.name == "big" and "no deliberate model" in logs[0]
     assert replace(coder, max_tokens=600, json_mode=True) == s.models["big"]
+
+
+def test_checker_clients_follow_the_triage_and_verify_settings():
+    s = Settings()
+    s.models = {"fast": ModelProfile(name="fast", provider="ollama", model="m"),
+                "deep": ModelProfile(name="deep", provider="ollama", model="m", think="low"),
+                "omni": ModelProfile(name="omni", provider="mlx-omni", model="o")}
+    s.live_model, s.deliberate_model = "fast", "deep"
+    triage, verify = author.checker_clients(s, log=lambda *_: None, factory=lambda p: p)
+    assert (triage.name, verify.name) == ("fast", "deep")  # defaults: reactive for triage, deliberate to verify
+    s.verify_model = "fast"
+    assert author.checker_clients(s, log=lambda *_: None, factory=lambda p: p)[1].name == "fast"
+    s.live_model, logs = "omni", []
+
+    def factory(p):
+        if p.provider == "mlx-omni":
+            raise ModelError("live-only")
+        return p
+
+    triage, verify = author.checker_clients(s, log=logs.append, factory=factory)
+    assert triage is None and verify.name == "fast" and "no separate triage model" in logs[0]
+
+
+def test_the_session_verifies_with_the_verify_client_when_one_is_given(tmp_path):
+    from fakes import FakeApp, live_session, run_until_idle
+
+    app = FakeApp()
+    app.add("AXButton", "Go")
+    verifier = FakeModel([json.dumps({"complete": True, "evidence": "Go was pressed", "missing": ""})], name="v")
+    deliberate = FakeModel(lambda s, t: '{"lessons": []}', name="d")
+    sess, brain, logs = live_session(tmp_path, [[{"action": "click", "element": 1}],
+                                                [{"check": "done", "complete": True}]], app, deliberate=deliberate)
+    sess.skills.verifier = verifier
+    sess.submit_text("press go")
+    run_until_idle(sess)
+    assert [s for s, _ in verifier.prompts] == [author.VERIFY_SYSTEM]
+    assert all(s != author.VERIFY_SYSTEM for s, _ in deliberate.prompts)
+    assert any(l.startswith("✅ Go was pressed") for l in logs)

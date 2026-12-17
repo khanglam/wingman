@@ -9,7 +9,7 @@ from __future__ import annotations
 import threading
 import time
 
-from wingman.author import role_clients
+from wingman.author import checker_clients, role_clients
 from wingman.config import Settings
 from wingman.control import Control
 from wingman.etiquette import ForegroundPolicy, UncoverPolicy, mac_executor
@@ -100,10 +100,12 @@ def run_panel_app(s: Settings, model: str | None, dry_run: bool, confirm_flag: s
             panel.set_status("error", f"could not load {profile.name}")
             return
         deliberate, coder = role_clients(s, log)
+        triager, verifier = checker_clients(s, log)
         session = LiveSession(s, brain, screen, MacObserver(s.live_screenshot_width, s.max_elements), runner,
                               control, log=log, run_log=run_log, on_status=panel.set_status, ears=ears,
                               skills=SkillStore(s.home), memory=Memory(s.home), deliberate=deliberate, coder=coder,
-                              foreground=foreground, uncover=uncover, pixels=WindowPixelSource())
+                              foreground=foreground, uncover=uncover, pixels=WindowPixelSource(), triager=triager,
+                              verifier=verifier)
         session_box["s"] = session
         panel.set_status("idle", "")
         log(f"Ready · brain: {profile.name} · hold {control.talk_key.label} to talk")

@@ -5,7 +5,9 @@ from wingman.config import load_settings
 
 def test_builtin_defaults_without_a_file(tmp_path):
     s = load_settings_from(tmp_path, "")
-    assert s.default_model == "qwen3-vl-fast" and s.live_model == "qwen3-vl-fast"
+    assert s.default_model == "qwen4" and s.live_model == "qwen4"
+    assert s.role_profile("deliberate").name == s.role_profile("coder").name == "qwen4-think"
+    assert s.role_profile("triage").name == "qwen4" and s.role_profile("verify").name == "qwen4-think"
     assert set(s.models) == {"qwen4", "qwen4-think", "qwen3-vl-fast", "qwen3-vl", "claude"}
     assert s.profile().provider == "ollama"
     assert s.profile().base_url == "http://localhost:11434"

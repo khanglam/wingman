@@ -106,12 +106,15 @@ class Task:
 
 
 class SkillDriver:
-    def __init__(self, session, skills: SkillStore | None = None, memory=None, deliberate=None, coder=None):
+    def __init__(self, session, skills: SkillStore | None = None, memory=None, deliberate=None, coder=None,
+                 triager=None, verifier=None):
         self.session = session
         self.skills = skills
         self.memory = memory
         self.deliberate = deliberate
         self.coder = coder or deliberate
+        self.verifier = verifier or deliberate  # checks completion claims from the screen
+        self.triager = triager or deliberate or coder
         self.task: Task | None = None
         self.fast: tuple[Skill, dict] | None = None  # a known skill to run before the next pass
         self.learner = Learner(session.log)
@@ -172,7 +175,7 @@ class SkillDriver:
 
     def _trusted(self, task: Task, success: bool) -> bool:
         """A success worth learning from: confirmed from the screen, or claimed where nothing can confirm it."""
-        return success and (task.verified or self.deliberate is None)
+        return success and (task.verified or self.verifier is None)
 
     def _learn(self, task: Task, success: bool, summary: str) -> None:
         if (self._trusted(task, success) and task.method == "step" and task.learnable and not task.corrected
@@ -303,7 +306,7 @@ class SkillDriver:
         task = self._task()
         task.fast_path = True
         self.run_skill(skill.name, args, skill)
-        if self.session._interrupted() or self.deliberate is None or not task.skill_runs.get(skill.name, [False])[0]:
+        if self.session._interrupted() or self.verifier is None or not task.skill_runs.get(skill.name, [False])[0]:
             return
         verdict = self.verify(f"the skill {skill.name} did it")
         if verdict["complete"]:
@@ -317,13 +320,13 @@ class SkillDriver:
         """The deliberate model's verdict on a completion claim, from a fresh read of the screen. Without a
         deliberate model (or if it fails) the claim stands, unverified."""
         sess, task = self.session, self._task()
-        if self.deliberate is None:
+        if self.verifier is None:
             return {"complete": True, "evidence": "", "missing": ""}
         sess._status("thinking", "checking it is really done")
         try:
             look = self.world()
             screen, app = look.describe(), look.app()
-            verdict = author.verify_completion(self.deliberate, task.goal or "; ".join(sess.requests[-1:]), screen,
+            verdict = author.verify_completion(self.verifier, task.goal or "; ".join(sess.requests[-1:]), screen,
                                                sess.recent[task.recent_start:], claim, app)
         except Halt:
             return {"complete": False, "evidence": "", "missing": "interrupted"}
@@ -363,9 +366,8 @@ class SkillDriver:
         routine instead of spending slow passes first; "steps" (or any doubt) steps as usual."""
         task = self._task()
         task.triaged = True
-        client = self.deliberate or self.coder
         try:
-            kind, reason = author.triage(client, task.goal)
+            kind, reason = author.triage(self.triager, task.goal)
         except Exception as e:  # noqa: BLE001 - no triage: step as usual
             self.session.log(f"(skipped triage: {e})")
             return "steps"
@@ -422,7 +424,7 @@ class SkillDriver:
         facts = grounding.check(skill.code, world.seen_labels, world.seen_values).report()
         evidence = {"problem": result.reason, "trace": list(world.trace), "notes": list(world.notes), "facts": facts}
         goal = skill.description or skill.request or task.goal
-        if self.deliberate is not None:
+        if self.verifier is not None:
             verdict = self.verify(f"the skill {skill.name} ran, though it reported: {result.reason}")
             if verdict["complete"]:  # done anyway: don't make you wait for the repair
                 try:
@@ -439,7 +441,7 @@ class SkillDriver:
             return 0
         sess.log(f"🔧 the skill {skill.name} failed ({result.ended}): repairing it")
         verify = None
-        if self.deliberate is not None:
+        if self.verifier is not None:
             def verify():
                 verdict = self.verify("the repaired routine says it finished")
                 return None if verdict["complete"] else verdict["missing"]
@@ -571,7 +573,7 @@ class SkillDriver:
         lessons = self.memory.lessons_for([task.app], limit=6) if self.memory is not None and task.app else []
         sess.check_covered()
         verify = None
-        if self.deliberate is not None:
+        if self.verifier is not None:
             def verify():
                 verdict = self.verify("the routine says it finished")
                 return None if verdict["complete"] else verdict["missing"]

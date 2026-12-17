@@ -30,12 +30,12 @@ class HeadlessAgent:
     def __init__(self, settings: Settings, model: str | None = None, home: Path | None = None,
                  confirm: Callable[[str, str], bool] | None = None, log: Callable[[str], None] = print,
                  shots_dir: Path | None = None, learn_timeout: float = 120.0, *, brain=None, observer=None,
-                 executor=None, screen=None, control=None, clients: tuple | None = None,
+                 executor=None, screen=None, control=None, clients: tuple | None = None, checkers: tuple | None = None,
                  frontmost: Callable[[], tuple[str, int | None]] | None = None, uncover=None, pixels=None,
                  clock: Callable[[], float] = time.monotonic, poll: float = 0.1):
         """confirm: answers "may I do this risky action?"; default: deny (nobody is watching). The keyword-only
         arguments replace the real desktop pieces (tests pass fakes)."""
-        from wingman.author import role_clients
+        from wingman.author import checker_clients, role_clients
         from wingman.etiquette import ForegroundPolicy, UncoverPolicy, mac_executor
         from wingman.live.session import LiveSession
         from wingman.runner import ActionRunner
@@ -87,6 +87,8 @@ class HeadlessAgent:
 
             observer = MacObserver(settings.live_screenshot_width, settings.max_elements)
         deliberate, coder = clients if clients is not None else role_clients(settings, log)
+        if checkers is None:  # fakes given for the roles: the checks fall back to the deliberate one
+            checkers = (None, None) if clients is not None else checker_clients(settings, log)
         runner = ActionRunner(executor, confirm, settings.confirm, host_pid, log,
                               capabilities=CapabilityStore(settings.home))
         run_log = None
@@ -97,7 +99,8 @@ class HeadlessAgent:
         self.session = LiveSession(settings, brain, screen, observer, runner, control, log=self.log, run_log=run_log,
                                    clock=clock, on_status=self._on_status, skills=SkillStore(settings.home),
                                    memory=Memory(settings.home), deliberate=deliberate, coder=coder,
-                                   foreground=foreground, uncover=uncover, pixels=pixels)
+                                   foreground=foreground, uncover=uncover, pixels=pixels, triager=checkers[0],
+                                   verifier=checkers[1])
         if frontmost is not None:
             self.session._frontmost = frontmost
         self._stop = threading.Event()

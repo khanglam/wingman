@@ -183,12 +183,12 @@ def test_bench_runs_every_supported_task_with_risky_actions_allowed(tmp_path, ca
     assert code == 0
     agent = made[0]
     assert "catch" in record["task_ids"] and "tictactoe-random" in record["task_ids"]
-    assert record["label"] == "qwen3-vl-fast+claude" and record["close_page"] is close_chrome_windows_with
+    assert record["label"] == "qwen4+claude" and record["close_page"] is close_chrome_windows_with
     assert record["results_path"] == tmp_path / "bench" / "results.jsonl"
     assert agent.confirm("press Submit", "risky") is True and any("risky actions are allowed" in l for l in logs)
     assert agent.calls[0] == ("do tictactoe", 200.0, "Google Chrome") and agent.closed
     assert agent.home is None and agent.settings.coder_model == "claude"
-    assert "| tictactoe | qwen3-vl-fast+claude | 1/1 |" in capsys.readouterr().out
+    assert "| tictactoe | qwen4+claude | 1/1 |" in capsys.readouterr().out
 
 
 def test_bench_fresh_gives_every_run_an_empty_home_and_cleans_up(tmp_path):
@@ -199,7 +199,7 @@ def test_bench_fresh_gives_every_run_an_empty_home_and_cleans_up(tmp_path):
     cmd_bench(args, make_agent=lambda *a, **k: made.append(FakeAgent(*a, **k)) or made[-1], suite=fake_suite(record),
               log=lambda *_: None)
     agent = made[0]
-    assert record["label"] == "qwen3-vl-fast+qwen3-vl cold"
+    assert record["label"] == "qwen4+qwen4-think cold"
     assert len(set(agent.homes)) == 3 and not any(Path(h).exists() for h in agent.homes)
     assert all(str(h) != str(tmp_path) for h in agent.homes)
 

@@ -44,7 +44,8 @@ class LiveSession:
                  control: Control, log: Callable[[str], None] = print, say: Callable[[str], None] | None = None,
                  run_log=None, clock: Callable[[], float] = time.monotonic,
                  on_status: Callable[[str, str], None] | None = None, ears=None, skills=None, memory=None,
-                 deliberate=None, coder=None, foreground=None, uncover=None, pixels=None):
+                 deliberate=None, coder=None, foreground=None, uncover=None, pixels=None, triager=None,
+                 verifier=None):
         """foreground / uncover: etiquette.ForegroundPolicy / UncoverPolicy (how it shares the cursor with you, and
         what it does about a covered Chrome window); pixels: a world.WindowPixelSource for skills that read
         pixels."""
@@ -89,7 +90,7 @@ class LiveSession:
         for policy in (foreground, uncover):
             if policy is not None:
                 policy.attach(self.log, self._status)
-        self.skills = SkillDriver(self, skills, memory, deliberate, coder)
+        self.skills = SkillDriver(self, skills, memory, deliberate, coder, triager, verifier)
         if hasattr(runner, "check_typing_with"):
             runner.check_typing_with(lambda pid: self.observer.observe(vision=False, pid=pid))
 

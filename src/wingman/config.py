@@ -16,7 +16,7 @@ DEFAULT_HOME = Path(os.environ.get("WINGMAN_HOME", "~/.wingman")).expanduser()
 PROVIDERS = ("ollama", "openai", "anthropic", "mlx-omni")
 SPEEDS = {"deliberate": 1.0, "balanced": 0.5, "fast": 0.2}
 CONFIRM_MODES = ("risky", "all", "never")
-ROLES = ("reactive", "deliberate", "coder")
+ROLES = ("reactive", "deliberate", "coder", "triage", "verify")
 
 
 @dataclass
@@ -80,10 +80,13 @@ BUILTIN_MODELS: dict[str, dict] = {
 
 @dataclass
 class Settings:
-    default_model: str = "qwen3-vl-fast"
-    live_model: str = "qwen3-vl-fast"   # the "reactive" role: decides each step while it watches the screen
-    deliberate_model: str = "qwen3-vl"  # the "deliberate" role: checks results, writes lessons, names skills
-    coder_model: str = ""               # the "coder" role: writes routines; empty = same as deliberate
+    # Qwen4 in every role (docs/experiments.md): one model in memory, thinking only where it pays.
+    default_model: str = "qwen4"
+    live_model: str = "qwen4"           # the "reactive" role: decides each step while it watches the screen
+    deliberate_model: str = "qwen4-think"  # the "deliberate" role: lessons, skill names, advice when stuck
+    coder_model: str = "qwen4-think"    # the "coder" role: writes routines; empty = same as deliberate
+    triage_model: str = ""              # steps or routine? one short call per request; empty = the reactive model
+    verify_model: str = ""              # is it really done? empty = the deliberate model
     automate_after: int = 8             # passes on one request before the coder is asked to write a routine
     routine_attempts: int = 3           # write + repair tries per routine
     rethinks: int = 2                   # times per request the deliberate model is asked for advice when stuck
@@ -126,11 +129,12 @@ class Settings:
             raise KeyError(f"unknown model {name!r}; known: {', '.join(sorted(self.models))}") from None
 
     def role_profile(self, role: str) -> ModelProfile:
-        """The model profile filling a role: "reactive", "deliberate" or "coder"."""
+        """The model profile filling a role: "reactive", "deliberate", "coder", "triage" or "verify"."""
         if role not in ROLES:
             raise KeyError(f"unknown role {role!r}; known: {', '.join(ROLES)}")
         name = {"reactive": self.live_model, "deliberate": self.deliberate_model,
-                "coder": self.coder_model or self.deliberate_model}[role]
+                "coder": self.coder_model or self.deliberate_model, "triage": self.triage_model or self.live_model,
+                "verify": self.verify_model or self.deliberate_model}[role]
         return self.profile(name)
 
     def validate(self) -> None:

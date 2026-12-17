@@ -187,7 +187,7 @@ def cmd_live(args) -> int:
     import threading
     import time
 
-    from wingman.author import role_clients
+    from wingman.author import checker_clients, role_clients
     from wingman.control import Control
     from wingman.etiquette import ForegroundPolicy, UncoverPolicy, mac_executor
     from wingman.executor import DryRunExecutor
@@ -234,10 +234,11 @@ def cmd_live(args) -> int:
         from wingman.voice import say
 
     deliberate, coder = role_clients(s)
+    triager, verifier = checker_clients(s)
     session = LiveSession(s, brain, screen, MacObserver(s.screenshot_width, s.max_elements), runner, control,
                           say=say, run_log=run_log, skills=SkillStore(s.home), memory=Memory(s.home),
                           deliberate=deliberate, coder=coder, foreground=foreground, uncover=uncover,
-                          pixels=WindowPixelSource())
+                          pixels=WindowPixelSource(), triager=triager, verifier=verifier)
     if brain.hears_audio:
         ptt = PushToTalk(session.on_speech_start, session.on_speech_partial, session.on_speech_end)
         control.on_talk_key = lambda down: ptt.press() if down else ptt.release()
