@@ -938,3 +938,25 @@ never seen are not covered by this run.
   display "108" and Last Expression "12 × 9" from a fresh read; a run folder was written under the home. My own
   independent read of the display failed on a mistake in my script, so the 108 rests on the verifier's read.
 - `wingman doctor` from a second process while another Wingman was capturing: "a frame arrived", "ready".
+
+### Learning across the whole benchmark: every task twice, skills kept (debb975): 16 of 16
+
+`WINGMAN_HOME=<empty dir> wingman bench --repeats 2`. Run 1 of each task starts with whatever earlier tasks left
+in the home; run 2 uses a new seed. Screen capture 4,613 of 4,613 frames. No run timed out.
+
+| Task | Run 1 | Run 2 | Notes |
+|---|---|---|---|
+| tictactoe (medium) | pass, 62 s | pass, **30 s** | run 2: "⚡ I know this one: play_tictactoe_until_win()" |
+| tictactoe-random | pass, **17 s** | pass, **11 s** | both reused the skill learned on the medium task (same request) |
+| reaction | pass, 68 s, median 52 ms | pass, **28 s**, median 49 ms | saved skill |
+| whack | pass, 323 s, 35 of 35 | pass, **29 s**, 35 of 35 | run 1 needed several attempts; run 2 the saved skill |
+| catch | pass, 167 s, caught 27 of 29 | pass, 175 s, caught 23 of 29 | run 2 started the saved skill at once, but its first Start press did nothing (it went through the real cursor); the progress review fired at 1 min ("the game never started"), the step loop found Start disabled, the skill ran again and played. First real firing of the review and of a refusal. |
+| form | pass, 19 s | pass, 19 s | different values each run; done by stepping both times |
+| calc | pass, 52 s (51 × 17) | pass, 107 s (62 × 54) | run 2: the step brain clicked 5, 5 for 54 and kept clearing and retrying; after a rejected claim the deep coder wrote a routine that got 3,348. |
+| textedit | pass, 16 s | pass, 18 s | different lines each run |
+
+- Where a saved routine applied, the second run took 11–30 s instead of 62–323 s, with the same results.
+- Catch shows the saved skill can start too soon after the page opens (no model call delays it): its first click
+  did not take. It recovered by itself, but took as long as learning from scratch.
+- calc run 2 shows the step brain picking a wrong element number for a digit (5 for 4) and not seeing it.
+- The plan line ("next") is carried from pass to pass as intended.
