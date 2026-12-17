@@ -1119,3 +1119,14 @@ Same skill and command, catch page at `difficulty=hard` (faster squares, one eve
 Verdict: practice is safe (it never made the skill worse and every score it used matches the page's), but it has
 not yet produced an improvement in a real run. Whether it can depends on better change proposals, not on the
 mechanism.
+
+### Wikipedia again on the current engine (6baf162): 25 s instead of 127 s
+
+`wingman run "On this Wikipedia page, search for Hubble Space Telescope and open its article"`, live site, new
+window, empty test home.
+
+- **Pass**, exit code 0, **25 s**: typed the query (3.8 s), clicked Search (3.0 s), and the verifier confirmed the
+  article from its heading and infobox. Two actions, no routine. Checked independently: the tab is
+  "Hubble Space Telescope - Wikipedia", https://en.wikipedia.org/wiki/Hubble_Space_Telescope.
+- It saved a clean two-step macro with a parameter, `search_wikipedia(search_term)`.
+- The earlier run of the same kind of request took 127 s because three replies had a plan and no action.
