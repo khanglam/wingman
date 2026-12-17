@@ -391,9 +391,30 @@ def test_background_window_geometry_maps_points_with_its_origin():
     assert g.to_image(868, 530) == (384, 240)
 
 
-def test_an_action_that_changes_nothing_on_screen_is_reported_to_the_brain():
+def test_an_action_that_changes_nothing_in_the_app_is_reported_to_the_brain():
     sess, brain, ex, logs = session([[{"action": "click", "element": 1}], [{"action": "done", "summary": "ok"}]])
-    sess.screen.last_change = 0.0  # nothing moved
     sess.submit_text("click it")
+    run_until_idle(sess)  # FakeObserver returns the same elements every time: nothing changed
+    assert "NOTHING changed in the app" in brain.calls[1]["prompt"]
+    assert "Clicking “New Note”" in brain.calls[1]["prompt"]  # history in words, not element ids
+
+
+def test_an_action_that_changes_the_app_is_not_flagged():
+    sess, brain, ex, logs = session([[{"action": "click", "element": 1}], [{"action": "done", "summary": "ok"}]])
+    labels = iter(["", "X", "X"])
+
+    def observe(vision, pid=None):
+        return Observation("Chrome", [Element(1, "AXButton", next(labels), "", 10, 10, 20, 20)], pid=7)
+
+    sess.observer.observe = observe
+    sess.submit_text("place an X")
     run_until_idle(sess)
-    assert "NOTHING on screen changed" in brain.calls[1]["prompt"]
+    assert "NOTHING changed" not in brain.calls[1]["prompt"]
+
+
+def test_four_futile_actions_in_a_row_stop_the_task():
+    from wingman.live.session import _going_in_circles
+
+    futile = [f"[Chrome] Clicking “X{i}” -> ok (but NOTHING changed in the app: ...)" for i in range(4)]
+    assert _going_in_circles(futile + ["[Chrome] Clicking “X9” -> ok"])
+    assert not _going_in_circles(futile[:3] + ["[Chrome] Clicking “X9” -> ok"])

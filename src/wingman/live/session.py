@@ -203,6 +203,7 @@ class LiveSession:
         self._status("thinking", "getting a head start while you talk" if early else "")
         frame = self.screen.latest()
         obs, image = self._observe(frame)
+        self._note_if_nothing_changed(obs)
         audio = self._audio_for_pass(early)
         ctx = LiveContext(
             requests=list(self.requests), recent=list(self.recent), app=obs.app,
@@ -267,8 +268,9 @@ class LiveSession:
                         self.control.executing.clear()
                     executed += 1
                     last_action_at = self.clock()
+                    self._acted_on_sig = getattr(self, "_current_sig", None)
                     self._retarget(item)
-                    self.recent.append(f"[{obs.app}] {item.describe()} -> {outcome}")
+                    self.recent.append(f"[{obs.app}] {said} -> {outcome}")
                     if _going_in_circles(self.recent):
                         self._end_task("🛑 Stopped: I was repeating the same action without getting anywhere.")
                         done = True
@@ -312,9 +314,6 @@ class LiveSession:
             return
         self._status("watching", "checking the result")
         self.screen.wait_settled(after=last_action_at, timeout=1.5)
-        if self.recent and self.screen.last_change < last_action_at - 0.05:
-            # Nothing on screen moved after the action: say so, or the brain assumes it worked.
-            self.recent[-1] += ", but NOTHING on screen changed (disabled, already done, or the wrong target?)"
         self._want_full = self.task_active
 
     def _observe(self, frame) -> tuple[Observation, object]:
@@ -334,6 +333,16 @@ class LiveSession:
         img = resize_to_width(frame.image, self.s.live_screenshot_width)
         obs.geometry = Geometry(img.width, img.height, frame.points_w, frame.points_h)
         return obs, draw_marks(img, obs.elements, obs.geometry)
+
+    def _note_if_nothing_changed(self, obs: Observation) -> None:
+        """Compare the app's state (every element's role, label and value) with the one the last actions ran
+        against. If nothing changed, tell the brain, or it assumes the actions worked."""
+        sig = tuple((e.role, e.label, e.value) for e in obs.elements)
+        acted_on = getattr(self, "_acted_on_sig", None)
+        if acted_on is not None and sig == acted_on and self.recent and "NOTHING changed" not in self.recent[-1]:
+            self.recent[-1] += NO_CHANGE + " in the app: disabled, already done, or the wrong target)"
+        self._acted_on_sig = None
+        self._current_sig = sig
 
     def _retarget(self, action: Action) -> None:
         """After opening an app or a URL, that app becomes the one Wingman works in."""
@@ -443,8 +452,15 @@ def friendly(action: Action, obs: Observation) -> str:
     return action.describe()
 
 
-def _going_in_circles(recent: list[str], n: int = 3) -> bool:
-    return len(recent) >= n and len(set(recent[-n:])) == 1
+NO_CHANGE = " (but NOTHING changed"
+
+
+def _going_in_circles(recent: list[str], n: int = 3, futile: int = 4) -> bool:
+    """The same action n times in a row, or `futile` actions in a row (before this one) that changed nothing."""
+    plain = [r.split(NO_CHANGE)[0] for r in recent]
+    if len(plain) >= n and len(set(plain[-n:])) == 1:
+        return True
+    return len(recent) > futile and all(NO_CHANGE in r for r in recent[-futile - 1:-1])
 
 
 def _where(el, obs: Observation) -> str:
