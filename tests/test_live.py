@@ -418,3 +418,14 @@ def test_four_futile_actions_in_a_row_stop_the_task():
     futile = [f"[Chrome] Clicking “X{i}” -> ok (but NOTHING changed in the app: ...)" for i in range(4)]
     assert _going_in_circles(futile + ["[Chrome] Clicking “X9” -> ok"])
     assert not _going_in_circles(futile[:3] + ["[Chrome] Clicking “X9” -> ok"])
+
+
+def test_a_complete_check_ends_the_task_but_not_before_anything_was_done():
+    sess, brain, ex, logs = session([
+        [{"check": "nothing done yet", "complete": True}, {"action": "key", "keys": "tab"}],
+        [{"check": "the board shows Player (X) has won", "complete": True}, {"action": "click", "element": 1}],
+    ])
+    sess.submit_text("win the game")
+    run_until_idle(sess)
+    assert ex.calls == [("key", None)]  # a premature "complete" on the first pass is ignored
+    assert not sess.task_active and any("Player (X) has won" in l for l in logs)

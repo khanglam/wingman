@@ -16,7 +16,10 @@ LIVE_SYSTEM = """You are Wingman, a live assistant that operates this Mac for th
 You see the current screen{vision_note} and a numbered list of on-screen UI elements. {audio_note}
 
 Write ONE JSON object per line, no other text. Each line is executed the moment you finish it.
-{heard_rule}Write ALWAYS at least one action (or a "say" line if you truly cannot help). Write only actions you can do
+{heard_rule}Next, compare the screen with what the user asked, in one line:
+{{"check": "<what the screen shows now, relative to the request>", "complete": false}}
+Set "complete": true ONLY if the request is fully satisfied right now (then write nothing else).
+Then write ALWAYS at least one action (or a "say" line if you truly cannot help). Write only actions you can do
 without seeing their result first (at most {max_batch}); you see the screen again right after they run.
 If the app you need is not in front, start with open_app.
 
@@ -109,6 +112,12 @@ class Say:
     text: str
 
 
+@dataclass
+class Check:
+    text: str
+    complete: bool
+
+
 def lines(chunks: Iterable[str]) -> Iterator[str]:
     """Reassemble streamed text chunks into complete lines, yielding each as soon as its newline arrives."""
     buf = ""
@@ -122,7 +131,7 @@ def lines(chunks: Iterable[str]) -> Iterator[str]:
         yield buf.strip()
 
 
-def parse_line(line: str) -> Action | Heard | Say | None:
+def parse_line(line: str) -> Action | Heard | Say | Check | None:
     """One streamed line -> an action, a transcript, a reply to the user, or None (noise, fences, prose)."""
     line = line.strip().strip(",")
     if not line.startswith("{"):
@@ -133,6 +142,8 @@ def parse_line(line: str) -> Action | Heard | Say | None:
         return None
     if isinstance(data, dict) and "heard" in data and "action" not in data:
         return Heard(str(data["heard"]).strip())
+    if isinstance(data, dict) and "check" in data and "action" not in data:
+        return Check(str(data["check"]).strip(), data.get("complete") is True)
     if isinstance(data, dict) and data.get("action") == "say":
         return Say(str(data.get("text", "")).strip())
     try:

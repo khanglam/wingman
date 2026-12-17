@@ -25,7 +25,7 @@ import numpy as np
 from wingman.actions import Action
 from wingman.config import Settings
 from wingman.control import Control
-from wingman.live.protocol import EARLY_SAFE_KINDS, SCREEN_REPLACING_KINDS, Heard, LiveContext, Say, lines, live_system_prompt, parse_line
+from wingman.live.protocol import EARLY_SAFE_KINDS, SCREEN_REPLACING_KINDS, Check, Heard, LiveContext, Say, lines, live_system_prompt, parse_line
 from wingman.live.screen_stream import ScreenStream
 from wingman.perception import Geometry, Observation, draw_marks, resize_to_width
 from wingman.runner import ActionRunner
@@ -239,6 +239,11 @@ class LiveSession:
                     if not early and item.text:
                         self.requests.append(item.text)
                         self.log(f"🗣  {item.text}")
+                elif isinstance(item, Check):
+                    if item.complete and not early and (self._task_actions or executed or self.steps):
+                        done = True
+                        self._end_task(f"✅ {item.text}")
+                        break
                 elif isinstance(item, Say):
                     self.log(f"💬 {item.text}")
                     self.say(item.text)
