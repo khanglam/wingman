@@ -174,21 +174,22 @@ Measured on a MacBook Pro M3 Max, 64 GB, macOS 27.2, Qwen4-35B-A3B (q4_K_M, Olla
 
 - **A step:** 1.0-1.7 s to the first action, 1.2-1.9 s per pass, at about 1,000 input tokens without a
   screenshot.
-- **Full benchmark, cold, one uninterrupted run, local models only: 7 of 8.** Tic-tac-toe against the medium
-  opponent won the first game (77 s) and against the random one (76 s); reaction 10 of 10, median 50 ms (72 s);
-  whack 35 of 35 down to the 250 ms window, median 76 ms (66 s); catch on a canvas, from pixels with held keys,
-  caught 28 and missed 1 (131 s); the web form 26 s; TextEdit 15 s. Every routine task was solved by the first
-  program the thinking coder wrote. Calculator (51 × 17) failed with 51 on the display: the step loop had done it
-  one click per pass, and at exactly 8 passes the engine handed it to a routine, which cleared the display. A
-  stepped task now goes to a routine only when its passes stop changing anything, and only after the verifier
-  says it is not already done; not rerun yet.
+- **Full benchmark, cold, one uninterrupted run, local models only: 8 of 8.** Tic-tac-toe against the medium
+  opponent won (212 s: the first program raised an error, three fast repairs failed, and a fresh program from the
+  thinking coder won) and against the random one (79 s); reaction 10 of 10, median 63 ms (59 s); whack 35 of 35
+  down to the 250 ms window, median 80 ms (57 s); catch on a canvas, from pixels with held keys, caught 29 of 29
+  (126 s); the web form 26 s; Calculator (51 × 17) 33 s; TextEdit 13 s. The run before it, on the previous commit,
+  scored 7 of 8 (catch 28 of 29; Calculator failed on a pass-count rule that has since been removed).
+- **Learning: every task twice with skills kept, 16 of 16.** Where a saved routine applied, the second run took
+  11-30 s instead of 62-323 s with the same results: tic-tac-toe 62 s, then 30 s; reaction 68 s, then 28 s
+  (median 52 ms, then 49 ms); whack 323 s, then 29 s (35 of 35 both times). Catch took as long the second time
+  (167 s, then 175 s): the saved skill started before the page was ready and recovered after the progress review
+  fired. A saved skill now waits for the screen to hold still first; not rerun yet.
 - **Everyday tasks, cold, whole task (earlier runs):** TextEdit (type two lines) 9.0 s; the web form (5 fields)
   26 s, with a clean 5-step macro saved; Calculator (51 × 17) 22 s in one reply of six clicks.
 - **Routines on the real pages** (written once, first attempt): tic-tac-toe won the first game in 2.2 s (48 s to
   write); reaction test 10 of 10, 0 false starts, median 76 ms (27 s to write); whack 35 of 35 targets down to
   the 250 ms window, median reaction 117 ms (41 s to write).
-- **Learning, same request twice:** reaction 84.7 s, then 29.0 s with the saved skill; tic-tac-toe (medium)
-  71.4 s, then 48.0 s.
 - **Typing that replaces a field:** 15-44 ms through the field's value, 184-480 ms through the fallback, all in
   the background.
 - Speech-to-text (Whisper large-v3-turbo on MLX): 5.2 s of speech transcribed in 0.26 s.
@@ -210,14 +211,15 @@ checks them):
 - Local models take seconds per step (above); fine for forms and turn-based work, not for reflexes. Reflexes
   need a routine, and the first run of a loop or a game costs tens of seconds of routine writing before anything
   happens; later runs reuse the saved skill.
-- **Real-time canvas games: one pass so far.** Catch passed once (28 of 29) in the full run above; before that
-  the best was 10 of 29, and one run was played blind. One game and one run are not a general result.
-- **Not yet exercised on the real desktop** (`docs/experiments.md` has no run where they acted): repairs by the
-  fast coder and fresh deep writes after failed repairs (every routine above succeeded first time), practice and
-  scores, watchers limited to requests that ask for one, the no-stepping rule for real-time tasks, the refusal
-  handling in the step loop, the blind-run check and the progress review (neither needed to fire),
-  exact-request-only macros, and the rule that a stepped task goes to a routine only when it stops making
-  progress. They are tested with simulated apps and fakes only.
+- **Real-time canvas games: one game so far.** Catch passed in the last full runs (28, 29, 27 and 23 of 29);
+  before that the best was 10 of 29, and one run was played blind. One game on one page is not a general result.
+- **The benchmark is eight tasks** on pages and apps built or chosen for it, run with one seed each; other
+  seeds and sites the engine has never seen are mostly untested.
+- **Not yet exercised on the real desktop** (`docs/experiments.md` has no run where they acted): practice and
+  scores, watchers limited to requests that ask for one, the no-stepping rule for real-time tasks, the blind-run
+  check, exact-request-only macros, the settle wait before a saved skill and the label cross-check for element
+  numbers. They are tested with simulated apps and fakes only. (The repair-then-rewrite schedule, the progress
+  review and a "disabled" refusal have acted in real runs.)
 - A native combo box that ignores its value cannot have its text replaced in the background; that typing is
   refused rather than sent elsewhere.
 - Hosted connectors (Anthropic, OpenAI) are built but not yet verified against the real APIs.
