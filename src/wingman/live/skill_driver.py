@@ -20,11 +20,14 @@ from wingman import author, grounding
 from wingman.actions import Action
 from wingman.develop import develop
 from wingman.perception import Observation
-from wingman.runner import resolve
+from wingman.runner import resolve, succeeded
 from wingman.skills import Skill, SkillStore, parameterize, run_skill, slugify
-from wingman.world import Budget, World, locator_for
+from wingman.world import Budget, Halt, World, fmt_duration, locator_for
+
+NO_CHANGE_MARK = " (but NOTHING changed"  # what the session appends to an action that changed nothing
 
 MACRO_MIN_STEPS, MACRO_MAX_STEPS = 2, 25
+MEMORY_SAVE_EVERY = 30.0  # seconds: a skill running for hours keeps its memory if Wingman crashes
 RECORDED_FIELDS = ("kind", "text", "keys", "dy", "app", "url", "risky")
 
 
@@ -83,6 +86,9 @@ class Task:
     actions: int = 0
     passes: int = 0                       # brain passes, the verifying ones included
     fast_path: bool = False               # a saved skill ran before any model call
+    rethinks: int = 0                     # times the deliberate model was asked for advice
+    advice: list = field(default_factory=list)  # its newest advice, shown to the brain on every pass
+    last_check: str = ""                  # the brain's latest description of the screen against the request
     used_skills: list = field(default_factory=list)  # saved skills that ran (not one written in this task)
 
     @property
@@ -204,7 +210,10 @@ class SkillDriver:
     def can_automate(self) -> bool:
         return self.coder is not None
 
-    def context(self, app: str) -> tuple[list[str], list[str]]:
+    def checked(self, text: str) -> None:
+        self._task().last_check = text
+
+    def context(self, app: str) -> tuple[list[str], list[str], list[str]]:
         task = self._task()
         task.apps[app] += 1
         task.passes += 1
@@ -217,7 +226,7 @@ class SkillDriver:
                 skills = self.skills.for_prompt(request, app, limit=6)
         except Exception as e:  # noqa: BLE001 - a half-written file must not stop the pass
             self.session.log(f"(skipped lessons/skills: {e})")
-        return lessons, skills
+        return lessons, skills, list(task.advice)
 
     # ------------------------------------------------------------------ recording steps
 
@@ -226,7 +235,7 @@ class SkillDriver:
         task.actions += 1
         task.method = "step"
         task.candidate = None  # the brain acted on its own: whatever finishes the task now, it is not the routine
-        if outcome != "ok" or action.kind == "wait":
+        if not succeeded(outcome) or action.kind == "wait":
             return
         target, _, _ = resolve(action, obs)
         if action.targets_screen and target is None:
@@ -245,12 +254,22 @@ class SkillDriver:
 
     # ------------------------------------------------------------------ running skills
 
-    def world(self, memory: dict | None = None) -> World:
-        sess = self.session
-        budget = Budget(self._s.skill_max_actions, self._s.skill_max_seconds)
+    def world(self, memory: dict | None = None, label: str = "Running the routine",
+              every: Callable[[World], None] | None = None) -> World:
+        """A World on the session's app. While it runs, the panel shows "<label> · N actions · 3m10s" every few
+        seconds; `every` runs at the same moments (e.g. saving a skill's memory)."""
+        sess, s = self.session, self._s
+        budget = Budget(s.skill_max_actions, s.skill_max_seconds, s.stall_actions, s.stall_seconds)
+
+        def progress(w: World) -> None:
+            sess._status("acting", f"{label} · {w.actions} actions · {fmt_duration(w.clock() - w._started)}")
+            if every is not None:
+                every(w)
+
         return World(sess.observer, _Executing(sess.runner, sess.control), pid=sess.target_pid, cancel=sess.cancel,
                      control=sess.control, log=sess.log, say=sess.say, budget=budget, memory=memory,
-                     clock=sess.clock, sleep=sess.sleep, on_retarget=self._retarget)
+                     clock=sess.clock, sleep=sess.sleep, on_retarget=self._retarget, on_progress=progress,
+                     pixels=sess.pixels)
 
     def _retarget(self, action: Action) -> int | None:
         self.session._retarget(action)
@@ -275,9 +294,22 @@ class SkillDriver:
         if not skill.enabled:
             sess.recent.append(f"skill {name} -> not done: it is disabled after failing {skill.fail_streak} times")
             return 1
+        sess.check_covered()
         sess._status("acting", f"Running skill {skill.name}")
-        world = self.world(memory=skill.memory)
-        result = run_skill(skill, args, world)
+        keeps_memory = self.skills is not None and skill.kind == "routine"
+        saved = {"at": sess.clock()}
+
+        def save_now_and_then(w: World) -> None:
+            if keeps_memory and w.clock() - saved["at"] >= MEMORY_SAVE_EVERY:
+                saved["at"] = w.clock()
+                self.skills.save_memory(skill.name, w.memory)
+
+        world = self.world(memory=skill.memory, label=f"Running skill {skill.name}", every=save_now_and_then)
+        try:
+            result = run_skill(skill, args, world)
+        finally:  # however it ended: done, failed, stopped by you, or an error in Wingman itself
+            if keeps_memory:
+                self.skills.save_memory(skill.name, world.memory)
         task = self._task()
         task.actions += result.actions
         task.method = skill.kind
@@ -286,8 +318,6 @@ class SkillDriver:
             task.used_skills.append(skill.name)
         ok, secs = task.skill_runs.get(skill.name, [True, 0.0])
         task.skill_runs[skill.name] = [ok and result.success, secs + result.seconds]
-        if self.skills is not None and skill.kind == "routine":
-            self.skills.save_memory(skill.name, world.memory)
         line = f"ran skill {skill.name} -> {result.describe()}"
         sess.recent.append(line)
         sess.log(f"⚡ {line}  ({result.seconds:.1f}s, {result.actions} actions)")
@@ -301,6 +331,53 @@ class SkillDriver:
 
     def should_escalate(self, passes: int) -> bool:
         return self.can_escalate() and passes >= self._s.automate_after
+
+    # ------------------------------------------------------------------ when stepping is stuck
+
+    def next_rung(self) -> str:
+        """What to try when stepping is stuck: "automate" (once, with a coder), then "rethink" (with a
+        deliberate model, settings.rethinks times), then "stop"."""
+        if self.can_escalate():
+            return "automate"
+        if self.can_rethink():
+            return "rethink"
+        return "stop"
+
+    def can_rethink(self) -> bool:
+        return self.deliberate is not None and self._task().rethinks < self._s.rethinks
+
+    def rethink(self) -> int:
+        """Ask the deliberate model what is going wrong; its advice goes into every later pass, and the loop guard
+        starts over so the brain gets a real second chance."""
+        sess, task = self.session, self._task()
+        task.rethinks += 1
+        sess._status("thinking", "rethinking")
+        sess.log("💡 I'm stuck: asking for a second opinion")
+        try:
+            look = self.world()
+            screen, app = look.describe(), look.app()
+            advice = author.rethink(self.deliberate, task.goal or "; ".join(sess.requests[-1:]), screen,
+                                    sess.recent[task.recent_start:], task.last_check, app)
+        except Halt:
+            return 0
+        except Exception as e:  # noqa: BLE001 - no advice; the ladder goes on
+            sess.log(f"❌ could not get advice: {e}")
+            return 1
+        if advice:
+            task.advice = [advice]
+            sess.log(f"💡 {advice}")
+            sess.recent.append(f"asked for advice -> {advice}")
+        sess.reset_loop_guard()
+        return 1
+
+    def stuck_message(self) -> str:
+        """What it is stuck on, in plain words: its last look at the screen and the last tries that failed."""
+        task = self._task()
+        lines = self.session.recent[task.recent_start:]
+        failed = [l for l in lines if NO_CHANGE_MARK in l or "-> not done" in l or "-> error" in l or "failed" in l]
+        tries = "; ".join(l.split(NO_CHANGE_MARK)[0] for l in (failed or lines)[-3:])
+        where = task.last_check or "the request is not done"
+        return f"I'm stuck: {where}." + (f" Last tries: {tries}." if tries else "")
 
     @property
     def verifying(self) -> bool:
@@ -336,6 +413,7 @@ class SkillDriver:
             sess.recent.append(f"automate -> not done: no routine attempts left for this request ({problem})")
             return 1
         lessons = self.memory.lessons_for([task.app], limit=6) if self.memory is not None and task.app else []
+        sess.check_covered()
         dev = develop(self.coder, goal, lambda memory: self.world(memory=memory), left, code=code, problem=problem,
                       trace=trace, notes=notes, facts=facts, tried=sess.recent[task.recent_start:], lessons=lessons,
                       stop=sess._interrupted, log=sess.log, status=sess._status)
@@ -357,6 +435,8 @@ class SkillDriver:
         sess.recent.append(line)
         if r is not None and (dev.success or dev.halted):
             sess.log(f"🤖 {line}  ({r.seconds:.1f}s, {r.actions} actions)")
+        if not dev.success and not dev.halted and dev.attempts and self.can_rethink() and not sess._interrupted():
+            self.rethink()  # the routine is out of tries and the request is still not done: next rung
         return max(dev.actions, 1)
 
     # ------------------------------------------------------------------ learning (learner thread)

@@ -181,7 +181,7 @@ def test_bench_runs_every_supported_task_with_risky_actions_allowed(tmp_path, ca
                      suite=fake_suite(record), log=logs.append)
     assert code == 0
     agent = made[0]
-    assert "catch" not in record["task_ids"] and "tictactoe-random" in record["task_ids"]
+    assert "catch" in record["task_ids"] and "tictactoe-random" in record["task_ids"]
     assert record["label"] == "qwen3-vl-fast+claude" and record["close_page"] is close_chrome_windows_with
     assert record["results_path"] == tmp_path / "bench" / "results.jsonl"
     assert agent.confirm("press Submit", "risky") is True and any("risky actions are allowed" in l for l in logs)

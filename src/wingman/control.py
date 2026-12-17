@@ -43,6 +43,8 @@ class Control:
         # don't need to stop it (takeover_pauses=False). Esc Esc and the stop button always do.
         self.takeover_pauses = takeover_pauses
         self.last_user_move = 0.0
+        self.last_user_input = 0.0  # any input of yours: keys, clicks, mouse moves
+        self._guard_until = 0.0  # while the agent uses your cursor/keyboard, your input pauses it
         self.tap_ok = False
         self._acting_until = 0.0
         self._last_esc = 0.0
@@ -55,6 +57,18 @@ class Control:
     # agent side
     def user_idle_for(self) -> float:
         return time.monotonic() - self.last_user_move
+
+    def user_quiet_for(self) -> float:
+        """Seconds since you last typed, clicked or moved the mouse."""
+        return time.monotonic() - self.last_user_input
+
+    def guard_foreground(self, seconds: float) -> None:
+        """The agent is using (or about to use) the foreground lane: for `seconds`, your input counts as taking
+        over and pauses it, even in live mode where your input elsewhere is otherwise ignored."""
+        self._guard_until = max(self._guard_until, time.monotonic() + seconds)
+
+    def guarding(self) -> bool:
+        return time.monotonic() < self._guard_until
 
     def wait_user_idle(self, quiet: float = 0.6, timeout: float = 3.0) -> bool:
         """Block until the user's mouse has been still for `quiet` seconds. False if it never was."""
@@ -223,27 +237,31 @@ class Control:
         if tagged or self.dialog_open.is_set():
             return
         now = time.monotonic()
+        self.last_user_input = now
         if keycode == ESC_KEYCODE:
             if now - self._last_esc <= DOUBLE_ESC_WINDOW:
                 self.killed.set()
             self._last_esc = now
             return
-        if self.takeover_pauses and now > self._acting_until and not self.ui_owns(None):
+        if (self.takeover_pauses or self.guarding()) and now > self._acting_until and not self.ui_owns(None):
             self.paused.set()
 
     def on_pointer(self, is_move: bool, pos: tuple[float, float], tagged: bool) -> None:
-        if tagged or self.dialog_open.is_set() or time.monotonic() <= self._acting_until or self.ui_owns(pos):
+        now = time.monotonic()
+        if tagged or self.dialog_open.is_set() or now <= self._acting_until or self.ui_owns(pos):
             self._last_pos = pos
             return
-        if not self.takeover_pauses:
+        self.last_user_input = now
+        guarding = self.guarding()
+        if not self.takeover_pauses and not guarding:
             if is_move:
-                self.last_user_move = time.monotonic()
+                self.last_user_move = now
             return
         if not is_move:
             self.paused.set()
             return
-        self.last_user_move = time.monotonic()
-        if not self.moves_pause and not self.executing.is_set():
+        self.last_user_move = now
+        if not guarding and not self.moves_pause and not self.executing.is_set():
             self._last_pos = pos
             return
         if self._last_pos is not None:

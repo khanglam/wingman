@@ -44,7 +44,10 @@ class LiveSession:
                  control: Control, log: Callable[[str], None] = print, say: Callable[[str], None] | None = None,
                  run_log=None, clock: Callable[[], float] = time.monotonic,
                  on_status: Callable[[str, str], None] | None = None, ears=None, skills=None, memory=None,
-                 deliberate=None, coder=None):
+                 deliberate=None, coder=None, foreground=None, uncover=None, pixels=None):
+        """foreground / uncover: etiquette.ForegroundPolicy / UncoverPolicy (how it shares the cursor with you, and
+        what it does about a covered Chrome window); pixels: a world.WindowPixelSource for skills that read
+        pixels."""
         self.ears = ears  # speech-to-text for brains that cannot hear audio themselves
         # The app Wingman is working in. It keeps working there (reading it through Accessibility and capturing
         # its window) even if you switch to another app meanwhile.
@@ -76,6 +79,13 @@ class LiveSession:
         self._paused_announced = False
         self._retried_after_heard = False
         self._task_actions = 0
+        self._guard_from = 0  # the loop guard only looks at `recent` from here on (moved on after advice)
+        self.pixels = pixels
+        self.uncover = uncover
+        self._last_app = ""
+        for policy in (foreground, uncover):
+            if policy is not None:
+                policy.attach(self.log, self._status)
         self.skills = SkillDriver(self, skills, memory, deliberate, coder)
 
     # ------------------------------------------------------------------ inputs (any thread)
@@ -111,6 +121,11 @@ class LiveSession:
             return
         self.requests, self.recent, self.typed = [], [], []
         self._acted_on_sig = None
+        self._guard_from = 0
+
+    def reset_loop_guard(self) -> None:
+        """Start the loop guard over: what was done before no longer counts as going in circles."""
+        self._guard_from = len(self.recent)
 
     def wait_for_learning(self, timeout: float = 10.0) -> bool:
         """Block until skills and lessons from finished tasks are written (they are learned in the background)."""
@@ -222,6 +237,8 @@ class LiveSession:
         self.task_active = True
         self.steps = 0
         self._want_full = True
+        if self.uncover is not None and not was_active:
+            self.uncover.new_task()
         self.skills.begin(text, was_active)
 
     # ------------------------------------------------------------------ one pass
@@ -229,11 +246,17 @@ class LiveSession:
     def _pass(self, early: bool) -> None:
         self.cancel.clear()
         self._status("thinking", "getting a head start while you talk" if early else "")
+        if not early:
+            self.check_covered()
         frame = self.screen.latest()
         obs, image = self._observe(frame)
-        self.skills.commit_batch(self._note_if_nothing_changed(obs))
+        self._last_app = obs.app
+        changed = self._note_if_nothing_changed(obs)
+        self.skills.commit_batch(changed)
+        if changed is not None:
+            self.runner.effect(changed)  # an input method that keeps doing nothing in this app is dropped
         audio = self._audio_for_pass(early)
-        lessons, skills = self.skills.context(obs.app)
+        lessons, skills, advice = self.skills.context(obs.app)
         ctx = LiveContext(
             requests=list(self.requests), recent=list(self.recent), app=obs.app,
             elements=[e.line(obs.geometry) for e in obs.elements[: self.s.max_elements]],
@@ -241,7 +264,7 @@ class LiveSession:
             new_speech_audio=audio is not None,
             speech_in_progress=early,
             screen_size=(obs.geometry.image_w, obs.geometry.image_h) if obs.geometry else None,
-            lessons=lessons, skills=skills,
+            lessons=lessons, skills=skills, advice=advice,
         )
         profile = self.brain.profile
         system = live_system_prompt(image is not None, self.brain.hears_audio, profile.coord_scale,
@@ -272,6 +295,8 @@ class LiveSession:
                         self.skills.heard(item.text)
                         self.log(f"🗣  {item.text}")
                 elif isinstance(item, Check):
+                    if not early:
+                        self.skills.checked(item.text)
                     if item.complete and not early and (self._task_actions or executed or self.steps):
                         done = True
                         self._end_task(f"✅ {item.text}")
@@ -316,13 +341,16 @@ class LiveSession:
                     self._retarget(item)
                     self.recent.append(f"[{obs.app}] {said} -> {outcome}")
                     self.skills.record(item, obs, outcome)
-                    if _going_in_circles(self.recent):
-                        if self.skills.can_escalate():
+                    if _going_in_circles(self.recent[self._guard_from:]):
+                        rung = self.skills.next_rung()
+                        if rung == "automate":
                             self.log("🤖 I keep repeating myself: this looks like a job for a routine")
                             pending = Automate("")
-                            break
-                        self._end_task("🛑 Stopped: I was repeating the same action without getting anywhere.")
-                        done = True
+                        elif rung == "rethink":
+                            pending = RETHINK
+                        else:
+                            self._give_up()
+                            done = True
                         break
                     self.log(f"▶ {said}  ({at:.1f}s)" + ("" if outcome == "ok" else f"  → {outcome}"))
                     if item.kind in SCREEN_REPLACING_KINDS:
@@ -369,7 +397,7 @@ class LiveSession:
             self._task_actions += self.skills.automate()
             if self._interrupted():
                 return
-        if self.steps >= self.s.live_max_steps:
+        if self.s.live_max_steps and self.steps >= self.s.live_max_steps:
             self._end_task(f"🛑 stopped after {self.steps} passes without finishing")
             return
         self._status("watching", "checking the result")
@@ -378,11 +406,28 @@ class LiveSession:
 
     def _run_pending(self, item) -> int:
         """Run what the brain's line asked for after its stream closed. Returns the actions taken."""
+        if item is RETHINK:
+            return self.skills.rethink()
         if isinstance(item, SkillCall):
             return self.skills.run_skill(item.name, item.args)
         if isinstance(item, Automate):
             return self.skills.automate(item.goal)
         return self.skills.unverified(item.text)
+
+    def check_covered(self) -> None:
+        """Before working in the target app: a fully covered Chrome window shows stale pixels and builds no page
+        tree, so bring it forward (once per task) or warn, as settings.uncover_target says."""
+        if self.uncover is not None and self.target_pid is not None:
+            self.uncover.check(self.target_pid, self._last_app)
+
+    def _give_up(self) -> None:
+        """The last rung: stop, and say plainly what it is stuck on."""
+        if self.skills.deliberate is None:
+            self._end_task("🛑 Stopped: I was repeating the same action without getting anywhere.")
+            return
+        message = self.skills.stuck_message()
+        self.say(message)
+        self._end_task(f"🛑 {message}")
 
     def _observe(self, frame) -> tuple[Observation, object]:
         # App, pid and UI elements of the target app (the frontmost one if there is no target yet).
@@ -478,6 +523,7 @@ class LiveSession:
         self.task_active = False
         self._want_full = self._want_early = False
         self.pending_audio, self.partial_audio, self.typed = [], None, []
+        self.runner.release_keys()
         self.skills.finish(message.startswith("✅"), message)
 
     def _interrupt_reason(self) -> str:
@@ -524,6 +570,7 @@ def friendly(action: Action, obs: Observation) -> str:
 
 
 NO_CHANGE = " (but NOTHING changed"
+RETHINK = object()  # pending work after a pass: ask the deliberate model for advice
 
 
 def _going_in_circles(recent: list[str], n: int = 3, futile: int = 4) -> bool:

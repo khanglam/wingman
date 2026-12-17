@@ -14,6 +14,7 @@ Reply with exactly ONE flat JSON object and nothing else. "action" is always a s
 {{"thought": "...", "action": "right_click", "element": 5}}
 {{"thought": "...", "action": "type", "text": "hello world", "element": 3}}   ("element" optional: clicked first; "\\n" = Return)
 {{"thought": "...", "action": "key", "keys": "cmd+l"}}   (return, esc, tab, space, delete, up/down/left/right, cmd/shift/alt/ctrl+<key>)
+{{"thought": "...", "action": "select", "element": 7, "text": "Medium"}}   (choose an option in a pop-up menu or drop-down)
 {{"thought": "...", "action": "scroll", "dy": -5}}   (negative = down; optional "element" to scroll inside)
 {{"thought": "...", "action": "open_app", "app": "Safari"}}
 {{"thought": "...", "action": "open_url", "url": "https://example.com"}}

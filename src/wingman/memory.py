@@ -3,12 +3,15 @@ that are fed back into later runs in the same app.
 
 Runs are JSONL under ~/.wingman/runs/ (also the training data if you later fine-tune a model on its best runs).
 Lessons live in ~/.wingman/lessons.json. Live mode appends one line per finished task to ~/.wingman/scores.jsonl
-(how it was done, whether it worked, how long it took), which is how improvement is measured.
+(how it was done, whether it worked, how long it took), which is how improvement is measured. Which input methods
+work in which app (lanes.Capability) is kept in ~/.wingman/capabilities.json, so it is not relearned.
 """
 
 from __future__ import annotations
 
 import json
+import os
+import tempfile
 import time
 from dataclasses import dataclass
 from pathlib import Path
@@ -93,6 +96,64 @@ class Memory:
             except json.JSONDecodeError:
                 continue
         return out
+
+
+class CapabilityStore:
+    """Per app (bundle id): its name and the input methods that worked or did nothing there, one entry per action
+    kind and method. Loaded into the executor at start; updated whenever what it knows changes."""
+
+    def __init__(self, home: Path):
+        self.home = Path(home)
+        self.path = self.home / "capabilities.json"
+
+    def apps(self) -> dict[str, dict]:
+        try:
+            data = json.loads(self.path.read_text())
+        except (OSError, ValueError):
+            return {}
+        return data if isinstance(data, dict) else {}
+
+    def load(self) -> list:
+        from wingman.lanes import Capability
+
+        caps = []
+        for bundle, entry in self.apps().items():
+            for d in entry.get("capabilities", []) if isinstance(entry, dict) else []:
+                try:
+                    caps.append(Capability.from_dict({**d, "bundle": bundle}))
+                except TypeError:
+                    continue
+        return sorted(caps, key=lambda c: c.at)  # the newest success per kind is loaded last, so it wins
+
+    def merge(self, caps: list, names: dict[str, str] | None = None) -> bool:
+        """Record `caps` (newer facts replace older ones for the same app, kind and method). True if it changed."""
+        data, changed = self.apps(), False
+        for c in caps:
+            if not c.bundle:
+                continue
+            entry = data.setdefault(c.bundle, {"name": "", "capabilities": []})
+            name = (names or {}).get(c.bundle)
+            if name and entry.get("name") != name:
+                entry["name"], changed = name, True
+            items = entry.setdefault("capabilities", [])
+            new = {"kind": c.kind, "method": c.method, "lane": c.lane, "ok": c.ok, "at": round(c.at, 3)}
+            old = next((d for d in items if d.get("kind") == c.kind and d.get("method") == c.method), None)
+            if old is None:
+                items.append(new)
+                changed = True
+            elif (old.get("ok"), old.get("lane")) != (c.ok, c.lane):
+                old.update(new)
+                changed = True
+        for bundle, name in (names or {}).items():
+            if bundle and name and bundle in data and data[bundle].get("name") != name:
+                data[bundle]["name"], changed = name, True
+        if changed:
+            self.home.mkdir(parents=True, exist_ok=True)
+            fd, tmp = tempfile.mkstemp(dir=self.home, prefix=".capabilities.", suffix=".tmp")
+            with os.fdopen(fd, "w") as f:
+                json.dump(data, f, indent=1, sort_keys=True)
+            os.replace(tmp, self.path)
+        return changed
 
 
 class RunLog:

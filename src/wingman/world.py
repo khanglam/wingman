@@ -3,10 +3,15 @@
 Saved skills (recorded macros and model-written routines) run against a `World` instead of asking a model
 what to do at every step, which is what makes them fast. Every action still goes through the ActionRunner, so
 the safety gate, the kill switch and the "never touch Wingman's own console" rule apply to skills as well.
+
+A skill may run for hours (a game, a long queue), so what stops it is lack of progress, not a fixed cap: a
+watchdog halts it when many actions in a row, or a long stretch of time, leave the app exactly as it was. The
+budget is only a generous safety valve. A skill can declare progress the app's state does not show (w.progress).
 """
 
 from __future__ import annotations
 
+import math
 import threading
 import time
 from dataclasses import dataclass, field, replace
@@ -14,11 +19,17 @@ from typing import Callable
 
 from wingman.actions import Action
 from wingman.perception import Element, Observation
+from wingman.runner import succeeded
 
 
 class Halt(BaseException):
-    """The skill must stop now: you pressed stop, said something new, denied an action, or a budget ran out.
-    A BaseException so that `except Exception` inside model-written code cannot swallow it."""
+    """The skill must stop now: you pressed stop, said something new, denied an action, a budget ran out, or it
+    stalled. A BaseException so that `except Exception` inside model-written code cannot swallow it.
+    by_user=False marks a stop that is the skill's own doing (a budget, a stall): worth a repair."""
+
+    def __init__(self, reason: str = "", by_user: bool = True):
+        super().__init__(reason)
+        self.by_user = by_user
 
 
 class Finished(BaseException):
@@ -32,8 +43,21 @@ class Finished(BaseException):
 
 @dataclass
 class Budget:
-    max_actions: int = 400
-    max_seconds: float = 900.0
+    """Safety valves for one run, not the stop rule (that is the stall watchdog). 0 = unlimited."""
+
+    max_actions: int = 100_000
+    max_seconds: float = 8 * 3600.0
+    stall_actions: int = 30      # this many actions in a row that leave the app unchanged = stalled
+    stall_seconds: float = 600.0  # the app unchanged this long, actions or not = stalled
+
+
+def fmt_duration(seconds: float) -> str:
+    seconds = int(seconds)
+    if seconds < 60:
+        return f"{seconds}s"
+    if seconds < 3600:
+        return f"{seconds // 60}m{seconds % 60:02d}s"
+    return f"{seconds // 3600}h{seconds % 3600 // 60:02d}m"
 
 
 @dataclass(frozen=True)
@@ -68,6 +92,77 @@ def relocate(obs: Observation, el: "El") -> Element | None:
     beats order, because unlabeled twins (empty board squares, blank fields) shift order as they fill in."""
     twins = [e for e in obs.elements if e.role == el.locator.role and e.label == el.locator.label]
     return min(twins, key=lambda e: (e.center[0] - el.x) ** 2 + (e.center[1] - el.y) ** 2, default=None)
+
+
+MAX_GRID_CELLS = 40_000  # w.pixels samples coarser than one cell per point above this
+
+
+class PixelGrid:
+    """What w.pixels returns: plain tuples of (r, g, b) tuples, row by row, plus a few lookups in screen points.
+    Nothing in it leads back to Wingman or to numpy. The colour tolerance defaults to 60 per channel: sRGB red
+    reads back as (234, 51, 35) on the built-in display (docs/experiments.md)."""
+
+    __slots__ = ("x", "y", "step", "rows")
+
+    def __init__(self, x: float, y: float, step: float, rows: tuple):
+        self.x, self.y, self.step, self.rows = x, y, step, rows
+
+    @property
+    def width(self) -> int:
+        return len(self.rows[0]) if self.rows else 0
+
+    @property
+    def height(self) -> int:
+        return len(self.rows)
+
+    def at(self, x: float, y: float) -> tuple[int, int, int]:
+        """Colour at a screen point inside the grid."""
+        row = min(max(int((float(y) - self.y) / self.step), 0), self.height - 1)
+        col = min(max(int((float(x) - self.x) / self.step), 0), self.width - 1)
+        return self.rows[row][col]
+
+    def find_color(self, rgb, tol: int = 60, limit: int = 5000) -> list[tuple[float, float]]:
+        """Screen points (cell centres) whose colour is within `tol` of `rgb` on every channel."""
+        r0, g0, b0 = (int(v) for v in rgb)
+        tol = int(tol)
+        out = []
+        for j, row in enumerate(self.rows):
+            for i, (r, g, b) in enumerate(row):
+                if abs(r - r0) <= tol and abs(g - g0) <= tol and abs(b - b0) <= tol:
+                    out.append((self.x + (i + 0.5) * self.step, self.y + (j + 0.5) * self.step))
+                    if len(out) >= limit:
+                        return out
+        return out
+
+    def box(self, rgb, tol: int = 60) -> tuple[float, float, float, float] | None:
+        """Bounding box (x, y, w, h) in screen points of the cells matching `rgb`, or None."""
+        points = self.find_color(rgb, tol, limit=10**9)
+        if not points:
+            return None
+        xs, ys = [p[0] for p in points], [p[1] for p in points]
+        half = self.step / 2
+        return (min(xs) - half, min(ys) - half, max(xs) - min(xs) + self.step, max(ys) - min(ys) + self.step)
+
+
+class WindowPixelSource:
+    """Captures of an app's window (pixels.WindowPixels), one capturer per process."""
+
+    def __init__(self):
+        self._by_pid: dict = {}
+
+    def _for(self, pid):
+        from wingman.pixels import WindowPixels
+
+        if pid not in self._by_pid:
+            self._by_pid[pid] = WindowPixels(pid)
+        return self._by_pid[pid]
+
+    def grab(self, pid, region=None):
+        return None if pid is None else self._for(pid).grab(region)
+
+    def window(self, pid):
+        found = None if pid is None else self._for(pid).window()
+        return found[1] if found else None
 
 
 def _has(el: "El", text: str) -> bool:
@@ -120,7 +215,11 @@ class World:
                  control=None, log: Callable[[str], None] = print, say: Callable[[str], None] | None = None,
                  budget: Budget | None = None, memory: dict | None = None, coord_scale: int = 0,
                  clock: Callable[[], float] = time.monotonic, sleep: Callable[[float], None] = time.sleep,
-                 on_retarget: Callable[[Action], int | None] | None = None):
+                 on_retarget: Callable[[Action], int | None] | None = None,
+                 on_progress: Callable[["World"], None] | None = None, progress_every: float = 3.0,
+                 pixels=None):
+        """on_progress is called at most every `progress_every` seconds while the skill runs (status lines,
+        saving its memory), from the skill's own thread. pixels: a PixelSource for w.pixel/w.pixels/w.window."""
         self.observer = observer
         self.runner = runner
         self.pid = pid
@@ -142,9 +241,18 @@ class World:
         self.seen_values: dict[str, None] = {}
         self._started = clock()
         self._obs: Observation | None = None
-        self._stale = True
         # What wait_change() compares against: the last read, or the screen just before the last action.
         self._baseline: Observation | None = None
+        self._on_progress = on_progress
+        self._progress_every = progress_every
+        self._reported = self._started
+        # Stall watchdog: the app's state seen last, when it last changed, actions since it last changed.
+        self._last_sig: tuple | None = None
+        self._changed_at = self._started
+        self._unchanged_actions = 0
+        self._pixels = pixels
+        self._last_pixels: dict[tuple, int] = {}  # region -> hash of what it showed: changed pixels are progress
+        self.held: list[str] = []  # keys held down with key_down, released when the skill ends
 
     # ------------------------------------------------------------------ seeing
 
@@ -152,7 +260,6 @@ class World:
         """Read the screen now. Returns every element, in reading order."""
         self.check()
         self._obs = self._baseline = self._observe()
-        self._stale = False
         return self._els()
 
     def find(self, role: str | None = None, text: str | None = None, label: str | None = None,
@@ -209,7 +316,7 @@ class World:
             self._sleep(0.1)
             self.check()
             obs = self._observe()
-            self._obs, self._stale = obs, False
+            self._obs = obs
             sig, now = signature(obs), self.clock()
             if sig != last:
                 changed_at, last = now, sig
@@ -254,6 +361,82 @@ class World:
     def open_url(self, url: str) -> bool:
         return self._act(Action("open_url", url=str(url)), None)
 
+    def select(self, el: El, option: str) -> bool:
+        return self._act(Action("select", text=str(option)), el)
+
+    def adjust(self, el: El, steps: int) -> bool:
+        return self._act(Action("adjust", dy=int(steps)), el)
+
+    def key_down(self, keys: str) -> bool:
+        keys = str(keys).strip().lower()
+        ok = self._act(Action("key_down", keys=keys), None)
+        if ok and keys not in self.held:
+            self.held.append(keys)
+        return ok
+
+    def key_up(self, keys: str) -> bool:
+        keys = str(keys).strip().lower()
+        if keys in self.held:
+            self.held.remove(keys)
+        return self._act(Action("key_up", keys=keys), None)
+
+    def release_keys(self) -> None:
+        """Let go of every held key. Runs when the skill ends for any reason, so it skips the stop checks."""
+        obs = None
+        for keys in list(self.held):
+            try:
+                obs = obs or self.observer.observe(vision=False, pid=self.pid)
+                self.runner.run(Action("key_up", keys=keys), obs)
+            except Exception:  # noqa: BLE001 - the executor also releases everything on stop
+                pass
+        self.held.clear()
+
+    def window(self) -> tuple[float, float, float, float]:
+        """The app's window (x, y, w, h) in screen points."""
+        self.check()
+        frame = self._need_pixels().window(self.pid)
+        if frame is None:
+            raise RuntimeError("the app has no window on screen (minimized or closed)")
+        return tuple(float(v) for v in frame)
+
+    def pixel(self, x: float, y: float) -> tuple[int, int, int]:
+        """Colour at a screen point, from a fresh capture of the app's window."""
+        frame = self._grab((float(x), float(y), 1.0, 1.0))
+        return frame.pixel(float(x), float(y))
+
+    def pixels(self, x: float, y: float, w: float, h: float) -> "PixelGrid":
+        """A fresh capture of a screen-point rectangle as a read-only grid (one cell per point, coarser for big
+        areas)."""
+        x, y, w, h = float(x), float(y), max(float(w), 1.0), max(float(h), 1.0)
+        frame = self._grab((x, y, w, h))
+        step = max(1, math.ceil(math.sqrt(w * h / MAX_GRID_CELLS)))
+        stride = max(1, round(step * frame.scale))
+        rows = tuple(tuple(tuple(px) for px in row) for row in frame.region(x, y, w, h)[::stride, ::stride].tolist())
+        self._pixels_progress((x, y, w, h), hash(rows))
+        return PixelGrid(x, y, float(step), rows)
+
+    def _need_pixels(self):
+        if self._pixels is None:
+            raise RuntimeError("reading pixels is not available here")
+        return self._pixels
+
+    def _grab(self, region: tuple[float, float, float, float]):
+        self.check()
+        frame = self._need_pixels().grab(self.pid, region)
+        if frame is None:
+            raise RuntimeError("the app's window cannot be captured (minimized, closed or off screen)")
+        if region[2] <= 1 and region[3] <= 1:
+            self._pixels_progress(region, hash(frame.pixel(region[0], region[1])))
+        return frame
+
+    def _pixels_progress(self, region: tuple, digest: int) -> None:
+        """A canvas changes nothing the Accessibility tree shows; changed pixels still count as progress."""
+        before = self._last_pixels.get(region)
+        self._last_pixels[region] = digest
+        if before is not None and before != digest:
+            self._unchanged_actions = 0
+            self._changed_at = self.clock()
+
     def wait(self, seconds: float = 0.5) -> None:
         end = self.clock() + max(0.0, min(float(seconds), 30.0))
         while True:  # in slices, so stop / speaking ends a long wait at once
@@ -262,11 +445,17 @@ class World:
             if left <= 0:
                 break
             self._sleep(min(left, 0.1))
-        self._stale = True
 
     def say(self, text: str) -> None:
         self.log(f"💬 {text}")
         self._say(str(text))
+
+    def progress(self, reason: str = "") -> None:
+        """Progress the app's state does not show (a counter elsewhere, a long wait that is expected)."""
+        self._unchanged_actions = 0
+        self._changed_at = self.clock()
+        if reason:
+            self.trace.append(f"progress: {reason}")
 
     def note(self, text: str) -> None:
         self.notes.append(str(text))
@@ -287,10 +476,16 @@ class World:
             raise Halt("interrupted")
         if self.control is not None and (self.control.killed.is_set() or self.control.paused.is_set()):
             raise Halt("stopped by you")
-        if self.actions >= self.budget.max_actions:
-            raise Halt(f"budget: {self.budget.max_actions} actions used")
-        if self.clock() - self._started >= self.budget.max_seconds:
-            raise Halt(f"budget: ran for {self.budget.max_seconds:.0f}s")
+        now, b = self.clock(), self.budget
+        if b.max_actions and self.actions >= b.max_actions:
+            raise Halt(f"budget: {b.max_actions} actions used", by_user=False)
+        if b.max_seconds and now - self._started >= b.max_seconds:
+            raise Halt(f"budget: ran for {fmt_duration(b.max_seconds)}", by_user=False)
+        if b.stall_seconds and now - self._changed_at >= b.stall_seconds:
+            raise Halt(f"stalled: nothing on screen changed for {fmt_duration(b.stall_seconds)}", by_user=False)
+        if self._on_progress is not None and now - self._reported >= self._progress_every:
+            self._reported = now
+            self._on_progress(self)
 
     def run_action(self, action: Action, target: Locator | None = None, appear_timeout: float = 2.0) -> str:
         """Run a recorded action (macro replay). The target is found by locator, waiting briefly for it to appear."""
@@ -318,22 +513,25 @@ class World:
                 raise TypeError(f"expected an element from w.find()/w.look(), got {type(el).__name__}")
             found = relocate(obs, el)
             if found is None:
-                self._obs, self._stale = obs, False
+                self._obs = obs
                 self.trace.append(f"{action.kind} {el.describe()} -> not on screen any more")
                 return False
             action.element = found.id
         outcome = self._execute(action, obs)
-        return outcome == "ok"
+        return succeeded(outcome)
 
     def _execute(self, action: Action, obs: Observation) -> str:
+        # `obs` was read just before this action, so it shows what the previous actions did.
+        if self.budget.stall_actions and self._unchanged_actions >= self.budget.stall_actions:
+            raise Halt(f"stalled: nothing on screen changed for {self.budget.stall_actions} actions", by_user=False)
         outcome = self.runner.run(action, obs)
+        self._unchanged_actions += 1
         self.actions += 1
-        self._stale = True
         self._baseline = obs
         self.trace.append(f"{action.describe()} -> {outcome}")
         if "DENIED" in outcome:
             raise Halt("you denied an action")
-        if outcome == "ok" and self._on_retarget is not None and action.kind in ("open_app", "open_url"):
+        if succeeded(outcome) and self._on_retarget is not None and action.kind in ("open_app", "open_url"):
             pid = self._on_retarget(action)
             if pid is not None:
                 self.pid = pid
@@ -341,6 +539,12 @@ class World:
 
     def _observe(self) -> Observation:
         obs = self.observer.observe(vision=False, pid=self.pid)
+        sig = signature(obs)
+        if sig != self._last_sig:
+            if self._last_sig is not None:
+                self._unchanged_actions = 0
+                self._changed_at = self.clock()
+            self._last_sig = sig
         for e in obs.elements:
             if e.label:
                 self.seen_labels.setdefault(e.label)
@@ -352,9 +556,9 @@ class World:
         return list(dict.fromkeys([*self.seen_labels, *self.seen_values]))
 
     def _current(self) -> list[El]:
-        if self._stale or self._obs is None:
-            return self.look()
-        return self._els()
+        # Every query reads the screen anew. A cached answer looked cheaper, but a routine polling
+        # `while not w.has_text(...)` then never saw the screen change and spun forever.
+        return self.look()
 
     def _els(self) -> list[El]:
         obs = self._obs

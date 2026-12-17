@@ -49,9 +49,6 @@ class FakeApp:
         if handler and action.kind == "click":
             handler(self, action)
 
-    def press_element(self, ref):
-        return False
-
 
 def make_world(app, *, clock=None, cancel=None, control=None, budget=None, confirm=True, memory=None, logs=None):
     clock = clock or FakeClock()

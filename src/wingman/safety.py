@@ -36,6 +36,8 @@ def needs_confirmation(action: Action, target: Element | None, mode: str) -> str
         label = f"{target.label} {target.value}"
         if m := RISKY_LABEL.search(label):
             return f"it clicks {target.role.removeprefix('AX')} \"{target.label or target.value}\" ({m.group(0)!r})"
+    if action.kind == "select" and action.text and (m := RISKY_LABEL.search(action.text)):
+        return f"it chooses \"{action.text}\" ({m.group(0)!r})"
     if action.kind == "key" and action.keys in RISKY_KEYS:
         return f"{action.keys} can delete or quit"
     if action.kind == "type" and action.text and (m := RISKY_TEXT.search(action.text)):

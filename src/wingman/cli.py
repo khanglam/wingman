@@ -1,4 +1,4 @@
-"""wingman run "goal" | chat | listen | live | skills | bench | doctor | models"""
+"""wingman run "goal" | chat | listen | live | skills | apps | bench | doctor | models"""
 
 from __future__ import annotations
 
@@ -54,6 +54,8 @@ def build_parser() -> argparse.ArgumentParser:
     bench.add_argument("--compare", nargs=2, metavar=("LABEL_A", "LABEL_B"), help="compare two labels and exit")
     bench.add_argument("--results", type=Path, help="results file (default ~/.wingman/bench/results.jsonl)")
     bench.add_argument("--config", type=Path)
+    apps = sub.add_parser("apps", help="what Wingman knows per app: input methods that work, lessons, skills")
+    apps.add_argument("--config", type=Path)
     sk = sub.add_parser("skills", help="list learned skills; `skills show NAME` prints one, `skills rm NAME` deletes it")
     sk.add_argument("op", nargs="?", choices=["list", "show", "rm"], default="list")
     sk.add_argument("name", nargs="?")
@@ -78,7 +80,8 @@ def _settings(args) -> Settings:
 def _build_agent(s: Settings, args, updates: queue.Queue, ask):
     from wingman.agent import Agent
     from wingman.control import Control
-    from wingman.executor import DryRunExecutor, MacExecutor
+    from wingman.etiquette import ForegroundPolicy, mac_executor
+    from wingman.executor import DryRunExecutor
     from wingman.memory import Memory
     from wingman.perception import MacObserver, host_app_pid
     from wingman.safety import ask_dialog
@@ -87,7 +90,9 @@ def _build_agent(s: Settings, args, updates: queue.Queue, ask):
     if not control.start():
         print("⚠️  Input watcher is off (grant Input Monitoring to your terminal): double-Esc and mouse takeover "
               "won't work. Ctrl+C in this terminal still stops a run.")
-    executor = DryRunExecutor() if args.dry_run else MacExecutor(on_acting=control.mark_acting)
+    foreground = ForegroundPolicy(control)
+    foreground.attach(print, lambda state, detail: None)
+    executor = DryRunExecutor() if args.dry_run else mac_executor(control, foreground)
     agent = Agent(
         settings=s,
         observer=MacObserver(s.screenshot_width, s.max_elements),
@@ -180,16 +185,18 @@ def cmd_live(args) -> int:
 
     from wingman.author import role_clients
     from wingman.control import Control
-    from wingman.executor import DryRunExecutor, MacExecutor
+    from wingman.etiquette import ForegroundPolicy, UncoverPolicy, mac_executor
+    from wingman.executor import DryRunExecutor
     from wingman.live.brains import make_brain
     from wingman.live.ptt import PushToTalk
     from wingman.live.screen_stream import ScreenStream
     from wingman.live.session import LiveSession
-    from wingman.memory import Memory, RunLog
+    from wingman.memory import CapabilityStore, Memory, RunLog
     from wingman.perception import MacObserver, host_app_pid
     from wingman.runner import ActionRunner
     from wingman.safety import ask_dialog
     from wingman.skills import SkillStore
+    from wingman.world import WindowPixelSource
 
     s = _settings(args)
     if not args.terminal:
@@ -204,8 +211,11 @@ def cmd_live(args) -> int:
     control = Control(moves_pause=False)
     if not control.start():
         print("⚠️  Input watcher is off (grant Input Monitoring): double-Esc and takeover-pause won't work.")
-    executor = DryRunExecutor() if args.dry_run else MacExecutor(on_acting=control.mark_acting)
-    runner = ActionRunner(executor, control.confirm_via(ask_dialog), s.confirm, host_app_pid())
+    foreground = ForegroundPolicy(control)
+    executor = DryRunExecutor() if args.dry_run else mac_executor(control, foreground)
+    confirm = control.confirm_via(ask_dialog)
+    runner = ActionRunner(executor, confirm, s.confirm, host_app_pid(), capabilities=CapabilityStore(s.home))
+    uncover = UncoverPolicy(s.uncover_target, ask=confirm, foreground=foreground)
     screen = ScreenStream(fps=s.live_fps).start()
     if screen.wait_first_frame() is None:
         print("wingman: no screen frames (Screen Recording permission?)", file=sys.stderr)
@@ -219,7 +229,8 @@ def cmd_live(args) -> int:
     deliberate, coder = role_clients(s)
     session = LiveSession(s, brain, screen, MacObserver(s.screenshot_width, s.max_elements), runner, control,
                           say=say, run_log=run_log, skills=SkillStore(s.home), memory=Memory(s.home),
-                          deliberate=deliberate, coder=coder)
+                          deliberate=deliberate, coder=coder, foreground=foreground, uncover=uncover,
+                          pixels=WindowPixelSource())
     if brain.hears_audio:
         ptt = PushToTalk(session.on_speech_start, session.on_speech_partial, session.on_speech_end)
         control.on_talk_key = lambda down: ptt.press() if down else ptt.release()
@@ -248,6 +259,7 @@ def cmd_live(args) -> int:
     except KeyboardInterrupt:
         print()
     finally:
+        runner.release_keys()
         screen.stop()
         control.stop()
     return 0
@@ -332,8 +344,37 @@ def cmd_skills(args) -> int:
     return 0
 
 
-# The engine has no pixel reading or held keys yet, so these are only run when named.
-BENCH_UNSUPPORTED = {"catch": "needs pixel reading and held arrow keys"}
+# Tasks the engine cannot do yet; they run only when named.
+BENCH_UNSUPPORTED: dict[str, str] = {}
+
+
+def cmd_apps(args) -> int:
+    from wingman.memory import CapabilityStore, Memory
+    from wingman.skills import SkillStore
+
+    s = load_settings(args.config)
+    caps = CapabilityStore(s.home).apps()
+    lessons = Memory(s.home).lessons()
+    skills = SkillStore(s.home).all()
+    names = {entry.get("name") or bundle: bundle for bundle, entry in caps.items()}
+    names.update({l.app: names.get(l.app, "") for l in lessons if l.app not in names and l.app != "*"})
+    names.update({k.app: names.get(k.app, "") for k in skills if k.app and k.app not in names})
+    if not names:
+        print("nothing learned yet: it is learned in `wingman live` as it works in each app")
+        return 0
+    for name in sorted(names, key=str.lower):
+        bundle = names[name]
+        entry = caps.get(bundle, {})
+        works = sorted({f"{c['kind']}: {c['method']}" for c in entry.get("capabilities", []) if c.get("ok")})
+        fails = sorted({f"{c['kind']}: {c['method']}" for c in entry.get("capabilities", []) if not c.get("ok")})
+        n_lessons = sum(1 for l in lessons if l.app.lower() == name.lower())
+        n_skills = sum(1 for k in skills if k.app.lower() == name.lower())
+        print(f"{name}" + (f"  ({bundle})" if bundle and bundle != name else ""))
+        print(f"   works: {', '.join(works) or '-'}")
+        if fails:
+            print(f"   does nothing there: {', '.join(fails)}")
+        print(f"   {n_lessons} lesson(s), {n_skills} skill(s)")
+    return 0
 
 
 def cmd_bench(args, make_agent=None, suite=None, log=print) -> int:
@@ -395,7 +436,7 @@ def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
     try:
         return {"run": cmd_run, "chat": cmd_chat, "listen": cmd_listen, "live": cmd_live, "doctor": cmd_doctor,
-                "models": cmd_models, "skills": cmd_skills, "bench": cmd_bench}[args.cmd](args)
+                "models": cmd_models, "skills": cmd_skills, "apps": cmd_apps, "bench": cmd_bench}[args.cmd](args)
     except (KeyError, ValueError, FileNotFoundError, RuntimeError) as e:
         print(f"wingman: {e}", file=sys.stderr)
         return 2

@@ -18,6 +18,7 @@ from pathlib import Path
 
 from wingman.actions import Action
 from wingman.routines import run_routine
+from wingman.runner import succeeded
 from wingman.world import Halt, Locator, World
 
 KINDS = ("macro", "routine")
@@ -320,11 +321,11 @@ def replay_macro(skill: Skill, args: dict, world: World, settle_timeout: float =
         target = Locator.from_dict(step["target"]) if step.get("target") else None
         try:
             outcome = world.run_action(action, target)
-            if outcome != "ok":
+            if not succeeded(outcome):
                 return result(False, step=i, reason=outcome)
             world.wait_change(timeout=settle_timeout, settle=0.25)
         except Halt as h:
-            return result(False, step=i, reason=str(h), halted=not str(h).startswith("budget"))
+            return result(False, step=i, reason=str(h), halted=h.by_user)
     return result(True, f"replayed {len(skill.steps)} steps")
 
 

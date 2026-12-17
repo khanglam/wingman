@@ -1,6 +1,12 @@
-"""Runs one action safely. Shared by the step agent and the live session so both get the same guards:
+"""Runs one action safely. Shared by the step agent, the live session and skills so all get the same guards:
 Wingman's own terminal is off limits, risky actions need your OK, and targets are resolved from what is on
-screen right now."""
+screen right now.
+
+The executor decides how (background lane first, your cursor and keyboard only when nothing else can do it, see
+lanes.py) and reports it in an Outcome; the outcome string says when your cursor or keyboard was used. The
+runner also keeps the executor's per-app knowledge of which input methods work (CapabilityStore), so it is not
+relearned every session, and marks a method as not working there when it keeps reporting success to no effect.
+"""
 
 from __future__ import annotations
 
@@ -8,22 +14,39 @@ import os
 from typing import Callable
 
 from wingman.actions import POINTER_KINDS, Action
+from wingman.lanes import Outcome
 from wingman.perception import Element, Observation
 from wingman.safety import needs_confirmation
 
-HOST_BLOCKED_KINDS = POINTER_KINDS | {"type", "key", "scroll"}
-PRESSABLE_ROLES = {"AXButton", "AXLink", "AXCheckBox", "AXRadioButton", "AXMenuItem", "AXMenuBarItem", "AXTab",
-                   "AXTabButton", "AXDisclosureTriangle", "AXPopUpButton", "AXMenuButton"}
+HOST_BLOCKED_KINDS = POINTER_KINDS | {"type", "key", "scroll", "select", "adjust", "key_down", "key_up"}
+# Where "it said it worked but nothing changed" points at the method, not at a no-op target: text that did not go
+# in, a scroll that did not move, an option that was not chosen. A click on a disabled button or an occupied
+# square legitimately changes nothing, so clicks are never marked.
+NO_EFFECT_SUSPECT_KINDS = {"type", "scroll", "select"}
+NO_EFFECT_STRIKES = 2
+
+
+def succeeded(outcome: str) -> bool:
+    return outcome == "ok" or outcome.startswith("ok ")
 
 
 class ActionRunner:
     def __init__(self, executor, confirm: Callable[[str, str], bool], confirm_mode: str,
-                 host_pid: int | None = None, log: Callable[[str], None] = print):
+                 host_pid: int | None = None, log: Callable[[str], None] = print, capabilities=None):
+        """capabilities: a memory.CapabilityStore; loaded into the executor now, kept up to date after actions."""
         self.executor = executor
         self.confirm = confirm
         self.confirm_mode = confirm_mode
         self.host_pid = host_pid
         self.log = log
+        self.capabilities = capabilities
+        self.last: tuple[int | None, str, Outcome | None] | None = None  # (pid, app, outcome) of the last action
+        self._strikes: dict[tuple[str, str, str], int] = {}
+        self._bundles: dict[int, str] = {}
+        self._saved: list | None = None
+        if capabilities is not None and hasattr(executor, "load_capabilities"):
+            executor.load_capabilities(capabilities.load())
+            self._saved = self._snapshot()
 
     def run(self, action: Action, obs: Observation, coord_scale: int = 0) -> str:
         """Execute `action` against `obs`. Returns a short outcome for the model's history."""
@@ -49,14 +72,97 @@ class ActionRunner:
                 return "the user DENIED this action; do not retry it, choose another way or finish"
 
         try:
-            if action.kind == "click" and target is not None and target.role in PRESSABLE_ROLES \
-                    and target.ref is not None and self.executor.press_element(target.ref):
-                return "ok"  # pressed through Accessibility: no pointer, no focus, works in the background
-            self.executor.execute(action, point, pid=obs.pid, ref=target.ref if target else None)
-            return "ok"
+            result = self._execute(action, target, point, obs.pid)
         except Exception as e:  # noqa: BLE001 - report to the model, keep going
             self.log(f"    ⚠️  action failed: {e}")
             return f"error: {e}"
+        outcome = result if isinstance(result, Outcome) else None
+        self.last = (obs.pid, obs.app, outcome)
+        self._save_capabilities(obs)
+        if outcome is not None and outcome.took_over:
+            self.log(f"    ✋ used your cursor/keyboard ({outcome.method})")
+            return f"ok (used your cursor/keyboard: {outcome.method})"
+        return "ok"
+
+    def _execute(self, action: Action, target: Element | None, point, pid: int | None):
+        ref = target.ref if target else None
+        k, ex = action.kind, self.executor
+        if k in ("select", "adjust", "key_down", "key_up"):
+            method = "select_option" if k == "select" else k
+            if not hasattr(ex, method):
+                raise RuntimeError(f"this executor cannot {k}")
+            if k == "select":
+                result = ex.select_option(ref, action.text or "", pid=pid)
+            elif k == "adjust":
+                result = ex.adjust(ref, action.dy or 0, pid=pid)
+            else:
+                result = getattr(ex, k)(action.keys or "", pid=pid, ref=ref)
+            if isinstance(result, Outcome) and not result.ok:
+                raise RuntimeError(f"could not {k}: {result.detail}")
+            return result
+        return ex.execute(action, point, pid=pid, ref=ref)
+
+    def release_keys(self) -> None:
+        """Let go of every key a skill is holding down (stop, Esc Esc, end of a task)."""
+        if hasattr(self.executor, "release_all_keys"):
+            try:
+                self.executor.release_all_keys()
+            except Exception as e:  # noqa: BLE001 - never block a stop
+                self.log(f"⚠️  could not release held keys: {e}")
+
+    # ------------------------------------------------------------------ what works in which app
+
+    def effect(self, changed: bool) -> None:
+        """The session's verdict on the last action: did the app change? A method that reported success but did
+        nothing, NO_EFFECT_STRIKES times in a row in the same app, is marked as not working there."""
+        if self.last is None or self.last[2] is None:
+            return
+        pid, app, o = self.last
+        if not o.ok or o.kind not in NO_EFFECT_SUSPECT_KINDS or not o.method or pid is None:
+            return
+        bundle = self._bundle(pid)
+        if not bundle:
+            return
+        key = (bundle, o.kind, o.method)
+        if changed:
+            self._strikes.pop(key, None)
+            return
+        self._strikes[key] = self._strikes.get(key, 0) + 1
+        driver = getattr(self.executor, "driver", None)
+        if self._strikes[key] < NO_EFFECT_STRIKES or driver is None:
+            return
+        del self._strikes[key]
+        cap = driver.mark_failed(bundle, o.kind, o.method)
+        self.log(f"📝 {app}: {o.method} reported success for {o.kind} but nothing changed; another way next time")
+        if self.capabilities is not None:
+            self.capabilities.merge([cap], {bundle: app})
+            self._saved = self._snapshot()
+
+    def _bundle(self, pid: int) -> str:
+        if pid not in self._bundles:
+            backend = getattr(self.executor, "backend", None)
+            try:
+                self._bundles[pid] = backend.inspect(pid, None, None).bundle if backend is not None else ""
+            except Exception:  # noqa: BLE001 - unknown app: nothing to learn
+                self._bundles[pid] = ""
+        return self._bundles[pid]
+
+    def _snapshot(self) -> list:
+        caps = self.executor.capabilities() if hasattr(self.executor, "capabilities") else []
+        return sorted((c.bundle, c.kind, c.method, c.ok) for c in caps)
+
+    def _save_capabilities(self, obs: Observation) -> None:
+        if self.capabilities is None or not hasattr(self.executor, "capabilities"):
+            return
+        now = self._snapshot()
+        if now == self._saved:
+            return
+        bundle = self._bundle(obs.pid) if obs.pid is not None else ""
+        try:
+            self.capabilities.merge(self.executor.capabilities(), {bundle: obs.app} if bundle else {})
+            self._saved = now
+        except OSError as e:
+            self.log(f"⚠️  could not save what works in {obs.app}: {e}")
 
 
 def resolve(action: Action, obs: Observation) -> tuple[Element | None, tuple[float, float] | None, str | None]:

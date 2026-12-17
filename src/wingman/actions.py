@@ -7,7 +7,9 @@ import re
 from dataclasses import asdict, dataclass
 
 POINTER_KINDS = {"click", "double_click", "right_click"}
-KINDS = POINTER_KINDS | {"type", "key", "scroll", "open_app", "open_url", "wait", "done", "ask_user"}
+KINDS = POINTER_KINDS | {"type", "key", "scroll", "select", "open_app", "open_url", "wait", "done", "ask_user"}
+# Only skills use these (through the World); a model's reply never contains them.
+SKILL_KINDS = {"adjust", "key_down", "key_up"}
 
 
 class ActionParseError(ValueError):
@@ -43,6 +45,10 @@ class Action:
             "right_click": lambda: f"right-click {self._target()}",
             "type": lambda: f"type {self.text!r}" + (f" into {self._target()}" if self.targets_screen else ""),
             "key": lambda: f"press {self.keys}",
+            "select": lambda: f"choose {self.text!r} in {self._target()}",
+            "adjust": lambda: f"adjust {self._target()} by {self.dy}",
+            "key_down": lambda: f"hold {self.keys}",
+            "key_up": lambda: f"release {self.keys}",
             "scroll": lambda: f"scroll {self.dy}" + (f" at {self._target()}" if self.targets_screen else ""),
             "open_app": lambda: f"open app {self.app}",
             "open_url": lambda: f"open {self.url}",
@@ -140,6 +146,10 @@ def parse_action(raw: str) -> Action:
     if kind == "type":
         if not isinstance(data.get("text"), str) or data["text"] == "":
             raise ActionParseError("type needs a non-empty 'text'")
+        a.text = data["text"]
+    elif kind == "select":
+        if a.element is None or not isinstance(data.get("text"), str) or not data["text"].strip():
+            raise ActionParseError('select needs "element" and the option\'s "text"')
         a.text = data["text"]
     elif kind == "key":
         if not data.get("keys"):

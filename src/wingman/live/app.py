@@ -12,22 +12,25 @@ import time
 from wingman.author import role_clients
 from wingman.config import Settings
 from wingman.control import Control
-from wingman.executor import DryRunExecutor, MacExecutor
+from wingman.etiquette import ForegroundPolicy, UncoverPolicy, mac_executor
+from wingman.executor import DryRunExecutor
 from wingman.live.brains import make_brain
 from wingman.live.ears import Ears
 from wingman.live.ptt import PushToTalk
 from wingman.live.screen_stream import ScreenStream
 from wingman.live.session import LiveSession
-from wingman.memory import Memory, RunLog
+from wingman.memory import CapabilityStore, Memory, RunLog
 from wingman.perception import MacObserver, host_app_pid
 from wingman.prefs import Prefs
 from wingman.runner import ActionRunner
 from wingman.skills import SkillStore
+from wingman.world import WindowPixelSource
 from wingman.talkkey import parse_talk_key
 
 
 class ClickThrough:
-    """Wraps an executor so the panel lets Wingman's clicks pass through to the app underneath."""
+    """Wraps an executor so the panel lets Wingman's clicks pass through to the app underneath. Everything else
+    (select_option, key_down, capabilities, the driver, ...) goes straight to the executor."""
 
     def __init__(self, executor, panel):
         self.executor, self.panel = executor, panel
@@ -35,12 +38,12 @@ class ClickThrough:
     def execute(self, action, point, pid=None, ref=None):
         self.panel.set_click_through(True)
         try:
-            self.executor.execute(action, point, pid=pid, ref=ref)
+            return self.executor.execute(action, point, pid=pid, ref=ref)
         finally:
             self.panel.set_click_through(False)
 
-    def press_element(self, ref):
-        return self.executor.press_element(ref)
+    def __getattr__(self, name):
+        return getattr(self.executor, name)
 
 
 def run_panel_app(s: Settings, model: str | None, dry_run: bool, confirm_flag: str | None = None) -> int:
@@ -70,9 +73,12 @@ def run_panel_app(s: Settings, model: str | None, dry_run: bool, confirm_flag: s
         log("⚠️  Input Monitoring is off: Esc Esc, takeover-pause and the talk key won't work.")
     control.ui_owns = panel.ui_owns
 
-    executor = DryRunExecutor(log) if dry_run else MacExecutor(on_acting=control.mark_acting)
-    runner = ActionRunner(ClickThrough(executor, panel), control.confirm_via(panel.ask_confirm), ask_mode,
-                          host_app_pid(), log)
+    foreground = ForegroundPolicy(control)
+    executor = DryRunExecutor(log) if dry_run else mac_executor(control, foreground)
+    confirm = control.confirm_via(panel.ask_confirm)
+    runner = ActionRunner(ClickThrough(executor, panel), confirm, ask_mode, host_app_pid(), log,
+                          capabilities=CapabilityStore(s.home))
+    uncover = UncoverPolicy(s.uncover_target, ask=confirm, foreground=foreground)
 
     screen = ScreenStream(fps=s.live_fps)
     screen.exclude_window_id = int(panel.window.windowNumber())
@@ -95,7 +101,8 @@ def run_panel_app(s: Settings, model: str | None, dry_run: bool, confirm_flag: s
         deliberate, coder = role_clients(s, log)
         session = LiveSession(s, brain, screen, MacObserver(s.live_screenshot_width, s.max_elements), runner,
                               control, log=log, run_log=run_log, on_status=panel.set_status, ears=ears,
-                              skills=SkillStore(s.home), memory=Memory(s.home), deliberate=deliberate, coder=coder)
+                              skills=SkillStore(s.home), memory=Memory(s.home), deliberate=deliberate, coder=coder,
+                              foreground=foreground, uncover=uncover, pixels=WindowPixelSource())
         session_box["s"] = session
         panel.set_status("idle", "")
         log(f"Ready · brain: {profile.name} · hold {control.talk_key.label} to talk")
@@ -165,6 +172,7 @@ def run_panel_app(s: Settings, model: str | None, dry_run: bool, confirm_flag: s
         prefs.save(s.home)
 
     def quit_all() -> None:
+        runner.release_keys()
         stop.set()
         screen.stop()
         control.stop()

@@ -96,6 +96,8 @@ class Settings:
     live_screenshot_width: int = 768  # 1.2 s to first action vs 2.0 s at 1280 (measured, M3 Max)
     live_max_batch: int = 3
     live_max_steps: int = 0             # passes per request (0 = unlimited; stalls are caught by the loop guard)
+    uncover_target: str = "auto"        # a fully covered Chrome window stops updating: "auto" brings it forward
+                                        # once per task, "ask" asks first, "never" only warns
     max_steps: int = 40
     speed: str = "balanced"
     confirm: str = "risky"
@@ -129,6 +131,8 @@ class Settings:
     def validate(self) -> None:
         if self.speed not in SPEEDS:
             raise ValueError(f"speed must be one of {list(SPEEDS)}, got {self.speed!r}")
+        if self.uncover_target not in ("auto", "ask", "never"):
+            raise ValueError(f"uncover_target must be auto, ask or never, got {self.uncover_target!r}")
         if self.confirm not in CONFIRM_MODES:
             raise ValueError(f"confirm must be one of {CONFIRM_MODES}, got {self.confirm!r}")
         self.profile()

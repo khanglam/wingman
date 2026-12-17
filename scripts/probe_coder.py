@@ -37,7 +37,7 @@ def probe(client, task_id: str, seed: int, attempts: int, log=lambda _: None) ->
     runner = ActionRunner(sim, lambda description, reason: True, "never", None, log=lambda _: None)
 
     def new_world(memory):
-        return World(sim, runner, pid=sim.pid, memory=memory, budget=Budget(max_actions=400, max_seconds=600),
+        return World(sim, runner, pid=sim.pid, memory=memory, budget=Budget(max_actions=2000, max_seconds=3600),
                      clock=clock, sleep=clock.sleep, log=lambda _: None)
 
     started = time.monotonic()

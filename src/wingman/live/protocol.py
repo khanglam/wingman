@@ -29,6 +29,7 @@ If the app you need is not in front, start with open_app.
 {{"action": "right_click", "element": 5}}
 {{"action": "type", "text": "hello", "element": 3}}   ("element" optional: clicked first; "\\n" = Return)
 {{"action": "key", "keys": "cmd+n"}}   (return, esc, tab, space, delete, arrows, cmd/shift/alt/ctrl+<key>)
+{{"action": "select", "element": 7, "text": "Medium"}}   (choose an option in a pop-up menu or drop-down)
 {{"action": "scroll", "dy": -5}}   (negative = down)
 {{"action": "open_app", "app": "Notes"}}
 {{"action": "open_url", "url": "https://example.com"}}
@@ -95,6 +96,7 @@ class LiveContext:
     screen_size: tuple[int, int] | None = None
     lessons: list[str] = field(default_factory=list)  # learned in earlier runs in this app
     skills: list[str] = field(default_factory=list)   # saved skills that may fit, one line each
+    advice: list[str] = field(default_factory=list)   # a second opinion on what to do differently, when stuck
 
     def render(self) -> str:
         parts = []
@@ -110,6 +112,8 @@ class LiveContext:
             parts.append("LESSONS FROM EARLIER:\n" + "\n".join(f"- {l}" for l in self.lessons))
         if self.skills:
             parts.append("SKILLS YOU KNOW:\n" + "\n".join(f"- {s}" for s in self.skills))
+        if self.advice:
+            parts.append("ADVICE (you were stuck; follow this now):\n" + "\n".join(f"- {a}" for a in self.advice))
         parts.append(f"FRONTMOST APP: {self.app or 'unknown'}")
         parts.append("UI ELEMENTS:\n" + ("\n".join(self.elements) if self.elements else "(none readable)"))
         if self.screen_size:

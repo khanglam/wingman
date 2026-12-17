@@ -28,6 +28,8 @@ ROUTINE_RULES = """Rules:
   text or position each time.
 - Loop until the goal is visibly reached. Call w.done("...") only when the screen shows it, saying what it shows.
 - Where someone else acts (an opponent, a page loading), call w.wait_change() or w.wait(0.5), then read again.
+- When the screen has no element for what you need (a canvas, a game), read it with w.window() and w.pixels(),
+  and act with keys (w.key, w.key_down / w.key_up).
 - Use w.note("...") to write down what you see at important points; it helps if the program has to be fixed.
 - If the screen shows something unexpected, or nothing changes after a few tries, call w.fail("why").
   Never loop forever.
@@ -80,6 +82,12 @@ Reply with one JSON object and nothing else:
 REFLECT_SYSTEM = """You review a finished computer-use run and write lessons that will help next time.
 Reply with one JSON object: {"lessons": ["...", "..."]}  (0 to 3 lessons, each one short, concrete and reusable,
 e.g. "In Safari, cmd+l focuses the address bar". No lessons about this specific goal's content.)"""
+
+
+RETHINK_SYSTEM = """An assistant operating a Mac app for a user is stuck: it keeps trying without getting closer to
+what the user asked. Look at the request, the screen and what it tried, and say what is going wrong and what to
+try instead. 1 to 3 short sentences, concrete (name the element, the key, or the order of steps). Reply with the
+advice only."""
 
 
 class AuthorError(RuntimeError):
@@ -177,6 +185,22 @@ def generalize(client, request: str, app: str, steps: list[dict]) -> dict:
     name = slugify(str(data.get("name") or request))
     description = " ".join(str(data.get("description") or request).split())[:200]
     return {"reusable": _truthy(data.get("reusable")), "name": name, "description": description, "params": params}
+
+
+def rethink(client, request: str, screen_text: str, history: list[str], check: str = "", app: str = "") -> str:
+    """Short advice for a stuck task: what is going wrong and what to try instead (at most 3 sentences)."""
+    parts = [f"REQUEST: {request}"]
+    if check:
+        parts.append(f"ITS OWN LAST LOOK AT THE SCREEN: {check}")
+    parts.append("WHAT IT TRIED (oldest first):\n" + ("\n".join(history[-20:]) or "(nothing yet)"))
+    parts.append(screen_block(app, screen_text))
+    reply = client.complete(RETHINK_SYSTEM, "\n\n".join(parts))
+    text = re.sub(r"<think>.*?</think>", "", reply, flags=re.DOTALL)
+    text = re.sub(r"```\w*|```", "", text)
+    text = " ".join(text.split()).strip().strip('"')
+    text = re.sub(r"^(advice|answer)\s*:\s*", "", text, flags=re.IGNORECASE)
+    sentences = re.split(r"(?<=[.!?])\s+", text)
+    return " ".join(sentences[:3])[:500]
 
 
 def reflect_prompt(request: str, outcome: str, history: list[str]) -> str:

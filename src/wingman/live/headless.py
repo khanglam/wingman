@@ -14,7 +14,7 @@ from pathlib import Path
 from typing import Callable
 
 from wingman.config import Settings
-from wingman.memory import Memory, RunLog
+from wingman.memory import CapabilityStore, Memory, RunLog
 from wingman.skills import SkillStore
 
 FRONT_TIMEOUT = 10.0
@@ -30,11 +30,12 @@ class HeadlessAgent:
                  confirm: Callable[[str, str], bool] | None = None, log: Callable[[str], None] = print,
                  shots_dir: Path | None = None, learn_timeout: float = 120.0, *, brain=None, observer=None,
                  executor=None, screen=None, control=None, clients: tuple | None = None,
-                 frontmost: Callable[[], tuple[str, int | None]] | None = None,
+                 frontmost: Callable[[], tuple[str, int | None]] | None = None, uncover=None, pixels=None,
                  clock: Callable[[], float] = time.monotonic, poll: float = 0.1):
         """confirm: answers "may I do this risky action?"; default: deny (nobody is watching). The keyword-only
         arguments replace the real desktop pieces (tests pass fakes)."""
         from wingman.author import role_clients
+        from wingman.etiquette import ForegroundPolicy, UncoverPolicy, mac_executor
         from wingman.live.session import LiveSession
         from wingman.runner import ActionRunner
 
@@ -62,11 +63,15 @@ class HeadlessAgent:
             if not control.start():
                 log("⚠️  Input Monitoring is off: Esc Esc won't stop a run.")
         host_pid = None
+        foreground = ForegroundPolicy(control)
+        confirm = confirm or (lambda description, reason: False)
         if executor is None:
-            from wingman.executor import MacExecutor
             from wingman.perception import host_app_pid
+            from wingman.world import WindowPixelSource
 
-            executor, host_pid = MacExecutor(on_acting=control.mark_acting), host_app_pid()
+            executor, host_pid = mac_executor(control, foreground), host_app_pid()
+            uncover = uncover or UncoverPolicy(settings.uncover_target, ask=confirm, foreground=foreground)
+            pixels = pixels or WindowPixelSource()
         if screen is None:
             from wingman.live.screen_stream import ScreenStream
 
@@ -78,8 +83,8 @@ class HeadlessAgent:
 
             observer = MacObserver(settings.live_screenshot_width, settings.max_elements)
         deliberate, coder = clients if clients is not None else role_clients(settings, log)
-        runner = ActionRunner(executor, confirm or (lambda description, reason: False), settings.confirm, host_pid,
-                              log)
+        runner = ActionRunner(executor, confirm, settings.confirm, host_pid, log,
+                              capabilities=CapabilityStore(settings.home))
         run_log = None
         if shots_dir is not None:
             Path(shots_dir).mkdir(parents=True, exist_ok=True)
@@ -87,7 +92,8 @@ class HeadlessAgent:
         self.control, self.screen = control, screen
         self.session = LiveSession(settings, brain, screen, observer, runner, control, log=log, run_log=run_log,
                                    clock=clock, on_status=self._on_status, skills=SkillStore(settings.home),
-                                   memory=Memory(settings.home), deliberate=deliberate, coder=coder)
+                                   memory=Memory(settings.home), deliberate=deliberate, coder=coder,
+                                   foreground=foreground, uncover=uncover, pixels=pixels)
         if frontmost is not None:
             self.session._frontmost = frontmost
         self._stop = threading.Event()
@@ -140,6 +146,7 @@ class HeadlessAgent:
         }
 
     def close(self) -> None:
+        self.session.runner.release_keys()
         self._stop.set()
         self._thread.join(timeout=2.0)
         if self._owns_desktop:

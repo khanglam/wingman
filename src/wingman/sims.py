@@ -33,15 +33,18 @@ LINES = [(0, 1, 2), (3, 4, 5), (6, 7, 8), (0, 3, 6), (1, 4, 7), (2, 5, 8), (0, 4
 
 class TicTacToe:
     """The benchmark's tic-tac-toe page: 9 buttons whose text is "" / "X" / "O", a status line ("Your turn",
-    "Opponent is thinking", "X wins", "O wins", "Draw") and a New game button. The opponent (O) plays a random
-    free square, `delay` seconds of sim time after each X (0 = at once)."""
+    "Opponent is thinking", "X wins", "O wins", "Draw") and a New game button. The opponent (O) answers `delay`
+    seconds of sim time after each X (0 = at once): "random" plays any free square, "medium" (as on the page)
+    wins if it can, else blocks X, else plays randomly."""
 
     name = "Google Chrome"
     pid = 42
     request = ("In the Chrome window titled \"Wingman bench: Tic-tac-toe\", play tic tac toe as X against the "
                "computer until you win a game. Press New game after a game you did not win.")
 
-    def __init__(self, seed: int = 3, clock: Callable[[], float] | None = None, delay: float = 0.0):
+    def __init__(self, seed: int = 3, clock: Callable[[], float] | None = None, delay: float = 0.0,
+                 difficulty: str = "random"):
+        self.difficulty = difficulty
         self.rng = random.Random(seed)
         self.clock = clock or (lambda: 0.0)
         self.delay = delay
@@ -73,9 +76,24 @@ class TicTacToe:
         self.x_wins += w == "X"
         return True
 
+    def _completing(self, mark: str) -> int | None:
+        for i in (i for i in range(9) if not self.board[i]):
+            self.board[i] = mark
+            done = self.winner() == mark
+            self.board[i] = ""
+            if done:
+                return i
+        return None
+
     def _opponent(self) -> None:
         self._opponent_at = None
-        self.board[self.rng.choice([i for i in range(9) if not self.board[i]])] = "O"
+        move = None
+        if self.difficulty == "medium":
+            move = self._completing("O")
+            move = self._completing("X") if move is None else move
+        if move is None:
+            move = self.rng.choice([i for i in range(9) if not self.board[i]])
+        self.board[move] = "O"
         if not self.finish_if_over():
             self.status = "Your turn"
 
@@ -98,8 +116,8 @@ class TicTacToe:
         if self._opponent_at is not None and self.clock() >= self._opponent_at:
             self._opponent()
         els = [Element(1, "AXHeading", "Tic-tac-toe", "", 100, 40, 200, 30, interactive=False),
-               Element(2, "AXStaticText", "You are X and you move first. Opponent: random.", "", 100, 70, 300, 20,
-                       interactive=False)]
+               Element(2, "AXStaticText", f"You are X and you move first. Opponent: {self.difficulty}.", "", 100,
+                       70, 300, 20, interactive=False)]
         els += [Element(i + 3, "AXButton", self.board[i], "", 100 + 60 * (i % 3), 100 + 60 * (i // 3), 50, 50,
                         ref=("cell", i)) for i in range(9)]
         els.append(Element(12, "AXStaticText", self.status, "", 100, 300, 200, 20, interactive=False))
@@ -110,9 +128,6 @@ class TicTacToe:
     def execute(self, action, point, pid=None, ref=None):
         if action.kind == "click" and ref is not None:
             self.press(ref)
-
-    def press_element(self, ref):
-        return self.press(ref)
 
 
 class PaginatedList:
@@ -172,8 +187,124 @@ class PaginatedList:
         if action.kind == "click" and ref is not None:
             self.press(ref)
 
-    def press_element(self, ref):
-        return self.press(ref)
+
+WHACK_WINDOWS = (2.0, 1.5, 1.0, 0.7, 0.5, 0.35, 0.25)  # seconds per level, as on the page
+
+
+class Whack:
+    """The benchmark's whack page: press Start, then one of 9 squares at a time becomes the target for a window
+    that shrinks level by level (5 targets per level). Like Chrome on the page, a square's label is
+    "Square N: TARGET" or "Square N: empty". A click on another square is a wrong click; a target not clicked in
+    its window is a miss. Reading the screen and clicking cost sim time, as they do for real, so speed matters.
+    Solved when the game is over and at least half the targets were hit."""
+
+    name = "Google Chrome"
+    pid = 44
+    read_cost = 0.03   # sim seconds per read of the screen
+    click_cost = 0.03  # sim seconds per click
+
+    def __init__(self, seed: int = 3, clock: SimClock | None = None, per_level: int = 5,
+                 windows: tuple[float, ...] = WHACK_WINDOWS):
+        rng = random.Random(seed)
+        self.clock = clock or SimClock()
+        self.windows = windows
+        self.schedule = []
+        prev = -1
+        for level, window in enumerate(windows, start=1):
+            for _ in range(per_level):
+                cell = rng.randint(0, 8)
+                if cell == prev:
+                    cell = (cell + 1 + rng.randint(0, 7)) % 9
+                prev = cell
+                self.schedule.append({"level": level, "window": window, "cell": cell, "gap": rng.uniform(0.3, 0.8)})
+        self.started = False
+        self.i = 0
+        self.shown_at: float | None = None
+        self.next_at: float | None = None
+        self.hits = self.misses = self.wrong = 0
+        self.request = ("In the Chrome window titled \"Wingman bench: Whack\", press Start, then keep clicking the "
+                        "square that says TARGET before it disappears, until the game is over.")
+
+    @property
+    def total(self) -> int:
+        return len(self.schedule)
+
+    @property
+    def over(self) -> bool:
+        return self.i >= self.total
+
+    def solved(self) -> bool:
+        return self.over and self.hits * 2 >= self.total
+
+    def unsolved(self) -> str:
+        if not self.started:
+            return "the game was never started"
+        if not self.over:
+            return f"the game is not over: {self.hits} hits, {self.misses} misses so far"
+        return f"only {self.hits} of {self.total} targets hit ({self.wrong} wrong clicks)"
+
+    def _tick(self) -> None:
+        """Let sim time act: show the next target after its gap, count a miss when its window runs out."""
+        now = self.clock()
+        while self.started and not self.over:
+            t = self.schedule[self.i]
+            if self.shown_at is None:
+                if now < self.next_at:
+                    return
+                self.shown_at = self.next_at
+            if now - self.shown_at <= t["window"]:
+                return
+            self.misses += 1
+            self._advance(self.shown_at + t["window"])
+
+    def _advance(self, at: float) -> None:
+        self.i += 1
+        self.shown_at = None
+        if not self.over:
+            self.next_at = at + self.schedule[self.i]["gap"]
+
+    def press(self, ref) -> bool:
+        self.clock.sleep(self.click_cost)
+        self._tick()
+        kind, index = ref
+        if kind == "start":
+            if not self.started:
+                self.started = True
+                self.next_at = self.clock() + self.schedule[0]["gap"]
+        elif self.started and not self.over:
+            if self.shown_at is not None and index == self.schedule[self.i]["cell"]:
+                self.hits += 1
+                self._advance(self.clock())
+            else:
+                self.wrong += 1
+        return True
+
+    def status(self) -> str:
+        if not self.started:
+            return f"Ready: {self.total} targets over {len(self.windows)} levels. Press Start."
+        if self.over:
+            return f"Game over: {self.hits} hits, {self.misses} misses, {self.wrong} wrong clicks"
+        level = self.schedule[self.i]["level"]
+        return f"Level {level} of {len(self.windows)} · Score {self.hits} · Missed {self.misses}"
+
+    def observe(self, vision, pid=None):
+        self.clock.sleep(self.read_cost)
+        self._tick()
+        target = self.schedule[self.i]["cell"] if self.shown_at is not None and not self.over else None
+        els = [Element(1, "AXHeading", "Whack", "", 100, 40, 200, 30, interactive=False),
+               Element(2, "AXStaticText", "Press Start, then click the square that says TARGET before it disappears.",
+                       "", 100, 70, 400, 20, interactive=False),
+               Element(3, "AXButton", "Start", "", 100, 100, 80, 24, ref=("start", 0))]
+        for i in range(9):
+            label = f"Square {i + 1}: {'TARGET' if i == target else 'empty'}"
+            els.append(Element(len(els) + 1, "AXButton", label, "", 100 + 70 * (i % 3), 140 + 70 * (i // 3), 60, 60,
+                               ref=("cell", i)))
+        els.append(Element(len(els) + 1, "AXStaticText", self.status(), "", 100, 360, 300, 20, interactive=False))
+        return Observation(self.name, els, pid=self.pid)
+
+    def execute(self, action, point, pid=None, ref=None):
+        if action.kind == "click" and ref is not None:
+            self.press(ref)
 
 
 @dataclass(frozen=True)
@@ -188,4 +319,8 @@ SIM_TASKS: dict[str, SimTask] = {t.id: t for t in (
             "easy loop: page through a list until a known row appears, click it"),
     SimTask("tictactoe-random", lambda seed, clock: TicTacToe(seed, clock, delay=0.3),
             "game: beat a random opponent who answers 0.3 s after each move"),
+    SimTask("tictactoe-medium", lambda seed, clock: TicTacToe(seed, clock, delay=0.3, difficulty="medium"),
+            "game: beat an opponent that wins or blocks when it can; needs real play"),
+    SimTask("whack", lambda seed, clock: Whack(seed, clock),
+            "speed: click each TARGET square within a window that shrinks from 2 s to 0.25 s"),
 )}

@@ -74,12 +74,22 @@ w.click(el) / w.double_click(el)     -> True if it was carried out
 w.type("text", el=None)              types into el (or wherever the cursor is); "\\n" presses Return
 w.key("return")                      also "esc", "tab", "space", "delete", arrows, "cmd+n", "cmd+shift+t"
 w.scroll(dy, el=None)                negative = down
+w.select(el, "Medium")               choose an option in a pop-up menu or drop-down
+w.adjust(el, 3)                      move a slider or stepper by steps (negative = down)
+w.key_down("left") / w.key_up("left")  hold and release a key (games); held keys are released when it ends
+w.window() -> (x, y, w, h)           the app's window, in the same screen points as el.x / el.y
+w.pixel(x, y) -> (r, g, b)           colour at a screen point, captured fresh on every call
+w.pixels(x, y, w, h) -> grid         grid.at(x, y) -> (r, g, b); grid.find_color((r, g, b)) -> [(x, y), ...];
+                                     grid.box((r, g, b)) -> (x, y, w, h) or None. Colours come as the display
+                                     shows them (pure red may read (234, 51, 35)): these match within tol=60
 w.open_app("Notes") / w.open_url("https://...")
 w.wait(seconds)
 w.wait_change(timeout=3) -> bool     waits until the screen changes (compared with your last read, or with just
                                      before your last action), then until it is still; False if nothing changed
 w.wait_for("text", timeout=5) -> bool
 w.note("what I see")                 write down what you observe (helps fix the program if it fails)
+w.progress("why")                    say it is progressing when the screen does not show it (else ~30 actions
+                                     that change nothing, or 10 minutes of an unchanged screen, stop it)
 w.done("what the screen shows")      end successfully; ONLY when the screen shows the goal is reached
 w.fail("why")                        end unsuccessfully
 w.memory                             a dict saved between runs of this program
@@ -181,15 +191,17 @@ class RoutineAPI:
     runner (the safety gate's settings), its cancel event and its budget. Errors from inside Wingman reach the
     routine as plain RuntimeErrors, so they carry no references to Wingman's objects."""
 
-    __slots__ = ("_world", "_closed")
+    __slots__ = ("_world", "_closed", "_lines")
 
     def __init__(self, world: World):
         self._world = world
         self._closed = False
+        self._lines = 0  # lines run since the routine last used the World (see run_routine's tracer)
 
     def _call(self, name: str, *args, **kwargs):
         if self._closed:
             raise Halt("the routine has ended")
+        self._lines = 0
         try:
             return getattr(self._world, name)(*args, **kwargs)
         except (Halt, Finished):
@@ -215,7 +227,15 @@ class RoutineAPI:
     def open_url(self, url): return self._call("open_url", url)
     def wait(self, seconds=0.5): return self._call("wait", seconds)
     def say(self, text): return self._call("say", text)
+    def select(self, el, option): return self._call("select", el, option)
+    def adjust(self, el, steps): return self._call("adjust", el, steps)
+    def key_down(self, keys): return self._call("key_down", keys)
+    def key_up(self, keys): return self._call("key_up", keys)
+    def window(self): return self._call("window")
+    def pixel(self, x, y): return self._call("pixel", x, y)
+    def pixels(self, x, y, w, h): return self._call("pixels", x, y, w, h)
     def note(self, text): return self._call("note", text)
+    def progress(self, reason=""): return self._call("progress", reason)
     def done(self, summary="done"): return self._call("done", summary)
     def fail(self, reason="could not finish"): return self._call("fail", reason)
 
@@ -248,7 +268,7 @@ def _namespace(api: RoutineAPI) -> dict:
     }
 
 
-def run_routine(code: str, world: World, max_lines: int = 20_000_000) -> RoutineResult:
+def run_routine(code: str, world: World, max_lines: int = 5_000_000) -> RoutineResult:
     """Validate and run a routine against `world`. Never raises for anything the routine does."""
     started = world.clock()
 
@@ -261,18 +281,16 @@ def run_routine(code: str, world: World, max_lines: int = 20_000_000) -> Routine
         return result(False, "", f"invalid routine: {e}")
     api = RoutineAPI(world)
     namespace = _namespace(api)
-    lines = 0
-
     def tracer(frame, event, arg):
-        # Counts executed lines of the routine so a loop that never touches the World can still be stopped.
-        nonlocal lines
+        # Counts lines run since the routine last used the World, so a loop that never touches it is stopped
+        # while a routine that keeps working can run for hours. Also checks stop/speech every few lines.
         if frame.f_code.co_filename != FILENAME:
             return None
         if event == "line":
-            lines += 1
-            if lines % CHECK_EVERY_LINES == 0:
-                if lines > max_lines:
-                    raise Halt("budget: the routine looped without finishing")
+            api._lines += 1
+            if api._lines % CHECK_EVERY_LINES == 0:
+                if api._lines > max_lines:
+                    raise Halt("stalled: the routine looped without using the screen", by_user=False)
                 world.check()
         return tracer
 
@@ -293,8 +311,7 @@ def run_routine(code: str, world: World, max_lines: int = 20_000_000) -> Routine
         r.gave_up, r.line = not f.success, _line(f)
         return r
     except Halt as h:
-        reason = str(h)
-        return result(False, "", reason, halted=not reason.startswith("budget"))
+        return result(False, "", str(h), halted=h.by_user)
     except RecursionError:
         return result(False, "", "RecursionError: the routine recursed too deeply")
     except Exception as e:  # noqa: BLE001 - reported to the author for repair
@@ -304,6 +321,7 @@ def run_routine(code: str, world: World, max_lines: int = 20_000_000) -> Routine
     finally:
         sys.settrace(previous)
         api._closed = True  # a function the routine left behind must not act later
+        world.release_keys()  # a held key must never outlive the routine, however it ended
 
 
 def _line(e: BaseException) -> int | None:
