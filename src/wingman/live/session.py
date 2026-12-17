@@ -40,6 +40,7 @@ from wingman.memory import RunLog
 from wingman.perception import Element, Geometry, Observation, draw_marks, resize_to_width
 from wingman.runner import ActionRunner, resolve, succeeded
 from wingman.runs import run_dir, write_attempts
+from wingman.world import Halt
 
 MAX_PENDING_AUDIO_S = 30.0
 
@@ -84,6 +85,9 @@ class LiveSession:
         self.typed: list[str] = []
         self.task_active = False
         self.steps = 0
+        self.stops = 0      # stops so far (stop button, Esc Esc, a timeout): a model call in flight ends on a change
+        self.taken = 0      # instructions taken up so far: HeadlessAgent waits for its own to be counted
+        self.doing = "idle"  # the latest status, for saying what a busy session is busy with
         self._want_full = False
         self._want_early = False
         self._paused_announced = False
@@ -127,9 +131,19 @@ class LiveSession:
         self.events.put(("brain", brain))
 
     def stop_task(self) -> None:
-        """The panel's stop button: same as Esc Esc."""
+        """The panel's stop button: same as Esc Esc. A model call in flight ends within a tenth of a second."""
+        self.stops += 1
         self.cancel.set()
         self.control.killed.set()
+
+    def interrupter(self) -> Callable[[], bool]:
+        """The stop test for one model call (author.Interruptible): a stop or Esc Esc since the call began, and for
+        calls made for the task, any new input. The background learner's calls end only on a stop: your next
+        request must not cut off the lessons from the last one."""
+        start = self.stops
+        for_task = threading.current_thread().name != "wingman-learner"
+        return lambda: (self.stops != start or self.control.killed.is_set()
+                        or (for_task and self.cancel.is_set()))
 
     def new_conversation(self) -> None:
         """Forget earlier requests and what was done for them, so the next request starts on its own (between
@@ -206,9 +220,17 @@ class LiveSession:
     def tick(self, timeout: float = 0.1) -> None:
         self._take_events(timeout)
         if self.control.killed.is_set():
+            self.stops += 1
             self.control.reset()
             self._end_task("stopped: you pressed Esc twice")
             return
+        try:
+            self._work()
+        except Halt as h:  # a model call was cut short by a stop or a new instruction: the next tick handles that
+            self.log(f"⏹  stopped mid-thought: {h}")
+            self._status("stopped", str(h))
+
+    def _work(self) -> None:
         if self.control.paused.is_set():
             if self.task_active and not self._paused_announced:
                 self.log("⏸  paused: you took over. Talk or type to redirect, or press resume.")
@@ -301,6 +323,7 @@ class LiveSession:
 
     def _new_instruction(self, text: str | None = None) -> None:
         was_active = self.task_active
+        self.taken += 1
         self.aim()  # the app you were looking at when you asked
         self._task_actions = 0
         self._retried_after_heard = False
@@ -552,7 +575,8 @@ class LiveSession:
             return 1
         from wingman.live.watching import create_in_background
 
-        create_in_background(self, self.watchers, self.skills.coder, item.when, item.then, self._last_app)
+        coder = getattr(self.skills.coder, "inner", self.skills.coder)  # outlives the task: your next words go on
+        create_in_background(self, self.watchers, coder, item.when, item.then, self._last_app)
         said = f"I'll keep an eye out for: {item.when}" + (f", and then {item.then}" if item.then else "")
         if not only:
             self.log(f"👀 {said}")
@@ -751,6 +775,7 @@ class LiveSession:
         return self.cancel.is_set() or self.control.killed.is_set() or self.control.paused.is_set()
 
     def _status(self, state: str, detail: str) -> None:
+        self.doing = f"{state}: {detail}" if detail else state
         try:
             self.on_status(state, detail)
         except Exception:  # noqa: BLE001 - a UI hiccup must not stop the agent

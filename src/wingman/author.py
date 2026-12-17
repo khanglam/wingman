@@ -11,12 +11,14 @@ from __future__ import annotations
 import inspect
 import json
 import re
+import threading
 from dataclasses import replace
 from typing import Callable
 
 from wingman.actions import ActionParseError, _extract_json
 from wingman.routines import API_DOC, extract_code
 from wingman.skills import slugify, snake
+from wingman.world import Halt
 
 ROUTINE_RULES = """Rules:
 - Define def run(w): and put everything in it (helper functions are fine). Keep it short: under 80 lines.
@@ -26,6 +28,8 @@ ROUTINE_RULES = """Rules:
   elements instead (e.g. no squares with text "" left, three equal marks in a line).
 - A text on screen before you start may describe the idle state ("Press Start to begin"): never use it as the
   sign that something is running. After your first action, read the screen again and base the loop on that.
+- Your program may start when the task is already under way or already finished: look at the screen first and
+  carry on from what it shows; a missing start button is not a reason to give up if the thing is running.
 - Re-read the screen (w.find / w.look / w.has_text) after EVERY action. Never assume an action worked.
 - Decide every move from what the screen shows now. Element ids change between reads: find elements by role,
   text or position each time.
@@ -199,9 +203,12 @@ def write_routine_prompt(request: str, screen_text: str, app: str, tried: list[s
 
 
 def repair_routine_prompt(request: str, code: str, problem: str, trace: list[str], screen_text: str,
-                          app: str = "", notes: list[str] | None = None, grounding: str = "") -> str:
+                          app: str = "", notes: list[str] | None = None, grounding: str = "",
+                          under_way: str = "") -> str:
     numbered = "\n".join(f"{i:>3}| {line}" for i, line in enumerate(code.rstrip("\n").split("\n"), start=1))
     parts = [f"REQUEST: {request}", f"YOUR PROGRAM:\n{numbered}", f"PROBLEM: {problem}"]
+    if under_way:
+        parts.append(under_way)
     if grounding:
         parts.append(grounding)
     steps = [t for t in trace if not t.startswith("note: ")]
@@ -221,6 +228,66 @@ def _code_from(reply: str) -> str:
     if "def run" not in code:
         raise AuthorError("the reply contained no `def run(w):` program")
     return code
+
+
+class Interrupted(Halt):
+    """A model call ended early because the session was told to stop (Esc Esc, the stop button, a new instruction,
+    a timeout). A Halt, so it unwinds the task like any stop."""
+
+
+def _takes_cancel(stream) -> bool:
+    try:
+        return "cancel" in inspect.signature(stream).parameters
+    except (TypeError, ValueError):
+        return False
+
+
+class Interruptible:
+    """A model client whose calls end within a tenth of a second of a stop, whatever the model is doing. The call
+    runs on a thread of its own; the caller waits in slices and leaves as soon as `stopped()` says so. A client
+    that streams with a cancel event is called that way, so the connection is closed and a local server stops
+    generating; any other client is left to finish on its own thread, unwaited for. `begin()` returns the
+    stop test for one call (it may capture state at the start of the call)."""
+
+    POLL = 0.05
+
+    def __init__(self, client, begin: Callable[[], Callable[[], bool]]):
+        self.inner = client
+        self._begin = begin
+
+    def __getattr__(self, name):  # profile, last_usage, ...: the client's
+        return getattr(self.inner, name)
+
+    def complete(self, system: str, text: str, image_jpeg: bytes | None = None, *, stable: str = "",
+                 temperature: float | None = None) -> str:
+        stopped = self._begin()
+        if stopped():
+            raise Interrupted("stopped before the model was asked")
+        kwargs = {"temperature": temperature} if temperature is not None and _takes_temperature(
+            self.inner.complete) else {}
+        cancel, done, box = threading.Event(), threading.Event(), {}
+        streams = hasattr(self.inner, "stream") and _takes_cancel(self.inner.stream)
+
+        def call() -> None:
+            try:
+                if streams:
+                    box["reply"] = "".join(self.inner.stream(system, text, image_jpeg, cancel=cancel, stable=stable,
+                                                             **kwargs))
+                else:
+                    box["reply"] = self.inner.complete(system, text, image_jpeg, **kwargs)
+            except BaseException as e:  # noqa: BLE001 - handed to the caller
+                box["error"] = e
+            finally:
+                done.set()
+
+        threading.Thread(target=call, name="wingman-model-call", daemon=True).start()
+        while not done.wait(self.POLL):
+            if stopped():
+                cancel.set()
+                raise Interrupted("stopped while the model was answering")
+        if "error" in box:
+            raise box["error"]
+        return box["reply"]
 
 
 def _takes_temperature(complete) -> bool:
@@ -248,9 +315,9 @@ def write_routine(client, request: str, screen_text: str, app: str = "", tried: 
 
 def repair_routine(client, request: str, code: str, problem: str, trace: list[str], screen_text: str,
                    app: str = "", notes: list[str] | None = None, grounding: str = "",
-                   temperature: float | None = None) -> str:
+                   temperature: float | None = None, under_way: str = "") -> str:
     reply = complete(client, REPAIR_SYSTEM, repair_routine_prompt(request, code, problem, trace, screen_text, app,
-                                                                  notes, grounding), temperature)
+                                                                  notes, grounding, under_way), temperature)
     return _code_from(reply)
 
 

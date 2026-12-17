@@ -67,6 +67,8 @@ class Learner:
             label, fn = self._jobs.get()
             try:
                 fn()
+            except Halt:  # you stopped: what was being learned is dropped, the thread lives on
+                self.log(f"(stopped {label})")
             except Exception as e:  # noqa: BLE001 - learning is best-effort
                 self.log(f"(skipped {label}: {e})")
             finally:
@@ -129,11 +131,18 @@ class SkillDriver:
         self.session = session
         self.skills = skills
         self.memory = memory
+
+        def stoppable(client):  # every model call made for a task ends at once when you stop
+            if client is None or isinstance(client, author.Interruptible):
+                return client
+            return author.Interruptible(client, session.interrupter)
+
+        deliberate, coder, coder_deep = stoppable(deliberate), stoppable(coder), stoppable(coder_deep)
         self.deliberate = deliberate
         self.coder = coder or deliberate
-        self.coder_deep = coder_deep  # one attempt after coder_deep_after failed fast ones (develop)
-        self.verifier = verifier or deliberate  # checks completion claims from the screen
-        self.triager = triager or deliberate or coder
+        self.coder_deep = coder_deep  # writes first programs, and fresh ones after failed repairs (develop)
+        self.verifier = stoppable(verifier) or deliberate  # checks completion claims from the screen
+        self.triager = stoppable(triager) or deliberate or coder
         self.task: Task | None = None
         self.fast: tuple[Skill, dict] | None = None  # a known skill to run before the next pass
         self.learner = Learner(session.log)

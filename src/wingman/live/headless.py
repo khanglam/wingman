@@ -24,6 +24,7 @@ from wingman.watchers import WatcherStore
 
 FRONT_TIMEOUT = 10.0
 STOP_GRACE = 5.0
+HANDOVER = 5.0  # s: how long a request may wait for the session to take it up
 
 
 class HeadlessError(RuntimeError):
@@ -181,14 +182,20 @@ class HeadlessAgent:
         sess.new_conversation()
         store = driver.skills
         before_skills = {s.name for s in store.all()} if store is not None else set()
-        before = driver.finished
+        before, taken = driver.finished, sess.taken
         started = self.clock()
         sess.submit_text(request)
+        if not self._wait(lambda: sess.taken > taken, HANDOVER):  # never report a request nobody took up
+            raise HeadlessError(f"the session did not take up the request within {HANDOVER:.0f}s: the previous task "
+                                f"has not stopped (it is {sess.doing})")
         timed_out = not self._wait(lambda: driver.finished > before, timeout)
+        stopped = None
         if timed_out:
             self.log(f"⏱  no result after {timeout:.0f}s: stopping the task")
             sess.stop_task()
-            self._wait(lambda: driver.finished > before, STOP_GRACE)
+            stopped = self._wait(lambda: driver.finished > before and not sess.task_active, STOP_GRACE)
+            if not stopped:
+                self.log(f"⚠️  the task did not stop within {STOP_GRACE:.0f}s (it is {sess.doing})")
         if not sess.wait_for_learning(self.learn_timeout):
             self.log("⚠️  learning did not finish in time; skills or lessons from this run may be missing")
         score = driver.last_score if driver.finished > before else None
@@ -199,7 +206,7 @@ class HeadlessAgent:
             "method": score.get("method", "none"), "skill": score.get("skill"),
             "used_skills": score.get("used_skills", []), "used_saved_skill": bool(score.get("used_skills")),
             "fast_path": score.get("fast_path", False), "skills_saved": sorted(after_skills - before_skills),
-            "success": bool(score.get("success", False)), "timed_out": timed_out,
+            "success": bool(score.get("success", False)), "timed_out": timed_out, "stopped": stopped,
             "seconds": score.get("seconds", round(self.clock() - started, 2)), "models": score.get("models", {}),
         }
 

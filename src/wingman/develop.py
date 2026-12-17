@@ -140,6 +140,7 @@ def develop(coder, goal: str, new_world: Callable[[dict | None], World], attempt
     other_next = False  # a thinking coder returned the same program: the next attempt goes to the other coder
     previous, trace, notes = code, list(trace or []), list(notes or [])
     warned = warned_now = False  # warned_now: the last reply was sent back with a warning
+    acted = 0  # actions the last run took: the next program starts on a screen that is already mid-task
 
     def note(attempt: Attempt, ended: str, world: World | None = None) -> None:
         r = attempt.result
@@ -157,7 +158,7 @@ def develop(coder, goal: str, new_world: Callable[[dict | None], World], attempt
                                         temperature=temperature)
         if previous is not None:
             return author.repair_routine(client, goal, previous, problem, trace, screen, app, notes, facts,
-                                         temperature=temperature)
+                                         temperature=temperature, under_way=under_way)
         return author.write_routine(client, goal, screen, app, tried or [], lessons or [], note=problem,
                                     temperature=temperature)
 
@@ -190,9 +191,12 @@ def develop(coder, goal: str, new_world: Callable[[dict | None], World], attempt
         try:
             look = new_world(None)
             screen, app = look.describe(), look.app()
+            shown = ", ".join(f'"{t[:50]}"' for t in look.texts()[:8]) if acted else ""
         except Halt:
             dev.halted = True
             return dev
+        under_way = (f"THE PREVIOUS PROGRAM ALREADY STARTED THIS ({acted} actions); the screen now shows: {shown}. "
+                     "Carry on from there.") if acted else ""
         repairing = previous is not None and which != "deep"
         tag = " (deep)" if which == "deep" else ""
         status("thinking", ("fixing the routine" if repairing else "writing a routine") + tag)
@@ -275,6 +279,7 @@ def develop(coder, goal: str, new_world: Callable[[dict | None], World], attempt
         world.guessed = set(guessed)  # it insisted on texts never seen: a wrong guess costs seconds, not minutes
         r = run_routine(new, world)
         attempt.result, dev.result, dev.world = r, r, world
+        acted = r.actions
         if r.halted:
             dev.halted, dev.problem = True, r.error
             attempt.problem = r.error
