@@ -1130,3 +1130,16 @@ window, empty test home.
   "Hubble Space Telescope - Wikipedia", https://en.wikipedia.org/wiki/Hubble_Space_Telescope.
 - It saved a clean two-step macro with a parameter, `search_wikipedia(search_term)`.
 - The earlier run of the same kind of request took 127 s because three replies had a plan and no action.
+
+### A learned skill reused with a different value, on a real site (6baf162)
+
+Same test home as the run above, a new Wikipedia window, a different article:
+`wingman run "On this Wikipedia page, search for Voyager 1 and open its article"`.
+
+- "⚡ I know this one: search_wikipedia(search_term)": the macro learned from the Hubble request was replayed with
+  the new term in 1.9 s (2 actions), with no step-model call.
+- **Pass**, exit code 0, **6.5 s** for the whole task, verified. Checked independently: the tab is
+  "Voyager 1 - Wikipedia", https://en.wikipedia.org/wiki/Voyager_1.
+
+The same kind of request on this site: 127 s (before the nudge), 25 s (current engine, first time), 6.5 s (with
+the skill it learned). This is the first real run of a parameterised macro on a different value.
