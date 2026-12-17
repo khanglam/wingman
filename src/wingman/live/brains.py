@@ -24,7 +24,10 @@ class LiveBrain(Protocol):
     hears_audio: bool
 
     def stream(self, system: str, prompt: str, image: Image.Image | None, audio: np.ndarray | None,
-               cancel: threading.Event) -> Iterator[str]: ...
+               cancel: threading.Event, *, stable: str = "") -> Iterator[str]:
+        """`stable`: the start of the prompt that rarely changes between passes, kept apart from the changing
+        `prompt` so a server can reuse it; empty if the caller does not split the prompt."""
+        ...
 
 
 class OmniMLXBrain:
@@ -50,10 +53,11 @@ class OmniMLXBrain:
         self.log(f"🧠 ready in {time.monotonic() - started:.0f}s")
 
     def stream(self, system: str, prompt: str, image: Image.Image | None, audio: np.ndarray | None,
-               cancel: threading.Event) -> Iterator[str]:
+               cancel: threading.Event, *, stable: str = "") -> Iterator[str]:
         from mlx_vlm import apply_chat_template, stream_generate
 
         self.load()
+        prompt = f"{stable}\n\n{prompt}" if stable else prompt  # mlx-vlm keeps no prefix cache across calls
         images = [image] if image is not None else None
         audios = [audio] if audio is not None else None
         messages = [{"role": "system", "content": system}, {"role": "user", "content": prompt}]
@@ -80,14 +84,16 @@ class ClientBrain:
         client.profile = replace(client.profile, json_mode=False)
         self.profile = client.profile
 
-    def stream(self, system, prompt, image, audio, cancel) -> Iterator[str]:
+    def stream(self, system, prompt, image, audio, cancel, *, stable: str = "") -> Iterator[str]:
         from wingman.perception import to_jpeg
 
         image_jpeg = to_jpeg(image) if image is not None else None
         stream = getattr(self.client, "stream", None)
         if stream is not None:
-            yield from stream(system, prompt, image_jpeg, cancel)
+            yield from stream(system, prompt, image_jpeg, cancel, **({"stable": stable} if stable else {}))
             return
+        if stable:
+            prompt = f"{stable}\n\n{prompt}"
         text = self.client.complete(system, prompt, image_jpeg)  # a client that cannot stream
         if not cancel.is_set():
             yield text

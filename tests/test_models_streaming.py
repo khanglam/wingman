@@ -299,3 +299,107 @@ def test_check_reachable_reads_model_lists_only(monkeypatch):
     assert check_reachable(OPENAI, answer(200, {"data": [{"id": "m"}]})) == "ready"
     assert "not in its model list" in check_reachable(OPENAI, answer(200, {"data": [{"id": "other"}]}))
     assert "not pulled" in check_reachable(OLLAMA, answer(200, {"models": [{"name": "x"}]}))
+
+
+def ollama_ok():
+    return httpx.Response(200, json={"message": {"content": "ok"}, "done": True})
+
+
+def test_ollama_sends_the_stable_text_as_its_own_message_before_the_image():
+    seen, t = transport(ollama_ok(), ollama_ok())
+    make_client(OLLAMA, t).complete("sys", "volatile", b"JPEG", stable="stable")
+    messages = seen[1][2]["messages"]
+    assert [m["role"] for m in messages] == ["system", "user", "user"]
+    assert messages[1] == {"role": "user", "content": "stable"}
+    assert messages[2]["content"] == "volatile" and len(messages[2]["images"]) == 1
+
+
+def test_ollama_reads_a_new_stable_prefix_on_its_own_once():
+    seen, t = transport(*[ollama_ok() for _ in range(5)])
+    client = make_client(ModelProfile(name="q", provider="ollama", model="m", think=False), t)
+    client.complete("sys", "pass 1", b"A", stable="stable")
+    client.complete("sys", "pass 2", b"B", stable="stable")
+    client.complete("sys", "pass 3", b"C", stable="stable, changed")
+    bodies = [b for _, _, b in seen]
+    assert [len(b["messages"]) for b in bodies] == [2, 3, 3, 2, 3]  # a prefix read, then only when it changes
+    prime, full = bodies[0], bodies[1]
+    assert prime["messages"] == full["messages"][:2] and "images" not in prime["messages"][1]
+    assert prime["options"]["num_predict"] == 1 and "format" not in prime
+    assert {k: v for k, v in prime["options"].items() if k != "num_predict"} == \
+        {k: v for k, v in full["options"].items() if k != "num_predict"}  # same num_ctx: no model reload
+    assert prime["think"] is False and prime["model"] == full["model"]
+
+
+def test_unsplit_prompts_keep_their_old_shape():
+    seen, t = transport(httpx.Response(200, json={"message": {"content": "ok"}, "done": True}))
+    make_client(OLLAMA, t).complete("sys", "all of it", b"JPEG")
+    assert [m["role"] for m in seen[0][2]["messages"]] == ["system", "user"]
+
+
+def test_openai_orders_stable_text_then_volatile_text_then_image():
+    seen, t = transport(httpx.Response(200, json={"choices": [{"message": {"content": "ok"}}]}))
+    make_client(OPENAI, t).complete("sys", "volatile", b"JPEG", stable="stable")
+    content = seen[0][2]["messages"][1]["content"]
+    assert [c["type"] for c in content] == ["text", "text", "image_url"]
+    assert [c.get("text") for c in content[:2]] == ["stable", "volatile"]
+
+
+def test_anthropic_puts_one_cache_breakpoint_after_the_stable_text():
+    seen, t = transport(streamed(Gated([b"".join(claude_events("ok"))]), "text/event-stream"))
+    make_client(CLAUDE, t).complete("sys", "volatile", b"JPEG", stable="stable")
+    body = seen[0][2]
+    content = body["messages"][0]["content"]
+    assert content[0] == {"type": "text", "text": "stable", "cache_control": {"type": "ephemeral"}}
+    assert [c["type"] for c in content[1:]] == ["image", "text"] and "cache_control" not in content[2]
+    assert body["system"] == [{"type": "text", "text": "sys"}]  # one breakpoint covers the system prompt too
+
+
+def test_anthropic_cache_usage_and_cost():
+    events = anthropic_sse(
+        {"type": "message_start", "message": {"usage": {"input_tokens": 100, "cache_read_input_tokens": 2000,
+                                                        "cache_creation_input_tokens": 0, "output_tokens": 1}}},
+        text_delta("ok"),
+        {"type": "message_delta", "delta": {"stop_reason": "end_turn"}, "usage": {"output_tokens": 50}})
+    _, t = transport(streamed(Gated([b"".join(events)]), "text/event-stream"))
+    client = make_client(ModelProfile(name="claude", **BUILTIN_MODELS["claude"]), t)
+    client.complete("s", "u", stable="stable")
+    u = client.last_usage
+    assert (u.input_tokens, u.cache_read_tokens, u.cache_write_tokens) == (2100, 2000, 0)
+    assert cost_usd(u, client.profile) == pytest.approx((100 * 4.0 + 2000 * 0.2 + 50 * 20.0) / 1e6)
+
+
+def test_client_brain_passes_the_stable_part_through():
+    from wingman.live.brains import ClientBrain
+
+    seen, t = transport(ollama_ok(), ollama_ok())
+    brain = ClientBrain(make_client(ModelProfile(name="q", provider="ollama", model="m"), t))
+    assert list(brain.stream("sys", "volatile", None, None, threading.Event(), stable="stable")) == ["ok"]
+    assert [m["content"] for m in seen[1][2]["messages"]] == ["sys", "stable", "volatile"]
+
+    class OldClient:  # a client without stream() or the stable keyword still gets the whole prompt
+        profile = ModelProfile(name="f", provider="ollama", model="m")
+
+        def complete(self, system, text, image):
+            return text
+
+    assert list(ClientBrain(OldClient()).stream("s", "volatile", None, None, threading.Event(),
+                                                stable="stable")) == ["stable\n\nvolatile"]
+
+
+def test_a_cancel_while_reading_the_prefix_returns_at_once_and_reads_it_again_next_time():
+    release = threading.Event()
+
+    def slow():
+        release.wait(5)
+        return ollama_ok()
+
+    seen, t = transport(slow, ollama_ok(), ollama_ok())
+    client = make_client(OLLAMA, t)
+    cancel = threading.Event()
+    threading.Timer(0.1, cancel.set).start()
+    started = time.monotonic()
+    assert list(client.stream("sys", "v", None, cancel, stable="stable")) == []
+    assert time.monotonic() - started < 1.0
+    release.set()
+    assert client.complete("sys", "v", stable="stable") == "ok"
+    assert len(seen[1][2]["messages"]) == 2  # not marked as read: the prefix is read again

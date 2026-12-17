@@ -12,6 +12,11 @@ Plain HTTP via httpx for every provider keeps this provider-neutral with one sma
 Models differ in which request parameters they accept. Rather than a table of model names, a client that gets a
 400 naming a parameter it knows how to do without adapts the request, retries, and remembers that for its
 lifetime. After every call `last_usage` holds tokens and timings, so models can be compared (see `cost_usd`).
+
+Reading the prompt is most of a local model's time, and servers reuse only an unchanged prefix of it. A caller
+that knows which part of its text rarely changes passes it as `stable`; each client sends it ahead of the
+changing text and the screenshot (in Ollama a message's image tokens come before its text, so the stable text
+gets a message of its own), and the Anthropic client marks the end of it as a cache breakpoint.
 """
 
 from __future__ import annotations
@@ -40,15 +45,22 @@ class ModelError(RuntimeError):
 
 @dataclass
 class Usage:
-    input_tokens: int | None = None   # None = the provider did not report it
+    input_tokens: int | None = None   # the whole prompt, cached or not; None = the provider did not report it
     output_tokens: int | None = None
+    cache_read_tokens: int | None = None   # part of input_tokens served from the provider's prompt cache
+    cache_write_tokens: int | None = None  # part of input_tokens written to it
     first_text_s: float | None = None  # seconds from sending the request to the first text
     total_s: float = 0.0
 
 
 def cost_usd(usage: Usage, profile: ModelProfile) -> float:
-    """What a call cost at the profile's prices (0 for local models); unreported tokens count as 0."""
-    return ((usage.input_tokens or 0) * profile.input_usd_per_mtok
+    """What a call cost at the profile's prices (0 for local models); unreported tokens count as 0.
+    Cache writes are priced at 1.25x input (Anthropic's 5-minute cache); reads at the profile's cached price."""
+    read, written = usage.cache_read_tokens or 0, usage.cache_write_tokens or 0
+    fresh = max((usage.input_tokens or 0) - read - written, 0)
+    cached_price = profile.input_usd_per_mtok if profile.cached_input_usd_per_mtok is None \
+        else profile.cached_input_usd_per_mtok
+    return (fresh * profile.input_usd_per_mtok + written * 1.25 * profile.input_usd_per_mtok + read * cached_price
             + (usage.output_tokens or 0) * profile.output_usd_per_mtok) / 1_000_000
 
 
@@ -56,10 +68,10 @@ class ModelClient(Protocol):
     profile: ModelProfile
     last_usage: Usage | None
 
-    def complete(self, system: str, text: str, image_jpeg: bytes | None = None) -> str: ...
+    def complete(self, system: str, text: str, image_jpeg: bytes | None = None, *, stable: str = "") -> str: ...
 
     def stream(self, system: str, text: str, image_jpeg: bytes | None = None,
-               cancel: threading.Event | None = None) -> Iterator[str]: ...
+               cancel: threading.Event | None = None, *, stable: str = "") -> Iterator[str]: ...
 
 
 class _HttpClient:
@@ -73,17 +85,20 @@ class _HttpClient:
         self.last_usage: Usage | None = None
         self._dropped: set[str] = set()       # parameters this model rejected
         self._renamed: dict[str, str] = {}    # parameters it wants under another name
+        self._primed: tuple | None = None     # the (system, stable) prefix last read on its own (see _prefix_request)
 
-    def complete(self, system: str, text: str, image_jpeg: bytes | None = None) -> str:
-        return "".join(self.stream(system, text, image_jpeg))
+    def complete(self, system: str, text: str, image_jpeg: bytes | None = None, *, stable: str = "") -> str:
+        return "".join(self.stream(system, text, image_jpeg, stable=stable))
 
     def stream(self, system: str, text: str, image_jpeg: bytes | None = None,
-               cancel: threading.Event | None = None) -> Iterator[str]:
-        url, payload = self._request(system, text, image_jpeg)
+               cancel: threading.Event | None = None, *, stable: str = "") -> Iterator[str]:
+        """`stable` is text that comes before `text` and rarely changes between calls (empty: none)."""
+        url, payload = self._request(system, stable, text, image_jpeg)
         usage = self.last_usage = Usage()
         state: dict = {}
         started = time.monotonic()
         try:
+            self._prime(system, stable, cancel)
             for kind, data in self._pump(url, payload, cancel):
                 for delta in self._parse(kind, data, usage, state):
                     if delta:
@@ -95,9 +110,25 @@ class _HttpClient:
         finally:
             usage.total_s = time.monotonic() - started
 
+    def _prime(self, system: str, stable: str, cancel: threading.Event | None) -> None:
+        if not stable or self._primed == (system, stable):
+            return
+        prefix = self._prefix_request(system, stable)
+        if prefix is None:
+            return
+        for _ in self._pump(*prefix, cancel):
+            pass
+        if cancel is None or not cancel.is_set():
+            self._primed = (system, stable)
+
     # Provider hooks.
-    def _request(self, system: str, text: str, image_jpeg: bytes | None) -> tuple[str, dict]:
+    def _request(self, system: str, stable: str, text: str, image_jpeg: bytes | None) -> tuple[str, dict]:
         raise NotImplementedError
+
+    def _prefix_request(self, system: str, stable: str) -> tuple[str, dict] | None:
+        """A request that reads just the system prompt and the stable text, sent once whenever they change, or
+        None if the server reuses a shared prefix without help."""
+        return None
 
     def _headers(self, payload: dict) -> dict:
         return {}
@@ -146,6 +177,8 @@ class _HttpClient:
         """Read the response on a worker thread, so a cancel returns at once even while the server is still
         reading the prompt (Ollama sends no headers until the first token). The worker closes the response the
         moment it sees the cancel, which is what makes the server stop generating."""
+        if cancel is not None and cancel.is_set():
+            return
         out: queue.Queue = queue.Queue()
         stop, finished = threading.Event(), threading.Event()
         sockets: list[socket.socket] = []
@@ -223,14 +256,17 @@ def _error_message(body: str) -> tuple[str | None, str]:
 
 
 class OllamaClient(_HttpClient):
-    def _request(self, system, text, image_jpeg):
+    def _request(self, system, stable, text, image_jpeg):
         p = self.profile
         user: dict = {"role": "user", "content": text}
         if image_jpeg is not None and p.vision:
             user["images"] = [self._b64(image_jpeg)]
+        messages = [{"role": "system", "content": system}]
+        if stable:
+            messages.append({"role": "user", "content": stable})
         payload: dict = {
             "model": p.model,
-            "messages": [{"role": "system", "content": system}, user],
+            "messages": [*messages, user],
             "stream": True,
             "keep_alive": "30m",
             "options": {"temperature": p.temperature, "num_ctx": p.num_ctx, "num_predict": p.max_tokens},
@@ -240,6 +276,16 @@ class OllamaClient(_HttpClient):
         if p.think is not None:
             payload["think"] = p.think
         return f"{p.base_url.rstrip('/')}/api/chat", payload
+
+    def _prefix_request(self, system, stable):
+        # Hybrid models (recurrent layers, e.g. Qwen4) cannot rewind their state to an arbitrary shared prefix:
+        # llama.cpp restores only checkpoints, which it saves a few tokens before the end of each prompt. Reading
+        # the stable prefix as a prompt of its own plants a checkpoint right where it ends, so every later prompt
+        # that starts with it resumes there (measured: 4.9 s -> 2.0 s of prompt reading per pass on Qwen4).
+        url, payload = self._request(system, "", stable, None)
+        payload.pop("format", None)
+        payload["options"] = {**payload["options"], "num_predict": 1}
+        return url, payload
 
     def _parse(self, kind, data, usage, state):
         if not data.strip():
@@ -259,9 +305,10 @@ class OpenAICompatClient(_HttpClient):
     ADAPTABLE = ("max_tokens", "temperature", "response_format", "stream_options", "reasoning_effort")
     RENAMES = {"max_tokens": "max_completion_tokens"}
 
-    def _request(self, system, text, image_jpeg):
+    def _request(self, system, stable, text, image_jpeg):
         p = self.profile
-        content: list[dict] = [{"type": "text", "text": text}]
+        content: list[dict] = [{"type": "text", "text": t} for t in (stable, text) if t]
+        content = content or [{"type": "text", "text": ""}]
         if image_jpeg is not None and p.vision:
             content.append({"type": "image_url", "image_url": {"url": f"data:image/jpeg;base64,{self._b64(image_jpeg)}"}})
         payload: dict = {
@@ -348,9 +395,13 @@ class OpenAICompatClient(_HttpClient):
 
 
 class AnthropicClient(_HttpClient):
-    def _request(self, system, text, image_jpeg):
+    def _request(self, system, stable, text, image_jpeg):
         p = self.profile
-        content: list[dict] = []
+        # One cache breakpoint at the end of what repeats (the stable text, else the system prompt), so the
+        # changing screenshot and text after it are never written to the cache. Below the model's minimum
+        # cacheable length the marker is silently ignored.
+        mark = {"cache_control": {"type": "ephemeral"}}
+        content: list[dict] = [{"type": "text", "text": stable, **mark}] if stable else []
         if image_jpeg is not None and p.vision:
             content.append({"type": "image", "source": {"type": "base64", "media_type": "image/jpeg", "data": self._b64(image_jpeg)}})
         content.append({"type": "text", "text": text})
@@ -359,7 +410,7 @@ class AnthropicClient(_HttpClient):
         payload: dict = {
             "model": p.model,
             "max_tokens": p.max_tokens,
-            "system": system,
+            "system": [{"type": "text", "text": system, **({} if stable else mark)}],
             "messages": [{"role": "user", "content": content}],
             "stream": True,
         }
@@ -433,8 +484,9 @@ class AnthropicClient(_HttpClient):
         if not isinstance(u, dict):
             return
         if u.get("input_tokens") is not None:
-            usage.input_tokens = (u["input_tokens"] + (u.get("cache_creation_input_tokens") or 0)
-                                  + (u.get("cache_read_input_tokens") or 0))
+            usage.cache_write_tokens = u.get("cache_creation_input_tokens") or 0
+            usage.cache_read_tokens = u.get("cache_read_input_tokens") or 0
+            usage.input_tokens = u["input_tokens"] + usage.cache_write_tokens + usage.cache_read_tokens
         if u.get("output_tokens") is not None:
             usage.output_tokens = u["output_tokens"]
 

@@ -101,7 +101,8 @@ def test_anthropic_payload(monkeypatch):
     assert make_client(p, t).complete("sys", "u", b"J") == "{}"
     url, headers, body = seen[0]
     assert url == "https://api.anthropic.com/v1/messages" and headers["x-api-key"] == "k"
-    assert body["system"] == "sys" and body["messages"][0]["content"][0]["type"] == "image"
+    assert body["system"] == [{"type": "text", "text": "sys", "cache_control": {"type": "ephemeral"}}]
+    assert body["messages"][0]["content"][0]["type"] == "image"
 
 
 def test_http_errors_become_model_errors():
