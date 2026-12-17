@@ -207,3 +207,72 @@ def test_stale_helper_copies_are_swept(tmp_path):
     (tmp_path / str(pixels.os.getppid())).mkdir()  # alive
     pixels.sweep_stale_helpers(tmp_path)
     assert not (tmp_path / str(dead.pid)).exists() and (tmp_path / str(pixels.os.getppid())).exists()
+
+
+# --- captures come back in sRGB ---
+
+def p3_image(pixels_bgra: bytes, w: int, h: int):
+    """A CGImage whose pixels are in Display P3, like a capture on the built-in display."""
+    import Quartz
+
+    p3 = Quartz.CGColorSpaceCreateWithName(Quartz.kCGColorSpaceDisplayP3)
+    provider = Quartz.CGDataProviderCreateWithData(None, pixels_bgra, len(pixels_bgra), None)
+    return Quartz.CGImageCreate(w, h, 8, 32, w * 4, p3,
+                                Quartz.kCGImageAlphaPremultipliedFirst | Quartz.kCGBitmapByteOrder32Little,
+                                provider, None, False, Quartz.kCGRenderingIntentDefault)
+
+
+# what Chrome showed for sRGB red, green, blue, yellow, grey 128 on a Display P3 screen (measured)
+P3_READINGS = [(234, 51, 35), (117, 251, 76), (0, 0, 245), (255, 255, 84), (128, 128, 128)]
+SRGB_COLOURS = [(255, 0, 0), (0, 255, 0), (0, 0, 255), (255, 255, 0), (128, 128, 128)]
+
+
+def bgra(colours):
+    return b"".join(bytes((b, g, r, 255)) for r, g, b in colours)
+
+
+def rgb_of(data: bytes, n: int):
+    return [(data[i * 4 + 2], data[i * 4 + 1], data[i * 4]) for i in range(n)]
+
+
+def test_display_p3_values_convert_back_to_the_srgb_colours_a_page_specified():
+    from wingman.capture_helper import image_data
+
+    data, w, h, bpr = image_data(p3_image(bgra(P3_READINGS), 5, 1), srgb=True)
+    assert (w, h) == (5, 1)
+    for want, got in zip(SRGB_COLOURS, rgb_of(data, 5)):
+        assert max(abs(a - b) for a, b in zip(want, got)) <= 4, (want, got)
+
+
+def test_raw_capture_is_left_as_the_display_values():
+    from wingman.capture_helper import image_data
+
+    data, *_ = image_data(p3_image(bgra(P3_READINGS), 5, 1), srgb=False)
+    assert rgb_of(data, 5) == P3_READINGS
+
+
+def test_srgb_flag_reaches_the_direct_capture_and_the_helper():
+    seen = []
+    r = pixels.CaptureRouter(FakeLock(), FakeHelper(), direct=lambda *a: seen.append(a[-1]) or None)
+    r.image(None, 0, 0, 0)
+    r.image(None, 0, 0, 0, srgb=False)
+    assert seen == [True, False]
+    h = FakeHelper()
+    h.args = []
+    h.image = lambda *a, timeout=None: h.args.append(a) or None
+    pixels.CaptureRouter(FakeLock("pid 1"), h).image(None, 0, 0, 0, srgb=False)
+    assert h.args[0][-1] is False
+
+
+def test_helper_request_carries_srgb():
+    h = fake_helper_process(
+        "import sys, json\n"
+        "for line in sys.stdin.buffer:\n"
+        "    req = json.loads(line)\n"
+        "    sys.stdout.buffer.write(json.dumps({'ok': True, 'n': 4, 'w': 1, 'h': 1, 'bpr': 4}).encode() + b'\\n'\n"
+        "                            + (b'srgb' if req['srgb'] else b'raw!'))\n"
+        "    sys.stdout.buffer.flush()\n")
+    try:
+        assert h.image(None, 1, 0, 0).data == b"srgb" and h.image(None, 1, 0, 0, srgb=False).data == b"raw!"
+    finally:
+        h.close()

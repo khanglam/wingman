@@ -118,9 +118,9 @@ class ScreenStream:
             time.sleep(max(0.0, wait - (time.monotonic() - started)))
 
 
-def grab_main_display(exclude_window_id: int | None = None) -> tuple[Image.Image, float, float]:
-    """The main display. With `exclude_window_id`, only windows below that one (so a floating panel and anything
-    above it are left out)."""
+def grab_main_display(exclude_window_id: int | None = None, srgb: bool = True) -> tuple[Image.Image, float, float]:
+    """The main display, in sRGB (srgb=False: the display's own colour values). With `exclude_window_id`, only
+    windows below that one (so a floating panel and anything above it are left out)."""
     import Quartz
 
     did = Quartz.CGMainDisplayID()
@@ -133,7 +133,7 @@ def grab_main_display(exclude_window_id: int | None = None) -> tuple[Image.Image
 
     b = bounds
     raw = window_image((b.origin.x, b.origin.y, b.size.width, b.size.height), option, relative_to or 0,
-                       Quartz.kCGWindowImageDefault)
+                       Quartz.kCGWindowImageDefault, srgb)
     if raw is None:
         raise RuntimeError("screen capture returned nothing (Screen Recording permission?)")
     img = Image.frombuffer("RGBA", (raw.width, raw.height), raw.data, "raw", "BGRA", raw.bytes_per_row, 1)
@@ -141,7 +141,7 @@ def grab_main_display(exclude_window_id: int | None = None) -> tuple[Image.Image
     return img, bounds.size.width, bounds.size.height
 
 
-def grab_app_window(pid: int) -> tuple[Image.Image, tuple[float, float, float, float]] | None:
+def grab_app_window(pid: int, srgb: bool = True) -> tuple[Image.Image, tuple[float, float, float, float]] | None:
     """The frontmost window of the app `pid`, even when other windows cover it. Returns the image and the
     window's frame in screen points (x, y, w, h), or None if it has no window on screen or cannot be captured now
     (the caller falls back to the full-screen frame)."""
@@ -159,7 +159,7 @@ def grab_app_window(pid: int) -> tuple[Image.Image, tuple[float, float, float, f
             continue
         try:
             raw = window_image(None, Quartz.kCGWindowListOptionIncludingWindow, info["kCGWindowNumber"],
-                               Quartz.kCGWindowImageBoundsIgnoreFraming)
+                               Quartz.kCGWindowImageBoundsIgnoreFraming, srgb)
         except CaptureError:
             return None
         if raw is None:

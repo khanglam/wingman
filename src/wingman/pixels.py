@@ -156,15 +156,15 @@ class RawImage:
 Rect = tuple[float, float, float, float]
 
 
-def _cg_image(rect: Rect | None, list_option: int, window_id: int, image_option: int) -> RawImage | None:
+def _cg_image(rect: Rect | None, list_option: int, window_id: int, image_option: int,
+              srgb: bool = True) -> RawImage | None:
     import Quartz
+
+    from wingman.capture_helper import image_data
 
     cg = Quartz.CGWindowListCreateImage(Quartz.CGRectMake(*rect) if rect else Quartz.CGRectNull, list_option,
                                         window_id, image_option)
-    if cg is None:
-        return None
-    return RawImage(bytes(Quartz.CGDataProviderCopyData(Quartz.CGImageGetDataProvider(cg))), Quartz.CGImageGetWidth(cg),
-                    Quartz.CGImageGetHeight(cg), Quartz.CGImageGetBytesPerRow(cg))
+    return None if cg is None else RawImage(*image_data(cg, srgb))
 
 
 class CaptureHelper:
@@ -206,7 +206,7 @@ class CaptureHelper:
                                       stdout=subprocess.PIPE, env=env)
         atexit.register(self.close)
 
-    def image(self, rect: Rect | None, list_option: int, window_id: int, image_option: int,
+    def image(self, rect: Rect | None, list_option: int, window_id: int, image_option: int, srgb: bool = True,
               timeout: float | None = None) -> RawImage | None:
         import json
 
@@ -216,7 +216,7 @@ class CaptureHelper:
                 self._start()
                 limit = max(limit, HELPER_START_TIMEOUT_S)  # the first request also waits for the imports
             req = {"rect": list(rect) if rect else None, "list": int(list_option), "wid": int(window_id),
-                   "img": int(image_option)}
+                   "img": int(image_option), "srgb": bool(srgb)}
             try:
                 self._proc.stdin.write(json.dumps(req).encode() + b"\n")
                 self._proc.stdin.flush()
@@ -305,9 +305,9 @@ class CaptureRouter:
     def helper_allowed(self) -> bool:
         return os.environ.get("WINGMAN_CAPTURE_HELPER", "1") != "0"
 
-    def image(self, rect: Rect | None, list_option: int, window_id: int, image_option: int,
+    def image(self, rect: Rect | None, list_option: int, window_id: int, image_option: int, srgb: bool = True,
               timeout: float | None = None) -> RawImage | None:
-        args = (rect, list_option, window_id, image_option)
+        args = (rect, list_option, window_id, image_option, srgb)
         if self.mode != "helper":
             try:
                 result = capture(lambda: self._direct(*args), timeout, self.lock)
@@ -328,11 +328,12 @@ class CaptureRouter:
 router = CaptureRouter()
 
 
-def window_image(rect: Rect | None, list_option: int, window_id: int, image_option: int,
+def window_image(rect: Rect | None, list_option: int, window_id: int, image_option: int, srgb: bool = True,
                  timeout: float | None = None) -> RawImage | None:
-    """CGWindowListCreateImage(rect, list_option, window_id, image_option) as pixels, through the router: never
-    hangs, and works while another Wingman process holds the screen capture."""
-    return router.image(rect, list_option, window_id, image_option, timeout)
+    """CGWindowListCreateImage(rect, list_option, window_id, image_option) as BGRA pixels, through the router: never
+    hangs, and works while another Wingman process holds the screen capture. srgb=True (the default) returns sRGB,
+    so colours match what a page specifies on any display; srgb=False returns the display's own values."""
+    return router.image(rect, list_option, window_id, image_option, srgb, timeout)
 
 
 CHROMIUM_BUNDLES = {"com.google.Chrome", "com.google.Chrome.canary", "com.brave.Browser", "com.microsoft.edgemac",
@@ -394,10 +395,12 @@ def to_rgb(raw: bytes, width: int, height: int, bytes_per_row: int) -> np.ndarra
 class WindowPixels:
     """Captures one window of app `pid` (the first normal window, or the one whose title starts with `title`)."""
 
-    def __init__(self, pid: int, title: str | None = None, nominal: bool = False):
+    def __init__(self, pid: int, title: str | None = None, nominal: bool = False, srgb: bool = True):
+        """srgb=False: the display's own colour values (as captured), not converted to sRGB."""
         self.pid = pid
         self.title = title
         self.nominal = nominal
+        self.srgb = srgb
         self._wid: int | None = None
         self._chromium: bool | None = None
 
@@ -446,7 +449,7 @@ class WindowPixels:
         options = Quartz.kCGWindowImageBoundsIgnoreFraming
         if self.nominal:
             options |= Quartz.kCGWindowImageNominalResolution
-        raw = window_image(region, Quartz.kCGWindowListOptionIncludingWindow, wid, options)
+        raw = window_image(region, Quartz.kCGWindowListOptionIncludingWindow, wid, options, self.srgb)
         if raw is None:
             return None
         rgb = to_rgb(raw.data, raw.width, raw.height, raw.bytes_per_row)

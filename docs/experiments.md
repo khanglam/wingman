@@ -739,8 +739,8 @@ Screen capture: 802 of 802 frames, none slow. Nothing else was using the desktop
 
 - Why the third catch program pressed no keys: it only acted when it had found both red and green, and it
   never found green. Captures are in the display's colour space (measured earlier for red: (234, 51, 35)
-  instead of (255, 0, 0)). My estimate, not yet measured, is that the page's pure green reads back as roughly
-  (117, 251, 76), which would be outside the tolerance of both greens it tried, (0, 255, 0) and (34, 177, 76). Its loop itself was lean (elements every 20 rounds) and
+  instead of (255, 0, 0)). Measured since (see "Captures in sRGB" below): the page's pure green read back as
+  (117, 251, 76) on the built-in display, outside the tolerance of both greens it tried, (0, 255, 0) and (34, 177, 76). Its loop itself was lean (elements every 20 rounds) and
   ran at 9.7 rounds a second.
 - The verifier accepted the run because the game did end and the request sets no score to reach. A program that
   was blind for a whole run was saved as a skill.
@@ -751,3 +751,46 @@ Verdict: everyday tasks on native apps and the web pass in 9–26 s, including t
 pixel work two things are missing: colours that match what the page says (captures should be converted to
 sRGB, and colours should be searchable by name), and a check that a program's searches actually found
 something before its run counts.
+
+### Captures in sRGB (2026-12-17)
+
+Why: a model-written catch program never found the page's green, because captures came back in the display's
+colour space. Test page: a canvas with nine pure sRGB swatches (own Chrome process, built-in display, Display
+P3). Read back through pixels.WindowPixels:
+
+| Page colour (sRGB) | Before (display values) | After (sRGB, default now) |
+|---|---|---|
+| red (255, 0, 0) | (234, 51, 35) | (255, 0, 0) |
+| green (0, 255, 0) | (117, 251, 76) | (3, 255, 0) |
+| blue (0, 0, 255) | (0, 0, 245) | (0, 0, 255) |
+| yellow (255, 255, 0) | (255, 255, 84) | (255, 255, 0) |
+| cyan (0, 255, 255) | (117, 251, 253) | (3, 255, 255) |
+| magenta (255, 0, 255) | (234, 51, 247) | (255, 0, 255) |
+| white, black, grey 128 | exact | exact |
+| worst error | 117 | 3 |
+
+Methods compared on those nine colours, cost on top of capture + bytes (median of 20):
+
+| Method | Worst error | 480x360 pt region (960x720 px) | Full display (3456x2234 px) |
+|---|---|---|---|
+| Quartz: draw the captured CGImage into an sRGB bitmap context (colour-matched with the display's own profile) | 3 | +2.6 ms | +30 ms |
+| numpy: Display P3 → sRGB matrix plus transfer curves (assumes a P3 display) | 4 | +22 ms | +215 ms |
+
+Chosen: Quartz, inside the capture call (direct, and in the capture helper before the pixels cross the pipe). It
+uses whatever profile the display has: an external display was measured earlier reading red as (255, 18, 18),
+also corrected by this. Measured through the real code:
+
+| Path | Region raw → sRGB | Full display raw → sRGB (PIL RGB image) |
+|---|---|---|
+| direct | 16.5 → 16.4 ms | 30.6 → 57.3 ms |
+| through the capture helper | 15.0 → 20.3 ms | 51.5 → 73.4 ms |
+
+Game loop (scripts/probe_game_loop.py, frontmost, World path, 10 s, alternating runs): raw 28.6 / 28.3 rounds/s,
+sRGB 26.6 / 26.1 rounds/s, so the conversion costs ~2 rounds a second. The loop measured 36 rounds/s earlier
+today; it is ~28 now with raw captures too, so that drop comes from changes on the World path since then, not
+from the colours.
+
+sRGB is the default for pixels.window_image, WindowPixels, grab_main_display and grab_app_window, and so for
+ScreenStream frames and the live session's screenshots. `srgb=False` gives the raw display values.
+Not converted: perception.capture_main_display (step mode) uses the screencapture command. Its PNG carries the
+display's ICC profile, and PIL ignores it, so the step-mode screenshot still reads green as (117, 251, 76).
