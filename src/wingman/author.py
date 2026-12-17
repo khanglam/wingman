@@ -30,6 +30,8 @@ ROUTINE_RULES = """Rules:
   sign that something is running. After your first action, read the screen again and base the loop on that.
 - Your program may start when the task is already under way or already finished: look at the screen first and
   carry on from what it shows; a missing start button is not a reason to give up if the thing is running.
+- If the screen already shows a finished round or result when you start, that is from earlier: start a new one
+  before you act.
 - Re-read the screen (w.find / w.look / w.has_text) after EVERY action. Never assume an action worked.
 - Decide every move from what the screen shows now. Element ids change between reads: find elements by role,
   text or position each time.
@@ -441,13 +443,18 @@ def rethink(client, request: str, screen_text: str, history: list[str], check: s
     return " ".join(sentences[:3])[:500]
 
 
+NOTHING_DONE_YET = ("NOTHING HAS BEEN DONE YET IN THIS TASK: the screen may show the result of an earlier run")
+
+
 def verify_completion(client, request: str, screen_text: str, history: list[str], claim: str = "",
-                      app: str = "", activity: str = "") -> dict:
+                      app: str = "", activity: str = "", nothing_done: bool = False) -> dict:
     """{"complete", "evidence", "missing"}. Only an explicit true counts as complete. activity: what a program
     did, counted by Wingman ("the program pressed 0 keys, clicked 1 times ...")."""
     parts = [f"REQUEST: {request}", f"THE ASSISTANT CLAIMS: {claim or 'it is done'}"]
     if activity:
         parts.append(f"WHAT THE PROGRAM DID: {activity}")
+    if nothing_done:
+        parts.append(NOTHING_DONE_YET)
     parts += ["WHAT IT DID (oldest first):\n" + ("\n".join(history[-25:]) or "(nothing)"),
               screen_block(app, screen_text)]
     reply = client.complete(VERIFY_SYSTEM, "\n\n".join(parts))

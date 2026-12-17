@@ -44,7 +44,7 @@ def test_settling_costs_one_extra_read_when_the_app_is_already_still():
     app.add("AXButton", "Start")
     w = make_world(app, clock=SimClock())
     r = run_skill(Skill(name="noop", kind="routine", code='def run(w):\n    w.done("nothing")\n'), {}, w)
-    assert r.success and w.element_reads == 2
+    assert w.element_reads == 2 and r.ended == "did nothing"  # (and doing nothing is not a success)
 
 
 def test_a_screen_that_never_holds_still_delays_the_skill_at_most_three_seconds():
@@ -53,8 +53,8 @@ def test_a_screen_that_never_holds_still_delays_the_skill_at_most_three_seconds(
     app.on_observe = lambda a: setattr(a.elements[0], "label", str(int(a.elements[0].label) + 1))
     clock = SimClock()
     w = make_world(app, clock=clock)
-    r = run_skill(Skill(name="noop", kind="routine", code='def run(w):\n    w.done("went ahead")\n'), {}, w)
-    assert r.success and 3.0 <= clock.now < 3.6
+    run_skill(Skill(name="noop", kind="routine", code='def run(w):\n    w.done("went ahead")\n'), {}, w)
+    assert 3.0 <= clock.now < 3.6
     assert "the screen was still changing after 3s: started anyway" in w.trace
 
 
@@ -102,3 +102,85 @@ def test_a_label_alone_works_when_one_element_shows_it_and_no_label_behaves_as_b
     assert [entry[1] for entry in app.log] == ["Archive", "Reply"]
     assert parse_action('{"action": "click", "element": 10, "label": 4}').label == "4"
     assert parse_action('{"action": "click", "label": "OK"}').element is None
+
+
+# ---------------------------------------------------------------- a program that did nothing has not done the task
+
+
+def won_board(seed=3):
+    from wingman.sims import TicTacToe
+
+    game = TicTacToe(seed=seed)
+    game.board = ["X", "X", "X", "O", "O", "", "", "", ""]
+    game.status, game.games, game.x_wins = "X wins", 1, 1  # the result of an earlier run
+    return game
+
+
+def test_a_saved_routine_started_on_a_finished_won_board_is_repaired_to_play_a_new_game(tmp_path):
+    from fakes import TIC_TAC_TOE_ROUTINE, FakeModel
+    from wingman import author
+    from wingman.skills import NOTHING_DONE, SkillStore
+
+    game = won_board()
+    request = "play tic tac toe as X until you win a game"
+    SkillStore(tmp_path).save(Skill(name="play_tictactoe_until_win", kind="routine", app=game.name, request=request,
+                                    code=TIC_TAC_TOE_ROUTINE))
+    new_game_first = TIC_TAC_TOE_ROUTINE.replace("def run(w):\n", "def run(w):\n"
+                                                 "    w.click(w.find(role=\"Button\", text=\"New game\")[0])\n"
+                                                 "    w.wait_change()\n", 1)
+
+    def judge(system, text):
+        if system == author.VERIFY_SYSTEM:
+            if game.x_wins >= 2:
+                return '{"complete": true, "evidence": "X wins"}'
+            return '{"complete": false, "missing": "no new game was won"}'
+        return '{"lessons": []}'
+
+    # warned that "O wins" / "Your turn" are not on screen yet, it insists with the same program
+    coder = FakeModel([f"```python\n{new_game_first}```"] * 2, name="coder")
+    sess, _, logs = live_session(tmp_path, [], game, coder=coder, deliberate=FakeModel(judge))
+    sess.submit_text(request)
+    run_until_idle(sess)
+    score = sess.skills.last_score
+    assert score["success"] and score["actions"] > 0 and game.x_wins >= 2 and game.games >= 2
+    assert NOTHING_DONE in coder.prompts[0][1]  # the repair was told why: it found a finished state and did nothing
+    assert SkillStore(tmp_path).get("play_tictactoe_until_win").version == 2  # saved as a new version
+    assert any("did nothing" in line or "took no action" in line for line in logs)
+
+
+def test_a_new_routine_that_only_looks_is_repaired_before_the_verifier_is_asked():
+    from fakes import FakeModel, make_world
+    from wingman.develop import develop
+    from wingman.skills import NOTHING_DONE
+
+    game, asked = won_board(), []
+    looks = '```python\ndef run(w):\n    if w.has_text("X wins"):\n        w.done("X wins")\n```'
+    coder = FakeModel([looks, looks.replace("X wins\")\n", "X wins\")\n    w.fail(\"x\")\n")])
+    develop(coder, "play tic tac toe as X until you win a game",
+            lambda memory: make_world(game, clock=SimClock(), memory=memory), 2, verify=lambda: asked.append(1))
+    assert asked == [] and f"PROBLEM: {NOTHING_DONE}" in coder.prompts[1][1]
+
+
+def test_a_first_pass_claim_with_nothing_done_is_checked_and_recorded_as_already_done(tmp_path):
+    from fakes import FakeModel
+    from wingman import author
+
+    seen = []
+
+    def judge(system, text):
+        if system == author.VERIFY_SYSTEM:
+            seen.append(text)
+            return '{"complete": true, "evidence": "the board shows X wins"}'
+        return '{"kind": "steps", "reason": "x"}' if system == author.TRIAGE_SYSTEM else '{"lessons": []}'
+
+    game = won_board()
+    sess, _, logs = live_session(tmp_path, [[{"check": "the board shows X wins", "complete": True}]], game,
+                                 deliberate=FakeModel(judge))
+    sess.submit_text("play tic tac toe as X until you win a game")
+    run_until_idle(sess)
+    assert author.NOTHING_DONE_YET in seen[0]
+    score = sess.skills.last_score
+    assert score["outcome"] == "already done" and score["actions"] == 0 and score["skill"] is None
+    assert any(line.startswith("✅ already done: the board shows X wins") for line in logs)
+    assert sess.skills.skills.all() == []
+    assert "that is from earlier: start a new one" in author.WRITE_SYSTEM

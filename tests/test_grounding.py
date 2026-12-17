@@ -178,9 +178,9 @@ def test_a_filter_for_a_text_not_on_screen_is_sent_back_before_running():
 
 def test_a_false_success_is_repaired_when_verify_says_so():
     app, state = counter()
-    coder = FakeModel([fence('def run(w):\n    w.done("all done")'), GOOD])
+    coder = FakeModel([fence('def run(w):\n    w.click(w.find(text="Add")[0])\n    w.done("all done")'), GOOD])
     dev = loop(app, coder, verify=lambda: None if state["n"] >= 2 else f"the count is {state['n']}")
-    assert dev.success and "reported success but the request is not complete: the count is 0" in coder.prompts[1][1]
+    assert dev.success and "reported success but the request is not complete: the count is 1" in coder.prompts[1][1]
 
 
 def test_out_of_attempts_and_model_errors():
@@ -228,7 +228,7 @@ def load_probe():
 def test_probe_reports_solved_from_the_sim_not_the_routine():
     probe = load_probe()
     target = PaginatedList(seed=1).target
-    liar = fence('def run(w):\n    w.done("found it")')
+    liar = fence('def run(w):\n    w.click(w.find(text="Next")[0])\n    w.done("found it")')
     r = probe.probe(FakeModel([liar, fence(PAGINATION_ROUTINE.format(target=target))]), "pagination", 1, 3)
     assert r["solved"] and r["attempts"] == 2 and r["lines"] == 10 and len(r["model_seconds"]) == 2
     r = probe.probe(FakeModel([liar] * 5), "pagination", 1, 3)  # attempts 2 and 3 each ask twice

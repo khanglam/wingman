@@ -23,6 +23,8 @@ from wingman.runner import succeeded
 from wingman.world import Halt, Locator, World
 
 KINDS = ("macro", "routine")
+NOTHING_DONE = ("the screen already showed a finished state before your program did anything; it took no action. "
+                "Start a new round first (use the restart/reset/new game control on screen), then do the task.")
 DISABLE_AFTER = 3
 HISTORY_KEEP = 3
 SCORES_KEEP = 20
@@ -469,5 +471,7 @@ def run_skill(skill: Skill, args: dict, world: World) -> SkillRunResult:
     if skill.kind == "macro":
         return replay_macro(skill, args or {}, world)
     r = run_routine(skill.code, world)
+    if r.success and not r.actions:  # it only looked: the finished state on screen is not its work
+        return SkillRunResult(False, r.summary, None, NOTHING_DONE, False, 0, r.seconds, "did nothing")
     return SkillRunResult(r.success, r.summary, None, "" if r.success else r.problem(), r.halted, r.actions,
                           r.seconds, r.ended)

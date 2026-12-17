@@ -158,7 +158,7 @@ def test_a_routines_success_is_verified_and_ends_the_task_without_a_pass(tmp_pat
 
 def test_a_routine_the_verifier_rejects_is_repaired_with_what_is_missing(tmp_path):
     app, count = counter_app()
-    liar = fence('def run(w):\n    w.done("all done")')
+    liar = fence('def run(w):\n    w.click(w.find(text="Add")[0])\n    w.done("all done")')
     coder = FakeModel([liar, COUNT_TO_3])
     deliberate = judge(verdicts=[(False, "", 'the counter still shows "Count 0"'), (True, "Count 3", "")])
     sess, brain, logs = live_session(tmp_path, [[{"action": "automate", "goal": "count to 3"}]], app, coder=coder,

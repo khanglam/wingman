@@ -69,7 +69,8 @@ def canvas_world(clock=None):
     return w
 
 
-LOOKS_FOR_BLUE = ('```python\ndef run(w):\n    for i in range(30):\n        g = w.pixels(0, 0, 480, 360)\n'
+LOOKS_FOR_BLUE = ('```python\ndef run(w):\n    w.click(w.find(text="Catch playfield")[0])\n'
+                  '    for i in range(30):\n        g = w.pixels(0, 0, 480, 360)\n'
                   '        g.centroid("blue")\n        g.box("red")\n        w.wait(0.03)\n'
                   '    w.done("played")\n```')
 

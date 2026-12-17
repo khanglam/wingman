@@ -18,6 +18,7 @@ from typing import Callable
 from wingman import author, grounding
 from wingman.models import was_cut_off
 from wingman.routines import RoutineResult, drop_provided_imports, run_routine
+from wingman.skills import NOTHING_DONE
 from wingman.world import Halt, World
 
 SAME_PROGRAM = "You returned exactly the same program as before. It fails for the reason below. Change it."
@@ -286,7 +287,10 @@ def develop(coder, goal: str, new_world: Callable[[dict | None], World], attempt
             note(attempt, "stopped", world)
             return dev
         unseen = blind(world) if r.success else ""
-        if unseen:
+        idle = r.success and not r.actions
+        if idle:
+            problem = NOTHING_DONE  # a finished state it found, not one it made: the verifier is not asked
+        elif unseen:
             problem = unseen  # before the verifier is asked: it could not have been doing the task
         elif r.success:
             still = _verify(verify, world) if verify is not None else None
@@ -303,7 +307,8 @@ def develop(coder, goal: str, new_world: Callable[[dict | None], World], attempt
         trace, notes = world.trace, world.notes
         facts = "\n\n".join(f for f in (grounding.check(new, world.seen_labels, world.seen_values).report(),
                                          loop_rate(world, r.seconds), "" if unseen else world.pixel_report()) if f)
-        note(attempt, ("done but blind" if unseen else "done but not verified") if r.success else ended_as(r), world)
+        note(attempt, ("did nothing" if idle else "done but blind" if unseen else "done but not verified")
+             if r.success else ended_as(r), world)
         log(f"⚠️  the routine failed: {problem}")
     settle()
     dev.problem = problem

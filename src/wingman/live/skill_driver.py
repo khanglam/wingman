@@ -103,6 +103,7 @@ class Task:
     last_check: str = ""                  # the brain's latest description of the screen against the request
     verified: bool = False                # the deliberate model confirmed completion from the screen
     verdict: dict | None = None           # its latest verdict: complete, evidence, missing
+    already_done: bool = False            # confirmed complete with nothing done in the task: not work, nothing learned
     rejected: int = 0                     # completion claims rejected since the last escalation
     claims_rejected: int = 0              # all of them, this task
     routine_problem: str = ""             # why the last routine attempt failed, for advice when stuck
@@ -188,10 +189,11 @@ class SkillDriver:
             return
         task.steps.extend(task.batch if success else [])
         seconds = self.session.clock() - task.started
-        skill_name = self._credit(task, success)
+        skill_name = None if task.already_done else self._credit(task, success)  # not work: nothing credited
         no_macro = self._not_clean(task) if success and task.method == "step" else ""
         score = {
             "request": task.goal, "app": task.app, "method": task.method or "none", "skill": skill_name,
+            "outcome": "already done" if task.already_done else ("done" if success else "not done"),
             "no_macro": no_macro or None,
             "used_skills": list(task.used_skills), "fast_path": task.fast_path,
             "success": success, "verified": task.verified, "seconds": round(seconds, 2), "passes": task.passes,
@@ -199,7 +201,7 @@ class SkillDriver:
         }
         if self.memory is not None and self._learning:
             self.memory.add_score(score)
-        if self._learning:
+        if self._learning and not task.already_done:
             self._learn(task, success, summary)
         self.last_score = score
         self.finished += 1  # last: whoever waits on it also finds the learning jobs already queued
@@ -403,6 +405,8 @@ class SkillDriver:
         task = self._task()
         task.fast_path = True
         self.run_skill(skill.name, args, skill)
+        if self.task is not task:  # the run (or the repair of a skill that failed) already ended the task
+            return
         if self.session._interrupted() or self.verifier is None or not task.skill_runs.get(skill.name, [False])[0]:
             return
         verdict = self.verify(f"the skill {skill.name} did it", task.activity)
@@ -413,7 +417,7 @@ class SkillDriver:
 
     # ------------------------------------------------------------------ is it really done?
 
-    def verify(self, claim: str, activity: str = "") -> dict:
+    def verify(self, claim: str, activity: str = "", nothing_done: bool = False) -> dict:
         """The deliberate model's verdict on a completion claim, from a fresh read of the screen. Without a
         deliberate model (or if it fails) the claim stands, unverified. activity: what a program did (keys,
         clicks, typing), so "the game ended" alone does not pass for "it played"."""
@@ -425,7 +429,7 @@ class SkillDriver:
             look = self.world()
             screen, app = look.describe(), look.app()
             verdict = author.verify_completion(self.verifier, task.goal or "; ".join(sess.requests[-1:]), screen,
-                                               sess.recent[task.recent_start:], claim, app, activity)
+                                               sess.recent[task.recent_start:], claim, app, activity, nothing_done)
         except Halt:
             return {"complete": False, "evidence": "", "missing": "interrupted"}
         except Exception as e:  # noqa: BLE001 - cannot check: accept, but do not learn from it
@@ -437,6 +441,10 @@ class SkillDriver:
         said = f"confirmed: {verdict['evidence']}" if verdict["complete"] else f"not done yet: {verdict['missing']}"
         sess.log(f"🔎 {said}")
         return verdict
+
+    def already_done(self) -> None:
+        """The request was confirmed complete before anything was done: recorded as such, and nothing is learned."""
+        self._task().already_done = True
 
     def advise(self, missing: str) -> None:
         task = self._task()
@@ -587,14 +595,14 @@ class SkillDriver:
         and repair in the background. Returns the actions the repair took."""
         sess, task = self.session, self._task()
         if (skill.kind != "routine" or result.success or result.halted or self.coder is None or self.skills is None
-                or result.ended not in ("gave up", "stalled", "budget", "error", "not progressing")
+                or result.ended not in ("gave up", "stalled", "budget", "error", "not progressing", "did nothing")
                 or sess._interrupted()):
             return 0
         facts = "\n\n".join(f for f in (grounding.check(skill.code, world.seen_labels, world.seen_values).report(),
                                          world.pixel_report()) if f)
         evidence = {"problem": result.reason, "trace": list(world.trace), "notes": list(world.notes), "facts": facts}
         goal = skill.description or skill.request or task.goal
-        if self.verifier is not None:
+        if self.verifier is not None and result.ended != "did nothing":  # a stale screen would only confirm it
             verdict = self.verify(f"the skill {skill.name} ran, though it reported: {result.reason}")
             if verdict["complete"]:  # done anyway: don't make you wait for the repair
                 try:

@@ -152,7 +152,7 @@ def test_a_routine_that_raises_is_repaired_and_the_fixed_one_saved(tmp_path):
 
 def test_a_routine_that_claims_success_falsely_gets_one_more_repair(tmp_path):
     app, count = counter_app()
-    liar = "```python\ndef run(w):\n    w.done('all done')\n```"
+    liar = "```python\ndef run(w):\n    w.click(w.find(text='Add')[0])\n    w.done('all done')\n```"
     coder = FakeModel([liar, count_to(2)])
     sess, brain, logs = live_session(tmp_path, [[{"action": "automate", "goal": "count to 2"}],
                                                 [{"check": "the count is still 0", "complete": False},

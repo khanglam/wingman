@@ -415,8 +415,9 @@ class LiveSession:
                     if not early:
                         self.skills.checked(item.text)
                         self.plan = item.next
-                    if item.complete and not early and (self._task_actions or executed or self.steps):
-                        if self._claim_complete(item.text):
+                    nothing = not (self._task_actions or executed)
+                    if item.complete and not early and (not nothing or self.skills.verifier is not None):
+                        if self._claim_complete(item.text, nothing_done=nothing):
                             done = True
                         else:
                             pending = REJECTED  # the rest was planned on a false "done"
@@ -598,12 +599,18 @@ class LiveSession:
         self._end_task(f"✅ {said}")  # spoken too, when spoken replies are on
         return 0
 
-    def _claim_complete(self, claim: str) -> bool:
+    def _claim_complete(self, claim: str, nothing_done: bool = False) -> bool:
         """The brain says the request is done. That is a claim: with a deliberate model it is checked from the
-        screen first. True if the task ended as a success."""
-        verdict = self.skills.verify(claim)
+        screen first. True if the task ended as a success. With nothing done in the task yet, the verifier is told
+        so (the screen may show an earlier run's result), and a confirmed claim ends as "already done", which is
+        not work: it saves and credits nothing."""
+        verdict = self.skills.verify(claim, nothing_done=nothing_done)
         if verdict["complete"]:
-            self._end_task(f"✅ {verdict.get('evidence') or claim}")
+            if nothing_done:
+                self.skills.already_done()
+                self._end_task(f"✅ already done: {verdict.get('evidence') or claim}")
+            else:
+                self._end_task(f"✅ {verdict.get('evidence') or claim}")
             return True
         self._rejected_missing = verdict["missing"]
         return False
