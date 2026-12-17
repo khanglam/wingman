@@ -738,9 +738,9 @@ Screen capture: 802 of 802 frames, none slow. Nothing else was using the desktop
 | catch | **fail**: caught 5 of 29, **0 key presses** | 136 s | Three programs in 14 s each: one sent back before running (it waited for "Game over", which is not on the page), one stalled, the third ran a whole game and was accepted. It never moved the paddle. |
 
 - Why the third catch program pressed no keys: it only acted when it had found both red and green, and it
-  never found green. On this display the page's pure green reads back from a capture as roughly (117, 251, 76)
-  (the display's colour space, as measured earlier for red: (234, 51, 35)), which is outside the tolerance of
-  both greens it tried, (0, 255, 0) and (34, 177, 76). Its loop itself was lean (elements every 20 rounds) and
+  never found green. Captures are in the display's colour space (measured earlier for red: (234, 51, 35)
+  instead of (255, 0, 0)). My estimate, not yet measured, is that the page's pure green reads back as roughly
+  (117, 251, 76), which would be outside the tolerance of both greens it tried, (0, 255, 0) and (34, 177, 76). Its loop itself was lean (elements every 20 rounds) and
   ran at 9.7 rounds a second.
 - The verifier accepted the run because the game did end and the request sets no score to reach. A program that
   was blind for a whole run was saved as a skill.
