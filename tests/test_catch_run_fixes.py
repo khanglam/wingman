@@ -271,3 +271,41 @@ def test_the_pre_run_check_does_not_hold_the_guidances_own_button_names_against_
     assert dev.attempts[0].result is not None  # it ran: "Play again" is a name the guidance itself offered
     pattern = author.RUNS_A_WHILE.split("exists:\n")[1]
     validate(f"def run(w):\n{pattern}\n    w.done('x')\n")  # the line the guidance shows is a valid routine line
+
+
+# ---------------------------------------------------------------- 3. imports of what a routine already has
+
+
+def test_imports_of_provided_modules_are_dropped_and_others_still_refused():
+    from wingman.routines import drop_provided_imports, run_routine
+    from wingman.sims import SimClock
+
+    from fakes import make_world
+
+    code = ('import random\nfrom collections import Counter, deque as dq\n\n\ndef run(w):\n    import math as m\n'
+            '    from time import sleep\n    c = Counter("aab")\n    sleep(0.01)\n'
+            '    w.done(f"{c[\'a\']} {m.floor(2.5)} {random.randint(1, 1)} {len(dq([1]))}")\n')
+    fixed, dropped = drop_provided_imports(code)
+    assert dropped == ["import random", "from collections import Counter, deque as dq", "import math as m",
+                       "from time import sleep"]
+    assert len(fixed.split("\n")) == len(code.split("\n"))  # line numbers in errors stay right
+    w = make_world(counter_app(), clock=SimClock())
+    r = run_routine(code, w)
+    assert r.success and r.summary == "2 2 1 1" and "dropped 'import random': already available" in w.trace
+    assert drop_provided_imports("import os\n\ndef run(w):\n    pass\n")[1] == []
+    assert "import" in run_routine("import os\n\ndef run(w):\n    w.done('x')\n", make_world(counter_app())).error
+    assert drop_provided_imports("import math, os\n\ndef run(w):\n    pass\n")[1] == []  # all or nothing
+
+
+def test_develop_logs_the_dropped_import_and_runs_the_program():
+    from wingman.develop import develop
+    from wingman.sims import SimClock
+
+    from fakes import make_world
+
+    app, clock, records = counter_app(), SimClock(), []
+    coder = FakeModel(['```python\nimport random\n\ndef run(w):\n    w.click(w.find(text="Add")[0])\n'
+                       '    w.done("added")\n```'])
+    dev = develop(coder, "add one", lambda memory: make_world(app, clock=clock, memory=memory), 1,
+                  record=records.append)
+    assert dev.success and records[0]["dropped_imports"] == ["import random"]
