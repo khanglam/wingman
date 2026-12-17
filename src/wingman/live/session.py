@@ -18,6 +18,7 @@ is handed to a routine a coder model writes, and runs that worked are saved as s
 
 from __future__ import annotations
 
+import inspect
 import os
 import queue
 import threading
@@ -83,6 +84,7 @@ class LiveSession:
         self._guard_from = 0  # the loop guard only looks at `recent` from here on (moved on after advice)
         self._look_next = False  # the brain asked for a screenshot
         self._full_next = False  # ... and for the browser's own UI too
+        self._last_stable: str | None = None  # the stable part of the last prompt: a change means a new prefix read
         self._empty_passes = 0  # passes in a row in which the brain did nothing
         self.pixels = pixels
         self.uncover = uncover
@@ -272,7 +274,8 @@ class LiveSession:
         audio = self._audio_for_pass(early)
         lessons, skills, advice = self.skills.context(obs.app)
         ctx = LiveContext(
-            requests=list(self.requests), recent=list(self.recent), app=obs.app,
+            # the request is in the stable part from the first pass on, so the second pass does not re-read it
+            requests=list(self.requests) + ([] if early else list(self.typed)), recent=list(self.recent), app=obs.app,
             elements=step_elements(obs, image is not None, self.s.step_max_controls, self.s.step_max_text,
                                    self.s.step_text_chars),
             new_speech_text="; ".join(self.typed) if self.typed else None,
@@ -294,9 +297,12 @@ class LiveSession:
         done_here: set = set()  # actions already run in this reply: a repeat is dropped
         last_action_at = started
         raw: list[str] = []
+        stable = ctx.stable_text()
+        stable_changed = stable != self._last_stable
+        self._last_stable = stable
         try:
             prompt = ctx.render()
-            for line in lines(self.brain.stream(system, prompt, image, audio, self.cancel)):
+            for line in lines(self._stream(system, ctx, image, audio)):
                 if first_line_at is None:
                     first_line_at = self.clock() - started
                 raw.append(line)
@@ -405,7 +411,7 @@ class LiveSession:
             return
         finally:
             self._record(early, started, first_line_at, executed, heard, done, raw, locals().get("prompt"),
-                         ctx.token_estimate(system))
+                         ctx.token_estimate(system), stable_changed)
 
         self._consume_inputs(early, heard)
         self._look_next = look
@@ -676,13 +682,31 @@ class LiveSession:
             return "you clicked or typed (taking over)"
         return "you started speaking"
 
-    def _record(self, early, started, first_line_at, executed, heard, done, raw, prompt=None, tokens=None) -> None:
+    def _stream(self, system: str, ctx, image, audio):
+        """The brain's reply. The stable part of the prompt goes separately when the brain takes it, so it is read
+        once and later passes resume from it (qwen4: first text 5.3 s -> 2.1 s, measured); else all as one text."""
+        stable = ctx.stable_text()
+        if stable and _takes_stable(self.brain.stream):
+            return self.brain.stream(system, ctx.volatile_text(), image, audio, self.cancel, stable=stable)
+        return self.brain.stream(system, ctx.render(), image, audio, self.cancel)
+
+    def _record(self, early, started, first_line_at, executed, heard, done, raw, prompt=None, tokens=None,
+                stable_changed=None) -> None:
         if self.run_log:
             usage = getattr(getattr(self.brain, "client", None), "last_usage", None)
             self.run_log.write({"event": "pass", "early": early, "total_s": round(self.clock() - started, 3),
                                 "first_line_s": None if first_line_at is None else round(first_line_at, 3),
                                 "executed": executed, "heard": heard, "done": done, "raw": raw, "prompt": prompt,
-                                "tokens_est": tokens, "input_tokens": getattr(usage, "input_tokens", None)})
+                                "tokens_est": tokens, "input_tokens": getattr(usage, "input_tokens", None),
+                                "stable_changed": stable_changed})
+
+
+def _takes_stable(stream) -> bool:
+    try:
+        params = inspect.signature(stream).parameters
+    except (TypeError, ValueError):
+        return False
+    return "stable" in params or any(p.kind is inspect.Parameter.VAR_KEYWORD for p in params.values())
 
 
 def friendly(action: Action, obs: Observation) -> str:

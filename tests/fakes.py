@@ -117,10 +117,11 @@ class ScriptedBrain:
         self.calls = []
         self.on_pass = on_pass
 
-    def stream(self, system, prompt, image, audio, cancel):
+    def stream(self, system, prompt, image, audio, cancel, *, stable=""):
         import json
 
-        self.calls.append({"system": system, "prompt": prompt})
+        # "prompt" is the whole text as the brain reads it (stable part first), so tests can look for any section
+        self.calls.append({"system": system, "prompt": f"{stable}\n\n{prompt}" if stable else prompt, "stable": stable})
         if self.on_pass:
             self.on_pass(len(self.calls))
         for line in (self.passes.pop(0) if self.passes else []):

@@ -63,7 +63,8 @@ def test_a_run_reports_the_sessions_own_record_and_a_warm_rerun_uses_the_saved_s
         assert warm["success"] and warm["fast_path"] and warm["used_saved_skill"]
         assert warm["used_skills"] == ["click_add_until_count_2"] and warm["method"] == "routine"
         assert warm["passes"] == 1 and warm["skills_saved"] == [] and count["n"] == 2
-        assert "- count to two" not in a.session.brain.calls[-1]["prompt"].split("NEW FROM THE USER")[0]
+        asked = a.session.brain.calls[-1]["prompt"].split("NEW FROM THE USER")[0]
+        assert asked.count("- count to two") == 1  # this request only: the earlier conversation was forgotten
     finally:
         a.close()
     assert not a._thread.is_alive()

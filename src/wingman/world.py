@@ -101,50 +101,110 @@ MAX_GRID_CELLS = 40_000  # w.pixels samples coarser than one cell per point abov
 
 
 class PixelGrid:
-    """What w.pixels returns: plain tuples of (r, g, b) tuples, row by row, plus a few lookups in screen points.
-    Nothing in it leads back to Wingman or to numpy. The colour tolerance defaults to 60 per channel: sRGB red
-    reads back as (234, 51, 35) on the built-in display (docs/experiments.md)."""
+    """What w.pixels returns: a captured rectangle of the app's window, with searches in screen points.
 
-    __slots__ = ("x", "y", "step", "rows")
+    The searches run in numpy inside Wingman (a few milliseconds for a 480x360 area, where a Python loop over
+    tuples took tens), at full resolution. Nothing numpy is reachable from routine code: the array lives in an
+    underscore slot the validator forbids, and every method returns plain ints, floats, tuples and lists. `rows`
+    (tuples of (r, g, b), one per point, coarser for big areas) is built only when asked for. Colours match within
+    `tol` per channel (default 60: sRGB red reads back as (234, 51, 35) on the built-in display); every search
+    takes one colour or a list of colours, so "red here or red there" is one scan."""
 
-    def __init__(self, x: float, y: float, step: float, rows: tuple):
-        self.x, self.y, self.step, self.rows = x, y, step, rows
+    __slots__ = ("x", "y", "step", "_rgb", "_scale", "_rows")
+
+    def __init__(self, x: float, y: float, step: float, rgb, scale: float = 1.0):
+        self.x, self.y, self.step = float(x), float(y), float(step)
+        self._rgb, self._scale, self._rows = rgb, float(scale) or 1.0, None
+
+    @property
+    def _stride(self) -> int:
+        return max(1, round(self.step * self._scale))
+
+    @property
+    def rows(self) -> tuple:
+        if self._rows is None:
+            s = self._stride
+            self._rows = tuple(tuple(tuple(px) for px in row) for row in self._rgb[::s, ::s].tolist())
+        return self._rows
 
     @property
     def width(self) -> int:
-        return len(self.rows[0]) if self.rows else 0
+        return -(-self._rgb.shape[1] // self._stride) if self._rgb.size else 0
 
     @property
     def height(self) -> int:
-        return len(self.rows)
+        return -(-self._rgb.shape[0] // self._stride) if self._rgb.size else 0
 
     def at(self, x: float, y: float) -> tuple[int, int, int]:
         """Colour at a screen point inside the grid."""
-        row = min(max(int((float(y) - self.y) / self.step), 0), self.height - 1)
-        col = min(max(int((float(x) - self.x) / self.step), 0), self.width - 1)
-        return self.rows[row][col]
+        h, w = self._rgb.shape[:2]
+        iy = min(max(int((float(y) - self.y) * self._scale), 0), h - 1)
+        ix = min(max(int((float(x) - self.x) * self._scale), 0), w - 1)
+        r, g, b = self._rgb[iy, ix]
+        return int(r), int(g), int(b)
 
-    def find_color(self, rgb, tol: int = 60, limit: int = 5000) -> list[tuple[float, float]]:
-        """Screen points (cell centres) whose colour is within `tol` of `rgb` on every channel."""
-        r0, g0, b0 = (int(v) for v in rgb)
-        tol = int(tol)
-        out = []
-        for j, row in enumerate(self.rows):
-            for i, (r, g, b) in enumerate(row):
-                if abs(r - r0) <= tol and abs(g - g0) <= tol and abs(b - b0) <= tol:
-                    out.append((self.x + (i + 0.5) * self.step, self.y + (j + 0.5) * self.step))
-                    if len(out) >= limit:
-                        return out
-        return out
+    def _mask(self, colors, tol):
+        import numpy as np
 
-    def box(self, rgb, tol: int = 60) -> tuple[float, float, float, float] | None:
-        """Bounding box (x, y, w, h) in screen points of the cells matching `rgb`, or None."""
-        points = self.find_color(rgb, tol, limit=10**9)
-        if not points:
+        colors = [colors] if len(colors) == 3 and not isinstance(colors[0], (tuple, list)) else list(colors)
+        px = self._rgb.astype(np.int16)
+        mask = np.zeros(px.shape[:2], dtype=bool)
+        for c in colors:
+            r, g, b = (int(v) for v in c)
+            mask |= (np.abs(px - np.array((r, g, b), dtype=np.int16)) <= int(tol)).all(axis=2)
+        return mask
+
+    def _point(self, iy: float, ix: float) -> tuple[float, float]:
+        return self.x + (ix + 0.5) / self._scale, self.y + (iy + 0.5) / self._scale
+
+    def find_color(self, colors, tol: int = 60, limit: int = 5000) -> list[tuple[float, float]]:
+        """Screen points (one per point of the grid, like rows) whose colour matches; at most `limit`."""
+        import numpy as np
+
+        s = self._stride
+        ys, xs = np.nonzero(self._mask(colors, tol)[::s, ::s])
+        return [(self.x + (i + 0.5) * self.step, self.y + (j + 0.5) * self.step)
+                for j, i in zip(ys[:limit].tolist(), xs[:limit].tolist())]
+
+    def count(self, colors, tol: int = 60) -> int:
+        """How many points of the grid match."""
+        s = self._stride
+        return int(self._mask(colors, tol)[::s, ::s].sum())
+
+    def box(self, colors, tol: int = 60) -> tuple[float, float, float, float] | None:
+        """Bounding box (x, y, w, h) in screen points of everything that matches, or None."""
+        import numpy as np
+
+        ys, xs = np.nonzero(self._mask(colors, tol))
+        if not len(xs):
             return None
-        xs, ys = [p[0] for p in points], [p[1] for p in points]
-        half = self.step / 2
-        return (min(xs) - half, min(ys) - half, max(xs) - min(xs) + self.step, max(ys) - min(ys) + self.step)
+        x0, y0 = self.x + xs.min() / self._scale, self.y + ys.min() / self._scale
+        return (float(x0), float(y0), float((xs.max() + 1 - xs.min()) / self._scale),
+                float((ys.max() + 1 - ys.min()) / self._scale))
+
+    def centroid(self, colors, tol: int = 60) -> tuple[float, float] | None:
+        """The centre (x, y) of everything that matches, or None."""
+        import numpy as np
+
+        ys, xs = np.nonzero(self._mask(colors, tol))
+        return None if not len(xs) else tuple(float(v) for v in self._point(ys.mean(), xs.mean()))
+
+    def lowest(self, colors, tol: int = 60) -> tuple[float, float] | None:
+        """The matching point lowest on screen (largest y): the middle of the matches on that row."""
+        return self._extreme(colors, tol, lowest=True)
+
+    def highest(self, colors, tol: int = 60) -> tuple[float, float] | None:
+        """The matching point highest on screen (smallest y)."""
+        return self._extreme(colors, tol, lowest=False)
+
+    def _extreme(self, colors, tol, lowest: bool) -> tuple[float, float] | None:
+        import numpy as np
+
+        ys, xs = np.nonzero(self._mask(colors, tol))
+        if not len(ys):
+            return None
+        row = ys.max() if lowest else ys.min()
+        return tuple(float(v) for v in self._point(row, xs[ys == row].mean()))
 
 
 class WindowPixelSource:
@@ -458,10 +518,9 @@ class World:
         x, y, w, h = float(x), float(y), max(float(w), 1.0), max(float(h), 1.0)
         frame = self._grab((x, y, w, h))
         step = max(1, math.ceil(math.sqrt(w * h / MAX_GRID_CELLS)))
-        stride = max(1, round(step * frame.scale))
-        rows = tuple(tuple(tuple(px) for px in row) for row in frame.region(x, y, w, h)[::stride, ::stride].tolist())
-        self._pixels_progress((x, y, w, h), hash(rows))
-        return PixelGrid(x, y, float(step), rows)
+        rgb = frame.region(x, y, w, h).copy()  # its own memory: the capture buffer is not ours to keep
+        self._pixels_progress((x, y, w, h), hash(rgb[::4, ::4].tobytes()))
+        return PixelGrid(x, y, float(step), rgb, frame.scale)
 
     def _need_pixels(self):
         if self._pixels is None:

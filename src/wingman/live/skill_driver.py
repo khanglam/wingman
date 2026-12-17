@@ -101,6 +101,7 @@ class Task:
     routine_problem: str = ""             # why the last routine attempt failed, for advice when stuck
     unclean: str = ""                     # why its steps are not a clean demonstration to save as a macro
     triaged: bool = False
+    prompt_cache: dict = field(default_factory=dict)  # app -> (lessons, skills) shown in its step prompts
     used_skills: list = field(default_factory=list)  # saved skills that ran (not one written in this task)
 
     @property
@@ -267,16 +268,19 @@ class SkillDriver:
         task = self._task()
         task.apps[app] += 1
         task.passes += 1
-        request = " ".join(self.session.requests[-2:] + self.session.typed) or (self.task.goal if self.task else "")
-        lessons, skills = [], []
-        try:
-            if self.memory is not None and self._learning:
-                lessons = self.memory.lessons_for([app], limit=4)
-            if self.skills is not None:
-                skills = self.skills.for_prompt(request, app, limit=4, this_app=True)
-        except Exception as e:  # noqa: BLE001 - a half-written file must not stop the pass
-            self.session.log(f"(skipped lessons/skills: {e})")
-        return lessons, skills, list(task.advice)
+        if app not in task.prompt_cache:  # once per task and app: the prompt's stable part must not drift
+            request = " ".join(self.session.requests[-2:] + self.session.typed) or task.goal
+            lessons, skills = [], []
+            try:
+                if self.memory is not None and self._learning:
+                    lessons = self.memory.lessons_for([app], limit=4)
+                if self.skills is not None:
+                    skills = self.skills.for_prompt(request, app, limit=4, this_app=True)
+            except Exception as e:  # noqa: BLE001 - a half-written file must not stop the pass
+                self.session.log(f"(skipped lessons/skills: {e})")
+            task.prompt_cache[app] = (lessons, skills)
+        lessons, skills = task.prompt_cache[app]
+        return list(lessons), list(skills), list(task.advice)
 
     # ------------------------------------------------------------------ recording steps
 

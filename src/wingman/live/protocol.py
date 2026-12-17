@@ -94,8 +94,9 @@ class LiveContext:
         return "\n\n".join(p for p in self.parts().values() if p)
 
     def parts(self) -> dict[str, str]:
-        """The prompt in named parts (stable: the same all task; then the screen and what was done), so its size
-        can be logged per part. What stays the same comes first, for providers that cache a prefix."""
+        """The prompt in named parts. "stable" (the request, lessons, skills, advice) stays byte-identical while
+        none of those change, so a brain can read it once and resume from it on later passes; the rest ("new":
+        what the user just said, then the screen, the elements and what was done) changes every pass."""
         stable = []
         if self.requests:
             stable.append("WHAT THE USER ASKED (oldest first):\n" + "\n".join(f"- {r}" for r in self.requests[-8:]))
@@ -103,23 +104,30 @@ class LiveContext:
             stable.append("LESSONS FROM EARLIER:\n" + "\n".join(f"- {l}" for l in self.lessons[:STEP_LESSONS]))
         if self.skills:
             stable.append("SKILLS YOU KNOW:\n" + "\n".join(f"- {s}" for s in self.skills[:STEP_SKILLS]))
-        parts = stable
         if self.advice:
-            parts.append("ADVICE (you were stuck; follow this now):\n" + "\n".join(f"- {a}" for a in self.advice))
+            stable.append("ADVICE (you were stuck; follow this now):\n" + "\n".join(f"- {a}" for a in self.advice))
+        new = []
         if self.new_speech_text:
-            parts.append(f"NEW FROM THE USER: {self.new_speech_text}")
+            new.append(f"NEW FROM THE USER: {self.new_speech_text}")
         if self.new_speech_audio and not self.speech_in_progress:
-            parts.append('NEW SPEECH FROM THE USER IS ATTACHED AS AUDIO. Your first line must be {"heard": "<their exact words>"}.')
+            new.append('NEW SPEECH FROM THE USER IS ATTACHED AS AUDIO. Your first line must be {"heard": "<their '
+                       'exact words>"}.')
         if self.speech_in_progress:
-            parts.append("The user is STILL SPEAKING. Only open_app / open_url / wait / say for now, if clearly useful.")
-        stable_text = "\n\n".join(parts)
+            new.append("The user is STILL SPEAKING. Only open_app / open_url / wait / say for now, if clearly useful.")
         screen = [f"FRONTMOST APP: {self.app or 'unknown'}"]
         if self.screen_size:
             screen.append(f"SCREENSHOT: {self.screen_size[0]}x{self.screen_size[1]} px")
         recent = [_short(r, RECENT_CHARS) for r in self.recent[-STEP_RECENT:]]
-        return {"stable": stable_text, "screen": "\n\n".join(screen),
+        return {"stable": "\n\n".join(stable), "new": "\n\n".join(new), "screen": "\n\n".join(screen),
                 "elements": "UI ELEMENTS:\n" + ("\n".join(self.elements) if self.elements else "(none readable)"),
                 "recent": "RECENTLY DONE:\n" + ("\n".join(recent) if recent else "(nothing yet)")}
+
+    def stable_text(self) -> str:
+        return self.parts()["stable"]
+
+    def volatile_text(self) -> str:
+        """Everything after the stable part, joined as render() joins it."""
+        return "\n\n".join(p for name, p in self.parts().items() if name != "stable" and p)
 
     def token_estimate(self, system: str = "") -> dict[str, int]:
         """About how many tokens each part costs (4 characters a token): every token is read again on each pass

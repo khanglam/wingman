@@ -73,8 +73,8 @@ def test_before_and_after_on_the_fixtures():
     system = live_system_prompt(True, False, 1000, 3, True, True, True)
     form, native = context(bench_form()).token_estimate(system), context(native_app()).token_estimate(system)
     assert form["total"] <= 1150 and native["total"] <= 1450  # were ~1920 and ~2350 (system ~1050, 150 elements)
-    assert form["system"] == len(system) // 4 and set(form) == {"stable", "screen", "elements", "recent", "system",
-                                                                 "total"}
+    assert form["system"] == len(system) // 4
+    assert set(form) == {"stable", "new", "screen", "elements", "recent", "system", "total"}
 
 
 def test_each_pass_logs_its_size(tmp_path):

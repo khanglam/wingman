@@ -76,8 +76,9 @@ class ScriptedBrain:
         self.calls = []
         self.on_line = None
 
-    def stream(self, system, prompt, image, audio, cancel):
-        self.calls.append({"prompt": prompt, "image": image, "audio": audio})
+    def stream(self, system, prompt, image, audio, cancel, *, stable=""):
+        self.calls.append({"prompt": f"{stable}\n\n{prompt}" if stable else prompt, "image": image, "audio": audio,
+                           "stable": stable})
         for line in (self.passes.pop(0) if self.passes else []):
             if cancel.is_set():
                 return

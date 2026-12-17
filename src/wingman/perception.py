@@ -83,8 +83,9 @@ def element_line(eid: int, role: str, label: str, value: str, enabled: bool, x: 
     """
     short = role.removeprefix("AX")
     if role in TEXT_INPUT_ROLES or role in CHOICE_ROLES or role in VALUE_ROLES:
-        shown_value = "•" * min(len(value), 8) if role == "AXSecureTextField" else value
-        shown = f'label="{_quote(label, 60)}" value="{_quote(shown_value, 50)}"'
+        shown_value = "•" * min(len(value), 8) if role == "AXSecureTextField" else value.replace("\n", "\\n")
+        cap = 300 if role == "AXTextArea" else 80  # what was typed must be checkable, a whole message included
+        shown = f'label="{_quote(label, 60)}" value="{_quote(shown_value, cap)}"'
     elif role in TOGGLE_ROLES:
         state = TOGGLE_STATES.get(value.strip(), f'value="{_quote(value, 20)}"')
         shown = f'label="{_quote(label, 60)}" {state}'

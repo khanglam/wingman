@@ -401,7 +401,8 @@ def cmd_bench(args, make_agent=None, suite=None, log=print) -> int:
         task_id, seed = runs_by_request.get(request, ("run", 0))
         keep = keep_root / f"{len(kept_runs) + 1:02d}-{task_id}-seed{seed}"
         kept_runs.append(keep)
-        info = agent.run(request, timeout, app="Google Chrome", keep=keep)  # the harness already scaled it
+        app = get_task(task_id).app if task_id in TASKS else "Google Chrome"  # Calculator, TextEdit, ...
+        info = agent.run(request, timeout, app=app, keep=keep)  # the harness already scaled the timeout
         return {**info, "memory": "fresh" if args.fresh else "home", "kept": str(keep)}
 
     try:
