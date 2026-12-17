@@ -1160,3 +1160,26 @@ Telescope, new window, empty test home.
 
 Verdict: questions are now handled as questions, but reading a long page is slow: the text the answer is in was
 not in what the brain is shown, scrolling a web page often does nothing, and advice needs a sanity check.
+
+### Incident: a test run acted on the owner's own browser tab (139de15)
+
+What I intended: open a Wikipedia article in a new Chrome window and ask Wingman a question about it, to test
+the new `find` action.
+
+What happened: another agent's test Chrome process (its own user-data-dir) was running at the time. My
+AppleScript "tell Google Chrome to make a new window" went to that process, so the article opened there. Wingman
+itself picks the frontmost Chrome by name, which was the owner's, showing his Reddit thread. Between about
+06:50 and 06:52 it acted on that tab: scroll-wheel events up and down through the real pointer, cmd+up, cmd+f
+twice, the word "launch" typed into the browser's find bar, and a click on "Close find bar". It then stopped by
+itself with "I'm stuck: The page is a Reddit comment thread ...", exit code 1.
+
+What it did not do: it typed nothing into the page, submitted nothing, closed nothing and navigated nowhere.
+Afterwards the find bar was closed and both of the owner's windows were present. The tab's scroll position is
+not where he left it.
+
+Cause: mine. I had told the other agent the desktop was free and then ran a real test anyway, with two Chrome
+processes open. The `find` action itself was never exercised in this run (the brain used the browser's cmd+f).
+
+What this shows about the product: a request that says "this page" is carried out on whatever window is in
+front, and scrolling a web page currently goes through the real scroll wheel. Both are as designed; neither is
+safe when the wrong window is in front.
