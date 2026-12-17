@@ -341,3 +341,10 @@ before its routine existed) are confirmed on the real pages. Next: replace the l
 budget that has no overhead, make typing into a field replace its content, end a batch when the brain
 re-evaluates, find why the "Ready" filter was not caught, learn macros only from clean runs, and give the catch
 task enough time for a second attempt.
+
+**Correction to the catch result above:** the routine did not guess "Ready". Before Start was pressed the page's
+status line read "Ready: 30 s, medium. Press Start." (confirmed in the page source of that commit), so the text
+was on screen when the program was written and the pre-run check was right to let it through. The program's
+mistake was logic: it treated the idle text as "the game is running", so once Start was pressed the text was gone
+and the loop ended at once. The page's idle text now reads "Press Start to begin: ...", and the repair path (the
+verifier rejected the false success) is what is meant to handle this kind of mistake; it ran out of time at 120 s.
