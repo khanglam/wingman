@@ -1100,3 +1100,22 @@ skill is left as it was.
 
 What it does not show: an improvement. The current version caught everything in both rounds, so there was
 nothing to gain at this speed.
+
+### Practice at the harder speed (78a4d17): still no better version, and the same program varies a lot
+
+Same skill and command, catch page at `difficulty=hard` (faster squares, one every 0.7 s; 42 per game).
+
+| Round | Current version (v1) | Candidate | Kept |
+|---|---|---|---|
+| 1 | 33 caught, 9 missed | "steer toward the average of all red squares": 26 caught | v1 |
+| 2 | 39 caught, 3 missed | "dead zone 20 px instead of 6": 31 caught | v1 |
+
+- Here there was room to improve (33 and 39 of 42), and both candidates were worse; both were rejected.
+- The same program scored 33 in one game and 39 in the next. With that much spread, comparing one run of each
+  version cannot tell a small gain from luck; `--confirm-runs 2` or more is needed for a fair comparison.
+- Over the two practice sessions, four candidates from the fast coder were tried and none beat the program the
+  thinking coder wrote first.
+
+Verdict: practice is safe (it never made the skill worse and every score it used matches the page's), but it has
+not yet produced an improvement in a real run. Whether it can depends on better change proposals, not on the
+mechanism.
