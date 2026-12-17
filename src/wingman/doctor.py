@@ -133,6 +133,8 @@ def run_checks(settings, config_path: Path, probes: Probes | None = None) -> lis
 
     # --- models
     roles = {role: settings.role_profile(role) for role in ("reactive", "deliberate", "coder", "triage", "verify")}
+    if settings.deep_coder_profile() is not None:
+        roles["coder (deep)"] = settings.deep_coder_profile()
     ollama_urls = sorted({p.base_url for p in roles.values() if p.provider == "ollama"})
     pulled: dict[str, dict[str, int]] = {}
     for url in ollama_urls:

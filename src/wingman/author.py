@@ -450,7 +450,9 @@ def checker_clients(settings, log: Callable[[str], None] = print, factory: Calla
     out = []
     for role in ("triage", "verify"):
         try:
-            out.append(factory(settings.role_profile(role)))
+            profile = settings.role_profile(role)
+            cap = settings.triage_max_tokens if role == "triage" else settings.verify_max_tokens
+            out.append(factory(replace(profile, max_tokens=min(profile.max_tokens, cap))))
         except (ModelError, KeyError, RuntimeError) as e:
             log(f"(no separate {role} model: {e}; the deliberate model does it)")
             out.append(None)
@@ -469,9 +471,32 @@ def role_clients(settings, log: Callable[[str], None] = print, factory: Callable
             profile = settings.role_profile(role)
             if role == "coder":
                 profile = replace(profile, json_mode=False, max_tokens=max(profile.max_tokens, 2048))
+            else:
+                profile = replace(profile, max_tokens=min(profile.max_tokens, settings.deliberate_max_tokens))
             clients.append(factory(profile))
         except (ModelError, KeyError, RuntimeError) as e:
             loses = "skills will not be named or lessons written" if role == "deliberate" else "routines are off"
             log(f"⚠️  no {role} model ({e}); {loses}")
             clients.append(None)
     return clients[0], clients[1]
+
+
+def deep_coder_client(settings, log: Callable[[str], None] = print, factory: Callable | None = None):
+    """The deep coder (settings.coder_deep_model): one attempt now and then, after fast ones failed. None if unset or
+    it cannot be made."""
+    from wingman.models import ModelError, make_client
+
+    profile = settings.deep_coder_profile()
+    if profile is None:
+        return None
+    try:
+        return (factory or make_client)(replace(profile, json_mode=False, max_tokens=max(profile.max_tokens, 2048)))
+    except (ModelError, KeyError, RuntimeError) as e:
+        log(f"⚠️  no deep coder ({e}); only the fast coder writes routines")
+        return None
+
+
+def thinks(client) -> bool:
+    """The client's profile thinks before it answers (think on, or a level)."""
+    think = getattr(getattr(client, "profile", None), "think", None)
+    return think not in (None, False)

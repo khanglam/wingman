@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import threading
 
-from wingman.author import checker_clients, role_clients
+from wingman.author import checker_clients, deep_coder_client, role_clients
 from wingman.config import Settings
 from wingman.control import Control
 from wingman.etiquette import ForegroundPolicy, UncoverPolicy, mac_executor
@@ -107,6 +107,7 @@ def run_panel_app(s: Settings, model: str | None, dry_run: bool, confirm_flag: s
         session = LiveSession(s, brain, screen, MacObserver(s.live_screenshot_width, s.max_elements), runner,
                               control, log=log, on_status=panel.set_status, ears=ears,
                               skills=SkillStore(s.home), memory=Memory(s.home), deliberate=deliberate, coder=coder,
+                              coder_deep=deep_coder_client(s, log),
                               foreground=foreground, uncover=uncover, pixels=WindowPixelSource(), triager=triager,
                               verifier=verifier, say=speaker, watchers=watch_store)
         session_box["s"] = session

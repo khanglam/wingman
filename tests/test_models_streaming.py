@@ -480,4 +480,4 @@ def test_anthropic_never_sends_a_temperature_even_when_asked():
 
 
 def test_builtin_qwen4_think_has_room_to_think():
-    assert BUILTIN_MODELS["qwen4-think"]["max_tokens"] == 8000
+    assert BUILTIN_MODELS["qwen4-think"]["max_tokens"] == 12000  # the deep coder; judgment calls cap their own

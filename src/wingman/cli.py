@@ -141,7 +141,7 @@ def cmd_live(args) -> int:
     import threading
     import time
 
-    from wingman.author import checker_clients, role_clients
+    from wingman.author import checker_clients, deep_coder_client, role_clients
     from wingman.control import Control
     from wingman.etiquette import ForegroundPolicy, UncoverPolicy, mac_executor
     from wingman.executor import DryRunExecutor
@@ -191,8 +191,9 @@ def cmd_live(args) -> int:
     triager, verifier = checker_clients(s)
     session = LiveSession(s, brain, screen, MacObserver(s.screenshot_width, s.max_elements), runner, control,
                           say=speaker, skills=SkillStore(s.home), memory=Memory(s.home),
-                          deliberate=deliberate, coder=coder, foreground=foreground, uncover=uncover,
-                          pixels=WindowPixelSource(), triager=triager, verifier=verifier, watchers=watch_store)
+                          deliberate=deliberate, coder=coder, coder_deep=deep_coder_client(s), foreground=foreground,
+                          uncover=uncover, pixels=WindowPixelSource(), triager=triager, verifier=verifier,
+                          watchers=watch_store)
     watching = start_watching(session, watch_store, speak=speaker)
     if not brain.hears_audio:  # speech to text, as in the panel, so every brain can be talked to
         from wingman.live.ears import Ears
@@ -351,6 +352,7 @@ def cmd_practice(args, make_agent=None, log=print) -> int:
                           lambda version: agent.trial(version, args.request or "", args.timeout, skill.app or None),
                           coder, rounds=args.rounds, request=args.request or "", confirm_runs=args.confirm_runs,
                           margin=s.practice_margin if args.margin is None else args.margin, log=log,
+                          deep=getattr(agent.session.skills, "coder_deep", None), deep_after=s.coder_deep_after,
                           record=run_log.write)
     except KeyboardInterrupt:
         agent.session.stop_task()

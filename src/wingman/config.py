@@ -73,8 +73,14 @@ BUILTIN_MODELS: dict[str, dict] = {
     # Qwen4-35B-A3B, measured on this M3 Max: 79-86 tok/s. Thinking off for step-by-step speed; "low" for writing
     # routines (48 s for a 65-line program that won on the real page at the first attempt).
     "qwen4": {"provider": "ollama", "model": "qwen4:35b-a3b-q4_K_M", "vision": True, "think": False},
+    # The deep coder: thinking counts toward max_tokens (4000 cut routines off; a repair thinks ~20,000 characters
+    # first). Only at temperature 0: above it the thinking overflowed even 8000 tokens and returned no code.
     "qwen4-think": {"provider": "ollama", "model": "qwen4:35b-a3b-q4_K_M", "vision": True, "think": "low",
-                    "max_tokens": 8000},  # thinking counts toward it: 4000 cut routines off
+                    "max_tokens": 12000},
+    # The fast coder: thinking off with the model card's sampling (a repair in 16 s; at temperature 0 with thinking
+    # off a reply ran away to 831 lines). docs/experiments.md, "Coder without thinking".
+    "qwen4-code": {"provider": "ollama", "model": "qwen4:35b-a3b-q4_K_M", "vision": True, "think": False,
+                   "temperature": 0.7, "top_p": 0.8, "presence_penalty": 1.5, "max_tokens": 4000},
     "qwen3-vl-fast": {"provider": "ollama", "model": "qwen3-vl:30b-a3b-instruct-q4_K_M", "vision": True,
                       "coord_scale": 1000},
     # Thinking cannot be turned off on Opus 5.5; low effort keeps it short for time to first action.
@@ -90,9 +96,16 @@ class Settings:
     default_model: str = "qwen4"
     live_model: str = "qwen4"           # the "reactive" role: decides each step while it watches the screen
     deliberate_model: str = "qwen4-think"  # the "deliberate" role: lessons, skill names, advice when stuck
-    coder_model: str = "qwen4-think"    # the "coder" role: writes routines; empty = same as deliberate
+    coder_model: str = "qwen4-code"     # the "coder" role: writes routines, fast; empty = same as deliberate
+    coder_deep_model: str = "qwen4-think"  # the deep coder: one attempt after coder_deep_after failed fast ones
+                                        # in a row (empty = never)
+    coder_deep_after: int = 3
     triage_model: str = ""              # steps or routine? one short call per request; empty = the reactive model
     verify_model: str = ""              # is it really done? empty = the deliberate model
+    # Output caps for the short judgment calls, so a thinking profile cannot think for minutes on a yes/no.
+    verify_max_tokens: int = 4000       # is it really done?
+    deliberate_max_tokens: int = 4000   # advice when stuck, skill names, lessons
+    triage_max_tokens: int = 1000       # steps, routine or watch
     automate_after: int = 8             # passes on one request before the coder is asked to write a routine
     routine_attempts: int = 6           # write + repair tries per routine (each failure so far was a different
                                         # shallow bug that the next repair fixed)
@@ -156,6 +169,10 @@ class Settings:
                 "verify": self.verify_model or self.deliberate_model}[role]
         return self.profile(name)
 
+    def deep_coder_profile(self) -> ModelProfile | None:
+        """The deep coder's profile, or None when there is none (coder_deep_model empty)."""
+        return self.profile(self.coder_deep_model) if self.coder_deep_model else None
+
     def validate(self) -> None:
         if self.speed not in SPEEDS:
             raise ValueError(f"speed must be one of {list(SPEEDS)}, got {self.speed!r}")
@@ -168,6 +185,7 @@ class Settings:
         self.profile()
         for role in ROLES:
             self.role_profile(role)
+        self.deep_coder_profile()
 
 
 def load_settings(path: Path | None = None) -> Settings:

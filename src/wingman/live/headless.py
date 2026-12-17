@@ -36,12 +36,12 @@ class HeadlessAgent:
                  shots_dir: Path | None = None, learn_timeout: float = 120.0, *, brain=None, observer=None,
                  executor=None, screen=None, control=None, clients: tuple | None = None, checkers: tuple | None = None,
                  frontmost: Callable[[], tuple[str, int | None]] | None = None, uncover=None, pixels=None,
-                 speak: bool = False, watch: bool = True,
+                 speak: bool = False, watch: bool = True, deep=None,
                  clock: Callable[[], float] = time.monotonic, poll: float = 0.1):
         """confirm: answers "may I do this risky action?"; default: deny (nobody is watching). speak: short
         replies aloud. watch: run your watchers (watchers.py) while it is up. The other keyword-only arguments
         replace the real desktop pieces (tests pass fakes)."""
-        from wingman.author import checker_clients, role_clients
+        from wingman.author import checker_clients, deep_coder_client, role_clients
         from wingman.etiquette import ForegroundPolicy, UncoverPolicy, mac_executor
         from wingman.live.session import LiveSession
         from wingman.runner import ActionRunner
@@ -95,6 +95,8 @@ class HeadlessAgent:
 
             observer = MacObserver(settings.live_screenshot_width, settings.max_elements)
         deliberate, coder = clients if clients is not None else role_clients(settings, log)
+        if deep is None and clients is None:  # fakes given for the roles: no deep coder unless given too
+            deep = deep_coder_client(settings, log)
         if checkers is None:  # fakes given for the roles: the checks fall back to the deliberate one
             checkers = (None, None) if clients is not None else checker_clients(settings, log)
         runner = ActionRunner(executor, confirm, settings.confirm, host_pid, log,
@@ -106,7 +108,7 @@ class HeadlessAgent:
         self.control, self.screen = control, screen
         self.session = LiveSession(settings, brain, screen, observer, runner, control, log=self.log, run_log=run_log,
                                    clock=clock, on_status=self._on_status, skills=SkillStore(settings.home),
-                                   memory=Memory(settings.home), deliberate=deliberate, coder=coder,
+                                   memory=Memory(settings.home), deliberate=deliberate, coder=coder, coder_deep=deep,
                                    foreground=foreground, uncover=uncover, pixels=pixels, triager=checkers[0],
                                    verifier=checkers[1], say=Speaker(speak or settings.speak),
                                    watchers=WatcherStore(settings.home) if watch else None)
@@ -118,7 +120,8 @@ class HeadlessAgent:
         self._thread = threading.Thread(target=self.session.run_forever, args=(self._stop,), name="wingman-session",
                                         daemon=True)
         self._thread.start()
-        log(f"brain: {brain.profile.name} · deliberate: {_name(deliberate)} · coder: {_name(coder)}")
+        log(f"brain: {brain.profile.name} · deliberate: {_name(deliberate)} · coder: {_name(coder)}"
+            + (f" (deep: {_name(deep)})" if deep is not None else ""))
 
     @property
     def model_name(self) -> str:

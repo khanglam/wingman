@@ -15,6 +15,7 @@ from typing import Callable
 
 from wingman import author
 from wingman.develop import same_program
+from wingman.models import was_cut_off
 from wingman.skills import Skill, SkillStore, score_history
 
 
@@ -55,6 +56,7 @@ class Round:
     candidate: list[float | None] = field(default_factory=list)
     kept: bool = False
     problem: str = ""            # why there was no candidate to run
+    coder: str = "fast"          # which coder wrote the candidate
 
 
 @dataclass
@@ -83,10 +85,13 @@ def _fmt(value: float | None) -> str:
 
 
 def practice(store: SkillStore, name: str, run: Callable[[Skill], Trial], coder, *, rounds: int = 5,
-             request: str = "", confirm_runs: int = 1, margin: float = 0.0, patience: int = 2,
-             log: Callable[[str], None] = print, record: Callable[[dict], None] = lambda _: None) -> PracticeResult:
+             request: str = "", confirm_runs: int = 1, margin: float = 0.0, patience: int = 2, deep=None,
+             deep_after: int = 3, log: Callable[[str], None] = print,
+             record: Callable[[dict], None] = lambda _: None) -> PracticeResult:
     """Up to `rounds` rounds on the routine `name`. `run` runs one version (a Skill with that code) through the
-    engine and reports the Trial; `record` gets one dict per candidate, for the run log."""
+    engine and reports the Trial; `record` gets one dict per candidate, for the run log. Candidates come from
+    `coder`, and from `deep` once after `deep_after` rounds in a row whose fast candidate was not kept (as in
+    develop: a deep reply cut off at its limit ends deep candidates)."""
     skill = store.get(name)
     if skill is None:
         raise ValueError(f"no skill named {name!r}")
@@ -96,6 +101,7 @@ def practice(store: SkillStore, name: str, run: Callable[[Skill], Trial], coder,
     out = PracticeResult(start_version=skill.version, version=skill.version)
     tried: list[str] = []
     flat = 0  # rounds in a row without a better version
+    fast_fails, deep_off = 0, deep is None
 
     def runs(version: Skill, what: str) -> list[Trial] | None:
         trials = []
@@ -124,15 +130,23 @@ def practice(store: SkillStore, name: str, run: Callable[[Skill], Trial], coder,
         out.rounds.append(rnd)
         old = mean_score(current)
         last = current[-1]
+        use_deep = not deep_off and deep_after > 0 and fast_fails >= deep_after
+        client, rnd.coder = (deep, "deep") if use_deep else (coder, "fast")
         try:
             code, change = author.improve_routine(
-                coder, goal, skill.code, score_history(store.get(name) or skill, dates=False), last.describe(),
+                client, goal, skill.code, score_history(store.get(name) or skill, dates=False), last.describe(),
                 last.facts, last.trace, last.notes, last.screen, last.app, tried)
         except author.AuthorError as e:
             code, change, rnd.problem = "", "", str(e)
         except Exception as e:  # noqa: BLE001 - a model failure ends practice, not the caller
-            out.ended = f"the coder model did not answer ({e})"
-            return out
+            if not use_deep:
+                out.ended = f"the coder model did not answer ({e})"
+                return out
+            code, change, rnd.problem = "", "", f"the deep coder did not answer ({e})"
+            deep_off = True
+        if use_deep and was_cut_off(deep):
+            code, change, rnd.problem = "", "", "the deep coder's reply was cut off at its token limit"
+            deep_off = True
         if code and same_program(code, skill.code):
             rnd.problem = "it returned the same program"
         if rnd.problem:
@@ -140,7 +154,7 @@ def practice(store: SkillStore, name: str, run: Callable[[Skill], Trial], coder,
             tried.append(f"(no usable program: {rnd.problem})")
         else:
             rnd.change = change
-            log(f"🧪 candidate: {change}")
+            log(f"🧪 candidate{' (deep)' if use_deep else ''}: {change}")
             trials = runs(replace(skill, code=code), "candidate")
             if trials is None:
                 out.ended = "stopped"
@@ -150,7 +164,7 @@ def practice(store: SkillStore, name: str, run: Callable[[Skill], Trial], coder,
             rnd.kept = beats(new, old, margin)
             record({"event": "practice_candidate", "skill": name, "round": number, "version": skill.version,
                     "change": change, "code": code, "scores": rnd.candidate, "current": rnd.scores,
-                    "kept": rnd.kept})
+                    "kept": rnd.kept, "coder": rnd.coder})
             if rnd.kept:
                 saved = store.rewrite(name, code, f"practice: {change}")
                 if saved is None:
@@ -165,6 +179,7 @@ def practice(store: SkillStore, name: str, run: Callable[[Skill], Trial], coder,
                 why = trials[-1].describe() if new is None else f"{_fmt(new)} is not above {_fmt(old)}"
                 log(f"↩️  kept v{skill.version}: the candidate scored {why}")
         flat = 0 if rnd.kept else flat + 1
+        fast_fails = 0 if rnd.kept or use_deep else fast_fails + 1
         if flat >= patience:
             out.ended = f"no better version for {flat} rounds"
             return out

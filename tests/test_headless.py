@@ -202,7 +202,7 @@ def test_bench_fresh_gives_every_run_an_empty_home_and_cleans_up(tmp_path):
     cmd_bench(args, make_agent=lambda *a, **k: made.append(FakeAgent(*a, **k)) or made[-1], suite=fake_suite(record),
               log=lambda *_: None)
     agent = made[0]
-    assert record["label"] == "qwen4+qwen4-think cold"
+    assert record["label"] == "qwen4+qwen4-code cold"
     assert len(set(agent.homes)) == 3 and not any(Path(h).exists() for h in agent.homes)
     assert all(str(h) != str(tmp_path) for h in agent.homes)
 

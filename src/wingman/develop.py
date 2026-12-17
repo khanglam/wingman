@@ -38,6 +38,7 @@ class Attempt:
     result: RoutineResult | None = None  # None: it was not run
     problem: str = ""
     usage: dict = field(default_factory=dict)  # the coder call's finish, tokens and seconds, as its client reports
+    coder: str = "fast"  # which coder wrote it: "fast" or "deep"
 
 
 @dataclass
@@ -49,6 +50,8 @@ class Development:
     attempts: list[Attempt] = field(default_factory=list)
     halted: bool = False                 # stopped from outside: you, or the session
     problem: str = ""                    # why it did not succeed
+    fast_fails: int = 0                  # failed fast attempts in a row at the end (carried to the next call)
+    deep_off: bool = False               # no more deep attempts in this task (one was cut off, or failed to answer)
 
     @property
     def actions(self) -> int:
@@ -82,6 +85,10 @@ def _usage(client) -> dict:
             "call_seconds": round(u.total_s, 2)}
 
 
+def _name(client) -> str:
+    return getattr(getattr(client, "profile", None), "name", "") or ""
+
+
 def same_program(a: str, b: str) -> bool:
     return re.sub(r"\s+", "", a) == re.sub(r"\s+", "", b)
 
@@ -90,15 +97,22 @@ def develop(coder, goal: str, new_world: Callable[[dict | None], World], attempt
             problem: str = "", trace: list[str] | None = None, notes: list[str] | None = None, facts: str = "",
             tried: list[str] | None = None, lessons: list[str] | None = None,
             verify: Callable[[], str | None] | None = None, stop: Callable[[], bool] = lambda: False,
-            retry_temperature: float | None = 0.7,
+            retry_temperature: float | None = 0.7, deep=None, deep_after: int = 3, fast_fails: int = 0,
+            deep_off: bool = False,
             log: Callable[[str], None] = lambda _: None,
             status: Callable[[str, str], None] = lambda state, detail: None,
             record: Callable[[dict], None] = lambda _: None) -> Development:
     """Up to `attempts` attempts. With `code` and `problem`, start by repairing that program. `verify` checks a
     routine that says it finished: None if the request is really done, else what is still wrong. A program
-    returned unchanged is asked for once more within the attempt, at `retry_temperature` (None: never). `record`
-    gets one dict per attempt (code, how it ended, problem, facts, the coder call's usage), for the run log."""
-    dev = Development(code=code)
+    returned unchanged is asked for once more within the attempt, at `retry_temperature` (None: never), unless the
+    coder thinks (above temperature 0 a thinking profile overflowed its limit and returned nothing). `record` gets
+    one dict per attempt (code, how it ended, problem, facts, the coder call's usage, which coder), for the run log.
+
+    Two speeds: `coder` is fast; after `deep_after` failed fast attempts in a row one attempt goes to `deep` (the
+    same evidence), then back to fast. A deep attempt cut off at its limit ends deep attempts for the task.
+    `fast_fails` / `deep_off` carry that state across calls; the result hands it back."""
+    dev = Development(code=code, fast_fails=fast_fails, deep_off=deep_off or deep is None)
+    other_next = False  # a thinking coder returned the same program: the next attempt goes to the other coder
     previous, trace, notes = code, list(trace or []), list(notes or [])
     warned = warned_now = False  # warned_now: the last reply was sent back with a warning
 
@@ -108,16 +122,29 @@ def develop(coder, goal: str, new_world: Callable[[dict | None], World], attempt
                 "ended": ended, "problem": attempt.problem, "facts": facts, "summary": r.summary if r else "",
                 "actions": r.actions if r else 0, "seconds": round(r.seconds, 2) if r else 0.0,
                 "model_seconds": round(attempt.model_seconds, 2), "notes": list(world.notes[-10:]) if world else [],
+                "coder": attempt.coder, "coder_model": _name(deep if attempt.coder == "deep" else coder),
                 **attempt.usage})
 
-    def ask(temperature: float | None = None) -> str:
+    def ask(client, temperature: float | None = None) -> str:
         if previous is not None:
-            return author.repair_routine(coder, goal, previous, problem, trace, screen, app, notes, facts,
+            return author.repair_routine(client, goal, previous, problem, trace, screen, app, notes, facts,
                                          temperature=temperature)
-        return author.write_routine(coder, goal, screen, app, tried or [], lessons or [], note=problem,
+        return author.write_routine(client, goal, screen, app, tried or [], lessons or [], note=problem,
                                     temperature=temperature)
 
-    for _ in range(attempts):
+    def settle() -> None:
+        """The last attempt of this call failed: count it toward the next deep attempt."""
+        if dev.attempts:
+            dev.fast_fails = 0 if dev.attempts[-1].coder == "deep" else dev.fast_fails + 1
+
+    for n in range(attempts):
+        if n:
+            settle()
+        last_was = dev.attempts[-1].coder if dev.attempts else "fast"
+        use_deep = not dev.deep_off and ((other_next and last_was == "fast")
+                                         or (deep_after > 0 and dev.fast_fails >= deep_after))
+        other_next = False
+        client, which = (deep, "deep") if use_deep else (coder, "fast")
         if stop():
             dev.halted = True
             return dev
@@ -128,36 +155,44 @@ def develop(coder, goal: str, new_world: Callable[[dict | None], World], attempt
             dev.halted = True
             return dev
         repairing = previous is not None
-        status("thinking", "fixing the routine" if repairing else "writing a routine")
-        log("🤖 fixing the routine" if repairing else f"🤖 writing a routine for: {goal}")
+        tag = " (deep)" if which == "deep" else ""
+        status("thinking", ("fixing the routine" if repairing else "writing a routine") + tag)
+        log(f"🤖 fixing the routine{tag}" if repairing else f"🤖 writing a routine{tag} for: {goal}")
         started = time.monotonic()
         new, failed = "", ""
         try:
-            new = ask()
-            if (previous is not None and same_program(new, previous) and not warned_now and not was_cut_off(coder)
-                    and retry_temperature is not None):
+            new = ask(client)
+            if (previous is not None and same_program(new, previous) and not warned_now and not was_cut_off(client)
+                    and retry_temperature is not None and not author.thinks(client)):
                 log("🎲 the same program again: asking once more, less predictably")
                 problem = problem if problem.startswith(SAME_PROGRAM) else f"{SAME_PROGRAM}\n{problem}"
-                new = ask(retry_temperature)
+                new = ask(client, retry_temperature)
         except author.AuthorError as e:
             failed = str(e)
         except Exception as e:  # noqa: BLE001 - a model failure ends this, not the caller
-            if not was_cut_off(coder):  # a reply cut off before any text raises too: that one is retried
+            if which == "deep" and not was_cut_off(client):
+                dev.deep_off = True  # the fast coder carries on
+                failed = f"the deep coder did not answer ({e})"
+                log(f"⚠️  {failed}; no more deep attempts for this request")
+            elif not was_cut_off(client):  # a reply cut off before any text raises too: that one is retried
                 dev.problem = f"the coder model did not answer ({e})"
                 return dev
-        seconds, usage = time.monotonic() - started, _usage(coder)
-        if was_cut_off(coder):
-            dev.attempts.append(Attempt(new, seconds, problem=CUT_OFF, usage=usage))
+        seconds, usage = time.monotonic() - started, _usage(client)
+        if was_cut_off(client):
+            dev.attempts.append(Attempt(new, seconds, problem=CUT_OFF, usage=usage, coder=which))
             note(dev.attempts[-1], "cut off")
             log("⚠️  the coder's reply was cut off at its token limit: asking for a shorter program")
             problem = CUT_OFF  # with no program to repair, the next write is told so
+            if which == "deep":
+                dev.deep_off = True
+                log("   (no more deep attempts for this request: the deep coder ran out of room)")
             continue
         if failed:
-            dev.attempts.append(Attempt("", seconds, problem=failed, usage=usage))
+            dev.attempts.append(Attempt("", seconds, problem=failed, usage=usage, coder=which))
             note(dev.attempts[-1], "no program")
             problem = f"{failed}. Reply with one ```python block that defines def run(w):"
             continue
-        attempt = Attempt(new, seconds, usage=usage)
+        attempt = Attempt(new, seconds, usage=usage, coder=which)
         dev.attempts.append(attempt)
         insists = warned_now and previous is not None and same_program(new, previous)
         warned_now = False
@@ -165,6 +200,7 @@ def develop(coder, goal: str, new_world: Callable[[dict | None], World], attempt
             attempt.problem = "the same program was returned again"
             note(attempt, "same program")
             problem = problem if problem.startswith(SAME_PROGRAM) else f"{SAME_PROGRAM}\n{problem}"
+            other_next = author.thinks(client)  # no warmer retry for a thinking coder: the other one tries
             continue
         previous = dev.code = new
         unfounded = grounding.precheck(new, look.seen_labels, look.seen_values, goal, look.seen_roles)
@@ -217,5 +253,6 @@ def develop(coder, goal: str, new_world: Callable[[dict | None], World], attempt
                                          loop_rate(world, r.seconds)) if f)
         note(attempt, "done but not verified" if r.success else ended_as(r), world)
         log(f"⚠️  the routine failed: {problem}")
+    settle()
     dev.problem = problem
     return dev

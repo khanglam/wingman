@@ -57,6 +57,8 @@ def write_attempts(keep: Path) -> None:
         header = [f"# goal: {a.get('goal', '')}", f"# ended: {a.get('ended', '')}"]
         header += [f"# problem: {line}" for line in str(a.get("problem") or "").splitlines()]
         header += [f"# {line}" for line in str(a.get("facts") or "").splitlines()]
+        if a.get("coder"):
+            header += [f"# coder: {a['coder']}" + (f" ({a['coder_model']})" if a.get("coder_model") else "")]
         header += [f"# actions: {a.get('actions', 0)}, seconds: {a.get('seconds', 0)}, "
                    f"model seconds: {a.get('model_seconds', 0)}"]
         if a.get("finish") is not None or a.get("output_tokens") is not None:

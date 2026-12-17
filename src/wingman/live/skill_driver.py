@@ -107,6 +107,8 @@ class Task:
     kinds: dict = field(default_factory=dict)  # request text -> its triage: steps, routine or watch
     realtime: bool = False                # triaged "routine": a loop or a game, never stepped
     extra_attempts: int = 0               # routine attempts granted after advice (real-time tasks)
+    fast_fails: int = 0                   # failed fast-coder attempts in a row, toward the next deep attempt
+    deep_off: bool = False                # the deep coder ran out of room once: no more deep attempts
     prompt_cache: dict = field(default_factory=dict)  # app -> (lessons, skills) shown in its step prompts
     used_skills: list = field(default_factory=list)  # saved skills that ran (not one written in this task)
 
@@ -121,12 +123,13 @@ class Task:
 
 class SkillDriver:
     def __init__(self, session, skills: SkillStore | None = None, memory=None, deliberate=None, coder=None,
-                 triager=None, verifier=None):
+                 triager=None, verifier=None, coder_deep=None):
         self.session = session
         self.skills = skills
         self.memory = memory
         self.deliberate = deliberate
         self.coder = coder or deliberate
+        self.coder_deep = coder_deep  # one attempt after coder_deep_after failed fast ones (develop)
         self.verifier = verifier or deliberate  # checks completion claims from the screen
         self.triager = triager or deliberate or coder
         self.task: Task | None = None
@@ -574,8 +577,10 @@ class SkillDriver:
         dev = develop(self.coder, goal, lambda memory: self.world(memory=memory), left, code=skill.code,
                       problem=evidence["problem"], trace=evidence["trace"], notes=evidence["notes"], facts=facts,
                       verify=verify, stop=sess._interrupted, log=sess.log, status=sess._status,
-                      retry_temperature=self._s.retry_temperature,
+                      retry_temperature=self._s.retry_temperature, deep=self.coder_deep,
+                      deep_after=self._s.coder_deep_after, fast_fails=task.fast_fails, deep_off=task.deep_off,
                       record=sess.record_event)
+        task.fast_fails, task.deep_off = dev.fast_fails, dev.deep_off
         task.routine_attempts += len(dev.attempts)
         task.actions += dev.actions
         if not dev.success:
@@ -715,8 +720,10 @@ class SkillDriver:
         dev = develop(self.coder, goal, lambda memory: self.world(memory=memory), left, code=code, problem=problem,
                       trace=trace, notes=notes, facts=facts, tried=sess.recent[task.recent_start:], lessons=lessons,
                       verify=verify, stop=sess._interrupted, log=sess.log, status=sess._status,
-                      retry_temperature=self._s.retry_temperature,
+                      retry_temperature=self._s.retry_temperature, deep=self.coder_deep,
+                      deep_after=self._s.coder_deep_after, fast_fails=task.fast_fails, deep_off=task.deep_off,
                       record=sess.record_event)
+        task.fast_fails, task.deep_off = dev.fast_fails, dev.deep_off
         task.routine_attempts += len(dev.attempts)
         task.actions += dev.actions
         if dev.result is not None:

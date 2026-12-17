@@ -36,6 +36,8 @@ def settings(tmp_path, **roles):
     s.models = {"qwen4": ModelProfile(name="qwen4", provider="ollama", model="qwen4:35b-a3b-q4_K_M"),
                 "qwen4-think": ModelProfile(name="qwen4-think", provider="ollama", model="qwen4:35b-a3b-q4_K_M",
                                             think="low"),
+                "qwen4-code": ModelProfile(name="qwen4-code", provider="ollama", model="qwen4:35b-a3b-q4_K_M",
+                                           think=False, temperature=0.7),
                 "qwen3-vl": ModelProfile(name="qwen3-vl", provider="ollama", model="qwen3-vl:32b-instruct-q4_K_M"),
                 "claude": ModelProfile(name="claude", provider="anthropic", model="claude-opus-5-5",
                                        api_key_env="ANTHROPIC_API_KEY")}
@@ -54,7 +56,8 @@ def test_everything_ready(tmp_path):
     text = report(checks)
     assert "✅ Accessibility: read apps' elements, press, type" in text and "✅ Screen capture: a frame arrived" in text
     assert "✅ role reactive: qwen4 (qwen4:35b-a3b-q4_K_M): pulled" in text
-    assert "✅ role coder: qwen4-think (qwen4:35b-a3b-q4_K_M): pulled" in text
+    assert "✅ role coder: qwen4-code (qwen4:35b-a3b-q4_K_M): pulled" in text
+    assert "✅ role coder (deep): qwen4-think (qwen4:35b-a3b-q4_K_M): pulled" in text
     assert "✅ Ollama: version 0.40.21 at http://localhost:11434" in text
     assert "• Microphone: needed for voice only; status cannot be read without asking" in text
     assert "Automation → your terminal app → Google Chrome" in text and "Memory" not in text  # one set of weights
@@ -78,7 +81,7 @@ def test_ollama_down_old_or_a_model_not_pulled(tmp_path):
     checks = run_checks(settings(tmp_path), tmp_path / "c.toml", FakeProbes(ollama=(None, {})))
     assert by_name(checks, "Ollama")[0].fix == "start it: `ollama serve` (or open the Ollama app)"
     assert "Ollama not answering" in by_name(checks, "role reactive")[0].detail
-    assert verdict(checks) == "6 things to fix"  # Ollama itself and the five roles on it
+    assert verdict(checks) == "7 things to fix"  # Ollama itself and the six roles on it (the deep coder too)
     checks = run_checks(settings(tmp_path), tmp_path / "c.toml", FakeProbes(ollama=("0.39.0", {})))
     ollama = by_name(checks, "Ollama")[0]
     assert ollama.ok is None and "qwen4 was reported to need 0.40.21 or later" in ollama.detail

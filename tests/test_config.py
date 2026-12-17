@@ -6,9 +6,16 @@ from wingman.config import load_settings
 def test_builtin_defaults_without_a_file(tmp_path):
     s = load_settings_from(tmp_path, "")
     assert s.default_model == "qwen4" and s.live_model == "qwen4"
-    assert s.role_profile("deliberate").name == s.role_profile("coder").name == "qwen4-think"
+    assert s.role_profile("deliberate").name == "qwen4-think" and s.role_profile("coder").name == "qwen4-code"
+    assert s.deep_coder_profile().name == "qwen4-think" and s.coder_deep_after == 3
     assert s.role_profile("triage").name == "qwen4" and s.role_profile("verify").name == "qwen4-think"
-    assert set(s.models) == {"qwen4", "qwen4-think", "qwen3-vl-fast", "claude"}
+    assert set(s.models) == {"qwen4", "qwen4-think", "qwen4-code", "qwen3-vl-fast", "claude"}
+    code = s.profile("qwen4-code")
+    assert (code.think, code.temperature, code.top_p, code.presence_penalty, code.max_tokens) == (False, 0.7, 0.8,
+                                                                                                  1.5, 4000)
+    assert s.profile("qwen4-think").max_tokens == 12000 and s.profile("qwen4-think").temperature == 0.0
+    s.coder_deep_model = ""
+    assert s.deep_coder_profile() is None
     assert s.profile().provider == "ollama"
     assert s.profile().base_url == "http://localhost:11434"
     assert s.profile("claude").api_key_env == "ANTHROPIC_API_KEY"
