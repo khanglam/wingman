@@ -345,7 +345,7 @@ class SkillDriver:
     # ------------------------------------------------------------------ running skills
 
     def world(self, memory: dict | None = None, label: str = "Running the routine",
-              every: Callable[[World], None] | None = None) -> World:
+              every: Callable[[World], None] | None = None, review: bool = True) -> World:
         """A World on the session's app. While it runs, the panel shows "<label> · N actions · 3m10s" every few
         seconds; `every` runs at the same moments (e.g. saving a skill's memory)."""
         sess, s = self.session, self._s
@@ -357,10 +357,27 @@ class SkillDriver:
             if every is not None:
                 every(w)
 
-        return World(sess.observer, _Executing(sess.runner, sess.control), pid=sess.target_pid, cancel=sess.cancel,
-                     control=sess.control, log=sess.log, say=sess.say, budget=budget, memory=memory,
-                     clock=sess.clock, sleep=sess.sleep, on_retarget=self._retarget, on_progress=progress,
-                     pixels=sess.pixels)
+        world = World(sess.observer, _Executing(sess.runner, sess.control), pid=sess.target_pid, cancel=sess.cancel,
+                      control=sess.control, log=sess.log, say=sess.say, budget=budget, memory=memory,
+                      clock=sess.clock, sleep=sess.sleep, on_retarget=self._retarget, on_progress=progress,
+                      pixels=sess.pixels)
+        if review and self.verifier is not None and s.review_seconds > 0:
+            goal = self._task().goal
+            world.reviewer = lambda w, elapsed: self._review(w, elapsed, goal)
+            world.review_every = s.review_seconds
+            world.on_review = sess.record_event
+        return world
+
+    def _review(self, world: World, elapsed: float, goal: str) -> dict | None:
+        """Is the running routine getting closer to the request? Asked on the review's own thread."""
+        facts = "\n\n".join(f for f in (world.pixel_report(), loop_rate(world, elapsed, always=True)) if f)
+        verdict = author.review_progress(self.verifier, goal, elapsed, list(world.notes), world.activity_line(),
+                                         facts, world.screen_text(), world.last_app())
+        if verdict is not None:
+            said = "getting there" if verdict["progressing"] else "not getting anywhere"
+            self.session.log(f"🔎 review at {fmt_duration(elapsed)}: {said}" + (f" ({verdict['why']})"
+                                                                               if verdict["why"] else ""))
+        return verdict
 
     def _retarget(self, action: Action) -> int | None:
         self.session._retarget(action)
@@ -521,7 +538,7 @@ class SkillDriver:
         self.task = Task(started=sess.clock(), recent_start=len(sess.recent), requests=[goal])
         sess.cancel.clear()
         sess.check_covered()
-        world = self.world(memory=dict(skill.memory), label=f"Practising {skill.name}")
+        world = self.world(memory=dict(skill.memory), label=f"Practising {skill.name}", review=False)
         screen = app = ""
         try:
             result = run_skill(skill, {}, world)
@@ -560,7 +577,8 @@ class SkillDriver:
         and repair in the background. Returns the actions the repair took."""
         sess, task = self.session, self._task()
         if (skill.kind != "routine" or result.success or result.halted or self.coder is None or self.skills is None
-                or result.ended not in ("gave up", "stalled", "budget", "error") or sess._interrupted()):
+                or result.ended not in ("gave up", "stalled", "budget", "error", "not progressing")
+                or sess._interrupted()):
             return 0
         facts = "\n\n".join(f for f in (grounding.check(skill.code, world.seen_labels, world.seen_values).report(),
                                          world.pixel_report()) if f)

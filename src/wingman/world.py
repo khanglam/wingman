@@ -100,6 +100,7 @@ def relocate(obs: Observation, el: "El") -> Element | None:
 
 
 GUESSED_WAIT = 10.0  # s: the longest wait_for for a text never seen on screen
+REVIEW_MAX = 600.0  # s: the longest gap between progress reviews of a routine that is doing fine
 MAX_GRID_CELLS = 40_000  # w.pixels samples coarser than one cell per point above this
 
 # Colours by name, by hue, saturation and value, so a shade or another colour space still counts: sRGB red, and the
@@ -382,6 +383,16 @@ class World:
         self.notes: list[str] = []  # what the routine wrote down with w.note(): its own view, for a repair
         self.scores: list[tuple[float, str]] = []  # what it reported with w.score(): (value, what it counts)
         self.guessed: set[str] = set()  # texts the program waits for that were never seen: their waits are short
+        # Progress review (set by the session): reviewer(world, elapsed) -> {"progressing", "why"} or None, asked on
+        # its own thread every review interval (doubling while it goes well); two "not progressing" in a row stop
+        # the routine as its own fault. stop_reason is raised by check(), so it lands like a stall.
+        self.reviewer: Callable[["World", float], dict | None] | None = None
+        self.on_review: Callable[[dict], None] = lambda record: None
+        self.review_every = 60.0
+        self.stop_reason: Halt | None = None
+        self._review_at: float | None = None
+        self._reviewing = False
+        self._review_misses = 0
         # Pixel grounding: per colour argument, [searches, searches that matched]; and what the captured regions
         # showed, by colour name (a sample of every capture).
         self.pixel_searches: dict[str, list[int]] = {}
@@ -491,7 +502,8 @@ class World:
         """Wait until `text` appears anywhere on screen. True if it did. The still-screen rule keeps running: a
         wait for a text on a screen that does not change ends as a stall that says what was awaited."""
         if text in self.guessed and timeout > GUESSED_WAIT:
-            self.trace.append(f'wait_for("{text}") shortened to {GUESSED_WAIT:.0f} s: that text was never seen on screen')
+            self.trace.append(f'wait_for("{text}") shortened to {GUESSED_WAIT:.0f} s: that text was never seen on '
+                              'screen')
             timeout = GUESSED_WAIT
         deadline = self.clock() + timeout
         while True:
@@ -657,6 +669,60 @@ class World:
         """Colours searched for in at least `rounds` searches that never matched once."""
         return [key for key, (n, hit) in self.pixel_searches.items() if n >= rounds and not hit]
 
+    def maybe_review(self) -> None:
+        """Called by the routine's watchdog: start a progress review when one is due. It never blocks the routine:
+        the model is asked on a thread of its own, and an error or an unreadable reply means carry on."""
+        if self.reviewer is None or self._reviewing or self.stop_reason is not None:
+            return
+        now = self.clock()
+        if self._review_at is None:
+            self._review_at = self._started + self.review_every
+        if now < self._review_at:
+            return
+        self._reviewing = True
+        elapsed = now - self._started
+
+        def review() -> None:
+            try:
+                verdict = self.reviewer(self, elapsed)
+            except Exception:  # noqa: BLE001 - a review that fails changes nothing
+                verdict = None
+            self._reviewed(verdict, elapsed)
+
+        threading.Thread(target=review, name="wingman-review", daemon=True).start()
+
+    def _reviewed(self, verdict: dict | None, elapsed: float) -> None:
+        interval = self._review_at - self._started if self._review_at is not None else self.review_every
+        if verdict is not None and verdict.get("progressing") is False:
+            self._review_misses += 1
+            gap = self.review_every  # look again soon: one doubt is not enough to stop it
+        else:
+            self._review_misses = 0
+            gap = min(max(interval, self.review_every) * 2, REVIEW_MAX)
+        why = (verdict or {}).get("why", "")
+        stop = self._review_misses >= 2
+        self.on_review({"event": "review", "elapsed": round(elapsed, 1),
+                        "progressing": None if verdict is None else verdict.get("progressing"), "why": why,
+                        "stopped": stop})
+        said = "no verdict" if verdict is None else \
+            ("not progressing" if verdict.get("progressing") is False else "progressing") + (f" ({why})" if why else "")
+        self.trace.append(f"review at {fmt_duration(elapsed)}: {said}")
+        if stop:
+            self.stop_reason = Halt(f"not getting anywhere: {why or 'no visible progress in two reviews'}",
+                                    by_user=False)
+        self._review_at = self.clock() + gap
+        self._reviewing = False
+
+    def last_app(self) -> str:
+        """The app the routine last read, without reading again."""
+        return self._obs.app if self._obs is not None else ""
+
+    def screen_text(self, limit: int = 60) -> str:
+        """The screen as the routine last read it, one element per line, without reading again."""
+        if self._obs is None:
+            return "(not read yet)"
+        return "\n".join(e.describe() for e in self._els()[:limit])
+
     def activity_line(self) -> str:
         a = self.activity
         return (f"the program pressed {a['keys']} keys, clicked {a['clicks']} times and typed {a['typed']} "
@@ -768,6 +834,8 @@ class World:
         """Raises Halt if the skill has to stop. Called before every read and action, and by a routine's watchdog
         (idle=False: without the idle-screen rule and the progress callback, which belong to the skill's own
         thread)."""
+        if self.stop_reason is not None:
+            raise self.stop_reason
         if self.cancel is not None and self.cancel.is_set():
             raise Halt("interrupted")
         if self.control is not None and (self.control.killed.is_set() or self.control.paused.is_set()):

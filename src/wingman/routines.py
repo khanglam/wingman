@@ -144,6 +144,8 @@ class RoutineResult:
             return "gave up"
         if self.error.startswith(("stalled", "budget")):
             return self.error.split(":")[0]
+        if self.error.startswith("not getting anywhere"):
+            return "not progressing"
         return "stopped" if self.halted else "error"
 
     def problem(self) -> str:
@@ -420,6 +422,7 @@ class _Watchdog:
     def _watch(self) -> None:
         last_sent = 0.0
         while not self._stop.wait(WATCH_EVERY):
+            self.world.maybe_review()  # on a thread of its own: never blocks the routine
             with self.api._lock:
                 if self._stop.is_set() or self.api._in_world:
                     continue  # in a World call: the World's own check() stops it there

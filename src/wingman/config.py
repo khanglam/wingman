@@ -118,6 +118,8 @@ class Settings:
     stall_seconds: float = 20.0         # ... or when the screen has not changed for this long, beyond any wait it
                                         # asked for (0 = never)
     compute_seconds: float = 30.0       # a routine may compute this long without reading the screen (0 = no limit)
+    review_seconds: float = 60.0        # a running routine is reviewed for progress after this long, then at
+                                        # doubling intervals up to 10 min (0 = never)
     max_sleep_seconds: float = 120.0    # a routine's w.wait may keep a still screen from counting as stalled this
                                         # long past its last change; waiting for a text never does
     practice_margin: float = 0.0        # `wingman practice` keeps a new version only if it scores more than this

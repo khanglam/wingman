@@ -346,3 +346,87 @@ def test_a_guessed_text_that_the_program_insists_on_gets_a_short_wait():
     ran = [w for w in worlds if any("Game over" in t for t in w.trace)][0]
     assert 'wait_for("Game over") shortened to 10 s: that text was never seen on screen' in ran.trace
     assert clock.now < 40  # not 300 s
+
+
+# ---------------------------------------------------------------- 5. a review for a program that keeps going
+
+
+HOPELESS = '''```python
+def run(w):
+    while True:
+        if w.has_text("X wins"):
+            w.done("won")
+        if w.has_text("O wins") or w.has_text("Draw"):
+            w.click(w.find(role="Button", text="New game")[0])
+            w.wait_change()
+            continue
+        if not w.has_text("Your turn"):
+            w.wait_change()
+            continue
+        empty = [b for b in w.find(role="Button") if b.text == ""]
+        w.click(empty[-1])
+        w.wait_change()
+```'''
+
+
+def test_a_routine_that_keeps_losing_is_reviewed_halted_and_replaced(tmp_path):
+    import json
+
+    from wingman.memory import RunLog
+    from wingman.sims import TicTacToe
+
+    game = TicTacToe(seed=3, delay=0.3, difficulty="medium")
+    reviews = []
+
+    def judge(system, text):
+        if system == author.REVIEW_SYSTEM:
+            reviews.append(text)
+            if game.x_wins:
+                return '{"progressing": true, "why": "it won"}'
+            return json.dumps({"progressing": game.games < 2, "why": f"lost {game.games} of {game.games} games"})
+        if system == author.TRIAGE_SYSTEM:
+            return '{"kind": "routine", "reason": "a game"}'
+        if system == author.VERIFY_SYSTEM:
+            return '{"complete": false, "missing": "no win"}'
+        return "keep trying"
+
+    # warned about "X wins" (not on screen yet), it insists; then the hopeless program runs until the reviews stop it
+    coder = FakeModel([HOPELESS, HOPELESS, '```python\ndef run(w):\n    w.fail("second program")\n```'], name="coder")
+    sess, _, logs = live_session(tmp_path, [], game, coder=coder, deliberate=FakeModel(judge), routine_attempts=3,
+                                 review_seconds=5, skill_max_actions=5000, rethinks=0)
+    game.clock = sess.clock
+    sess.run_log = RunLog(tmp_path / "run.jsonl")
+    sess.submit_text("play tic tac toe as X until you win a game")
+    run_until_idle(sess)
+    assert len(coder.prompts) == 3  # replaced
+    assert "PROBLEM: not getting anywhere: lost" in coder.prompts[2][1]
+    assert game.games >= 2 and game.x_wins == 0
+    events = [json.loads(line) for line in (tmp_path / "run.jsonl").read_text().splitlines()]
+    logged = [e for e in events if e["event"] == "review"]
+    assert [e["stopped"] for e in logged][-1] is True and all(e["progressing"] is False for e in logged[-2:])
+    assert "WHAT THE PROGRAM DID: the program pressed 0 keys, clicked" in reviews[0] and "RUNNING FOR:" in reviews[0]
+    assert any("review at" in line and "not getting anywhere" in line for line in logs)
+
+
+def test_a_review_that_fails_or_says_nothing_lets_the_routine_carry_on():
+    from wingman.routines import run_routine
+    from wingman.sims import SimClock
+
+    from fakes import make_world
+
+    w = make_world(counter_app(), clock=SimClock())
+    w.review_every = 1.0
+    calls = []
+
+    def broken(world, elapsed):
+        calls.append(elapsed)
+        raise RuntimeError("model down")
+
+    w.reviewer = broken
+    code = ('def run(w):\n    for i in range(40):\n        w.click(w.find(text="Add")[0])\n        w.wait(0.2)\n'
+            '        w.progress("counting")\n    w.done("counted")\n')
+    r = run_routine(code, w)
+    assert r.success and w.stop_reason is None
+    assert author.review_progress(FakeModel(["I think so"]), "x", 10, [], "", "", "") is None
+    assert author.review_progress(FakeModel(['{"progressing": "false", "why": "lost"}']), "x", 10, [], "", "",
+                                  "") == {"progressing": False, "why": "lost"}

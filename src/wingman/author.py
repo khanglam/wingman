@@ -123,6 +123,11 @@ typing and WHAT THE PROGRAM DID shows none of that, answer false.
 Reply with one JSON object and nothing else:
 {"complete": false, "evidence": "the on-screen fact that shows it is done", "missing": "what is still not done"}"""
 
+REVIEW_SYSTEM = """A program is operating a Mac app on its own to do what the user asked. It has been running for a
+while. From what it has done and the screen now, judge: is it getting closer to what was asked? Playing on and
+losing, or repeating the same thing with no result, is not getting closer. Reply with one JSON object and nothing
+else: {"progressing": true, "why": "one short reason"}"""
+
 TRIAGE_SYSTEM = """Classify a computer task. Reply with one JSON object: {"kind": "steps", "reason": "..."}
 "steps": a few distinct actions (fill in a form, open a page, send a message, change a setting).
 "routine": a loop, a game, a reaction test, "until", "keep doing", "every time", or many similar items.
@@ -387,6 +392,25 @@ def verify_completion(client, request: str, screen_text: str, history: list[str]
     if not complete and not missing:
         missing = "no on-screen evidence that the request is complete"
     return {"complete": complete, "evidence": evidence, "missing": "" if complete else missing}
+
+
+def review_progress(client, request: str, elapsed: float, notes: list[str], activity: str, facts: str,
+                    screen_text: str, app: str = "") -> dict | None:
+    """{"progressing": bool, "why": str}, or None when the reply says nothing usable (the routine carries on)."""
+    parts = [f"REQUEST: {request}", f"RUNNING FOR: {elapsed:.0f} s", f"WHAT THE PROGRAM DID: {activity}"]
+    if notes:
+        parts.append("ITS NOTES (last):\n" + "\n".join(f"- {n[:160]}" for n in notes[-6:]))
+    if facts:
+        parts.append(facts)
+    parts.append(screen_block(app, screen_text))
+    data = _loose_json(re.sub(r"<think>.*?</think>", "", client.complete(REVIEW_SYSTEM, "\n\n".join(parts)),
+                              flags=re.DOTALL))
+    value = data.get("progressing")
+    if isinstance(value, str) and value.strip().lower() in ("true", "false"):
+        value = value.strip().lower() == "true"
+    if not isinstance(value, bool):
+        return None
+    return {"progressing": value, "why": " ".join(str(data.get("why") or "").split())[:200]}
 
 
 def _strings_in(data) -> list[str]:

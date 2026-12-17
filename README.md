@@ -32,7 +32,11 @@ task ends or anything is learned from it. For a routine, the check is also told 
 0 keys, clicked 1 times"), so a game that merely ended does not pass for a game that was played; and a routine
 that says it finished while a colour it kept searching for never once matched is repaired instead, with what
 its searches found and what the screen really showed. Stuck means no progress:
-- A routine that changes nothing for 20 s or 8 actions in a row is stopped and repaired.
+- A routine that changes nothing for 20 s or 8 actions in a row is stopped and repaired; so is one that waits
+  for a text while the screen stands still, and the repair is told what it waited for and what the screen showed.
+- A routine that keeps busy without getting anywhere (it plays game after game and loses) is reviewed by the
+  verifier after a minute, then at doubling intervals up to 10 minutes; two "not getting closer" verdicts in a
+  row stop it and the next attempt is told why.
 - Stepping that goes in circles is escalated: a routine, then advice from the second model, then it stops and
   says what it is stuck on.
 - A loop or a game is never stepped through: when its routine attempts run out, it gets advice written in terms
