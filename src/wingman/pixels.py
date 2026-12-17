@@ -13,9 +13,9 @@ screen you are looking at. Measured on macOS 27.2 (docs/experiments.md, "Backgro
   WindowFrame.stale_risk flags this case. Chrome also does not build its web Accessibility tree for a page that
   loads while its window is fully covered.
 - A minimized window cannot be captured at all (None), and keystrokes posted to it are dropped.
-- Pixel values are in the display's colour space: sRGB pure red read back as (234, 51, 35) on the built-in P3
-  display and (255, 18, 18) on an external one. Compare colours with a tolerance, or against a reference pixel
-  captured the same way.
+- Pixel values are sRGB by default (colour-matched from the display's profile inside the capture call), so a
+  page's pure red reads (255, 0, 0) and pure green (3, 255, 0). With srgb=False they are the display's raw
+  values: pure red read back as (234, 51, 35) and pure green as (117, 251, 76) on the built-in P3 display.
 """
 
 from __future__ import annotations

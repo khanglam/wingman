@@ -107,7 +107,7 @@ class PixelGrid:
     tuples took tens), at full resolution. Nothing numpy is reachable from routine code: the array lives in an
     underscore slot the validator forbids, and every method returns plain ints, floats, tuples and lists. `rows`
     (tuples of (r, g, b), one per point, coarser for big areas) is built only when asked for. Colours match within
-    `tol` per channel (default 60: sRGB red reads back as (234, 51, 35) on the built-in display); every search
+    `tol` per channel (default 60; captures are sRGB, within 3 of the page's colour as measured); every search
     takes one colour or a list of colours, so "red here or red there" is one scan."""
 
     __slots__ = ("x", "y", "step", "_rgb", "_scale", "_rows")

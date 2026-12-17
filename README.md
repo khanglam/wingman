@@ -6,7 +6,7 @@ or stop it at any moment.
 
 ```bash
 uv sync                      # add --extra voice for talking to it (Whisper speech-to-text)
-uv run wingman doctor        # permissions and the default model
+uv run wingman doctor        # permissions, a model for every role, memory, config
 uv run wingman live          # a small panel: type or hold right ⌥ to talk
 ```
 
@@ -17,28 +17,51 @@ Every request ends one of three ways, fastest first:
 | | What happens | When |
 |---|---|---|
 | **saved skill** | A recorded run or a program it wrote earlier is replayed, with no model call for the actions ("⚡ I know this one"). | You ask for something it has done before. |
-| **routine** | A model writes a small Python program (`def run(w): ...`) that reads the screen and acts at machine speed; Wingman runs it, repairs it when it fails, and saves it as a skill. | Loops, games, reaction tasks, "until ...", many similar items. A short triage call at the start sends these here directly; a task that drags on or goes in circles is handed over too. |
-| **step** | The live brain looks at the screen (the app's elements as text, a screenshot only when that is not enough) and decides the next action or two, pass after pass. | Everything else: a few distinct actions, like filling in a form. |
+| **routine** | A model writes a small Python program (`def run(w): ...`) that reads the screen and acts at machine speed; Wingman runs it, repairs it when it fails, and saves it as a skill. | Loops, games, reaction tasks, "until ...", many similar items. A short triage call at the start sends these here directly. |
+| **step** | The live brain looks at the screen (the app's elements as text, a screenshot only when that is not enough) and decides the next actions, pass after pass. | Everything else: a few distinct actions, like filling in a form or using Calculator. |
+
+A step's reply can carry several actions (up to 6) as long as their targets stay where they are: the digits and
+operators of a calculation, the fields of a form. Before each further action the app is read again, and the
+reply stops when the last action changed what it acted on (a game square became "X"), when the next target is
+gone or has moved, or when a dialog appears. The brain can leave itself a one-line plan ("then 7, then Equals"),
+which the next pass shows as "YOUR PLAN FROM THE LAST LOOK".
 
 A task ends only when it is done, when you stop it, or when it is stuck. "Done" is checked: the brain's claim
 is verified by a second model from the screen (every part of the request needs on-screen evidence) before the
-task ends or anything is learned from it. Stuck means no progress: a routine that changes nothing for 20 s or 8
-actions in a row is stopped and repaired; stepping that goes in circles is escalated (a routine, then advice from
-the second model, then it stops and says what it is stuck on).
+task ends or anything is learned from it. Stuck means no progress:
+- A routine that changes nothing for 20 s or 8 actions in a row is stopped and repaired.
+- Stepping that goes in circles is escalated: a routine, then advice from the second model, then it stops and
+  says what it is stuck on.
+- A loop or a game is never stepped through: when its routine attempts run out, it gets advice written in terms
+  of the routine API and as many attempts again, then it stops and says what failed last.
+
+Typing into a field replaces what is in it (`"append": true` adds to it), and each typing is read back. A
+control that is disabled, a read-only field and an element under an open sheet are refused before any input is
+tried (pressing a disabled button through Accessibility reports success and does nothing), and the brain hears
+"that button is disabled right now; wait until it is enabled, or do something else".
 
 ## Models and roles
 
 | Role | Does | Default |
 |---|---|---|
 | reactive (`live_model`) | decides each step while it watches | `qwen4` (thinking off) |
-| coder (`coder_model`) | writes and repairs routines | `qwen4-think` (thinking "low") |
+| coder (`coder_model`) | writes and repairs routines, fast | `qwen4-code` (thinking off, temperature 0.7, top_p 0.8, presence_penalty 1.5) |
+| deep coder (`coder_deep_model`) | one attempt after `coder_deep_after` (3) failed fast ones in a row | `qwen4-think` (thinking "low", temperature 0) |
 | deliberate (`deliberate_model`) | lessons, skill names, advice when stuck | `qwen4-think` |
 | verify (`verify_model`) | checks "it is done" from the screen | the deliberate model |
-| triage (`triage_model`) | steps or routine, one short call per request | the reactive model |
+| triage (`triage_model`) | steps, routine or watch, one short call per request | the reactive model |
 
-Both Qwen4 profiles are the same weights (`qwen4:35b-a3b-q4_K_M` in Ollama), so only one model is loaded.
-Other built-in profiles: `qwen3-vl-fast`, `qwen3-vl`, `claude` (`wingman models` lists them and whether each is
-reachable).
+All Qwen4 profiles are the same weights (`qwen4:35b-a3b-q4_K_M` in Ollama), so only one model is loaded. Other
+built-in profiles: `qwen3-vl-fast` and `claude` (`wingman models` lists them and whether each is reachable).
+
+Why two coders (`docs/experiments.md`, "The coder's sampling settings" and "Coder without thinking"): on simulated
+tasks a fast attempt takes 5-22 s and a thinking one 40-140 s. Thinking gets logic-heavy programs (tic-tac-toe)
+right at the first attempt; the fast coder needs several tries there but solved the real-time catch game that the
+thinking coder did not (8 of 10 simulated runs against 8 of 9). A thinking repair spent about 20,000 characters
+thinking before its code, and above temperature 0 it overflowed its token limit with no code at all, so a
+thinking coder is never retried at a higher temperature; a deep attempt cut off at its limit ends deep attempts
+for that task. The judgment calls cap their own output (`verify_max_tokens`, `deliberate_max_tokens`,
+`triage_max_tokens`).
 
 To try another model, add a profile to `~/.config/wingman/config.toml` (see `config.example.toml`; a file only
 needs the keys it changes) and put it in a role, then compare it on the benchmark:
@@ -55,7 +78,7 @@ vision = true
 
 ```bash
 uv run wingman bench --coder mine       # or --model / --deliberate for the other roles
-uv run wingman bench --compare "qwen4+qwen4-think" "qwen4+mine"
+uv run wingman bench --compare "qwen4+qwen4-code" "qwen4+mine"
 ```
 
 ## Ways to use it
@@ -64,6 +87,7 @@ uv run wingman bench --compare "qwen4+qwen4-think" "qwen4+mine"
 uv run wingman live                       # the panel; --terminal for this terminal instead (also talk with ⌥)
 uv run wingman run "make a note titled groceries"   # one request; exit code 0 if it was done
 uv run wingman chat                       # requests one after another; /model NAME, /models, /skills, /quit
+uv run wingman doctor                     # what is missing, and how to fix it (--json for scripts)
 ```
 
 While it works, a line you type (or something you say) is a correction, and `--dry-run` decides without acting.
@@ -72,7 +96,19 @@ While it works, a line you type (or something you say) is a correction, and `--d
 
 **Watchers.** Ask "tell me when the download finishes" or "when the build is green, open the report": a model
 writes a small read-only check, Wingman runs it every few seconds while it is not busy, and notifies you (or does
-the "then" part) when it fires. `wingman watch` lists them; `wingman watch rm|on|off ID`.
+the "then" part) when it fires. A watcher is set up only when triage says the request asks for one; something to
+do now is never answered with a watcher. `wingman watch` lists them; `wingman watch rm|on|off ID`.
+
+**Practice.** A routine can report how well a run went with `w.score(12, "catches")` (higher is better).
+`wingman practice SKILL [--rounds 5] [--confirm-runs 2]` runs the saved version through the engine, asks the
+coder for a version that changes one thing, runs that the same way, and keeps it only if it scores higher (by
+more than `practice_margin`); otherwise it keeps the old one. It stops after two rounds without a better version.
+Kept versions go through the skill's history, so `wingman skills rollback` undoes them; `wingman skills show
+NAME` lists the scores per version.
+
+More than one Wingman process can run at once (a benchmark while you use the panel): macOS lets only one
+process of a program capture the screen, so later processes capture through a small helper (+1 ms per window
+region, +10 ms per full display, about 0.7 s once at start).
 
 ## Stopping it
 
@@ -90,10 +126,12 @@ Wingman works through two lanes (measured in `docs/experiments.md`, "Background 
   canvas, a map, a game board), double-click, drag, and a few shortcuts. It waits for a quiet moment if you are
   typing or moving the mouse, says it is using your cursor, puts the cursor and the front app back afterwards,
   and for a few seconds treats your input as taking over (you move the mouse, it pauses instead of fighting you).
+  What worked in the foreground is never remembered per app, so one canvas click does not make it take your
+  cursor for buttons.
 - **Covered Chrome:** Chrome stops painting a fully covered window and builds no page tree for pages loaded
   while covered. Wingman brings such a window forward once per task (`uncover_target = "auto" | "ask" | "never"`).
 - In a browser the brain sees the page and the basic controls (address bar, back, forward, reload, tabs), not
-  your bookmarks, extensions or menus.
+  your bookmarks, extensions or menus. Screenshots and pixels are in sRGB, so colours match what the page sets.
 
 ## What it learns, and where
 
@@ -101,34 +139,41 @@ Everything is under `~/.wingman/`:
 
 | | What | Inspect |
 |---|---|---|
-| `skills/` | saved macros and routines, with their track record and the last 3 versions of a repaired routine | `wingman skills`, `skills show NAME`, `skills rollback NAME`, `skills rm NAME` |
+| `skills/` | saved macros and routines, with their track record, scores, and the last 3 versions of a changed routine | `wingman skills`, `skills show NAME`, `skills rollback NAME`, `skills rm NAME` |
 | `lessons.json` | up to 3 short lessons per finished task, per app, shown in later runs in that app | `wingman apps` |
-| `capabilities.json` | which input method works in which app (so it is not relearned) | `wingman apps` |
+| `capabilities.json` | which background input method works in which app (so it is not relearned) | `wingman apps` |
 | `scores.jsonl` | one line per task: how it was done, verified or not, seconds, passes | the file |
+| `runs/` | one folder per task: every pass, routine attempt (its code too), verdict and escalation step (`run.jsonl`), the printed log (`agent.log`), each routine attempt as a file (`routines/`); the newest 50 are kept (`keep_runs`) | `wingman run` prints the folder when a task fails |
 | `watchers/` | your watchers and their state | `wingman watch` |
-| `live/`, `bench/` | per-session logs, benchmark results and each benchmark run's log and routine attempts | the files |
+| `bench/` | benchmark results and each benchmark run's log and routine attempts | `wingman bench --table` |
 
 With a verifier (the default), only verified successes teach it skills. `--no-learn` turns learning off for a run.
 
 ## Benchmark and measured numbers
 
-`wingman bench [TASK ...]` opens local test pages (tic-tac-toe, reaction, whack, catch, form) in Chrome, runs
-each request through the engine, and scores it from the page's own reports, not from what the agent claims.
-`--fresh` runs cold (nothing learned before), `--repeats N` shows the effect of learning, `--table` and
-`--compare A B` read the results. `scripts/probe_coder.py` compares coder models on simulated apps, no desktop.
+`wingman bench [TASK ...]` runs each request through the engine and scores it from ground truth, not from what
+the agent claims: local test pages in Chrome (tic-tac-toe, reaction, whack, catch, form) and native apps
+(Calculator, TextEdit; the harness opens its own document and quits what it opened). `--fresh` runs cold
+(nothing learned before), `--repeats N` shows the effect of learning, `--table` and `--compare A B` read the
+results. `scripts/probe_coder.py` compares coders on simulated apps, no desktop (`--deep MODEL --deep-after N`
+for the two-speed schedule).
 
 Measured on a MacBook Pro M3 Max, 64 GB, macOS 27.2, Qwen4-35B-A3B (q4_K_M, Ollama), from `docs/experiments.md`:
 
-- **A step:** first action line 2.1 s, whole pass 3.8 s with the element list only; 3.6 s / 5.2 s with a 768 px
-  screenshot; about 0.25 s to the first line when the prompt is cached. Output about 80 tokens/s.
+- **A step:** 1.0-1.7 s to the first action, 1.2-1.9 s per pass, at about 1,000 input tokens without a
+  screenshot.
+- **Everyday tasks, cold, whole task:** TextEdit (type two lines) 9.0 s; the web form (5 fields) 26 s, with a
+  clean 5-step macro saved; Calculator (51 × 17) 22 s in one reply (it failed at 125 s before replies could
+  carry several clicks).
 - **Routines on the real pages** (written once, first attempt): tic-tac-toe won the first game in 2.2 s (48 s to
   write); reaction test 10 of 10, 0 false starts, median 76 ms (27 s to write); whack 35 of 35 targets down to
   the 250 ms window, median reaction 117 ms (41 s to write).
-- **Full engine, cold:** reaction passed (median 74 ms, 80 s for the whole task, most of it writing the routine);
-  tic-tac-toe against the medium opponent passed (213 s); whack failed (13 hits, 22 misses) because the game was
-  started before its routine existed.
+- **Full engine, cold:** tic-tac-toe against the medium opponent won the first game (62 s); reaction 10 of 10,
+  median 58 ms (72 s); whack passed with a perfect second game after one repair (150 s).
 - **Learning, same request twice:** reaction 84.7 s, then 29.0 s with the saved skill; tic-tac-toe (medium)
   71.4 s, then 48.0 s.
+- **Typing that replaces a field:** 15-44 ms through the field's value, 184-480 ms through the fallback, all in
+  the background.
 - Speech-to-text (Whisper large-v3-turbo on MLX): 5.2 s of speech transcribed in 0.26 s.
 
 ## Permissions
@@ -146,11 +191,17 @@ checks them):
 ## Limits
 
 - Local models take seconds per step (above); fine for forms and turn-based work, not for reflexes. Reflexes
-  need a routine.
-- The first run of a loop or a game costs roughly 30-150 s of routine writing before anything happens; later runs
-  reuse the saved skill.
-- Canvases and games: a click at a point needs the real cursor, and routines cannot click at a point yet (they
-  can hold keys and read pixels).
+  need a routine, and the first run of a loop or a game costs tens of seconds of routine writing before anything
+  happens; later runs reuse the saved skill.
+- **Real-time canvas games are not solved.** On the real catch page the best model-written program played a
+  whole game from pixels and caught 10 of 29; the latest run caught 5 of 29 and never moved the paddle, because
+  it never found the page's green in captures that were then in the display's colour space. Captures are sRGB
+  now; catch has not been rerun since.
+- **Not yet run on the real desktop** (`docs/experiments.md` has no run of them): the deep-coder schedule,
+  practice and scores, watchers limited to requests that ask for one, the no-stepping rule for real-time tasks,
+  and the refusal handling in the step loop. They are tested with simulated apps and fakes only.
+- A native combo box that ignores its value cannot have its text replaced in the background; that typing is
+  refused rather than sent elsewhere.
 - Hosted connectors (Anthropic, OpenAI) are built but not yet verified against the real APIs.
 - Main display only. It runs as you, on your desktop: close password managers and anything private first.
 
