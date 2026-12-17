@@ -875,3 +875,30 @@ Verdict: this run measures a harness-and-engine fault more than the agent. Stopp
 whatever model call is in flight, and a new request must not be handed over, or reported as finished, before
 the session has actually taken it up. The earlier per-task results stand (reaction, whack, form, calc and
 textedit passed in the previous full run; both tic-tac-toe tasks pass here and in the rerun before).
+
+### Full benchmark with interruptible model calls (51700a7), real pages and apps, cold: 7 of 8
+
+Default settings, local models only: reactive qwen4, first programs by qwen4-think, repairs by qwen4-code.
+One uninterrupted run; screen capture 2,369 of 2,369 frames, none slow; no task timed out except calc.
+
+| Task | Result (ground truth) | Whole task | Notes |
+|---|---|---|---|
+| tictactoe (medium) | **pass**: won the first game, 4 moves | 77 s | first program |
+| tictactoe-random | **pass**: won the first game, 3 moves | 76 s | first program |
+| reaction | **pass**: 10 of 10, 0 false starts, **median 50 ms**, p90 68 ms | 72 s | first program |
+| whack | **pass**: **35 of 35**, all 7 levels down to the 250 ms window, median 76 ms | 66 s | first program |
+| catch (canvas, pixels, held keys) | **pass**: **caught 28, missed 1**, 46 key presses | 131 s | first program, no repair. First time catch has passed; the best before was 10 of 29. |
+| form | **pass**: 5 of 5, one submission | 26 s | |
+| textedit | **pass**: exact | 15 s | |
+| calc (51 × 17) | **fail**: display 51 at the end | 124 s (120 s limit) | The step loop did it correctly, one click per pass, and pressed Equals on pass 8. At exactly 8 passes the engine asked for a routine instead of looking once more; the routine then cleared the display and ran out of time. |
+
+- Every routine task was solved by the first program the thinking coder wrote.
+- Why calc failed: `automate_after = 8` counts passes, not lack of progress. This time the model chose one click
+  per reply (it may send six; it did in the two earlier passing runs), wasted two passes (one with no action,
+  one with `"element": [6]`, which the parser rejected), and reached the count at the moment the task was done.
+- What made catch work, compared with the blind run: captures in sRGB, colour names, and the corrected coder
+  order. The blind-run check and the review did not need to fire.
+
+Verdict: the best full run so far. The remaining failure is an engine rule: a request triaged as steps should
+go to a routine only when it stops making progress, never because of a pass count, and never without first
+checking whether it is already done.
