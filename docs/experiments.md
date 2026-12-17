@@ -285,3 +285,26 @@ almost no key calls the loop ran at 42-43 Hz.
 
 Verdict: a canvas catch game is feasible for a routine at 30 Hz when the Chrome window is frontmost or only partly
 covered. Captures are fresh and none came back empty. It is not feasible when the window is fully covered.
+
+### Coder comparison with the corrected scoring (simulated tasks, 2 seeds each, up to 3 attempts)
+
+A run counts as solved only if the program finished by itself (`w.done`) and the simulation agrees.
+Temperature is 0, so both seeds of a task get the same first program; the seed only changes the opponent.
+
+| Coder | pagination | tictactoe-random | tictactoe-medium | whack | Solved | Seconds per attempt |
+|---|---|---|---|---|---|---|
+| qwen4-think (thinking "low") | 2/2, 1 attempt | 2/2, 2 attempts | 0/2, stalled; last reply held no program | 2/2, 3 and 2 attempts | **6 of 8** | 3–5 (easy), 26–76 (games) |
+| qwen4 (thinking off) | 2/2, 1 attempt | 0/2, stalled; returned the same program on every repair | 0/2, IndexError; same program again | 2/2, 2 attempts | 4 of 8 | 6–32 |
+| qwen3-vl-fast | 2/2, 1 attempt | 2/2, 3 attempts | 0/2, gave up ("no empty cells but no win message either") | 2/2, 3 attempts | **6 of 8** | 2–22 |
+
+- Thinking buys quality for Qwen4 (6 of 8 vs 4 of 8) at 4 times the writing time: on the tictactoe-medium prompt
+  the first reply took 66 s and 3,795 output tokens with thinking "low" (about 3,000 of them thinking, 205 short
+  of the 4,000 limit) against 14 s and 538 tokens with thinking off. It was not cut off there
+  (`done_reason: stop`); whether the longer repair prompts are cut off is not confirmed.
+- With temperature 0 a model that returns the same program once returns it again: the "same program" rule
+  counts the attempt but cannot change the outcome.
+- No coder solved the medium opponent in simulation, while qwen4-think beat the medium opponent on the real page
+  in two separate runs tonight. The simulated opponent answers after 0.3 s of simulated time; whether the
+  difference is the simulation's timing, the wording of the request or luck is not established.
+- The earlier claim that qwen3-vl-fast solved 4 of 4 was scored wrongly (see the correction above). Scored
+  properly it solves the same tasks, but needs 3 attempts for the games.
