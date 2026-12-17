@@ -87,8 +87,8 @@ def test_an_ambiguous_label_is_not_guessed_and_the_brain_hears_why(tmp_path):
     sess.submit_text("reply to it")
     run_until_idle(sess)
     assert app.log == []
-    assert ('click -> not done: element 3 is "Archive", not "Reply"; 2 elements show "Reply": give the number of '
-            'the one you mean') in brain.calls[1]["prompt"]
+    assert ('click -> not done: element 3 is "Archive", not "Reply"; 2 elements show "Reply" ([1], [2]): add '
+            '"element"') in brain.calls[1]["prompt"]
 
 
 def test_a_label_alone_works_when_one_element_shows_it_and_no_label_behaves_as_before(tmp_path):
@@ -184,3 +184,75 @@ def test_a_first_pass_claim_with_nothing_done_is_checked_and_recorded_as_already
     assert any(line.startswith("✅ already done: the board shows X wins") for line in logs)
     assert sess.skills.skills.all() == []
     assert "that is from earlier: start a new one" in author.WRITE_SYSTEM
+
+
+# ---------------------------------------------------------------- pointing by text first
+
+
+def test_the_calc_sequence_by_labels_alone(tmp_path):
+    app = Calculator()
+    reply = [{"action": "click", "label": k} for k in ("6", "2", "multiply", "5", "4", "Equ")]  # any case; starts-with
+    sess, _, _ = live_session(tmp_path, [reply, [{"action": "done", "summary": "x", "success": False}]], app)
+    sess.submit_text("In Calculator, work out 62 times 54")
+    run_until_idle(sess)
+    assert app.pressed == ["6", "2", "Multiply", "5", "4", "Equals"] and app.display == "3348"
+
+
+def test_duplicate_texts_need_the_number_and_the_number_picks_among_them(tmp_path):
+    app = FakeApp(name="Mail")
+    app.add("AXButton", "Reply")
+    app.add("AXButton", "Reply")
+    app.add("AXTextField", "To", "ada@example.com")
+    sess, brain, _ = live_session(tmp_path, [[{"action": "click", "label": "Reply"}],
+                                             [{"action": "click", "label": "Reply", "element": 2},
+                                              {"action": "type", "label": "To", "text": "bob@example.com"}],
+                                             [{"action": "done", "summary": "x", "success": False}]], app)
+    sess.submit_text("reply to the second one, to bob")
+    run_until_idle(sess)
+    assert 'click -> not done: 2 elements show "Reply" ([1], [2]): add "element"' in brain.calls[1]["prompt"]
+    assert app.targets[0] is app.elements[1] and app.elements[2].value == "bob@example.com"  # input found by its label
+
+
+def calc_reply(check, plan, element):
+    return [{"check": check, "complete": False, "next": plan}, {"action": "click", "element": element}]
+
+
+def test_the_plan_net_on_the_two_kept_calc_runs(tmp_path):
+    import json
+
+    from wingman.memory import RunLog
+
+    ids = calc_ids()
+    app = Calculator()
+    app.display, app.expr, app.pending = "5", "62×", None
+    passes = [
+        # keep15/02-calc-seed2, pass 5
+        calc_reply("Display shows '62 × 5' - need to complete with 4 and equals", "Click 4, then Equals to get 3348",
+                   ids["5"]),
+        # keep14/14-calc-seed2, pass 5
+        calc_reply("Display shows '62 × 5' - I've entered 62, multiply, and 5 so far. I need to click 4 then Equals "
+                   "to complete 62 × 54.", "Click 4, then Equals, then verify result is 3348.", ids["5"]),
+        # from the same logs: plans that agree with the number, and "Clear" that names no single element
+        calc_reply("Display shows '62 ×'", "Click 5, then 4, then Equals", ids["5"]),
+        calc_reply("Display shows 62 × 55. Need to clear and re-enter 62 × 54.",
+                   "Click Clear, then enter 62 × 54 and verify result is 3348.", ids["All Clear"]),
+        [{"action": "done", "summary": "x", "success": False}]]
+    sess, brain, logs = live_session(tmp_path, passes, app)
+    sess.run_log = RunLog(tmp_path / "run.jsonl")
+    sess.submit_text("In Calculator, work out 62 times 54")
+    run_until_idle(sess)
+    said = f'click -> not done: you wrote element {ids["5"]}, which is "5", but your plan says 4: give the label'
+    assert said in brain.calls[1]["prompt"] and said in brain.calls[2]["prompt"]
+    assert app.pressed == ["5", "All Clear"]  # the two contradicted 5s were not pressed; the agreeing ones were
+    checks = [json.loads(line) for line in (tmp_path / "run.jsonl").read_text().splitlines()
+              if json.loads(line)["event"] == "plan_check"]
+    assert [c["fired"] for c in checks] == [True, True, False, False]  # its hit rate, logged
+
+
+def test_the_step_prompt_names_targets_by_label_within_its_budget():
+    from wingman.live.protocol import live_system_prompt
+
+    full, bare = live_system_prompt(True, False, 1000, 6, True, True, True), live_system_prompt(False, False, 0, 3)
+    assert len(full) // 4 <= 520 and len(bare) // 4 <= 430
+    assert '{"action": "click", "label": "Save"}' in full and '"element": N only if text is missing or shared' in full
+    assert '"element": 12' not in full

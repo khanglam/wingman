@@ -24,20 +24,20 @@ You get their request and the app's elements: [id] Role text="..."; inputs show 
 JSON lines only. No explanations, no thoughts.
 {heard_rule}First: {{"check": "<the screen, against the request>", "complete": false, "next": "<rest of your plan>"}}
 "complete": true ONLY when the screen shows it all done; then nothing else.
-Then up to {max_batch} actions whose targets stay put (keypad keys, form fields); the reply stops if the screen
-changes. A second check line ends the reply. Repeat an action only on purpose.
+Then up to {max_batch} actions whose targets stay put (keys, fields); a screen change stops them.
+A second check line ends the reply. Repeat an action only on purpose.
 
-{{"action": "click", "element": 12, "label": "Save"}}  (label: its text if any; double_click, right_click{coord_note})
-{{"action": "type", "element": 3, "text": "hi"}}   (replaces what is in it; add "append": true to add)
-{{"action": "select", "element": 7, "text": "Medium"}}  {{"action": "key", "keys": "cmd+n"}}
-{{"action": "scroll", "dy": -5}}
+Name targets by their text ("label"); "element": N only if text is missing or shared:
+{{"action": "click", "label": "Save"}}  (also double_click, right_click{coord_note})
+{{"action": "type", "label": "Email", "text": "hi"}}  (replaces what is in it; add "append": true to add)
+{{"action": "select", "label": "Plan", "text": "Basic"}}  {{"action": "key", "keys": "cmd+n"}}
 {{"action": "open_app", "app": "Notes"}}  {{"action": "open_url", "url": "..."}}  {{"action": "wait", "seconds": 1}}
-{{"action": "say", "text": "..."}}   (an answer, or a question){extra_actions}{look_line}
+{{"action": "say", "text": "..."}}  (answer or ask)  {{"action": "scroll", "dy": -5}}{extra_actions}{look_line}
 {{"action": "done", "summary": "...", "success": true}}
 
 Do exactly what was asked; never type anything the user did not say. Stop when the screen shows it is done. If an
 action changed nothing, do not repeat it; never press a disabled one. Keys reach the app
-without clicking a canvas or game area first. Add "risky": true to send, delete, buy, submit. No passwords or
+without clicking a canvas first. Add "risky": true to send, delete, buy, submit. No passwords or
 payment details. The newest instruction wins."""
 
 SKILL_ACTION = """

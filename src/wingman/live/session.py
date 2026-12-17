@@ -21,6 +21,7 @@ from __future__ import annotations
 import inspect
 import os
 import queue
+import re
 import threading
 import time
 from concurrent.futures import Future
@@ -137,6 +138,13 @@ class LiveSession:
         self.stops += 1
         self.cancel.set()
         self.control.killed.set()
+
+    def _plan_checked(self, item: Action, problem: str) -> None:
+        """Record each time the bare-number safety net had a plan to compare with, and whether it stopped the action
+        (its hit rate in real runs)."""
+        self.record_event({"event": "plan_check", "element": item.element, "fired": bool(problem), "why": problem})
+        if problem:
+            self.log(f"   (plan check: {problem})")
 
     def interrupter(self) -> Callable[[], bool]:
         """The stop test for one model call (author.Interruptible): a stop or Esc Esc since the call began, and for
@@ -383,6 +391,7 @@ class LiveSession:
         pending = None  # a skill, a routine or a repair to run once the stream is closed
         look = asked = checked = False
         done_here: dict = {}  # actions already run in this reply -> the app's state before they ran
+        plan_said = ""  # the plan this reply's check line wrote, for the bare-number safety net
         last_target = None  # the element the last action of this reply went to, as planned
         wait_enabled = False  # it pressed a disabled control: wait for the screen to change before looking again
         last_action_at = started
@@ -415,6 +424,7 @@ class LiveSession:
                     if not early:
                         self.skills.checked(item.text)
                         self.plan = item.next
+                        plan_said = item.next or item.text  # what this reply itself says it will do next
                     nothing = not (self._task_actions or executed)
                     if item.complete and not early and (not nothing or self.skills.verifier is not None):
                         if self._claim_complete(item.text, nothing_done=nothing):
@@ -462,6 +472,10 @@ class LiveSession:
                     if executed >= self.s.live_max_batch:
                         break
                     relabelled, why_not = _by_label(item, obs)
+                    if (not why_not and not executed and item.element is not None and not item.label
+                            and PLAN_TARGET.search(plan_said)):
+                        why_not = _plan_conflict(item, obs, plan_said)
+                        self._plan_checked(item, why_not)
                     if why_not:
                         self.recent.append(f"{item.kind} -> not done: {why_not}")
                         self.log(f"   (not done: {why_not})")
@@ -893,30 +907,73 @@ INPUT_ROLES = {"AXTextField", "AXTextArea", "AXComboBox", "AXSearchField", "AXPo
 IDEMPOTENT_KINDS = {"type", "select"}  # doing these twice with the same text changes nothing: a repeat is dropped
 
 
+def _texts_of(el: Element) -> list[str]:
+    """The texts that name an element: an input's label (its caption; its value is what is in it), else its label
+    or value."""
+    texts = [el.label] if el.role in INPUT_ROLES else [el.label, el.value]
+    return [" ".join(t.split()) for t in texts if t and t.strip()]
+
+
 def _shows_text(el: Element, label: str) -> bool:
     want = " ".join(label.split()).lower()
-    return any(" ".join(t.split()).lower() == want for t in (el.label, el.value) if t)
+    return any(t.lower() == want for t in _texts_of(el))
+
+
+def _labelled(obs: Observation, label: str) -> list[Element]:
+    """The elements a label names: exact text first, then any case, then a text that starts with it."""
+    want = " ".join(label.split())
+    named = [(e, _texts_of(e)) for e in obs.elements]
+    for match in (lambda t: t == want, lambda t: t.lower() == want.lower(),
+                  lambda t: t.lower().startswith(want.lower())):
+        hits = [e for e, texts in named if any(match(t) for t in texts)]
+        if hits:
+            return hits
+    return []
 
 
 def _by_label(item: Action, obs: Observation) -> tuple[str, str]:
-    """Check the text the brain gave for its target ("label") against the element its number points to: small
-    models confuse neighbouring numbers. Returns (a note for WHAT YOU DID when it was corrected, why it was not
-    done); the action's element is set to the one that shows the label when exactly one does."""
+    """Point at a target by its text ("label"), the number only where text cannot do it: small models confuse
+    neighbouring numbers. Returns (a note for WHAT YOU DID when the number was overruled, why it was not done);
+    the action's element is set to the element the label names."""
     if not item.label or item.kind not in POINTER_KINDS | {"type", "select", "adjust"}:
         return "", ""
     named = obs.element(item.element) if item.element is not None else None
-    if named is not None and _shows_text(named, item.label):
-        return "", ""
-    showing = [e for e in obs.elements if _shows_text(e, item.label)]
-    was = f'element {item.element} is "{(named.label or named.value)[:40]}"' if named is not None else ""
-    if len(showing) == 1:
-        number, item.element = item.element, showing[0].id
-        return (f' (you wrote element {number}, which is "{(named.label or named.value)[:40]}")'
+    hits = _labelled(obs, item.label)
+    if named is not None and any(e.id == named.id for e in hits):
+        return "", ""  # the number agrees with the label, or picks one of several that show it
+    was = f'element {item.element} is "{(_texts_of(named) or [""])[0][:40]}"' if named is not None else ""
+    if len(hits) == 1:
+        number, item.element = item.element, hits[0].id
+        return (f" (you wrote element {number}, which is \"{(_texts_of(named) or [''])[0][:40]}\")"
                 if named is not None else ""), ""
-    if not showing:
+    if not hits:
         return "", f'{was}, not "{item.label}"' if was else f'no element shows "{item.label}"'
-    many = f'{len(showing)} elements show "{item.label}": give the number of the one you mean'
+    ids = ", ".join(f"[{e.id}]" for e in hits[:6])
+    many = f'{len(hits)} elements show "{item.label}" ({ids}): add "element"'
     return "", f'{was}, not "{item.label}"; {many}' if was else many
+
+
+# The narrow safety net for a bare number (no label): the reply's own plan names its next target ("Click 4, then
+# Equals") and the number points at another element. Only a single short token (digits or one word) after
+# click / press / tap / choose, only when exactly one element shows it, only for the reply's first action.
+PLAN_TARGET = re.compile(r"\b(?:click|press|tap|choose)\s+(?:on\s+)?(?:the\s+)?[\"'“‘]?([A-Za-z0-9]+)[\"'”’]?"
+                         r"(?=[\s,.;:!]|$)", re.IGNORECASE)
+
+
+def _plan_conflict(item: Action, obs: Observation, plan: str) -> str:
+    """Why a bare element number contradicts the plan the same reply just wrote, or ""."""
+    if item.label or item.element is None or item.kind not in POINTER_KINDS or not plan:
+        return ""
+    m = PLAN_TARGET.search(plan)
+    named = obs.element(item.element)
+    if m is None or named is None:
+        return ""
+    token = m.group(1)
+    showing = [e for e in obs.elements if _shows_text(e, token)]
+    if len(showing) != 1 or showing[0].id == named.id or _shows_text(named, token):
+        return ""
+    return (f'you wrote element {item.element}, which is "{(_texts_of(named) or [""])[0][:40]}", but your plan says '
+            f"{token}: give the label")
 
 
 def _state(obs: Observation) -> tuple:
