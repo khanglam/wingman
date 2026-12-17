@@ -88,10 +88,14 @@ w.click_at(x, y)                     click at a screen point: uses your real cur
                                      no element (a canvas, a game board)
 w.window() -> (x, y, w, h)           the app's window, in the same screen points as el.x / el.y
 w.pixel(x, y) -> (r, g, b)           colour at a screen point, captured fresh on every call
-w.pixels(x, y, w, h) -> grid         grid.at(x, y) -> (r, g, b); grid.find_color((r, g, b)) -> [(x, y), ...];
-                                     grid.box((r, g, b)) -> (x, y, w, h) or None. Colours come as the display
-                                     shows them (pure red may read (234, 51, 35)): these match within tol=60
-A pixel-reading loop runs well at 20-30 Hz: w.wait(0.03) to w.wait(0.05) per round.
+w.pixels(x, y, w, h) -> grid         grid.at(x, y) -> (r, g, b); grid.box(c) -> (x, y, w, h) or None;
+                                     grid.centroid(c) / grid.lowest(c) / grid.highest(c) -> (x, y) or None;
+                                     grid.count(c); grid.find_color(c) -> [(x, y), ...]. c = (r, g, b) or a list
+                                     of them. Colours come as the display shows them (pure red may read
+                                     (234, 51, 35)): they match within tol=60. Each search is one fast scan
+Real-time loops (games): find the canvas and its position once, before the loop. In the loop read pixels every
+round, one search per colour, and elements rarely (the end text about once a second). Keys reach the app without
+clicking the canvas. Aim for 20-30 rounds a second: w.wait(0.03) to w.wait(0.05) per round.
 w.open_app("Notes") / w.open_url("https://...")
 w.wait(seconds)
 w.wait_change(timeout=3) -> bool     waits until the screen changes (compared with your last read, or with just

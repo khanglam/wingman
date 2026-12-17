@@ -31,7 +31,8 @@ ROUTINE_RULES = """Rules:
 - Loop until the goal is visibly reached. Call w.done("...") only when the screen shows it, saying what it shows.
 - Where someone else acts (an opponent, a page loading), call w.wait_change() or w.wait(0.5), then read again.
 - When the screen has no element for what you need (a canvas, a game), read it with w.window() and w.pixels(),
-  and act with keys (w.key, w.key_down / w.key_up).
+  and act with keys (w.key, w.key_down / w.key_up). Keep such a loop lean: elements found once before it, pixels
+  every round, the end text checked about once a second.
 - Use w.note("...") to write down what you see at important points; it helps if the program has to be fixed.
 - If the screen shows something unexpected, or nothing changes after a few tries, call w.fail("why").
   Never loop forever.

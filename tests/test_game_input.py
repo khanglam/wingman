@@ -125,4 +125,4 @@ def test_an_empty_capture_is_retried_once_then_explained():
 
 def test_api_doc_covers_click_at_and_loop_rate():
     assert "w.click_at(x, y)" in API_DOC and "uses your real cursor briefly; only for things with" in API_DOC
-    assert "20-30 Hz: w.wait(0.03) to w.wait(0.05)" in API_DOC
+    assert "20-30 rounds a second: w.wait(0.03) to w.wait(0.05)" in API_DOC

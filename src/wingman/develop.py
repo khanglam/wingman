@@ -49,6 +49,24 @@ class Development:
         return sum(a.result.actions for a in self.attempts if a.result is not None)
 
 
+LEAN_LOOP_HZ = 30
+SLOW_LOOP_HZ = 10
+
+
+def loop_rate(world: World, seconds: float) -> str:
+    """A fact for the repair when a pixel-reading loop ran slowly: its rate, and how many element reads each round
+    cost (each one reads the whole app, the usual reason)."""
+    if not world.pixel_reads or seconds <= 0.5:
+        return ""
+    rate = world.pixel_reads / seconds
+    if rate >= SLOW_LOOP_HZ:
+        return ""
+    per_round = world.element_reads / world.pixel_reads
+    return (f"LOOP RATE: your loop ran {rate:.1f} rounds a second with {per_round:.1f} element reads per round; a "
+            f"lean loop reaches {LEAN_LOOP_HZ} (elements once before the loop, the end text about once a second, "
+            "one pixel search per colour per round)")
+
+
 def same_program(a: str, b: str) -> bool:
     return re.sub(r"\s+", "", a) == re.sub(r"\s+", "", b)
 
@@ -155,7 +173,8 @@ def develop(coder, goal: str, new_world: Callable[[dict | None], World], attempt
             problem = r.problem()
         attempt.problem = problem
         trace, notes = world.trace, world.notes
-        facts = grounding.check(new, world.seen_labels, world.seen_values).report()
+        facts = "\n\n".join(f for f in (grounding.check(new, world.seen_labels, world.seen_values).report(),
+                                         loop_rate(world, r.seconds)) if f)
         note(attempt, "done but not verified" if r.success else ended_as(r), world)
         log(f"⚠️  the routine failed: {problem}")
     dev.problem = problem

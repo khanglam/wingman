@@ -296,6 +296,8 @@ class World:
         self.seen_labels: dict[str, None] = {}
         self.seen_values: dict[str, None] = {}
         self.seen_roles: dict[str, tuple[dict, dict]] = {}  # role (lowercase, no AX) -> (labels, values) seen on it
+        self.element_reads = 0  # Accessibility reads of the app, and pixel captures: how lean a loop was
+        self.pixel_reads = 0
         self._started = clock()
         self._obs: Observation | None = None
         # What wait_change() compares against: the last read, or the screen just before the last action.
@@ -529,6 +531,7 @@ class World:
 
     def _grab(self, region: tuple[float, float, float, float]):
         self.check()
+        self.pixel_reads += 1
         frame = self._need_pixels().grab(self.pid, region)
         if frame is None:  # seen right after windows are restacked: a moment later it works
             self._sleep(0.01)
@@ -669,6 +672,7 @@ class World:
         return outcome
 
     def _observe(self) -> Observation:
+        self.element_reads += 1
         obs = self.observer.observe(vision=False, pid=self.pid)
         sig = signature(obs)
         if sig != self._last_sig:
