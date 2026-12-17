@@ -236,3 +236,24 @@ Verdict: end to end through the engine, with a local model only, two of three ta
 saved skill. The remaining loss is ordering: a real-time task must not be started by the step loop before its
 routine exists. Triage (routine first for loops and games) addresses that; writing time (40–150 s) is now the
 largest cost of a first run.
+
+### Learning measured: same request twice, skills kept between runs (real pages, Qwen4, 161f411)
+
+`WINGMAN_HOME=<empty dir> wingman bench reaction tictactoe --repeats 2`. Run 1 has nothing saved; run 2 finds the
+skill run 1 saved and starts it with no model call ("⚡ I know this one").
+
+| Task | Run 1 (learns) | Run 2 (uses the saved skill) |
+|---|---|---|
+| reaction | success, 84.7 s whole task; median 124 ms | success, **29.0 s** whole task; median 90 ms, 0 false starts |
+| tictactoe (medium) | success, 71.4 s; routine written at the first attempt, won in 1.5 s | success, **48.0 s**; won at 15.2 s after two draws |
+
+All four scored as success by the pages' own reports. Two defects showed up:
+- In tictactoe run 2 the saved routine won at 15 s but did not notice, clicked the finished board 7 times and
+  gave up at 37.6 s ("our clicks stopped registering"). The brain then confirmed "X wins". A saved routine that
+  fails is only counted as a failure today; it should be repaired and saved as a new version.
+- In tictactoe run 1 the step loop's first action was a click at coordinates (38, 129), which is the "Apps"
+  button on Chrome's bookmarks bar, not the page. The element list includes the browser's own toolbar and the
+  user's bookmarks; the brain should be kept on the page.
+
+Screen capture during this run: 939 of 940 frames captured, none slower than 1 s (the two earlier startup
+failures did not recur).
