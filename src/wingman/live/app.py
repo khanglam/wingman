@@ -16,6 +16,7 @@ from wingman.etiquette import ForegroundPolicy, UncoverPolicy, mac_executor
 from wingman.executor import DryRunExecutor
 from wingman.live.brains import make_brain
 from wingman.live.ears import Ears
+from wingman.live.protocol import reactive_profile
 from wingman.live.ptt import PushToTalk
 from wingman.live.screen_stream import ScreenStream
 from wingman.live.session import LiveSession
@@ -94,7 +95,7 @@ def run_panel_app(s: Settings, model: str | None, dry_run: bool, confirm_flag: s
 
     def boot() -> None:
         panel.set_status("loading", "")
-        brain = _load_brain(profile, log)
+        brain = _load_brain(reactive_profile(profile, s.live_max_tokens), log)
         if brain is None:
             panel.set_status("error", f"could not load {profile.name}")
             return
@@ -138,7 +139,7 @@ def run_panel_app(s: Settings, model: str | None, dry_run: bool, confirm_flag: s
 
         def load():
             panel.set_status("loading", "")
-            brain = _load_brain(s.profile(name), log)
+            brain = _load_brain(reactive_profile(s.profile(name), s.live_max_tokens), log)
             if brain is None:
                 panel.set_status("error", f"could not load {name}")
                 return

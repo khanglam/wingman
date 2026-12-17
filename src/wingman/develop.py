@@ -21,6 +21,23 @@ from wingman.world import Halt, World
 SAME_PROGRAM = "You returned exactly the same program as before. It fails for the reason below. Change it."
 
 
+def ended_as(r: RoutineResult | None) -> str:
+    """How a run ended, in one word or two: done, gave up, stalled, budget, stopped, error, not run."""
+    if r is None:
+        return "not run"
+    if r.success:
+        return "done"
+    if r.gave_up:
+        return "gave up"
+    if r.error.startswith("stalled"):
+        return "stalled"
+    if r.error.startswith("budget"):
+        return "budget"
+    if r.halted:
+        return "stopped"
+    return "error"
+
+
 @dataclass
 class Attempt:
     code: str
@@ -53,11 +70,22 @@ def develop(coder, goal: str, new_world: Callable[[dict | None], World], attempt
             tried: list[str] | None = None, lessons: list[str] | None = None,
             verify: Callable[[], str | None] | None = None, stop: Callable[[], bool] = lambda: False,
             log: Callable[[str], None] = lambda _: None,
-            status: Callable[[str, str], None] = lambda state, detail: None) -> Development:
+            status: Callable[[str, str], None] = lambda state, detail: None,
+            record: Callable[[dict], None] = lambda _: None) -> Development:
     """Up to `attempts` model calls. With `code` and `problem`, start by repairing that program. `verify` checks a
-    routine that says it finished: None if the request is really done, else what is still wrong."""
+    routine that says it finished: None if the request is really done, else what is still wrong. `record` gets
+    one dict per attempt (code, how it ended, problem, facts), for the run log."""
     dev = Development(code=code)
     previous, trace, notes = code, list(trace or []), list(notes or [])
+    warned = warned_now = False  # warned_now: the last reply was sent back with a warning
+
+    def note(attempt: Attempt, ended: str, world: World | None = None) -> None:
+        r = attempt.result
+        record({"event": "routine_attempt", "goal": goal, "attempt": len(dev.attempts), "code": attempt.code,
+                "ended": ended, "problem": attempt.problem, "facts": facts, "summary": r.summary if r else "",
+                "actions": r.actions if r else 0, "seconds": round(r.seconds, 2) if r else 0.0,
+                "model_seconds": round(attempt.model_seconds, 2), "notes": list(world.notes[-10:]) if world else []})
+
     for _ in range(attempts):
         if stop():
             dev.halted = True
@@ -79,6 +107,7 @@ def develop(coder, goal: str, new_world: Callable[[dict | None], World], attempt
                 new = author.write_routine(coder, goal, screen, app, tried or [], lessons or [])
         except author.AuthorError as e:
             dev.attempts.append(Attempt("", time.monotonic() - started, problem=str(e)))
+            note(dev.attempts[-1], "no program")
             problem = f"{e}. Reply with one ```python block that defines def run(w):"
             continue
         except Exception as e:  # noqa: BLE001 - a model failure ends this, not the caller
@@ -86,8 +115,11 @@ def develop(coder, goal: str, new_world: Callable[[dict | None], World], attempt
             return dev
         attempt = Attempt(new, time.monotonic() - started)
         dev.attempts.append(attempt)
-        if previous is not None and same_program(new, previous):
+        insists = warned_now and previous is not None and same_program(new, previous)
+        warned_now = False
+        if previous is not None and same_program(new, previous) and not insists:
             attempt.problem = "the same program was returned again"
+            note(attempt, "same program")
             problem = problem if problem.startswith(SAME_PROGRAM) else f"{SAME_PROGRAM}\n{problem}"
             continue
         previous = dev.code = new
@@ -97,6 +129,20 @@ def develop(coder, goal: str, new_world: Callable[[dict | None], World], attempt
                                          + ". Use only texts shown in SCREEN NOW or given in the request.")
             trace, notes, facts = [], [], ""
             log(f"⚠️  the routine was not run: {'; '.join(unfounded)}")
+            note(attempt, "not run")
+            continue
+        guessed = grounding.unseen_messages(new, look.seen_labels, look.seen_values, goal)
+        if guessed and not warned and not any(a.result for a in dev.attempts):
+            warned = warned_now = True  # once, before the first run: a later message can be legitimate
+            attempt.problem = problem = (
+                "WARNING, not run yet: these texts are not on the screen: "
+                + ", ".join(f'"{t}"' for t in guessed[:8])
+                + ". If you are guessing the wording, detect the state from the elements instead (for example: no"
+                " empty squares left, three equal marks in a line). If you are sure they will appear, reply with the"
+                " same program.")
+            trace, notes, facts = [], [], ""
+            log(f"⚠️  the routine waits for texts not on screen: {', '.join(guessed[:8])}; asking for a rewrite")
+            note(attempt, "not run (warning)")
             continue
         if stop():
             dev.halted = True
@@ -107,11 +153,14 @@ def develop(coder, goal: str, new_world: Callable[[dict | None], World], attempt
         attempt.result, dev.result, dev.world = r, r, world
         if r.halted:
             dev.halted, dev.problem = True, r.error
+            attempt.problem = r.error
+            note(attempt, "stopped", world)
             return dev
         if r.success:
             still = verify() if verify is not None else None
             if not still:
                 dev.success = True
+                note(attempt, "done", world)
                 return dev
             problem = f"the routine reported success but the request is not complete: {still}"
         else:
@@ -119,6 +168,7 @@ def develop(coder, goal: str, new_world: Callable[[dict | None], World], attempt
         attempt.problem = problem
         trace, notes = world.trace, world.notes
         facts = grounding.check(new, world.seen_labels, world.seen_values).report()
+        note(attempt, "done but not verified" if r.success else ended_as(r), world)
         log(f"⚠️  the routine failed: {problem}")
     dev.problem = problem
     return dev

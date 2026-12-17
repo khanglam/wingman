@@ -39,6 +39,7 @@ class Element:
     h: float
     interactive: bool = True
     ref: object = field(default=None, repr=False, compare=False)
+    enabled: bool = True  # AXEnabled; False for a greyed-out control
 
     @property
     def center(self) -> tuple[float, float]:
@@ -48,20 +49,45 @@ class Element:
         return self.x <= px <= self.x + self.w and self.y <= py <= self.y + self.h
 
     def line(self, geo: "Geometry | None" = None) -> str:
-        """'[12] Button "Send" @640,300' - with `geo`, the centre in screenshot pixels, so the model can reason
-        about layout (rows, grids, "the one on the left") even when elements have no label."""
-        role = self.role.removeprefix("AX")
-        s = f"[{self.id}] {role}"
-        if self.label:
-            s += f' "{_clip(self.label, 70)}"'
-        if self.value and self.value != self.label:
-            s += f" value={_clip(self.value, 50)!r}"
-        if self.interactive and not self.label and not self.value:
-            s += " (no label, empty)"
-        if geo is not None:
-            cx, cy = geo.to_image(*self.center)
-            s += f" @{cx:.0f},{cy:.0f}"
-        return s
+        """The element as the brain sees it (element_line). With `geo`, its centre in screenshot pixels, so the
+        model can relate it to the image; otherwise in screen points."""
+        x, y = geo.to_image(*self.center) if geo is not None else self.center
+        return element_line(self.id, self.role, self.label, self.value, self.enabled, x, y)
+
+
+# Roles whose state must always be visible, empty included: a blank field and a field whose content is not shown
+# must not look alike (both models took an empty form for a filled one when they did).
+TEXT_INPUT_ROLES = {"AXTextField", "AXTextArea", "AXSearchField", "AXComboBox", "AXSecureTextField"}
+CHOICE_ROLES = {"AXPopUpButton"}
+VALUE_ROLES = {"AXSlider", "AXIncrementor", "AXValueIndicator", "AXProgressIndicator"}
+TOGGLE_ROLES = {"AXCheckBox", "AXRadioButton", "AXSwitch"}
+TOGGLE_STATES = {"1": "checked", "0": "unchecked", "": "unchecked", "2": "mixed"}
+
+
+def element_line(eid: int, role: str, label: str, value: str, enabled: bool, x: float, y: float) -> str:
+    """One literal line per element, the same for the live brain and for routine authors:
+
+        [3] Button text="X" x=160 y=100              what it shows ("" when nothing)
+        [5] TextField label="Email" value="" x=.. y=..  inputs, pop-ups, sliders: always label and value
+        [7] CheckBox label="Newsletter" unchecked x=.. y=..
+        [9] Button text="Submit" disabled x=.. y=..
+    """
+    short = role.removeprefix("AX")
+    if role in TEXT_INPUT_ROLES or role in CHOICE_ROLES or role in VALUE_ROLES:
+        shown_value = "•" * min(len(value), 8) if role == "AXSecureTextField" else value
+        shown = f'label="{_quote(label, 60)}" value="{_quote(shown_value, 50)}"'
+    elif role in TOGGLE_ROLES:
+        state = TOGGLE_STATES.get(value.strip(), f'value="{_quote(value, 20)}"')
+        shown = f'label="{_quote(label, 60)}" {state}'
+    elif label and value and value != label:
+        shown = f'label="{_quote(label, 70)}" value="{_quote(value, 50)}"'
+    else:
+        shown = f'text="{_quote(label or value, 70)}"'
+    return f"[{eid}] {short} {shown}" + ("" if enabled else " disabled") + f" x={x:.0f} y={y:.0f}"
+
+
+def _quote(s: str, n: int) -> str:
+    return _clip(s, n).replace('"', "'")
 
 
 def _clip(s: str, n: int) -> str:
@@ -96,6 +122,7 @@ class Observation:
     geometry: Geometry | None = None
     image_jpeg: bytes | None = None
     pid: int | None = None
+    content: int | None = None  # elements inside the page (or window content): few = a canvas or custom UI
 
     def element(self, eid: int) -> Element | None:
         return next((e for e in self.elements if e.id == eid), None)
@@ -156,8 +183,9 @@ class MacObserver:
                 pid = None
         if pid is None:
             app_name, pid = frontmost_app()
+        self._content = None
         elements = self._elements(pid) if pid else []
-        obs = Observation(app=app_name, elements=elements, pid=pid)
+        obs = Observation(app=app_name, elements=elements, pid=pid, content=self._content)
         if vision:
             raw = capture_main_display()
             import Quartz
@@ -213,6 +241,7 @@ class MacObserver:
             for item in _ax(menubar, "AXChildren") or []:
                 visit(item, 0, menus)
         out = page + app_ui + menus
+        self._content = len(page) if page else len(app_ui)
         for i, e in enumerate(out, 1):
             e.id = i
         return out
@@ -271,10 +300,11 @@ def _make_element(el, role: str, eid: int, interactive: bool) -> Element | None:
     label = next((str(v) for a in ("AXTitle", "AXDescription", "AXPlaceholderValue", "AXHelp")
                   if (v := _ax(el, a)) not in (None, "")), "")
     value = _ax(el, "AXValue")
-    value = str(value) if isinstance(value, (str, int, float)) else ""
+    value = str(int(value)) if isinstance(value, bool) else str(value) if isinstance(value, (str, int, float)) else ""
     if not interactive and not (label or value):
         return None
-    return Element(eid, role, label, value, p.x, p.y, s.width, s.height, interactive, el)
+    enabled = _ax(el, "AXEnabled") is not False if interactive else True  # one extra read, controls only
+    return Element(eid, role, label, value, p.x, p.y, s.width, s.height, interactive, el, enabled)
 
 
 def frontmost_app() -> tuple[str, int | None]:

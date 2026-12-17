@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import queue
 import sys
+import time
 from pathlib import Path
 
 from wingman.config import CONFIRM_MODES, SPEEDS, Settings, load_settings
@@ -53,6 +54,8 @@ def build_parser() -> argparse.ArgumentParser:
     bench.add_argument("--table", action="store_true", help="print the results table and exit")
     bench.add_argument("--compare", nargs=2, metavar=("LABEL_A", "LABEL_B"), help="compare two labels and exit")
     bench.add_argument("--results", type=Path, help="results file (default ~/.wingman/bench/results.jsonl)")
+    bench.add_argument("--keep", type=Path, help="folder for each run's log, run log and routine attempts "
+                                                 "(default: ~/.wingman/bench/runs/<date-time>/, kept with --fresh too)")
     bench.add_argument("--config", type=Path)
     apps = sub.add_parser("apps", help="what Wingman knows per app: input methods that work, lessons, skills")
     apps.add_argument("--config", type=Path)
@@ -188,6 +191,7 @@ def cmd_live(args) -> int:
     from wingman.etiquette import ForegroundPolicy, UncoverPolicy, mac_executor
     from wingman.executor import DryRunExecutor
     from wingman.live.brains import make_brain
+    from wingman.live.protocol import reactive_profile
     from wingman.live.ptt import PushToTalk
     from wingman.live.screen_stream import ScreenStream
     from wingman.live.session import LiveSession
@@ -204,7 +208,7 @@ def cmd_live(args) -> int:
 
         return run_panel_app(s, args.model, args.dry_run, args.confirm)
     profile = s.profile(args.model or s.live_model)
-    brain = make_brain(profile)
+    brain = make_brain(reactive_profile(profile, s.live_max_tokens))
     if hasattr(brain, "load"):
         brain.load()
 
@@ -402,6 +406,9 @@ def cmd_bench(args, make_agent=None, suite=None, log=print) -> int:
         if tid in BENCH_UNSUPPORTED:
             log(f"⚠️  {tid}: the engine cannot do this yet ({BENCH_UNSUPPORTED[tid]})")
     label = args.label or f"{s.live_model}+{s.coder_model or s.deliberate_model}" + (" cold" if args.fresh else "")
+    keep_root = Path(args.keep) if args.keep else s.home / "bench" / "runs" / time.strftime("%Y%m%d-%H%M%S")
+    runs_by_request = _bench_runs(task_ids, args.repeats)
+    kept_runs: list[Path] = []
     log("⚠️  bench: risky actions are allowed without asking (the task pages are local test pages)")
 
     cold_homes: list[Path] = []
@@ -417,7 +424,10 @@ def cmd_bench(args, make_agent=None, suite=None, log=print) -> int:
     def run_request(request: str, timeout: float) -> dict:
         if args.fresh and agent.runs_done():
             agent.use_home(new_home())
-        info = agent.run(request, timeout * args.timeout_scale, app="Google Chrome")
+        task_id, seed = runs_by_request.get(request, ("run", 0))
+        keep = keep_root / f"{len(kept_runs) + 1:02d}-{task_id}-seed{seed}"
+        kept_runs.append(keep)
+        info = agent.run(request, timeout * args.timeout_scale, app="Google Chrome", keep=keep)
         return {**info, "memory": "fresh" if args.fresh else "home"}
 
     try:
@@ -429,7 +439,22 @@ def cmd_bench(args, make_agent=None, suite=None, log=print) -> int:
         for home in cold_homes:
             shutil.rmtree(home, ignore_errors=True)
     print(render_table(results))
+    print(f"runs kept in {keep_root}")
     return 0
+
+
+def _bench_runs(task_ids: list[str], repeats: int, first_seed: int = 1) -> dict[str, tuple[str, int]]:
+    """Request text -> (task id, seed), to name each run's folder (the harness hands over only the request)."""
+    from wingman.bench.tasks import get_task
+
+    out = {}
+    for tid in task_ids:
+        task = get_task(tid)
+        for seed in range(first_seed, first_seed + repeats):
+            params = {**task.params, "seed": str(seed)}
+            expected = task.expected(seed) if task.expected else None
+            out.setdefault(task.request_text(params, expected), (tid, seed))
+    return out
 
 
 def main(argv: list[str] | None = None) -> int:

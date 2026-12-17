@@ -68,7 +68,9 @@ Also: el.role ("Button", "TextField", "StaticText", "Link", "CheckBox", ...), el
 w.find(role=None, text=None) -> list of elements, in reading order
                                      role: exact; text: case-insensitive part of el.text; text="" = shows no text
 w.look() -> every element on screen now
-w.has_text("X wins") -> bool         True if any element's text contains it (case-insensitive)
+w.has_text("X wins") -> bool         True if any element's text contains it (case-insensitive). ONLY with a text
+                                     shown in SCREEN NOW or quoted in the request; for an end state you have not
+                                     seen, compare the elements themselves (no "" squares left, a line of 3 marks)
 w.texts() -> list of str             every text on screen
 w.click(el) / w.double_click(el)     -> True if it was carried out
 w.type("text", el=None)              types into el (or wherever the cursor is); "\\n" presses Return
@@ -88,8 +90,8 @@ w.wait_change(timeout=3) -> bool     waits until the screen changes (compared wi
                                      before your last action), then until it is still; False if nothing changed
 w.wait_for("text", timeout=5) -> bool
 w.note("what I see")                 write down what you observe (helps fix the program if it fails)
-w.progress("why")                    say it is progressing when the screen does not show it (else ~30 actions
-                                     that change nothing, or 10 minutes of an unchanged screen, stop it)
+w.progress("why")                    say it is progressing when the screen does not show it (else 8 actions that
+                                     change nothing, or 20 s of an unchanged screen, stop it as stalled)
 w.done("what the screen shows")      end successfully; ONLY when the screen shows the goal is reached
 w.fail("why")                        end unsuccessfully
 w.memory                             a dict saved between runs of this program
@@ -287,6 +289,7 @@ def run_routine(code: str, world: World, max_lines: int = 5_000_000) -> RoutineR
         if frame.f_code.co_filename != FILENAME:
             return None
         if event == "line":
+            world.line = frame.f_lineno
             api._lines += 1
             if api._lines % CHECK_EVERY_LINES == 0:
                 if api._lines > max_lines:

@@ -11,6 +11,7 @@ being asked to guess again.
 from __future__ import annotations
 
 import ast
+import re
 from dataclasses import dataclass
 
 FIELDS = ("text", "label", "value")
@@ -169,3 +170,22 @@ def precheck(code: str, labels, values, request: str = "") -> list[str]:
         if problem not in problems:
             problems.append(problem)
     return problems
+
+
+def unseen_messages(code: str, labels, values, request: str = "") -> list[str]:
+    """Texts the program waits for (has_text, wait_for) that are neither on the screen now nor in the request:
+    often a guessed wording ("You win" where the page says "X wins"). A warning, not an error: a message that only
+    appears later can be legitimate."""
+    told, out = request.lower(), []
+    shapes = [_shape(t) for t in [*labels, *values]]
+    for lit in screen_literals(code):
+        if lit.kind != "message" or found(lit, labels, values) or lit.text.lower() in told or lit.text in out:
+            continue
+        if any(_shape(lit.text) in shape for shape in shapes):
+            continue  # same wording, other numbers ("Count 3" while the screen shows "Count 0"): not a guess
+        out.append(lit.text)
+    return out
+
+
+def _shape(text: str) -> str:
+    return re.sub(r"\d+", "#", text.lower())

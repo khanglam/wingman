@@ -61,7 +61,8 @@ def test_an_unchanged_screen_for_too_long_stalls_even_without_actions():
     clock = SimClock()
     r = run_routine("def run(w):\n    while not w.has_text('Count 9'):\n        w.wait_change(timeout=5)\n",
                     make_world(app, clock=clock, budget=Budget(stall_seconds=60)))
-    assert not r.halted and r.error == "stalled: nothing on screen changed for 1m00s" and 60 <= clock.now < 61
+    assert not r.halted and r.error.startswith("stalled: nothing changed on screen for 1m0")
+    assert r.error.endswith("(last line executed: 3)") and 60 <= clock.now < 67
 
 
 def test_budgets_are_safety_valves_and_zero_means_unlimited():
@@ -87,7 +88,7 @@ def test_a_stalled_routine_is_repaired_with_the_reason():
     coder = FakeModel([stuck, good])
     clock = SimClock()
     dev = develop(coder, "count to 2", lambda m: make_world(app, clock=clock, memory=m), 3)
-    assert dev.success and "PROBLEM: stalled: nothing on screen changed for 30 actions" in coder.prompts[1][1]
+    assert dev.success and "PROBLEM: stalled: nothing on screen changed for 8 actions" in coder.prompts[1][1]
 
 
 def test_a_routine_that_keeps_using_the_screen_is_not_stopped_by_the_line_budget():
@@ -228,7 +229,9 @@ def test_a_skills_memory_is_saved_when_it_fails_and_now_and_then_while_it_runs(t
         if sess.clock.now > 45 and not seen_on_disk:
             seen_on_disk.append(store.get("count_forever").memory.get("count"))
 
-    sess, brain, logs = live_session(tmp_path, [[{"action": "done", "summary": "x", "success": False}]], app)
+    # 100 s of waiting with nothing changing would be a stall; switched off to watch the memory being saved
+    sess, brain, logs = live_session(tmp_path, [[{"action": "done", "summary": "x", "success": False}]], app,
+                                     stall_seconds=0)
     app.on_observe = peek
     sess.submit_text("count forever")
     run_until_idle(sess)

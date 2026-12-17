@@ -11,11 +11,12 @@ relearned every session, and marks a method as not working there when it keeps r
 from __future__ import annotations
 
 import os
+import time
 from typing import Callable
 
 from wingman.actions import POINTER_KINDS, Action
 from wingman.lanes import Outcome
-from wingman.perception import Element, Observation
+from wingman.perception import TEXT_INPUT_ROLES, Element, Observation
 from wingman.safety import needs_confirmation
 
 HOST_BLOCKED_KINDS = POINTER_KINDS | {"type", "key", "scroll", "select", "adjust", "key_down", "key_up"}
@@ -44,6 +45,8 @@ class ActionRunner:
         self._strikes: dict[tuple[str, str, str], int] = {}
         self._bundles: dict[int, str] = {}
         self._saved: list | None = None
+        self._observe: Callable[[int | None], Observation] | None = None  # for checking that typed text landed
+        self.sleep: Callable[[float], None] = time.sleep
         if capabilities is not None and hasattr(executor, "load_capabilities"):
             executor.load_capabilities(capabilities.load())
             self._saved = self._snapshot()
@@ -79,6 +82,10 @@ class ActionRunner:
         outcome = result if isinstance(result, Outcome) else None
         self.last = (obs.pid, obs.app, outcome)
         self._save_capabilities(obs)
+        problem = self._typed_check(action, target, obs, outcome)
+        if problem:
+            self.log(f"    ⚠️  {problem}")
+            return problem
         if outcome is not None and outcome.took_over:
             self.log(f"    ✋ used your cursor/keyboard ({outcome.method})")
             return f"ok (used your cursor/keyboard: {outcome.method})"
@@ -101,6 +108,39 @@ class ActionRunner:
                 raise RuntimeError(f"could not {k}: {result.detail}")
             return result
         return ex.execute(action, point, pid=pid, ref=ref)
+
+    def check_typing_with(self, observe: Callable[[int | None], Observation]) -> None:
+        """Read the app again after typing into a field, to confirm the text landed there."""
+        self._observe = observe
+
+    def _typed_check(self, action: Action, target: Element | None, obs: Observation,
+                     outcome: Outcome | None) -> str | None:
+        """After typing into a field: does the field now show the text? A method can report success and type into
+        nothing (or into another window); the brain and the no-change logic must hear the truth."""
+        if (self._observe is None or action.kind != "type" or target is None or not action.text
+                or target.role not in TEXT_INPUT_ROLES or target.role == "AXSecureTextField" or "\n" in action.text):
+            return None
+        self.sleep(0.1)
+        try:
+            after = self._observe(obs.pid)
+        except Exception:  # noqa: BLE001 - cannot check: trust the executor
+            return None
+        twins = [e for e in after.elements if e.role == target.role and e.label == target.label]
+        if not twins:
+            return None  # the field is gone (a new page): nothing to compare
+        cx, cy = target.center
+        field = min(twins, key=lambda e: (e.center[0] - cx) ** 2 + (e.center[1] - cy) ** 2)
+        if " ".join(action.text.split()).lower() in " ".join(field.value.split()).lower():
+            return None
+        if outcome is not None and outcome.method and obs.pid is not None and (bundle := self._bundle(obs.pid)):
+            driver = getattr(self.executor, "driver", None)
+            if driver is not None:
+                cap = driver.mark_failed(bundle, "type", outcome.method)
+                if self.capabilities is not None:
+                    self.capabilities.merge([cap], {bundle: obs.app})
+                    self._saved = self._snapshot()
+        shown = field.value if len(field.value) <= 60 else field.value[:59] + "…"
+        return f"typed, but the field still shows {shown!r}"
 
     def release_keys(self) -> None:
         """Let go of every key a skill is holding down (stop, Esc Esc, end of a task)."""

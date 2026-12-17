@@ -29,8 +29,8 @@ import numpy as np
 from wingman.actions import Action
 from wingman.config import Settings
 from wingman.control import Control
-from wingman.live.protocol import (EARLY_SAFE_KINDS, SCREEN_REPLACING_KINDS, Automate, Check, Heard, LiveContext, Say,
-                                   SkillCall, lines, live_system_prompt, parse_line)
+from wingman.live.protocol import (EARLY_SAFE_KINDS, SCREEN_REPLACING_KINDS, Automate, Check, Heard, LiveContext, Look,
+                                   Say, SkillCall, lines, live_system_prompt, parse_line)
 from wingman.live.screen_stream import ScreenStream
 from wingman.live.skill_driver import SkillDriver
 from wingman.perception import Geometry, Observation, draw_marks, resize_to_width
@@ -80,6 +80,8 @@ class LiveSession:
         self._retried_after_heard = False
         self._task_actions = 0
         self._guard_from = 0  # the loop guard only looks at `recent` from here on (moved on after advice)
+        self._look_next = False  # the brain asked for a screenshot
+        self._empty_passes = 0  # passes in a row in which the brain did nothing
         self.pixels = pixels
         self.uncover = uncover
         self._last_app = ""
@@ -87,6 +89,8 @@ class LiveSession:
             if policy is not None:
                 policy.attach(self.log, self._status)
         self.skills = SkillDriver(self, skills, memory, deliberate, coder)
+        if hasattr(runner, "check_typing_with"):
+            runner.check_typing_with(lambda pid: self.observer.observe(vision=False, pid=pid))
 
     # ------------------------------------------------------------------ inputs (any thread)
 
@@ -155,10 +159,15 @@ class LiveSession:
             return
         if self._want_full:
             self._want_full = self._want_early = False
+            self.cancel.clear()  # set by the input that asked for this pass; anything newer is still queued
             if self.skills.fast is not None:
                 self.skills.run_fast()  # a request it has done before: no model call for the actions
                 self._task_actions += 1
-                if self._interrupted():
+                if self._interrupted() or not self.task_active:
+                    return
+            elif self.skills.should_triage() and self.skills.triage() == "routine":
+                self._task_actions += self.skills.automate()  # a loop or a game: no slow passes first
+                if self._interrupted() or not self.task_active:
                     return
             self._pass(early=False)
         elif self._want_early:
@@ -236,6 +245,7 @@ class LiveSession:
         self._paused_announced = False
         self.task_active = True
         self.steps = 0
+        self._empty_passes = 0
         self._want_full = True
         if self.uncover is not None and not was_active:
             self.uncover.new_task()
@@ -249,9 +259,10 @@ class LiveSession:
         if not early:
             self.check_covered()
         frame = self.screen.latest()
-        obs, image = self._observe(frame)
+        obs = self.observer.observe(vision=False, pid=self.target_pid)
         self._last_app = obs.app
         changed = self._note_if_nothing_changed(obs)
+        image = self._screenshot(obs, frame) if self._wants_screenshot(obs, changed) else None
         self.skills.commit_batch(changed)
         if changed is not None:
             self.runner.effect(changed)  # an input method that keeps doing nothing in this app is dropped
@@ -267,13 +278,14 @@ class LiveSession:
             lessons=lessons, skills=skills, advice=advice,
         )
         profile = self.brain.profile
-        system = live_system_prompt(image is not None, self.brain.hears_audio, profile.coord_scale,
+        system = live_system_prompt(profile.vision, self.brain.hears_audio, profile.coord_scale,
                                     self.s.live_max_batch, self.skills.has_skills, self.skills.can_automate)
 
         started = self.clock()
         first_line_at = None
         executed, heard, done = 0, False, False
         pending = None  # a skill, a routine or a repair to run once the stream is closed
+        look = asked = False
         last_action_at = started
         raw: list[str] = []
         try:
@@ -298,12 +310,17 @@ class LiveSession:
                     if not early:
                         self.skills.checked(item.text)
                     if item.complete and not early and (self._task_actions or executed or self.steps):
-                        done = True
-                        self._end_task(f"✅ {item.text}")
+                        if self._claim_complete(item.text):
+                            done = True
+                        else:
+                            pending = REJECTED  # the rest was planned on a false "done"
                         break
                     if not early and self.skills.verifying:
                         pending = item  # a routine said it finished, the screen says otherwise: repair it
                         break
+                elif isinstance(item, Look):
+                    look = not early
+                    break
                 elif isinstance(item, (SkillCall, Automate)):
                     if not early:
                         pending = item
@@ -311,16 +328,23 @@ class LiveSession:
                 elif isinstance(item, Say):
                     self.log(f"💬 {item.text}")
                     self.say(item.text)
+                    asked = True
                 elif isinstance(item, Action):
                     if early and item.kind not in EARLY_SAFE_KINDS:
                         break  # wait for the user to finish before doing anything that matters
                     if item.kind == "done":
-                        done = True
-                        self._end_task(("✅ " if item.success else "🛑 ") + (item.summary or "done"))
+                        if not item.success:
+                            done = True
+                            self._end_task("🛑 " + (item.summary or "could not do it"))
+                        elif self._claim_complete(item.summary or "done"):
+                            done = True
+                        else:
+                            pending = REJECTED
                         break
                     if item.kind == "ask_user":
                         self.log(f"💬 {item.question}")
                         self.say(item.question or "")
+                        asked = True
                         break
                     if executed >= self.s.live_max_batch:
                         break
@@ -349,7 +373,7 @@ class LiveSession:
                         elif rung == "rethink":
                             pending = RETHINK
                         else:
-                            self._give_up()
+                            self._give_up("I was repeating the same action without getting anywhere.")
                             done = True
                         break
                     self.log(f"▶ {said}  ({at:.1f}s)" + ("" if outcome == "ok" else f"  → {outcome}"))
@@ -365,6 +389,7 @@ class LiveSession:
             self._record(early, started, first_line_at, executed, heard, done, raw, locals().get("prompt"))
 
         self._consume_inputs(early, heard)
+        self._look_next = look
         if early:
             self._status("listening", "")
             return
@@ -372,7 +397,7 @@ class LiveSession:
             return
         if pending is not None:
             executed += self._run_pending(pending)
-            if self._interrupted():
+            if self._interrupted() or not self.task_active:
                 return
         self.steps += 1
         if executed == 0:
@@ -382,15 +407,16 @@ class LiveSession:
                 self._want_full = True
                 return
             self._retried_after_heard = False
-            self.task_active = False
-            self.skills.finish(False, "nothing more to do")
-            if self._task_actions == 0:
-                self.log("💬 I didn't find anything to do for that. Try rephrasing, or pick a stronger model.")
-                self._status("stopped", "Didn't find anything to do")
-            else:
-                self._status("idle", "")
+            if look:
+                self._want_full = True  # it asked to see the screen: that is not doing nothing
+                return
+            if asked:
+                self._end_task("💬 waiting for your answer")
+                return
+            self._nothing_done()
             return
         self._retried_after_heard = False
+        self._empty_passes = 0
         self._task_actions += executed
         if self.skills.should_escalate(self.steps):
             self.log(f"🤖 {self.steps} passes and not done yet: asking for a routine")
@@ -404,10 +430,68 @@ class LiveSession:
         self.screen.wait_settled(after=last_action_at, timeout=1.5)
         self._want_full = self.task_active
 
+    def _claim_complete(self, claim: str) -> bool:
+        """The brain says the request is done. That is a claim: with a deliberate model it is checked from the
+        screen first. True if the task ended as a success."""
+        verdict = self.skills.verify(claim)
+        if verdict["complete"]:
+            self._end_task(f"✅ {verdict.get('evidence') or claim}")
+            return True
+        self._rejected_missing = verdict["missing"]
+        return False
+
+    def _nothing_done(self) -> None:
+        """A pass with no action does not end a task: the screen may still change (an opponent's move, a page
+        loading). After 3 such passes in a row, the escalation ladder decides."""
+        self._empty_passes += 1
+        if self._empty_passes < 3:
+            self._status("watching", "waiting for the screen to change")
+            self._wait_for_change(3.0)
+            self._want_full = self.task_active
+            return
+        self._empty_passes = 0
+        rung = self.skills.next_rung()
+        if rung == "stop":
+            self._give_up("I didn't find anything to do for that. Try rephrasing, or pick a stronger model."
+                          if self._task_actions == 0 else
+                          "I found nothing more to do, but the request does not look complete.")
+            return
+        self._task_actions += self.skills.automate() if rung == "automate" else self.skills.rethink()
+        self._want_full = self.task_active and not self._interrupted()
+
+    def _wait_for_change(self, timeout: float) -> bool:
+        """Wait until the target app's state differs from what the last pass saw. True if it changed."""
+        before = getattr(self, "_current_sig", None)
+        deadline = self.clock() + timeout
+        while self.clock() < deadline and not self._interrupted():
+            self.sleep(0.2)
+            obs = self.observer.observe(vision=False, pid=self.target_pid)
+            if tuple((e.role, e.label, e.value) for e in obs.elements) != before:
+                return True
+        return False
+
+    def record_event(self, record: dict) -> None:
+        """One line in the run log (e.g. each routine attempt), for finding out later what happened."""
+        if self.run_log:
+            try:
+                self.run_log.write(record)
+            except OSError as e:
+                self.log(f"⚠️  could not write the run log: {e}")
+
     def _run_pending(self, item) -> int:
         """Run what the brain's line asked for after its stream closed. Returns the actions taken."""
         if item is RETHINK:
             return self.skills.rethink()
+        if item is REJECTED:
+            rung = self.skills.rejected_claim(self._rejected_missing)
+            if rung == "automate":
+                return self.skills.automate()
+            if rung == "rethink":
+                return self.skills.rethink()
+            if rung == "stop":
+                self._give_up(f"I kept thinking it was done, but it is not: {self._rejected_missing}")
+                return 0
+            return 1
         if isinstance(item, SkillCall):
             return self.skills.run_skill(item.name, item.args)
         if isinstance(item, Automate):
@@ -420,32 +504,42 @@ class LiveSession:
         if self.uncover is not None and self.target_pid is not None:
             self.uncover.check(self.target_pid, self._last_app)
 
-    def _give_up(self) -> None:
+    def _give_up(self, reason: str) -> None:
         """The last rung: stop, and say plainly what it is stuck on."""
         if self.skills.deliberate is None:
-            self._end_task("🛑 Stopped: I was repeating the same action without getting anywhere.")
+            self._end_task(f"🛑 Stopped: {reason}")
             return
         message = self.skills.stuck_message()
         self.say(message)
         self._end_task(f"🛑 {message}")
 
-    def _observe(self, frame) -> tuple[Observation, object]:
-        # App, pid and UI elements of the target app (the frontmost one if there is no target yet).
-        obs = self.observer.observe(vision=False, pid=self.target_pid)
-        if not self.brain.profile.vision:
-            return obs, None
+    def _wants_screenshot(self, obs: Observation, changed: bool | None) -> bool:
+        """Text first: the element list is enough for most passes, and an image costs ~800 tokens of reading. A
+        screenshot goes along when the list is poor (a canvas, custom UI), the last actions changed nothing, or the
+        brain asked to look; settings.vision can force it on or off."""
+        mode = self.s.vision
+        if not self.brain.profile.vision or mode == "never":
+            return False
+        if mode == "always" or self._look_next or changed is False:
+            return True
+        content = obs.content if obs.content is not None else \
+            sum(1 for e in obs.elements if e.role not in ("AXMenuBarItem", "AXMenuItem"))
+        return content < self.s.vision_min_elements
+
+    def _screenshot(self, obs: Observation, frame):
+        """The target app's window (or the screen), with the element ids drawn on it; sets obs.geometry."""
         if obs.pid is not None and obs.pid != self._frontmost()[1]:
             shot = self._grab_window(obs.pid)  # working in the background: look at just that app's window
             if shot is not None:
                 full, (wx, wy, ww, wh) = shot
                 img = resize_to_width(full, self.s.live_screenshot_width)
                 obs.geometry = Geometry(img.width, img.height, ww, wh, wx, wy)
-                return obs, draw_marks(img, obs.elements, obs.geometry)
+                return draw_marks(img, obs.elements, obs.geometry)
         if frame is None:
-            return obs, None
+            return None
         img = resize_to_width(frame.image, self.s.live_screenshot_width)
         obs.geometry = Geometry(img.width, img.height, frame.points_w, frame.points_h)
-        return obs, draw_marks(img, obs.elements, obs.geometry)
+        return draw_marks(img, obs.elements, obs.geometry)
 
     def _note_if_nothing_changed(self, obs: Observation) -> bool | None:
         """Compare the app's state (every element's role, label and value) with the one the last actions ran
@@ -571,6 +665,7 @@ def friendly(action: Action, obs: Observation) -> str:
 
 NO_CHANGE = " (but NOTHING changed"
 RETHINK = object()  # pending work after a pass: ask the deliberate model for advice
+REJECTED = object()  # pending work after a pass: the brain's "done" was not confirmed
 
 
 def _going_in_circles(recent: list[str], n: int = 3, futile: int = 4) -> bool:

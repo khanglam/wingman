@@ -89,6 +89,10 @@ class Task:
     rethinks: int = 0                     # times the deliberate model was asked for advice
     advice: list = field(default_factory=list)  # its newest advice, shown to the brain on every pass
     last_check: str = ""                  # the brain's latest description of the screen against the request
+    verified: bool = False                # the deliberate model confirmed completion from the screen
+    verdict: dict | None = None           # its latest verdict: complete, evidence, missing
+    rejected: int = 0                     # completion claims rejected since the last escalation
+    triaged: bool = False
     used_skills: list = field(default_factory=list)  # saved skills that ran (not one written in this task)
 
     @property
@@ -155,7 +159,7 @@ class SkillDriver:
         score = {
             "request": task.goal, "app": task.app, "method": task.method or "none", "skill": skill_name,
             "used_skills": list(task.used_skills), "fast_path": task.fast_path,
-            "success": success, "seconds": round(seconds, 2), "passes": task.passes,
+            "success": success, "verified": task.verified, "seconds": round(seconds, 2), "passes": task.passes,
             "actions": task.actions, "models": self._model_names(),
         }
         if self.memory is not None and self._learning:
@@ -165,8 +169,13 @@ class SkillDriver:
         self.last_score = score
         self.finished += 1  # last: whoever waits on it also finds the learning jobs already queued
 
+    def _trusted(self, task: Task, success: bool) -> bool:
+        """A success worth learning from: confirmed from the screen, or claimed where nothing can confirm it."""
+        return success and (task.verified or self.deliberate is None)
+
     def _learn(self, task: Task, success: bool, summary: str) -> None:
-        if (success and task.method == "step" and task.learnable and not task.corrected and self.skills is not None
+        if (self._trusted(task, success) and task.method == "step" and task.learnable and not task.corrected
+                and self.skills is not None
                 and MACRO_MIN_STEPS <= len(task.steps) <= MACRO_MAX_STEPS and task.goal):
             self.learner.submit("learning a skill", lambda: self._learn_macro(task))
         if task.actions and self.memory is not None and self.deliberate is not None and task.goal:
@@ -177,7 +186,7 @@ class SkillDriver:
     def _credit(self, task: Task, success: bool) -> str | None:
         """Save a verified routine as a skill, and record each skill run with the task's verified outcome."""
         name = None
-        if task.candidate is not None and success and self.skills is not None and self._learning:
+        if task.candidate is not None and self._trusted(task, success) and self.skills is not None and self._learning:
             code, world, goal, routine_seconds = task.candidate
             memory = world.memory
             # Found again by what you asked (the fast path matches your words), named after the routine's goal.
@@ -188,8 +197,9 @@ class SkillDriver:
             name = saved.name
         if self.skills is not None and self._learning:
             for skill, (ok, secs) in task.skill_runs.items():
-                record = self.skills.record_run(skill, ok and success, secs)
-                if record is not None and not record.enabled and not (ok and success):
+                worked = ok and self._trusted(task, success)
+                record = self.skills.record_run(skill, worked, secs)
+                if record is not None and not record.enabled and not worked:
                     self.session.log(f"⚠️  skill {skill} failed {record.fail_streak} times in a row: disabled "
                                      "until it is learned again")
                 name = name or skill
@@ -276,13 +286,83 @@ class SkillDriver:
         return self.session.target_pid
 
     def run_fast(self) -> None:
-        """Run the known skill for this request at once, before any model call."""
+        """Run the known skill for this request at once, before any model call. With a deliberate model its result
+        is checked from the screen right away, so a skill that did the job ends the task with no pass at all."""
         skill, args = self.fast
         self.fast = None
         self.session.cancel.clear()
         self.session.log(f"⚡ I know this one: {skill.signature()}")
-        self._task().fast_path = True
+        task = self._task()
+        task.fast_path = True
         self.run_skill(skill.name, args, skill)
+        if self.session._interrupted() or self.deliberate is None or not task.skill_runs.get(skill.name, [False])[0]:
+            return
+        verdict = self.verify(f"the skill {skill.name} did it")
+        if verdict["complete"]:
+            self.session._end_task(f"✅ {verdict['evidence'] or 'done by ' + skill.name}")
+        else:
+            self.advise(verdict["missing"])
+
+    # ------------------------------------------------------------------ is it really done?
+
+    def verify(self, claim: str) -> dict:
+        """The deliberate model's verdict on a completion claim, from a fresh read of the screen. Without a
+        deliberate model (or if it fails) the claim stands, unverified."""
+        sess, task = self.session, self._task()
+        if self.deliberate is None:
+            return {"complete": True, "evidence": "", "missing": ""}
+        sess._status("thinking", "checking it is really done")
+        try:
+            look = self.world()
+            screen, app = look.describe(), look.app()
+            verdict = author.verify_completion(self.deliberate, task.goal or "; ".join(sess.requests[-1:]), screen,
+                                               sess.recent[task.recent_start:], claim, app)
+        except Halt:
+            return {"complete": False, "evidence": "", "missing": "interrupted"}
+        except Exception as e:  # noqa: BLE001 - cannot check: accept, but do not learn from it
+            sess.log(f"⚠️  could not check the result ({e}); taking the claim at its word")
+            return {"complete": True, "evidence": "", "missing": ""}
+        task.verdict = verdict
+        task.verified = verdict["complete"]
+        said = f"confirmed: {verdict['evidence']}" if verdict["complete"] else f"not done yet: {verdict['missing']}"
+        sess.log(f"🔎 {said}")
+        return verdict
+
+    def advise(self, missing: str) -> None:
+        task = self._task()
+        task.advice = [f"Not done yet: {missing}"]
+        self.session.recent.append(f"said it was complete -> the check says not yet: {missing}")
+
+    def rejected_claim(self, missing: str) -> str:
+        """A completion claim was rejected. After two, escalate: returns the next rung, else ""."""
+        task = self._task()
+        self.advise(missing)
+        task.rejected += 1
+        if task.rejected < 2:
+            return ""
+        task.rejected = 0
+        return self.next_rung()
+
+    # ------------------------------------------------------------------ triage
+
+    def should_triage(self) -> bool:
+        t = self.task
+        return (self.coder is not None and t is not None and not t.triaged and not t.fast_path and bool(t.goal)
+                and t.passes == 0 and not t.automate_tried)
+
+    def triage(self) -> str:
+        """One short call at the start of a request: "routine" (a loop, a game, "until ...") goes straight to a
+        routine instead of spending slow passes first; "steps" (or any doubt) steps as usual."""
+        task = self._task()
+        task.triaged = True
+        client = self.deliberate or self.coder
+        try:
+            kind, reason = author.triage(client, task.goal)
+        except Exception as e:  # noqa: BLE001 - no triage: step as usual
+            self.session.log(f"(skipped triage: {e})")
+            return "steps"
+        self.session.log(f"🧭 {kind}" + (f": {reason}" if reason else ""))
+        return kind
 
     def run_skill(self, name: str, args: dict, skill: Skill | None = None) -> int:
         """Run a saved skill; its outcome goes into `recent` in words. Returns the actions it took."""
@@ -414,9 +494,15 @@ class SkillDriver:
             return 1
         lessons = self.memory.lessons_for([task.app], limit=6) if self.memory is not None and task.app else []
         sess.check_covered()
+        verify = None
+        if self.deliberate is not None:
+            def verify():
+                verdict = self.verify("the routine says it finished")
+                return None if verdict["complete"] else verdict["missing"]
         dev = develop(self.coder, goal, lambda memory: self.world(memory=memory), left, code=code, problem=problem,
                       trace=trace, notes=notes, facts=facts, tried=sess.recent[task.recent_start:], lessons=lessons,
-                      stop=sess._interrupted, log=sess.log, status=sess._status)
+                      verify=verify, stop=sess._interrupted, log=sess.log, status=sess._status,
+                      record=sess.record_event)
         task.routine_attempts += len(dev.attempts)
         task.actions += dev.actions
         if dev.result is not None:
@@ -425,6 +511,12 @@ class SkillDriver:
         if dev.success:
             task.candidate = (dev.code, dev.world, goal, r.seconds)
             line = f"ran a routine -> finished: {r.summary}"
+            if verify is not None:  # confirmed from the screen already: the task is done
+                sess.recent.append(line)
+                sess.log(f"🤖 {line}  ({r.seconds:.1f}s, {r.actions} actions)")
+                evidence = (task.verdict or {}).get("evidence") or r.summary
+                sess._end_task(f"✅ {evidence}")
+                return max(dev.actions, 1)
         elif dev.halted:
             line = f"ran a routine -> stopped: {dev.problem or 'interrupted'}"
         elif not dev.attempts:

@@ -2,6 +2,11 @@
 
 The brain writes JSON Lines: one object per line. Each line is parsed and executed as soon as its newline
 arrives, so the first action runs while the model is still writing the second.
+
+A pass is mostly the model reading its prompt (measured: 1.7-2.5k tokens, 2-3.5 s; under 0.5 s when the prefix is
+cached). So the system prompt is byte-identical on every pass for a given brain (it does not change with whether
+this pass carries a screenshot), and the context puts what stays the same during a task first and what changes
+last. Screenshots are sent only when the element list is not enough (live/session.py).
 """
 
 from __future__ import annotations
@@ -13,7 +18,9 @@ from typing import Iterable, Iterator
 from wingman.actions import Action, ActionParseError, parse_action
 
 LIVE_SYSTEM = """You are Wingman, a live assistant that operates this Mac for the user while they watch.
-You see the current screen{vision_note} and a numbered list of on-screen UI elements. {audio_note}
+You get a numbered list of on-screen UI elements{vision_note}. {audio_note}
+Element lines are literal: [id] Role text="..." x=.. y=..; inputs, pop-ups and sliders show label="..." and
+value="..." (value="" means EMPTY); checkboxes say checked or unchecked; greyed-out ones say disabled.
 
 Write ONE JSON object per line, no other text. Each line is executed the moment you finish it.
 {heard_rule}Next, compare the screen with what the user asked, in one line:
@@ -21,6 +28,7 @@ Write ONE JSON object per line, no other text. Each line is executed the moment 
 Set "complete": true ONLY if the request is fully satisfied right now (then write nothing else).
 Then write ALWAYS at least one action (or a "say" line if you truly cannot help). Write only actions you can do
 without seeing their result first (at most {max_batch}); you see the screen again right after they run.
+No explanations and no thoughts: just the check line and the action lines.
 If the app you need is not in front, start with open_app.
 
 {{"action": "click", "element": 12}}
@@ -33,7 +41,7 @@ If the app you need is not in front, start with open_app.
 {{"action": "scroll", "dy": -5}}   (negative = down)
 {{"action": "open_app", "app": "Notes"}}
 {{"action": "open_url", "url": "https://example.com"}}
-{{"action": "wait", "seconds": 1}}
+{{"action": "wait", "seconds": 1}}{look_line}
 {{"action": "say", "text": "short reply to the user"}}   (answers, or a question if you are stuck)
 {{"action": "done", "summary": "what you did", "success": true}}
 
@@ -64,18 +72,22 @@ SCREEN_REPLACING_KINDS = {"open_app", "open_url", "click", "double_click", "righ
 
 def live_system_prompt(vision: bool, hears_audio: bool, coord_scale: int, max_batch: int, skills: bool = False,
                        automate: bool = False) -> str:
+    """vision: the brain can see screenshots at all (not: this pass has one), so the prompt stays the same."""
     if not vision:
         coord_note = "   (needs a screenshot: you have none, use element ids)"
     elif coord_scale:
-        coord_note = f"   (x, y on a 0-{coord_scale} grid over the screenshot)"
+        coord_note = f"   (only with a screenshot attached: x, y on a 0-{coord_scale} grid over it)"
     else:
-        coord_note = "   (x, y = screenshot pixels)"
+        coord_note = "   (only with a screenshot attached: x, y = its pixels)"
     extra = (SKILL_ACTION if skills else "") + (AUTOMATE_ACTION if automate else "")
     heard_rule = ('First, if there is new speech from the user, write what they said:\n{"heard": "<their words>"}\n'
                   'Then:\n' if hears_audio else '')
     return LIVE_SYSTEM.format(
         heard_rule=heard_rule,
-        vision_note=", with element ids drawn on it" if vision else " as a list of elements",
+        vision_note=(", and a screenshot with the ids drawn on it when the list alone is not enough" if vision
+                     else ""),
+        look_line=('\n{"action": "look"}   (you need to see the screen: you get a screenshot on the next pass)'
+                   if vision else ""),
         audio_note=("You also hear the user's newest speech as audio." if hears_audio
                     else "The user's newest words are given as text."),
         coord_note=coord_note,
@@ -99,21 +111,22 @@ class LiveContext:
     advice: list[str] = field(default_factory=list)   # a second opinion on what to do differently, when stuck
 
     def render(self) -> str:
+        # What stays the same during a task first (a cached prefix), what changes from pass to pass last.
         parts = []
         if self.requests:
             parts.append("WHAT THE USER ASKED (oldest first):\n" + "\n".join(f"- {r}" for r in self.requests[-8:]))
-        if self.new_speech_text:
-            parts.append(f"NEW FROM THE USER: {self.new_speech_text}")
-        if self.new_speech_audio and not self.speech_in_progress:
-            parts.append('NEW SPEECH FROM THE USER IS ATTACHED AS AUDIO. Your first line must be {"heard": "<their exact words>"}.')
-        if self.speech_in_progress:
-            parts.append("The user is STILL SPEAKING. Only open_app / open_url / wait / say for now, if clearly useful.")
         if self.lessons:
             parts.append("LESSONS FROM EARLIER:\n" + "\n".join(f"- {l}" for l in self.lessons))
         if self.skills:
             parts.append("SKILLS YOU KNOW:\n" + "\n".join(f"- {s}" for s in self.skills))
         if self.advice:
             parts.append("ADVICE (you were stuck; follow this now):\n" + "\n".join(f"- {a}" for a in self.advice))
+        if self.new_speech_text:
+            parts.append(f"NEW FROM THE USER: {self.new_speech_text}")
+        if self.new_speech_audio and not self.speech_in_progress:
+            parts.append('NEW SPEECH FROM THE USER IS ATTACHED AS AUDIO. Your first line must be {"heard": "<their exact words>"}.')
+        if self.speech_in_progress:
+            parts.append("The user is STILL SPEAKING. Only open_app / open_url / wait / say for now, if clearly useful.")
         parts.append(f"FRONTMOST APP: {self.app or 'unknown'}")
         parts.append("UI ELEMENTS:\n" + ("\n".join(self.elements) if self.elements else "(none readable)"))
         if self.screen_size:
@@ -139,6 +152,11 @@ class Check:
 
 
 @dataclass
+class Look:
+    """The brain wants a screenshot on the next pass."""
+
+
+@dataclass
 class SkillCall:
     name: str
     args: dict
@@ -147,6 +165,16 @@ class SkillCall:
 @dataclass
 class Automate:
     goal: str
+
+
+def reactive_profile(profile, max_tokens: int):
+    """The reactive brain's profile with its output capped (a rambling reply costs seconds), unless it thinks
+    first: thinking tokens count against the same cap."""
+    from dataclasses import replace
+
+    if not max_tokens or profile.think:
+        return profile
+    return replace(profile, max_tokens=min(profile.max_tokens, max_tokens))
 
 
 def lines(chunks: Iterable[str]) -> Iterator[str]:
@@ -162,7 +190,7 @@ def lines(chunks: Iterable[str]) -> Iterator[str]:
         yield buf.strip()
 
 
-def parse_line(line: str) -> Action | Heard | Say | Check | SkillCall | Automate | None:
+def parse_line(line: str) -> Action | Heard | Say | Check | SkillCall | Automate | Look | None:
     """One streamed line -> an action, a transcript, a reply to the user, or None (noise, fences, prose)."""
     line = line.strip().strip(",")
     if not line.startswith("{"):
@@ -180,6 +208,8 @@ def parse_line(line: str) -> Action | Heard | Say | Check | SkillCall | Automate
     if isinstance(data, dict) and data.get("action") == "skill" and data.get("name"):
         args = data.get("args") if isinstance(data.get("args"), dict) else {}
         return SkillCall(str(data["name"]).strip(), {str(k): v for k, v in args.items()})
+    if isinstance(data, dict) and data.get("action") == "look":
+        return Look()
     if isinstance(data, dict) and data.get("action") == "automate":
         return Automate(" ".join(str(data.get("goal") or "").split()))
     try:

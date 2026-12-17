@@ -202,6 +202,8 @@ def test_a_run_that_worked_is_saved_as_a_macro_and_replayed_next_time(tmp_path):
     app = note_app()
 
     def deliberate_reply(system, text):
+        if "really finished" in system:
+            return '{"complete": true, "evidence": "the title field shows the title", "missing": ""}'
         if "reusable skill" in system:
             return '{"reusable": true, "name": "make_note", "description": "Create a note", "params": {"title": "groceries"}}'
         return '{"lessons": ["In Notes, New Note opens an empty title field"]}'
@@ -226,9 +228,10 @@ def test_a_run_that_worked_is_saved_as_a_macro_and_replayed_next_time(tmp_path):
     app.log.clear()
     sess.submit_text("make a note titled todo")
     run_until_idle(sess)
-    assert len(brain.calls) == 4  # the second time: one pass, only to verify
+    assert len(brain.calls) == 3  # the second time: replayed and confirmed from the screen, no pass at all
     assert app.log == [("click", "New Note", None), ("key", None, "left"), ("type", "Title", "todo")]
-    assert "LESSONS FROM EARLIER:\n- (Notes) In Notes, New Note opens" in brain.calls[3]["prompt"]
+    assert any(l.startswith("✅ the title field shows the title") for l in logs)
+    assert SkillStore(tmp_path).get("make_note").successes == 1
 
 
 def test_steps_that_changed_nothing_are_not_recorded(tmp_path):
@@ -303,7 +306,8 @@ def test_the_stop_button_ends_a_running_skill_and_the_task(tmp_path):
 def test_tic_tac_toe_end_to_end(tmp_path):
     game = TicTacToe(seed=7)
     request = "In Google Chrome I already have the game opened, play tic tac toe against the bot until you can beat it"
-    coder = FakeModel([f"Here is the program:\n```python\n{TIC_TAC_TOE_ROUTINE}\n```"], name="coder")
+    # "X wins" is not on the screen before the first game: warned once, the coder insists with the same program
+    coder = FakeModel([f"Here is the program:\n```python\n{TIC_TAC_TOE_ROUTINE}\n```"] * 2, name="coder")
     sess, brain, logs = live_session(tmp_path, [
         [{"check": "an empty board, my turn", "complete": False}, {"action": "automate", "goal": request}],
         [{"check": "the page says X wins", "complete": True}],

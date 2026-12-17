@@ -148,8 +148,14 @@ class FakeModel:
         self.profile = ModelProfile(name=name, provider="ollama", model="m")
         self.replies = replies if callable(replies) else list(replies)
         self.prompts = []
+        self.triaged = []
 
     def complete(self, system, text, image_jpeg=None):
+        from wingman.author import TRIAGE_SYSTEM
+
+        if system == TRIAGE_SYSTEM and not callable(self.replies):
+            self.triaged.append(text)  # tests that care about triage pass a function instead
+            return '{"kind": "steps", "reason": "fake"}'
         self.prompts.append((system, text))
         if callable(self.replies):
             return self.replies(system, text)
@@ -174,7 +180,7 @@ def live_session(tmp_path, passes, app, *, coder=None, deliberate=None, store=Tr
     sess = LiveSession(s, brain, FakeScreen(), app, runner, Control(), log=logs.append, clock=clock,
                        skills=SkillStore(tmp_path) if store else None, memory=Memory(tmp_path) if memory else None,
                        deliberate=deliberate, coder=coder)
-    sess.sleep = clock.sleep
+    sess.sleep = runner.sleep = clock.sleep
     sess._frontmost = lambda: (app.name, app.pid)
     sess._pid_for_app = lambda name: app.pid
     sess._grab_window = lambda pid: None

@@ -29,7 +29,7 @@ def test_element_at_prefers_the_smallest_hit():
 
 def test_element_line_clips_and_shows_value():
     e = Element(7, "AXTextField", "To:", "someone@example.com", 0, 0, 1, 1)
-    assert e.line() == "[7] TextField \"To:\" value='someone@example.com'"
+    assert e.line() == '[7] TextField label="To:" value="someone@example.com" x=0 y=0'
 
 
 def test_marks_and_resize_and_jpeg():
@@ -108,3 +108,42 @@ def test_http_errors_become_model_errors():
     _, t = _capture([httpx.Response(500, text="boom")])
     with pytest.raises(ModelError, match="HTTP 500"):
         make_client(ModelProfile(name="g", provider="ollama", model="m"), t).complete("s", "u")
+
+
+def bench_form(filled: bool) -> list[Element]:
+    """The bench contact form's fields as Chrome's Accessibility tree shows them, empty or filled in."""
+    v = (lambda text: text) if filled else (lambda text: "")
+    return [
+        Element(1, "AXTextField", "Full name", v("Ada Park"), 0, 0, 200, 20),
+        Element(2, "AXTextField", "Email", v("ada.park@example.com"), 0, 30, 200, 20),
+        Element(3, "AXPopUpButton", "Plan", "Premium" if filled else "Basic", 0, 60, 200, 20),
+        Element(4, "AXCheckBox", "Newsletter", "1" if filled else "0", 0, 90, 20, 20),
+        Element(5, "AXTextArea", "Message", v("Please call me back."), 0, 120, 200, 60),
+        Element(6, "AXButton", "Submit", "", 0, 200, 80, 24, enabled=filled),
+    ]
+
+
+def test_an_empty_and_a_filled_form_render_differently_for_every_field():
+    empty = [e.line() for e in bench_form(False)]
+    filled = [e.line() for e in bench_form(True)]
+    assert all(a != b for a, b in zip(empty, filled))
+    assert empty == ['[1] TextField label="Full name" value="" x=100 y=10',
+                     '[2] TextField label="Email" value="" x=100 y=40',
+                     '[3] PopUpButton label="Plan" value="Basic" x=100 y=70',
+                     '[4] CheckBox label="Newsletter" unchecked x=10 y=100',
+                     '[5] TextArea label="Message" value="" x=100 y=150',
+                     '[6] Button text="Submit" disabled x=40 y=212']
+    assert filled[3] == '[4] CheckBox label="Newsletter" checked x=10 y=100'
+    assert filled[4] == '[5] TextArea label="Message" value="Please call me back." x=100 y=150'
+
+
+def test_the_world_shows_the_same_literal_lines():
+    from wingman.runner import ActionRunner
+    from wingman.world import World
+
+    class Form:
+        def observe(self, vision, pid=None):
+            return Observation("Chrome", bench_form(False), pid=1)
+
+    w = World(Form(), ActionRunner(None, lambda d, r: True, "risky", log=lambda *_: None), pid=1)
+    assert w.describe().splitlines() == [e.line() for e in bench_form(False)]

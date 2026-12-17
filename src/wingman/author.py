@@ -90,6 +90,20 @@ try instead. 1 to 3 short sentences, concrete (name the element, the key, or the
 advice only."""
 
 
+VERIFY_SYSTEM = """You check whether an assistant operating a Mac really finished what the user asked. You get the
+request, the screen now (one element per line, literal: value="" means the field is EMPTY, checkboxes say checked
+or unchecked), what the assistant did, and what it claims.
+Require evidence ON THE SCREEN for every part of the request: each field's value, a confirmation message after a
+submit or send, the final state of a game. A claim, an action that was tried, or a plan is not evidence. If any
+part has no on-screen evidence, answer false.
+Reply with one JSON object and nothing else:
+{"complete": false, "evidence": "the on-screen fact that shows it is done", "missing": "what is still not done"}"""
+
+TRIAGE_SYSTEM = """Classify a computer task. Reply with one JSON object: {"kind": "steps", "reason": "..."}
+"steps": a few distinct actions (fill in a form, open a page, send a message, change a setting).
+"routine": a loop, a game, a reaction test, "until", "keep doing", "every time", or many similar items."""
+
+
 class AuthorError(RuntimeError):
     """A slow model's reply could not be used."""
 
@@ -201,6 +215,35 @@ def rethink(client, request: str, screen_text: str, history: list[str], check: s
     text = re.sub(r"^(advice|answer)\s*:\s*", "", text, flags=re.IGNORECASE)
     sentences = re.split(r"(?<=[.!?])\s+", text)
     return " ".join(sentences[:3])[:500]
+
+
+def verify_completion(client, request: str, screen_text: str, history: list[str], claim: str = "",
+                      app: str = "") -> dict:
+    """{"complete", "evidence", "missing"}. Only an explicit true counts as complete."""
+    parts = [f"REQUEST: {request}", f"THE ASSISTANT CLAIMS: {claim or 'it is done'}",
+             "WHAT IT DID (oldest first):\n" + ("\n".join(history[-25:]) or "(nothing)"), screen_block(app, screen_text)]
+    reply = client.complete(VERIFY_SYSTEM, "\n\n".join(parts))
+    data = _loose_json(re.sub(r"<think>.*?</think>", "", reply, flags=re.DOTALL))
+    complete = data.get("complete") is True or (isinstance(data.get("complete"), str)
+                                                 and data["complete"].strip().lower() == "true")
+    evidence = " ".join(str(data.get("evidence") or "").split())[:300]
+    missing = " ".join(str(data.get("missing") or "").split())[:300]
+    if not complete and not missing:
+        missing = "no on-screen evidence that the request is complete"
+    return {"complete": complete, "evidence": evidence, "missing": "" if complete else missing}
+
+
+def triage(client, request: str) -> tuple[str, str]:
+    """("steps" | "routine", reason). Anything unclear is "steps"."""
+    reply = client.complete(TRIAGE_SYSTEM, f"TASK: {request}")
+    reply = re.sub(r"<think>.*?</think>", "", reply, flags=re.DOTALL)
+    data = _loose_json(reply)
+    kind = str(data.get("kind") or "").strip().lower()
+    if kind not in ("steps", "routine"):
+        words = re.findall(r"\b(steps|routine)\b", reply.lower())
+        kind = words[0] if len(set(words)) == 1 else "steps"
+    reason = " ".join(str(data.get("reason") or "").split())[:160]
+    return kind, reason
 
 
 def reflect_prompt(request: str, outcome: str, history: list[str]) -> str:

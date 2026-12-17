@@ -48,7 +48,7 @@ def test_text_is_the_one_field_and_describe_is_literal():
     w = make_world(app)
     assert w.describe().splitlines() == ['[1] Button text="X" x=10 y=10', '[2] Button text="" x=10 y=10',
                                          '[3] PopUpButton label="Plan" value="Basic" x=10 y=10',
-                                         '[4] TextField text="hello" x=10 y=10']
+                                         '[4] TextField label="" value="hello" x=10 y=10']
     assert [e.id for e in w.find(text="")] == [2]
     assert [e.id for e in w.find(text="BAS")] == [3] and [e.id for e in w.find(text="hell")] == [4]
     r = run_routine('def run(w):\n    w.done(str([e.text for e in w.find(role="Button")]))\n', w)
@@ -147,10 +147,11 @@ def test_a_repair_gets_the_give_up_line_the_texts_that_never_appeared_notes_and_
     app, state = counter()
     gives_up = fence('def run(w):\n    w.note("I see " + ", ".join(w.texts()))\n    if not w.has_text("Ready"):\n'
                      '        w.fail("the app is not ready")\n')
-    coder = FakeModel([gives_up, GOOD])
+    coder = FakeModel([gives_up, gives_up, GOOD])  # "Ready" is not on screen: warned once, it insists
     dev = loop(app, coder)
-    assert dev.success and state["n"] == 2 and len(dev.attempts) == 2
-    repair = coder.prompts[1][1]
+    assert dev.success and state["n"] == 2 and len(dev.attempts) == 3
+    assert 'WARNING, not run yet: these texts are not on the screen: "Ready"' in coder.prompts[1][1]
+    repair = coder.prompts[2][1]
     assert "PROBLEM: your program gave up at line 4 with: the app is not ready" in repair
     assert 'NEVER APPEARED ON SCREEN:\n- "Ready"' in repair and '"Add", "Count 0"' in repair
     assert "ITS NOTES (last):\n- I see Add, Count 0" in repair
@@ -232,8 +233,8 @@ def test_probe_reports_solved_from_the_sim_not_the_routine():
     assert r["solved"] and r["attempts"] == 2 and r["lines"] == 10 and len(r["model_seconds"]) == 2
     r = probe.probe(FakeModel([liar] * 3), "pagination", 1, 3)
     assert not r["solved"] and "no row was opened" in r["problem"]
-    r = probe.probe(FakeModel([fence(TIC_TAC_TOE_ROUTINE)]), "tictactoe-random", 4, 3)
-    assert r["solved"] and r["attempts"] == 1
+    r = probe.probe(FakeModel([fence(TIC_TAC_TOE_ROUTINE)] * 2), "tictactoe-random", 4, 3)
+    assert r["solved"] and r["attempts"] == 2  # warned once about "X wins", then the same program ran
 
 
 def test_probe_accepts_profiles_and_raw_ollama_tags():

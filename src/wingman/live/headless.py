@@ -14,6 +14,7 @@ from pathlib import Path
 from typing import Callable
 
 from wingman.config import Settings
+from wingman.live.protocol import reactive_profile
 from wingman.memory import CapabilityStore, Memory, RunLog
 from wingman.skills import SkillStore
 
@@ -45,7 +46,8 @@ class HeadlessAgent:
             settings.live_model = model
         if home is not None:
             settings.home = Path(home)
-        self.log = log
+        self._user_log = log
+        self._kept: Path | None = None  # while a run keeps its artifacts: their folder
         self.clock = clock
         self.poll = poll
         self.learn_timeout = learn_timeout
@@ -54,7 +56,8 @@ class HeadlessAgent:
         self._runs = 0
         self._frontmost = frontmost or _real_frontmost
 
-        brain = brain or _load_brain(settings.profile(settings.live_model), log)
+        brain = brain or _load_brain(reactive_profile(settings.profile(settings.live_model), settings.live_max_tokens),
+                                     log)
         self._owns_desktop = control is None
         if control is None:
             from wingman.control import Control
@@ -90,7 +93,7 @@ class HeadlessAgent:
             Path(shots_dir).mkdir(parents=True, exist_ok=True)
             run_log = RunLog(Path(shots_dir) / "passes.jsonl")
         self.control, self.screen = control, screen
-        self.session = LiveSession(settings, brain, screen, observer, runner, control, log=log, run_log=run_log,
+        self.session = LiveSession(settings, brain, screen, observer, runner, control, log=self.log, run_log=run_log,
                                    clock=clock, on_status=self._on_status, skills=SkillStore(settings.home),
                                    memory=Memory(settings.home), deliberate=deliberate, coder=coder,
                                    foreground=foreground, uncover=uncover, pixels=pixels)
@@ -111,9 +114,34 @@ class HeadlessAgent:
         self.session.skills.skills = SkillStore(self.s.home)
         self.session.skills.memory = Memory(self.s.home)
 
-    def run(self, request: str, timeout: float, app: str | None = None) -> dict:
+    def log(self, line: str) -> None:
+        self._user_log(line)
+        if self._kept is not None:
+            try:
+                with (self._kept / "agent.log").open("a", encoding="utf-8") as f:
+                    f.write(line + "\n")
+            except OSError:
+                pass
+
+    def run(self, request: str, timeout: float, app: str | None = None, keep: Path | None = None) -> dict:
         """Run one request to its end. With `app`, first wait for that app to be in front, so it is the one the
-        session works in (the session targets the frontmost app when an instruction arrives)."""
+        session works in (the session targets the frontmost app when an instruction arrives). With `keep`, that
+        folder gets the run's log lines (agent.log), its run log with every pass and routine attempt (run.jsonl)
+        and each routine attempt's code (routines/)."""
+        if keep is None:
+            return self._run(request, timeout, app)
+        keep = Path(keep)
+        keep.mkdir(parents=True, exist_ok=True)
+        previous_log, self._kept = self.session.run_log, keep
+        self.session.run_log = RunLog(keep / "run.jsonl")
+        try:
+            result = self._run(request, timeout, app)
+        finally:
+            self.session.run_log, self._kept = previous_log, None
+        _write_attempts(keep)
+        return {**result, "kept": str(keep)}
+
+    def _run(self, request: str, timeout: float, app: str | None) -> dict:
         self._runs += 1
         if app:
             self._wait_front(app)
@@ -177,6 +205,34 @@ class HeadlessAgent:
         img, _, _ = grab_main_display()
         img.resize((img.width // 2, img.height // 2)).save(Path(self.shots_dir) / f"{self._shots:03d}-{state}.jpg",
                                                            quality=70)
+
+
+def _write_attempts(keep: Path) -> None:
+    """Each routine attempt in the run log, as a readable file: its code, then how it ended and why."""
+    import json
+
+    path = keep / "run.jsonl"
+    if not path.exists():
+        return
+    attempts = []
+    for line in path.read_text(encoding="utf-8").splitlines():
+        try:
+            record = json.loads(line)
+        except ValueError:
+            continue
+        if record.get("event") == "routine_attempt":
+            attempts.append(record)
+    if not attempts:
+        return
+    folder = keep / "routines"
+    folder.mkdir(exist_ok=True)
+    for i, a in enumerate(attempts, start=1):
+        header = [f"# goal: {a.get('goal', '')}", f"# ended: {a.get('ended', '')}"]
+        header += [f"# problem: {line}" for line in str(a.get("problem") or "").splitlines()]
+        header += [f"# {line}" for line in str(a.get("facts") or "").splitlines()]
+        header += [f"# actions: {a.get('actions', 0)}, seconds: {a.get('seconds', 0)}, "
+                   f"model seconds: {a.get('model_seconds', 0)}"]
+        (folder / f"attempt-{i:02d}.py").write_text("\n".join(header) + "\n\n" + (a.get("code") or "") + "\n")
 
 
 def _real_frontmost() -> tuple[str, int | None]:

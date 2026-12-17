@@ -129,6 +129,7 @@ def session(passes, *, hears_audio=True, control=None, confirm=True, host_pid=No
     sess._frontmost = lambda: ("Notes", 7)
     sess._pid_for_app = lambda name: {"Notes": 7, "Google Chrome": 42}.get(name)
     sess._grab_window = lambda pid: None
+    sess._wait_for_change = lambda timeout: False
     return sess, brain, ex, logs
 
 
@@ -277,10 +278,11 @@ def test_own_terminal_guard_and_safety_apply_in_live_mode():
 
 
 def test_nothing_to_do_goes_idle_and_step_limit_stops_loops():
-    sess, brain, *_ = session([[]])
+    sess, brain, _, logs = session([[]] * 5)
     sess.submit_text("hello")
     run_until_idle(sess)
-    assert not sess.task_active and len(brain.calls) == 1
+    # a pass with no action waits for the screen and looks again; three in a row, with nothing to escalate to, stop
+    assert not sess.task_active and len(brain.calls) == 3 and any("didn't find anything to do" in l for l in logs)
     varied = [[{"action": "key", "keys": k}] for k in ("tab", "up", "down", "left", "right", "space")]
     sess2, brain2, _, logs2 = session(varied, max_steps=3)
     sess2.submit_text("x")
@@ -323,10 +325,10 @@ def test_a_pass_that_only_transcribes_is_followed_by_another_pass():
 
 
 def test_when_the_brain_does_nothing_you_are_told():
-    sess, brain, ex, logs = session([[{"heard": "do the thing"}], []])
+    sess, brain, ex, logs = session([[{"heard": "do the thing"}], [], [], []])
     sess.on_speech_end(VOICE)
     run_until_idle(sess)
-    assert len(brain.calls) == 2 and any("didn't find anything to do" in l for l in logs)
+    assert len(brain.calls) == 4 and any("didn't find anything to do" in l for l in logs)
 
 
 def test_repeating_the_same_action_stops_the_task():

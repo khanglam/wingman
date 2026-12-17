@@ -18,7 +18,7 @@ from dataclasses import dataclass, field, replace
 from typing import Callable
 
 from wingman.actions import Action
-from wingman.perception import Element, Observation
+from wingman.perception import Element, Observation, element_line
 from wingman.runner import succeeded
 
 
@@ -47,8 +47,9 @@ class Budget:
 
     max_actions: int = 100_000
     max_seconds: float = 8 * 3600.0
-    stall_actions: int = 30      # this many actions in a row that leave the app unchanged = stalled
-    stall_seconds: float = 600.0  # the app unchanged this long, actions or not = stalled
+    stall_actions: int = 8       # this many actions in a row that leave the app unchanged = stalled
+    stall_seconds: float = 20.0  # the app unchanged this long, actions or not = stalled (a long wait it asked for
+                                 # with w.wait / w.wait_for / w.wait_change extends this to that wait)
 
 
 def fmt_duration(seconds: float) -> str:
@@ -190,24 +191,17 @@ class El:
     w: float
     h: float
     locator: Locator = field(repr=False, compare=False, default=Locator(""))
+    enabled: bool = True
 
     @property
     def text(self) -> str:
         return self.label or self.value
 
     def describe(self) -> str:
-        """'[3] Button text="X" x=160 y=100', literally what el.text holds ("" when it has none). Label and value
-        are shown apart only when both are set and differ, the one case where el.text alone would hide one."""
-        if self.label and self.value and self.value != self.label:
-            shown = f'label="{_clip(self.label, 70)}" value="{_clip(self.value, 50)}"'
-        else:
-            shown = f'text="{_clip(self.text, 70)}"'
-        return f"[{self.id}] {self.role} {shown} x={self.x:.0f} y={self.y:.0f}"
-
-
-def _clip(text: str, n: int) -> str:
-    text = " ".join(text.split()).replace('"', "'")
-    return text if len(text) <= n else text[: n - 1] + "…"
+        """The same literal line the live brain sees (perception.element_line): '[3] Button text="X" x=160 y=100',
+        inputs with label and value (value="" when empty), checkboxes checked/unchecked, "disabled" when greyed."""
+        return element_line(self.id, self.locator.role or "AX" + self.role, self.label, self.value, self.enabled,
+                            self.x, self.y)
 
 
 class World:
@@ -250,6 +244,8 @@ class World:
         self._last_sig: tuple | None = None
         self._changed_at = self._started
         self._unchanged_actions = 0
+        self._allow_until = self._started  # an explicit wait the skill asked for, which a stall must not cut short
+        self.line: int | None = None  # the routine line running now (set by the routine's tracer)
         self._pixels = pixels
         self._last_pixels: dict[tuple, int] = {}  # region -> hash of what it showed: changed pixels are progress
         self.held: list[str] = []  # keys held down with key_down, released when the skill ends
@@ -311,6 +307,7 @@ class World:
             self.look()
         before = signature(self._baseline)
         deadline = self.clock() + timeout
+        self._allow(timeout + settle)
         changed_at, last = None, before
         while True:
             self._sleep(0.1)
@@ -330,6 +327,7 @@ class World:
     def wait_for(self, text: str, timeout: float = 5.0) -> bool:
         """Wait until `text` appears anywhere on screen. True if it did."""
         deadline = self.clock() + timeout
+        self._allow(timeout)
         while True:
             self.look()
             if self.has_text(text):
@@ -437,8 +435,16 @@ class World:
             self._unchanged_actions = 0
             self._changed_at = self.clock()
 
+    def _allow(self, seconds: float) -> None:
+        """A wait the skill asked for that is longer than the stall limit may run out, and the skill then gets the
+        usual limit to react. Shorter waits change nothing: a loop of short waits on a frozen screen is a stall."""
+        limit = self.budget.stall_seconds
+        if limit and seconds > limit:
+            self._allow_until = max(self._allow_until, self.clock() + seconds + limit)
+
     def wait(self, seconds: float = 0.5) -> None:
         end = self.clock() + max(0.0, min(float(seconds), 30.0))
+        self._allow(end - self.clock())
         while True:  # in slices, so stop / speaking ends a long wait at once
             self.check()
             left = end - self.clock()
@@ -481,8 +487,10 @@ class World:
             raise Halt(f"budget: {b.max_actions} actions used", by_user=False)
         if b.max_seconds and now - self._started >= b.max_seconds:
             raise Halt(f"budget: ran for {fmt_duration(b.max_seconds)}", by_user=False)
-        if b.stall_seconds and now - self._changed_at >= b.stall_seconds:
-            raise Halt(f"stalled: nothing on screen changed for {fmt_duration(b.stall_seconds)}", by_user=False)
+        if b.stall_seconds and now - self._changed_at >= b.stall_seconds and now >= self._allow_until:
+            where = f" (last line executed: {self.line})" if self.line else ""
+            raise Halt(f"stalled: nothing changed on screen for {fmt_duration(now - self._changed_at)}{where}",
+                       by_user=False)
         if self._on_progress is not None and now - self._reported >= self._progress_every:
             self._reported = now
             self._on_progress(self)
@@ -570,5 +578,5 @@ class World:
             counts[key] = index + 1
             cx, cy = e.center
             out.append(El(e.id, e.role.removeprefix("AX"), e.label, e.value, cx, cy, e.w, e.h,
-                          Locator(e.role, e.label, index)))
+                          Locator(e.role, e.label, index), e.enabled))
         return out

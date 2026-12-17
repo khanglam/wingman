@@ -141,9 +141,10 @@ class FakeAgent:
         assert Path(home).exists()
         self.homes.append(home)
 
-    def run(self, request, timeout, app=None):
+    def run(self, request, timeout, app=None, keep=None):
         self.n += 1
         self.calls.append((request, timeout, app))
+        self.kept = getattr(self, "kept", []) + [keep]
         return {"success": True, "method": "step", "used_saved_skill": False}
 
     def close(self):
@@ -154,7 +155,7 @@ def bench_args(tmp_path, **kw):
     config = tmp_path / "config.toml"
     config.write_text(f'home = "{tmp_path}"\n')
     base = dict(tasks=[], model=None, deliberate=None, coder=None, repeats=1, label=None, fresh=False,
-                timeout_scale=1.0, table=False, compare=None, results=None, config=config)
+                timeout_scale=1.0, table=False, compare=None, results=None, config=config, keep=None)
     return Namespace(**{**base, **kw})
 
 
