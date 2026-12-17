@@ -9,7 +9,6 @@ from __future__ import annotations
 import io
 import os
 import subprocess
-import tempfile
 import time
 from dataclasses import dataclass, field
 
@@ -200,12 +199,11 @@ class MacObserver:
         elements = self._elements(pid) if pid else []
         obs = Observation(app=app_name, elements=elements, pid=pid, content=self._content, hidden=self._hidden)
         if vision:
-            raw = capture_main_display()
-            import Quartz
+            from wingman.live.screen_stream import grab_main_display
 
-            bounds = Quartz.CGDisplayBounds(Quartz.CGMainDisplayID())
+            raw, width_pt, height_pt = grab_main_display()  # sRGB, like every other capture
             img = resize_to_width(raw, self.screenshot_width)
-            geo = Geometry(img.width, img.height, bounds.size.width, bounds.size.height)
+            geo = Geometry(img.width, img.height, width_pt, height_pt)
             obs.geometry = geo
             obs.image_jpeg = to_jpeg(draw_marks(img, elements, geo))
         return obs
@@ -415,15 +413,3 @@ def host_app_pid() -> int | None:
             return None
         pid = int(out)
     return None
-
-
-def capture_main_display() -> Image.Image:
-    fd, path = tempfile.mkstemp(suffix=".png")
-    os.close(fd)
-    try:
-        subprocess.run(["screencapture", "-x", "-m", "-t", "png", path], check=True, capture_output=True)
-        img = Image.open(path)
-        img.load()
-        return img
-    finally:
-        os.unlink(path)

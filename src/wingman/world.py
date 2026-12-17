@@ -126,8 +126,9 @@ def _classify(rgb):
     return labels
 
 
-def color_labels(rgb):
-    """One COLOR_NAMES index per pixel (numpy uint8 array), through a table of 32,768 colours made once."""
+def color_labels(rgb=None, planes=None):
+    """One COLOR_NAMES index per pixel (numpy uint8 array), through a table of 32,768 colours made once. planes:
+    the three channels as contiguous arrays, when the caller has them (faster than the interleaved array)."""
     import numpy as np
 
     global _LUT
@@ -135,8 +136,11 @@ def color_labels(rgb):
         levels = np.arange(32, dtype=np.int32) * 8 + 4  # the middle of each 5-bit step
         grid = np.stack(np.meshgrid(levels, levels, levels, indexing="ij"), axis=-1)
         _LUT = _classify(grid).ravel()
-    q = rgb >> 3
-    return _LUT[(q[..., 0].astype(np.int32) << 10) | (q[..., 1].astype(np.int32) << 5) | q[..., 2]]
+    r, g, b = planes if planes is not None else (rgb[..., 0], rgb[..., 1], rgb[..., 2])
+    index = (r >> 3).astype(np.uint16) << 10
+    index |= (g >> 3).astype(np.uint16) << 5
+    index |= b >> 3
+    return _LUT[index]
 
 
 def color_key(colors) -> str:
@@ -169,11 +173,12 @@ class PixelGrid:
     captures are sRGB, within 3 of the page's colour as measured); every search takes one colour or a list, so
     "red here or red there" is one scan. Each search is reported to `seen` (the World's pixel grounding)."""
 
-    __slots__ = ("x", "y", "step", "_rgb", "_scale", "_rows", "_labels", "_seen")
+    __slots__ = ("x", "y", "step", "_rgb", "_scale", "_rows", "_labels", "_planes", "_seen")
 
     def __init__(self, x: float, y: float, step: float, rgb, scale: float = 1.0, seen=None):
         self.x, self.y, self.step = float(x), float(y), float(step)
         self._rgb, self._scale, self._rows, self._labels, self._seen = rgb, float(scale) or 1.0, None, None, seen
+        self._planes = None
 
     @property
     def _stride(self) -> int:
@@ -203,19 +208,26 @@ class PixelGrid:
         return int(r), int(g), int(b)
 
     def _mask(self, colors, tol):
+        """Where the colours are, at full resolution. The channels are split into contiguous planes once per grid,
+        and each exact colour is one unsigned compare per channel: lo <= v <= hi is (v - lo) <= hi - lo with
+        wraparound (0.1 ms for 960x720 px, where an int16 copy with abs took 8)."""
         import numpy as np
 
+        if self._planes is None:
+            self._planes = tuple(np.ascontiguousarray(self._rgb[..., k]) for k in range(3))
         mask = np.zeros(self._rgb.shape[:2], dtype=bool)
-        px = None
         for c in _colors(colors):
             if isinstance(c, str):
                 if self._labels is None:
-                    self._labels = color_labels(self._rgb)
+                    self._labels = color_labels(planes=self._planes)
                 mask |= self._labels == _name_index(c)
                 continue
-            px = self._rgb.astype(np.int16) if px is None else px
-            r, g, b = (int(v) for v in c)
-            mask |= (np.abs(px - np.array((r, g, b), dtype=np.int16)) <= int(tol)).all(axis=2)
+            hit = None
+            for plane, v in zip(self._planes, c):
+                lo, hi = max(int(v) - int(tol), 0), min(int(v) + int(tol), 255)
+                part = (plane - np.uint8(lo)) <= np.uint8(hi - lo)
+                hit = part if hit is None else hit & part
+            mask |= hit
         if self._seen is not None:
             self._seen(color_key(colors), bool(mask.any()))
         return mask
@@ -241,19 +253,26 @@ class PixelGrid:
         """Bounding box (x, y, w, h) in screen points of everything that matches, or None."""
         import numpy as np
 
-        ys, xs = np.nonzero(self._mask(colors, tol))
+        mask = self._mask(colors, tol)
+        ys, xs = np.flatnonzero(mask.any(axis=1)), np.flatnonzero(mask.any(axis=0))
         if not len(xs):
             return None
-        x0, y0 = self.x + xs.min() / self._scale, self.y + ys.min() / self._scale
-        return (float(x0), float(y0), float((xs.max() + 1 - xs.min()) / self._scale),
-                float((ys.max() + 1 - ys.min()) / self._scale))
+        x0, y0 = self.x + xs[0] / self._scale, self.y + ys[0] / self._scale
+        return (float(x0), float(y0), float((xs[-1] + 1 - xs[0]) / self._scale),
+                float((ys[-1] + 1 - ys[0]) / self._scale))
 
     def centroid(self, colors, tol: int = 60) -> tuple[float, float] | None:
         """The centre (x, y) of everything that matches, or None."""
         import numpy as np
 
-        ys, xs = np.nonzero(self._mask(colors, tol))
-        return None if not len(xs) else tuple(float(v) for v in self._point(ys.mean(), xs.mean()))
+        mask = self._mask(colors, tol)
+        total = int(mask.sum())
+        if not total:
+            return None
+        rows, cols = mask.sum(axis=1), mask.sum(axis=0)
+        iy = float(np.arange(len(rows)) @ rows) / total
+        ix = float(np.arange(len(cols)) @ cols) / total
+        return tuple(float(v) for v in self._point(iy, ix))
 
     def lowest(self, colors, tol: int = 60) -> tuple[float, float] | None:
         """The matching point lowest on screen (largest y): the middle of the matches on that row."""
@@ -266,11 +285,12 @@ class PixelGrid:
     def _extreme(self, colors, tol, lowest: bool) -> tuple[float, float] | None:
         import numpy as np
 
-        ys, xs = np.nonzero(self._mask(colors, tol))
-        if not len(ys):
+        mask = self._mask(colors, tol)
+        rows = np.flatnonzero(mask.any(axis=1))
+        if not len(rows):
             return None
-        row = ys.max() if lowest else ys.min()
-        return tuple(float(v) for v in self._point(row, xs[ys == row].mean()))
+        row = rows[-1] if lowest else rows[0]
+        return tuple(float(v) for v in self._point(row, np.flatnonzero(mask[row]).mean()))
 
 
 class WindowPixelSource:

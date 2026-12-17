@@ -103,3 +103,52 @@ def test_a_slow_pixel_loop_gets_its_loop_rate_as_a_repair_fact():
     lean.pixel_reads, lean.element_reads = 900, 2
     assert loop_rate(lean, 30.0) == ""  # 30 rounds a second: nothing to say
     assert "Keys reach the app without\nclicking the canvas" in API_DOC and "elements rarely" in API_DOC
+
+
+def test_a_world_round_of_capture_two_searches_and_a_key_change_stays_cheap():
+    """The game loop's World-side cost beyond the capture itself (target under 3 ms; an int16 copy per search made
+    it 17 ms and the real loop dropped from 36 to 28 rounds a second)."""
+    from fakes import FakeApp
+    from wingman.lanes import BACKGROUND, Outcome
+    from wingman.pixels import WindowFrame
+    from wingman.runner import ActionRunner
+    from wingman.world import Budget, World
+
+    frames = [np.full((720, 960, 3), (20, 20, 30), dtype=np.uint8) for _ in range(2)]
+    for i, f in enumerate(frames):
+        f[100:160, 300 + 20 * i:360 + 20 * i] = (3, 255, 0)
+        f[660:680, 400:560] = (0, 0, 255)
+
+    class Source:
+        n = 0
+
+        def window(self, pid):
+            return (0.0, 0.0, 800.0, 600.0)
+
+        def grab(self, pid, region=None):
+            Source.n += 1
+            return WindowFrame(frames[Source.n % 2], 100.0, 100.0, 480.0, 360.0, 0.0)
+
+    class Keys(FakeApp):
+        def key_down(self, keys, pid=None, ref=None):
+            return Outcome(True, "key_down", "pid_keys", BACKGROUND)
+
+        def key_up(self, keys, pid=None, ref=None):
+            return Outcome(True, "key_up", "pid_keys", BACKGROUND)
+
+    app = Keys(name="Google Chrome", pid=42)
+    w = World(app, ActionRunner(app, lambda d, r: True, "risky", None, log=lambda *_: None), pid=42, budget=Budget(),
+              log=lambda *_: None, pixels=Source())
+    rounds, held = 100, None
+    started = time.perf_counter()
+    for i in range(rounds):
+        g = w.pixels(101.0, 101.0, 480.0, 360.0)
+        assert g.box((3, 255, 0), tol=40) and g.box((0, 0, 255), tol=40)
+        want = "left" if i % 10 < 5 else "right"
+        if want != held:
+            if held:
+                w.key_up(held)
+            w.key_down(want)
+            held = want
+    assert (time.perf_counter() - started) / rounds < 0.004  # measured 1.4 ms on the M3 Max
+    assert w.pixel_searches["(3, 255, 0)"] == [rounds, rounds]  # grounding is still recorded

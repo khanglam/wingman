@@ -794,3 +794,21 @@ sRGB is the default for pixels.window_image, WindowPixels, grab_main_display and
 ScreenStream frames and the live session's screenshots. `srgb=False` gives the raw display values.
 Not converted: perception.capture_main_display (step mode) uses the screencapture command. Its PNG carries the
 display's ICC profile, and PIL ignores it, so the step-mode screenshot still reads green as (117, 251, 76).
+(Since removed: nothing called that function any more, and the one unused branch that did now takes its
+screenshot from grab_main_display, which is sRGB.)
+
+## World overhead in a pixel loop (fake pixel source, so the capture itself costs nothing)
+
+The game-loop probe through the World had dropped from 36 rounds a second to about 28. Cause: the PixelGrid
+rewrite for fast searches made an int16 copy of the whole full-resolution region for every exact-colour search.
+
+| Step, per round (median of 300) | Before | After |
+|---|---|---|
+| w.pixels on a 480x360 pt region at 2x (copy, progress hash, colour tally) | 0.67 ms | 0.61 ms |
+| box on one exact colour | 8.07 ms | 0.74 ms (includes splitting the channels once per grid) |
+| box on a second exact colour | 8.22 ms | 0.18 ms |
+| a key change | 0.003 ms | 0.003 ms |
+| **whole round** | **17.0 ms** | **1.41 ms** |
+
+With a colour name instead of an exact colour a round is 2.3 ms. Stall detection, halting and the grounding
+counts are unchanged. Not yet remeasured on the real desktop.
