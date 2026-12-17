@@ -82,6 +82,8 @@ class Task:
     candidate: tuple | None = None        # (code, memory, goal, seconds) of a routine that says it finished
     actions: int = 0
     passes: int = 0                       # brain passes, the verifying ones included
+    fast_path: bool = False               # a saved skill ran before any model call
+    used_skills: list = field(default_factory=list)  # saved skills that ran (not one written in this task)
 
     @property
     def goal(self) -> str:
@@ -102,6 +104,8 @@ class SkillDriver:
         self.task: Task | None = None
         self.fast: tuple[Skill, dict] | None = None  # a known skill to run before the next pass
         self.learner = Learner(session.log)
+        self.finished = 0                  # tasks ended so far; last_score is the record of the newest one
+        self.last_score: dict | None = None
 
     # ------------------------------------------------------------------ task lifecycle
 
@@ -142,14 +146,20 @@ class SkillDriver:
         task.steps.extend(task.batch if success else [])
         seconds = self.session.clock() - task.started
         skill_name = self._credit(task, success)
+        score = {
+            "request": task.goal, "app": task.app, "method": task.method or "none", "skill": skill_name,
+            "used_skills": list(task.used_skills), "fast_path": task.fast_path,
+            "success": success, "seconds": round(seconds, 2), "passes": task.passes,
+            "actions": task.actions, "models": self._model_names(),
+        }
         if self.memory is not None and self._learning:
-            self.memory.add_score({
-                "request": task.goal, "app": task.app, "method": task.method or "none", "skill": skill_name,
-                "success": success, "seconds": round(seconds, 2), "passes": task.passes,
-                "actions": task.actions, "models": self._model_names(),
-            })
-        if not self._learning:
-            return
+            self.memory.add_score(score)
+        if self._learning:
+            self._learn(task, success, summary)
+        self.last_score = score
+        self.finished += 1  # last: whoever waits on it also finds the learning jobs already queued
+
+    def _learn(self, task: Task, success: bool, summary: str) -> None:
         if (success and task.method == "step" and task.learnable and not task.corrected and self.skills is not None
                 and MACRO_MIN_STEPS <= len(task.steps) <= MACRO_MAX_STEPS and task.goal):
             self.learner.submit("learning a skill", lambda: self._learn_macro(task))
@@ -163,8 +173,9 @@ class SkillDriver:
         name = None
         if task.candidate is not None and success and self.skills is not None and self._learning:
             code, memory, goal, routine_seconds = task.candidate
+            # Found again by what you asked (the fast path matches your words), named after the routine's goal.
             saved = self.skills.save(Skill(name=slugify(goal), kind="routine", description=goal, app=task.app,
-                                           request=goal, code=code, memory=memory))
+                                           request=task.goal or goal, code=code, memory=memory))
             self.session.log(f"💾 saved skill {saved.name} (routine)")
             task.skill_runs[saved.name] = [True, routine_seconds]
             name = saved.name
@@ -250,6 +261,7 @@ class SkillDriver:
         self.fast = None
         self.session.cancel.clear()
         self.session.log(f"⚡ I know this one: {skill.signature()}")
+        self._task().fast_path = True
         self.run_skill(skill.name, args, skill)
 
     def run_skill(self, name: str, args: dict, skill: Skill | None = None) -> int:
@@ -269,6 +281,8 @@ class SkillDriver:
         task.actions += result.actions
         task.method = skill.kind
         task.learnable = False
+        if skill.name not in task.used_skills:
+            task.used_skills.append(skill.name)
         ok, secs = task.skill_runs.get(skill.name, [True, 0.0])
         task.skill_runs[skill.name] = [ok and result.success, secs + result.seconds]
         if self.skills is not None and skill.kind == "routine":

@@ -1,4 +1,4 @@
-"""wingman run "goal" | wingman chat | wingman listen | wingman live | wingman skills | wingman doctor | wingman models"""
+"""wingman run "goal" | chat | listen | live | skills | bench | doctor | models"""
 
 from __future__ import annotations
 
@@ -40,6 +40,20 @@ def build_parser() -> argparse.ArgumentParser:
     doc.add_argument("--config", type=Path)
     mod = sub.add_parser("models", help="list model profiles and whether each is reachable")
     mod.add_argument("--config", type=Path)
+    bench = sub.add_parser("bench", help="run benchmark tasks through the live engine and record the scores")
+    bench.add_argument("tasks", nargs="*", help="task ids (default: every task the engine can do)")
+    bench.add_argument("-m", "--model", help="reactive model profile for this run")
+    bench.add_argument("--deliberate", help="deliberate model profile for this run")
+    bench.add_argument("--coder", help="coder model profile for this run")
+    bench.add_argument("--repeats", type=int, default=1, help="runs per task (seeds 1, 2, ...)")
+    bench.add_argument("--label", help='name for these results (default "REACTIVE+CODER", plus " cold" with --fresh)')
+    bench.add_argument("--fresh", action="store_true",
+                       help="cold runs: each run starts from an empty home, nothing learned earlier is used")
+    bench.add_argument("--timeout-scale", type=float, default=1.0, help="multiply each task's time limit")
+    bench.add_argument("--table", action="store_true", help="print the results table and exit")
+    bench.add_argument("--compare", nargs=2, metavar=("LABEL_A", "LABEL_B"), help="compare two labels and exit")
+    bench.add_argument("--results", type=Path, help="results file (default ~/.wingman/bench/results.jsonl)")
+    bench.add_argument("--config", type=Path)
     sk = sub.add_parser("skills", help="list learned skills; `skills show NAME` prints one, `skills rm NAME` deletes it")
     sk.add_argument("op", nargs="?", choices=["list", "show", "rm"], default="list")
     sk.add_argument("name", nargs="?")
@@ -318,11 +332,70 @@ def cmd_skills(args) -> int:
     return 0
 
 
+# The engine has no pixel reading or held keys yet, so these are only run when named.
+BENCH_UNSUPPORTED = {"catch": "needs pixel reading and held arrow keys"}
+
+
+def cmd_bench(args, make_agent=None, suite=None, log=print) -> int:
+    import shutil
+    import tempfile
+
+    from wingman.bench.harness import (close_chrome_windows_with, compare, load_results, open_in_new_chrome_window,
+                                       render_table, run_suite)
+    from wingman.bench.tasks import TASKS, get_task
+
+    s = load_settings(args.config)
+    results_path = args.results or s.home / "bench" / "results.jsonl"
+    if args.table or args.compare:
+        results = load_results(results_path)
+        print(render_table(results) if args.table else compare(results, *args.compare))
+        return 0
+    for attr, role in (("model", "live_model"), ("deliberate", "deliberate_model"), ("coder", "coder_model")):
+        if getattr(args, attr):
+            s.profile(getattr(args, attr))
+            setattr(s, role, getattr(args, attr))
+    s.validate()
+    task_ids = args.tasks or [t for t in TASKS if t not in BENCH_UNSUPPORTED]
+    for tid in task_ids:
+        get_task(tid)
+        if tid in BENCH_UNSUPPORTED:
+            log(f"⚠️  {tid}: the engine cannot do this yet ({BENCH_UNSUPPORTED[tid]})")
+    label = args.label or f"{s.live_model}+{s.coder_model or s.deliberate_model}" + (" cold" if args.fresh else "")
+    log("⚠️  bench: risky actions are allowed without asking (the task pages are local test pages)")
+
+    cold_homes: list[Path] = []
+
+    def new_home() -> Path:
+        cold_homes.append(Path(tempfile.mkdtemp(prefix="wingman-cold-")))
+        return cold_homes[-1]
+
+    if make_agent is None:
+        from wingman.live.headless import HeadlessAgent as make_agent
+    agent = make_agent(s, home=new_home() if args.fresh else None, confirm=lambda description, reason: True, log=log)
+
+    def run_request(request: str, timeout: float) -> dict:
+        if args.fresh and agent.runs_done():
+            agent.use_home(new_home())
+        info = agent.run(request, timeout * args.timeout_scale, app="Google Chrome")
+        return {**info, "memory": "fresh" if args.fresh else "home"}
+
+    try:
+        results = (suite or run_suite)(task_ids, run_request, open_url=open_in_new_chrome_window, label=label,
+                                       repeats=args.repeats, results_path=results_path,
+                                       close_page=close_chrome_windows_with, log=log)
+    finally:
+        agent.close()
+        for home in cold_homes:
+            shutil.rmtree(home, ignore_errors=True)
+    print(render_table(results))
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
     try:
         return {"run": cmd_run, "chat": cmd_chat, "listen": cmd_listen, "live": cmd_live, "doctor": cmd_doctor,
-                "models": cmd_models, "skills": cmd_skills}[args.cmd](args)
+                "models": cmd_models, "skills": cmd_skills, "bench": cmd_bench}[args.cmd](args)
     except (KeyError, ValueError, FileNotFoundError, RuntimeError) as e:
         print(f"wingman: {e}", file=sys.stderr)
         return 2

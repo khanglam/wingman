@@ -1,0 +1,191 @@
+"""A live session without the panel: give it a request, get back what happened. For scripts and the benchmark.
+
+Everything slow to set up (the brain, the input watcher, screen capture, the slow models) is built once; each
+`run()` then starts a fresh conversation, hands the request over as if typed, waits for the task to end (or
+stops it at the timeout), waits for background learning to finish, and returns the session's own record of the
+task: how it was done, whether a saved skill was used, what it believed the outcome was.
+"""
+
+from __future__ import annotations
+
+import threading
+import time
+from pathlib import Path
+from typing import Callable
+
+from wingman.config import Settings
+from wingman.memory import Memory, RunLog
+from wingman.skills import SkillStore
+
+FRONT_TIMEOUT = 10.0
+STOP_GRACE = 5.0
+
+
+class HeadlessError(RuntimeError):
+    pass
+
+
+class HeadlessAgent:
+    def __init__(self, settings: Settings, model: str | None = None, home: Path | None = None,
+                 confirm: Callable[[str, str], bool] | None = None, log: Callable[[str], None] = print,
+                 shots_dir: Path | None = None, learn_timeout: float = 120.0, *, brain=None, observer=None,
+                 executor=None, screen=None, control=None, clients: tuple | None = None,
+                 frontmost: Callable[[], tuple[str, int | None]] | None = None,
+                 clock: Callable[[], float] = time.monotonic, poll: float = 0.1):
+        """confirm: answers "may I do this risky action?"; default: deny (nobody is watching). The keyword-only
+        arguments replace the real desktop pieces (tests pass fakes)."""
+        from wingman.author import role_clients
+        from wingman.live.session import LiveSession
+        from wingman.runner import ActionRunner
+
+        self.s = settings
+        if model:
+            settings.profile(model)
+            settings.live_model = model
+        if home is not None:
+            settings.home = Path(home)
+        self.log = log
+        self.clock = clock
+        self.poll = poll
+        self.learn_timeout = learn_timeout
+        self.shots_dir = shots_dir
+        self._shots = 0
+        self._runs = 0
+        self._frontmost = frontmost or _real_frontmost
+
+        brain = brain or _load_brain(settings.profile(settings.live_model), log)
+        self._owns_desktop = control is None
+        if control is None:
+            from wingman.control import Control
+
+            control = Control(moves_pause=False, takeover_pauses=False)
+            if not control.start():
+                log("⚠️  Input Monitoring is off: Esc Esc won't stop a run.")
+        host_pid = None
+        if executor is None:
+            from wingman.executor import MacExecutor
+            from wingman.perception import host_app_pid
+
+            executor, host_pid = MacExecutor(on_acting=control.mark_acting), host_app_pid()
+        if screen is None:
+            from wingman.live.screen_stream import ScreenStream
+
+            screen = ScreenStream(fps=settings.live_fps).start()
+            if screen.wait_first_frame() is None:
+                raise HeadlessError("no screen frames (Screen Recording permission?)")
+        if observer is None:
+            from wingman.perception import MacObserver
+
+            observer = MacObserver(settings.live_screenshot_width, settings.max_elements)
+        deliberate, coder = clients if clients is not None else role_clients(settings, log)
+        runner = ActionRunner(executor, confirm or (lambda description, reason: False), settings.confirm, host_pid,
+                              log)
+        run_log = None
+        if shots_dir is not None:
+            Path(shots_dir).mkdir(parents=True, exist_ok=True)
+            run_log = RunLog(Path(shots_dir) / "passes.jsonl")
+        self.control, self.screen = control, screen
+        self.session = LiveSession(settings, brain, screen, observer, runner, control, log=log, run_log=run_log,
+                                   clock=clock, on_status=self._on_status, skills=SkillStore(settings.home),
+                                   memory=Memory(settings.home), deliberate=deliberate, coder=coder)
+        if frontmost is not None:
+            self.session._frontmost = frontmost
+        self._stop = threading.Event()
+        self._thread = threading.Thread(target=self.session.run_forever, args=(self._stop,), name="wingman-session",
+                                        daemon=True)
+        self._thread.start()
+        log(f"brain: {brain.profile.name} · deliberate: {_name(deliberate)} · coder: {_name(coder)}")
+
+    def runs_done(self) -> int:
+        return self._runs
+
+    def use_home(self, home: Path) -> None:
+        """Learn into and read from another home from the next run on (a fresh one = nothing learned before)."""
+        self.s.home = Path(home)
+        self.session.skills.skills = SkillStore(self.s.home)
+        self.session.skills.memory = Memory(self.s.home)
+
+    def run(self, request: str, timeout: float, app: str | None = None) -> dict:
+        """Run one request to its end. With `app`, first wait for that app to be in front, so it is the one the
+        session works in (the session targets the frontmost app when an instruction arrives)."""
+        self._runs += 1
+        if app:
+            self._wait_front(app)
+        sess, driver = self.session, self.session.skills
+        if not self._wait(lambda: not sess.task_active and sess.events.empty(), STOP_GRACE):
+            raise HeadlessError("the previous task is still running")
+        sess.new_conversation()
+        store = driver.skills
+        before_skills = {s.name for s in store.all()} if store is not None else set()
+        before = driver.finished
+        started = self.clock()
+        sess.submit_text(request)
+        timed_out = not self._wait(lambda: driver.finished > before, timeout)
+        if timed_out:
+            self.log(f"⏱  no result after {timeout:.0f}s: stopping the task")
+            sess.stop_task()
+            self._wait(lambda: driver.finished > before, STOP_GRACE)
+        if not sess.wait_for_learning(self.learn_timeout):
+            self.log("⚠️  learning did not finish in time; skills or lessons from this run may be missing")
+        score = driver.last_score if driver.finished > before else None
+        after_skills = {s.name for s in store.all()} if store is not None else set()
+        score = score or {}
+        return {
+            "passes": score.get("passes", 0), "actions": score.get("actions", 0),
+            "method": score.get("method", "none"), "skill": score.get("skill"),
+            "used_skills": score.get("used_skills", []), "used_saved_skill": bool(score.get("used_skills")),
+            "fast_path": score.get("fast_path", False), "skills_saved": sorted(after_skills - before_skills),
+            "success": bool(score.get("success", False)), "timed_out": timed_out,
+            "seconds": score.get("seconds", round(self.clock() - started, 2)), "models": score.get("models", {}),
+        }
+
+    def close(self) -> None:
+        self._stop.set()
+        self._thread.join(timeout=2.0)
+        if self._owns_desktop:
+            self.control.stop()
+        if hasattr(self.screen, "stop"):
+            self.screen.stop()
+
+    def _wait_front(self, app: str) -> None:
+        if not self._wait(lambda: self._frontmost()[0].lower() == app.lower(), FRONT_TIMEOUT):
+            name = self._frontmost()[0] or "nothing"
+            raise HeadlessError(f"{app} did not come to the front within {FRONT_TIMEOUT:.0f}s ({name} is in front); "
+                                "the request was not sent")
+
+    def _wait(self, condition: Callable[[], bool], timeout: float) -> bool:
+        deadline = self.clock() + timeout
+        while not condition():
+            if self.clock() >= deadline:
+                return False
+            time.sleep(self.poll)
+        return True
+
+    def _on_status(self, state: str, detail: str) -> None:
+        if self.shots_dir is None or state not in ("watching", "done", "stopped", "idle"):
+            return
+        from wingman.live.screen_stream import grab_main_display
+
+        self._shots += 1
+        img, _, _ = grab_main_display()
+        img.resize((img.width // 2, img.height // 2)).save(Path(self.shots_dir) / f"{self._shots:03d}-{state}.jpg",
+                                                           quality=70)
+
+
+def _real_frontmost() -> tuple[str, int | None]:
+    from wingman.perception import frontmost_app
+
+    return frontmost_app()
+
+
+def _load_brain(profile, log):
+    from wingman.live.brains import make_brain
+
+    brain = make_brain(profile, log)
+    if hasattr(brain, "load"):
+        brain.load()
+    return brain
+
+
+def _name(client) -> str:
+    return getattr(getattr(client, "profile", None), "name", None) or "none"

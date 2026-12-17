@@ -104,6 +104,14 @@ class LiveSession:
         self.cancel.set()
         self.control.killed.set()
 
+    def new_conversation(self) -> None:
+        """Forget earlier requests and what was done for them, so the next request starts on its own (between
+        unrelated tasks, e.g. benchmark runs). Only between tasks."""
+        if self.task_active:
+            return
+        self.requests, self.recent, self.typed = [], [], []
+        self._acted_on_sig = None
+
     def wait_for_learning(self, timeout: float = 10.0) -> bool:
         """Block until skills and lessons from finished tasks are written (they are learned in the background)."""
         return self.skills.learner.drain(timeout)
