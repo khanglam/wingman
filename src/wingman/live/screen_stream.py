@@ -1,8 +1,12 @@
 """Continuous capture of the main display, with a cheap change signal.
 
 A background thread grabs a frame every 1/fps seconds (~10 ms each with CGWindowListCreateImage) and keeps only the
-newest one. A 64x40 grayscale thumbnail of each frame is compared with the previous one, so the session knows
-when the screen changed and when it has settled after an action, without looking at full frames.
+newest one. Every capture goes through pixels.capture: it cannot hang (2 s timeout), and when another process of
+the same program already captures the screen (macOS 27.2 allows only one, see pixels.CaptureLock) the stream says
+so in `last_error` and `blocked` at once, instead of waiting for frames that never come.
+
+A 64x40 grayscale thumbnail of each frame is compared with the previous one, so the session knows when the screen
+changed and when it has settled after an action, without looking at full frames.
 """
 
 from __future__ import annotations
@@ -14,6 +18,7 @@ from dataclasses import dataclass
 from PIL import Image, ImageChops, ImageStat
 
 THUMB = (64, 40)
+BLOCKED_RETRY_S = 2.0
 CHANGE_THRESHOLD = 1.5  # mean absolute difference (0-255) between thumbnails that counts as "changed"
 
 
@@ -44,6 +49,7 @@ class ScreenStream:
         self._last_thumb: Image.Image | None = None
         self.last_change = 0.0
         self.last_error: str = ""  # why the newest capture failed ("" once one succeeds), for a useful error message
+        self.blocked = False  # another process holds the screen capture: no frames until it exits
         self._running = threading.Event()
         self._new_frame = threading.Condition(self._lock)
 
@@ -61,7 +67,7 @@ class ScreenStream:
 
     def wait_first_frame(self, timeout: float = 10.0) -> Frame | None:
         with self._new_frame:
-            self._new_frame.wait_for(lambda: self._latest is not None, timeout)
+            self._new_frame.wait_for(lambda: self._latest is not None or self.blocked, timeout)
             return self._latest
 
     def wait_settled(self, after: float, quiet: float = 0.25, timeout: float = 2.0) -> bool:
@@ -89,16 +95,26 @@ class ScreenStream:
         return score
 
     def _loop(self) -> None:
+        from wingman.pixels import CaptureBlocked
+
         period = 1.0 / self.fps
         while self._running.is_set():
             started = time.monotonic()
+            wait = period
             try:
                 img, pw, ph = self._grab()
+                self.blocked = False
                 self.ingest(img, pw, ph)
                 self.last_error = ""
+            except CaptureBlocked as e:
+                self.last_error = str(e)
+                with self._new_frame:
+                    self.blocked = True
+                    self._new_frame.notify_all()  # wait_first_frame returns now, not after its timeout
+                wait = BLOCKED_RETRY_S  # the other process may exit; look again now and then
             except Exception as e:  # noqa: BLE001 - a dropped frame is fine; the next one comes in 1/fps
                 self.last_error = f"{type(e).__name__}: {e}"
-            time.sleep(max(0.0, period - (time.monotonic() - started)))
+            time.sleep(max(0.0, wait - (time.monotonic() - started)))
 
 
 def grab_main_display(exclude_window_id: int | None = None) -> tuple[Image.Image, float, float]:
@@ -112,7 +128,9 @@ def grab_main_display(exclude_window_id: int | None = None) -> tuple[Image.Image
         option, relative_to = Quartz.kCGWindowListOptionOnScreenBelowWindow, exclude_window_id
     else:
         option, relative_to = Quartz.kCGWindowListOptionOnScreenOnly, Quartz.kCGNullWindowID
-    cg = Quartz.CGWindowListCreateImage(bounds, option, relative_to, Quartz.kCGWindowImageDefault)
+    from wingman.pixels import capture
+
+    cg = capture(lambda: Quartz.CGWindowListCreateImage(bounds, option, relative_to, Quartz.kCGWindowImageDefault))
     if cg is None:
         raise RuntimeError("screen capture returned nothing (Screen Recording permission?)")
     w, h = Quartz.CGImageGetWidth(cg), Quartz.CGImageGetHeight(cg)
@@ -124,8 +142,11 @@ def grab_main_display(exclude_window_id: int | None = None) -> tuple[Image.Image
 
 def grab_app_window(pid: int) -> tuple[Image.Image, tuple[float, float, float, float]] | None:
     """The frontmost window of the app `pid`, even when other windows cover it. Returns the image and the
-    window's frame in screen points (x, y, w, h), or None if it has no window on screen."""
+    window's frame in screen points (x, y, w, h), or None if it has no window on screen or cannot be captured now
+    (the caller falls back to the full-screen frame)."""
     import Quartz
+
+    from wingman.pixels import CaptureError, capture
 
     infos = Quartz.CGWindowListCopyWindowInfo(
         Quartz.kCGWindowListOptionOnScreenOnly | Quartz.kCGWindowListExcludeDesktopElements, Quartz.kCGNullWindowID)
@@ -135,8 +156,12 @@ def grab_app_window(pid: int) -> tuple[Image.Image, tuple[float, float, float, f
         b = info.get("kCGWindowBounds") or {}
         if b.get("Width", 0) < 50 or b.get("Height", 0) < 50:
             continue
-        cg = Quartz.CGWindowListCreateImage(Quartz.CGRectNull, Quartz.kCGWindowListOptionIncludingWindow,
-                                            info["kCGWindowNumber"], Quartz.kCGWindowImageBoundsIgnoreFraming)
+        try:
+            cg = capture(lambda: Quartz.CGWindowListCreateImage(
+                Quartz.CGRectNull, Quartz.kCGWindowListOptionIncludingWindow, info["kCGWindowNumber"],
+                Quartz.kCGWindowImageBoundsIgnoreFraming))
+        except CaptureError:
+            return None
         if cg is None:
             return None
         w, h = Quartz.CGImageGetWidth(cg), Quartz.CGImageGetHeight(cg)

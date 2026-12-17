@@ -20,10 +20,109 @@ screen you are looking at. Measured on macOS 27.2 (docs/experiments.md, "Backgro
 
 from __future__ import annotations
 
+import hashlib
+import os
+import sys
+import threading
 import time
 from dataclasses import dataclass
+from pathlib import Path
 
 import numpy as np
+
+CAPTURE_TIMEOUT_S = 2.0  # a normal capture takes 10-50 ms; the first one in a process up to ~0.2 s
+
+
+class CaptureError(RuntimeError):
+    """Screen capture is not possible right now (another process is capturing, or the call hung)."""
+
+
+class CaptureBlocked(CaptureError):
+    pass
+
+
+class CaptureTimeout(CaptureError):
+    pass
+
+
+class CaptureLock:
+    """Only one process per executable can capture the screen on macOS 27.2 (docs/experiments.md, "Screen capture
+    from more than one process"). As soon as a second process of the same program captures, both block: the
+    newcomer gets nothing, the incumbent's captures stall, and it lasts as long as the incumbent lives, even idle.
+    All Wingman processes run the same Python, so the first one to capture takes this lock for its lifetime and
+    the others fail at once with a clear message. flock is released by the kernel when the holder exits."""
+
+    def __init__(self, path: Path | None = None):
+        if path is None:
+            home = Path(os.environ.get("WINGMAN_HOME", "~/.wingman")).expanduser()
+            exe = os.path.realpath(sys.executable)
+            path = home / "locks" / f"capture-{hashlib.sha1(exe.encode()).hexdigest()[:12]}.lock"
+        self.path = path
+        self._fd: int | None = None
+        self._mutex = threading.Lock()
+
+    @property
+    def held(self) -> bool:
+        return self._fd is not None
+
+    def acquire(self) -> None:
+        """Take the lock (once per process) or raise CaptureBlocked naming the process that holds it."""
+        if self._fd is not None:
+            return
+        import fcntl
+
+        with self._mutex:
+            if self._fd is not None:
+                return
+            self.path.parent.mkdir(parents=True, exist_ok=True)
+            fd = os.open(self.path, os.O_RDWR | os.O_CREAT, 0o644)
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                holder = os.read(fd, 512).decode(errors="replace").strip() or "unknown"
+                os.close(fd)
+                raise CaptureBlocked(
+                    f"another process of this program is capturing the screen ({holder}); macOS lets only one "
+                    "process per program capture at a time, so stop that one first") from None
+            os.ftruncate(fd, 0)
+            os.write(fd, f"pid {os.getpid()}: {' '.join(sys.argv)[:200]}".encode())
+            self._fd = fd
+
+
+capture_lock = CaptureLock()
+_stuck: set[threading.Thread] = set()
+_stuck_mutex = threading.Lock()
+
+
+def capture(fn, timeout: float | None = None, lock: CaptureLock | None = None):
+    """Run one capture call so that it can never hang the caller: under the process capture lock, on a helper
+    thread, for at most `timeout` seconds. A call that hung stays stuck in its thread; until it returns, further
+    calls fail at once instead of piling up more stuck threads."""
+    (lock or capture_lock).acquire()
+    with _stuck_mutex:
+        _stuck.difference_update({t for t in _stuck if not t.is_alive()})
+        if _stuck:
+            raise CaptureTimeout("an earlier screen capture call is still blocked")
+    box: dict = {}
+
+    def run() -> None:
+        try:
+            box["value"] = fn()
+        except BaseException as e:  # noqa: BLE001 - handed to the caller below
+            box["error"] = e
+
+    t = threading.Thread(target=run, name="wingman-capture", daemon=True)
+    t.start()
+    limit = CAPTURE_TIMEOUT_S if timeout is None else timeout
+    t.join(limit)
+    if t.is_alive():
+        with _stuck_mutex:
+            _stuck.add(t)
+        raise CaptureTimeout(f"screen capture did not return within {limit:.1f}s")
+    if "error" in box:
+        raise box["error"]
+    return box["value"]
+
 
 CHROMIUM_BUNDLES = {"com.google.Chrome", "com.google.Chrome.canary", "com.brave.Browser", "com.microsoft.edgemac",
                     "company.thebrowser.Browser", "com.vivaldi.Vivaldi", "org.chromium.Chromium",
@@ -125,7 +224,8 @@ class WindowPixels:
         return False
 
     def grab(self, region: tuple[float, float, float, float] | None = None) -> WindowFrame | None:
-        """The window (or a screen-point `region` of it). None when it is minimized, closed or off screen."""
+        """The window (or a screen-point `region` of it). None when it is minimized, closed or off screen; raises
+        CaptureError when capturing is impossible right now (another process captures, or the call hung)."""
         import Quartz
 
         found = self.window()
@@ -136,7 +236,8 @@ class WindowPixels:
         options = Quartz.kCGWindowImageBoundsIgnoreFraming
         if self.nominal:
             options |= Quartz.kCGWindowImageNominalResolution
-        cg = Quartz.CGWindowListCreateImage(rect, Quartz.kCGWindowListOptionIncludingWindow, wid, options)
+        cg = capture(lambda: Quartz.CGWindowListCreateImage(rect, Quartz.kCGWindowListOptionIncludingWindow, wid,
+                                                             options))
         if cg is None:
             return None
         w, h = Quartz.CGImageGetWidth(cg), Quartz.CGImageGetHeight(cg)

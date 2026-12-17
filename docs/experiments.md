@@ -549,3 +549,16 @@ First real runs outside the browser, and the first with the smaller prompt and t
 Verdict: ordinary app work is now quick when a task is a handful of actions (10–25 s whole task). Multi-step
 entry through single clicks is still fragile. Next: let a reply carry several clicks when their targets stay on
 screen, and let the model leave itself a one-line plan for the next pass.
+
+Recheck on a free desktop (no benchmark running), three processes with the guard:
+
+| Process | Result |
+|---|---|
+| A: ScreenStream 4 fps for 10 s, captured first | first frame 0.21 s; grab_main_display 0.04 s; 40 frames in 10 s (no stall), never blocked |
+| B, started 2 s later | refused in 0.17 s: "another process of this program is capturing the screen (pid …: real_guard.py A 10)"; grab_main_display CaptureBlocked in 0.00 s; 0 frames |
+| C, started 2 s later, alongside B | same as B, 0.17 s |
+| D, started after A exited | first frame 0.23 s, grab_main_display 0.03 s, 9 frames in 2 s |
+
+Verdict: concurrent capture within one program is not possible on macOS 27.2, with the legacy API or with
+ScreenCaptureKit. With the guard, the process that captures first keeps full speed, every later process gets an
+immediate, explicit error naming the holder, and no capture call can hang a caller (2 s timeout).
