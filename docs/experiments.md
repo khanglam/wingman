@@ -1003,3 +1003,22 @@ All nine verified and correct by ground truth. Not all by the short route:
 Verdict: the ladder makes these tasks come out right, at two to three times the time of a clean pass. The wrong
 element number is still the step brain's most common slip, and asking it to add the label as an extra field
 does not work because it leaves the field out.
+
+### A second unseen site: search Wikipedia and open an article (3f7504e)
+
+`wingman run "On this Wikipedia page, search for Apollo 11 and open its article"` on the live en.wikipedia.org
+main page in a new Chrome window, empty test home, local models only.
+
+- **Pass**, exit code 0, 127 s. Checked independently: the tab's title is "Apollo 11 - Wikipedia" and its address
+  https://en.wikipedia.org/wiki/Apollo_11.
+- The route was the long one. Triage: steps. Pass 1 typed "Apollo 11" into the search field (3.6 s; 137 element
+  lines, about 2,540 input tokens). Passes 2, 3 and 4 each wrote only a check line with a plan ("I need to click
+  the Search button") and **no action line**, although `[6] Button text="Search"` was in the list. Three empty
+  passes sent it up the ladder: the verifier said not done, the deep coder wrote a routine that gave up, the
+  fast coder's repair searched and opened the article (12 actions, 55 s).
+- At temperature 0 the same context gave the same reply without an action three times in a row; waiting and
+  looking again changed nothing.
+
+Verdict: the task was done correctly on a real, busy page, but a one-minute job took two. The step brain
+stopping after its check line is a failure the engine should answer by changing the next prompt, not by
+repeating it.
