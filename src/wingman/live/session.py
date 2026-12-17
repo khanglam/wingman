@@ -222,7 +222,8 @@ class LiveSession:
         last_action_at = started
         raw: list[str] = []
         try:
-            for line in lines(self.brain.stream(system, ctx.render(), image, audio, self.cancel)):
+            prompt = ctx.render()
+            for line in lines(self.brain.stream(system, prompt, image, audio, self.cancel)):
                 if first_line_at is None:
                     first_line_at = self.clock() - started
                 raw.append(line)
@@ -281,7 +282,7 @@ class LiveSession:
             self.task_active = False
             return
         finally:
-            self._record(early, started, first_line_at, executed, heard, done, raw)
+            self._record(early, started, first_line_at, executed, heard, done, raw, locals().get("prompt"))
 
         self._consume_inputs(early, heard)
         if early:
@@ -311,6 +312,9 @@ class LiveSession:
             return
         self._status("watching", "checking the result")
         self.screen.wait_settled(after=last_action_at, timeout=1.5)
+        if self.recent and self.screen.last_change < last_action_at - 0.05:
+            # Nothing on screen moved after the action: say so, or the brain assumes it worked.
+            self.recent[-1] += ", but NOTHING on screen changed (disabled, already done, or the wrong target?)"
         self._want_full = self.task_active
 
     def _observe(self, frame) -> tuple[Observation, object]:
@@ -403,11 +407,11 @@ class LiveSession:
             return "you clicked or typed (taking over)"
         return "you started speaking"
 
-    def _record(self, early, started, first_line_at, executed, heard, done, raw) -> None:
+    def _record(self, early, started, first_line_at, executed, heard, done, raw, prompt=None) -> None:
         if self.run_log:
             self.run_log.write({"event": "pass", "early": early, "total_s": round(self.clock() - started, 3),
                                 "first_line_s": None if first_line_at is None else round(first_line_at, 3),
-                                "executed": executed, "heard": heard, "done": done, "raw": raw})
+                                "executed": executed, "heard": heard, "done": done, "raw": raw, "prompt": prompt})
 
 
 def friendly(action: Action, obs: Observation) -> str:

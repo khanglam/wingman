@@ -96,6 +96,8 @@ class FakeObserver:
 
 
 class FakeScreen:
+    last_change = float("inf")  # "the screen changed after every action"
+
     def latest(self):
         from wingman.live.screen_stream import Frame
 
@@ -387,3 +389,11 @@ def test_background_window_geometry_maps_points_with_its_origin():
     assert g.to_points(0, 0) == (100, 50)
     assert g.to_points(384, 240) == (868, 530)
     assert g.to_image(868, 530) == (384, 240)
+
+
+def test_an_action_that_changes_nothing_on_screen_is_reported_to_the_brain():
+    sess, brain, ex, logs = session([[{"action": "click", "element": 1}], [{"action": "done", "summary": "ok"}]])
+    sess.screen.last_change = 0.0  # nothing moved
+    sess.submit_text("click it")
+    run_until_idle(sess)
+    assert "NOTHING on screen changed" in brain.calls[1]["prompt"]

@@ -50,7 +50,7 @@ def test_lessons_dedupe_rank_and_filter_by_app(tmp_path):
     got = m.lessons_for(["Safari"])
     assert got[0] == "(Safari) cmd+l focuses the address bar"  # successful runs first
     assert all("Notes" not in g for g in got)
-    log = m.start_run("goal", "gemma3")
+    log = m.start_run("goal", "qwen3-vl-fast")
     log.write({"event": "step"})
     assert len(log.path.read_text().splitlines()) == 2
 

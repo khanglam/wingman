@@ -5,7 +5,8 @@ from wingman.config import load_settings
 
 def test_builtin_defaults_without_a_file(tmp_path):
     s = load_settings_from(tmp_path, "")
-    assert s.default_model == "gemma3"
+    assert s.default_model == "qwen3-vl-fast" and s.live_model == "qwen3-vl-fast"
+    assert set(s.models) == {"qwen3-vl-fast", "qwen3-vl", "claude"}
     assert s.profile().provider == "ollama"
     assert s.profile().base_url == "http://localhost:11434"
     assert s.profile("claude").api_key_env == "ANTHROPIC_API_KEY"
@@ -19,12 +20,12 @@ speed = "fast"
 provider = "openai"
 base_url = "http://localhost:8080/v1"
 model = "llava"
-[models.gemma3]
-model = "gemma3:27b"
+[models.qwen3-vl]
+model = "qwen3-vl:32b-instruct-q8_0"
 """)
     assert s.profile().model == "llava" and s.profile().base_url == "http://localhost:8080/v1"
-    assert s.profile("gemma3").model == "gemma3:27b"
-    assert s.profile("gemma3").provider == "ollama"  # merged with the built-in
+    assert s.profile("qwen3-vl").model == "qwen3-vl:32b-instruct-q8_0"
+    assert s.profile("qwen3-vl").coord_scale == 1000  # merged with the built-in
     assert s.settle_seconds == 0.2
 
 

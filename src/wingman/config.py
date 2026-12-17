@@ -54,22 +54,20 @@ class ModelProfile:
         return key
 
 
+# Only brains that proved good enough to be worth picking (see docs/experiments.md). Others can be added in
+# ~/.config/wingman/config.toml (any Ollama / OpenAI-compatible / Anthropic model, or provider "mlx-omni").
 BUILTIN_MODELS: dict[str, dict] = {
-    "omni": {"provider": "mlx-omni", "model": "mlx-community/Qwen3-Omni-30B-A3B-Instruct-4bit", "vision": True,
-             "max_tokens": 256},
+    "qwen3-vl-fast": {"provider": "ollama", "model": "qwen3-vl:30b-a3b-instruct-q4_K_M", "vision": True,
+                      "coord_scale": 1000},
     "qwen3-vl": {"provider": "ollama", "model": "qwen3-vl:32b-instruct-q4_K_M", "vision": True, "coord_scale": 1000},
-    "gemma3": {"provider": "ollama", "model": "gemma3:12b", "vision": True},
-    "qwen-vl": {"provider": "ollama", "model": "qwen2.5vl:7b", "vision": True},
-    "qwen3-text": {"provider": "ollama", "model": "qwen3:8b", "vision": False, "think": False},
-    "lmstudio": {"provider": "openai", "base_url": "http://localhost:1234/v1", "model": "local-model", "vision": True},
     "claude": {"provider": "anthropic", "model": "claude-sonnet-5-5", "api_key_env": "ANTHROPIC_API_KEY", "vision": True},
 }
 
 
 @dataclass
 class Settings:
-    default_model: str = "gemma3"
-    live_model: str = "omni"
+    default_model: str = "qwen3-vl-fast"
+    live_model: str = "qwen3-vl-fast"
     live_fps: float = 4.0
     live_screenshot_width: int = 768  # 1.2 s to first action vs 2.0 s at 1280 (measured, M3 Max)
     live_max_batch: int = 3

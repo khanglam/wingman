@@ -1,6 +1,7 @@
 # Copy to ~/.config/wingman/config.toml. Every key is optional; built-in defaults fill the rest.
 
-default_model = "gemma3"
+default_model = "qwen3-vl-fast"   # step mode (run/chat)
+live_model = "qwen3-vl-fast"      # the panel
 max_steps = 40
 speed = "balanced"        # deliberate | balanced | fast
 confirm = "risky"         # risky | all | never
@@ -8,8 +9,8 @@ screenshot_width = 1280   # the model sees the screen downscaled to this width
 learn = true
 
 # Override a built-in profile: only the keys you change.
-[models.gemma3]
-model = "gemma3:27b"
+[models.qwen3-vl]
+model = "qwen3-vl:32b-instruct-q8_0"
 
 # Any OpenAI-compatible server (LM Studio, llama.cpp llama-server, mlx_lm.server, vLLM).
 [models.mlx]
