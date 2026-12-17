@@ -18,6 +18,7 @@ from dataclasses import asdict, dataclass, field, fields
 from pathlib import Path
 
 from wingman.actions import Action
+from wingman.grounding import find_targets
 from wingman.routines import run_routine
 from wingman.runner import succeeded
 from wingman.world import Halt, Locator, World
@@ -48,6 +49,10 @@ class Skill:
     history: list = field(default_factory=list)  # routine: the last few replaced versions, for a rollback
     scores: list = field(default_factory=list)   # what its runs reported with w.score(): value, label, version, when
     exact_only: bool = False  # a macro with specific values baked in: replayed only for the very request it came from
+    # What must be on screen before it replays, recorded when it was learned (files from before have none):
+    needs: list | None = None  # [{"text", "role"}] it looks for and that were on screen then; None = not recorded
+    window: str = ""           # the window title it was learned in
+    setup: str = ""            # the goal that got its subject on screen first, when that was needed
     runs: int = 0
     successes: int = 0
     fail_streak: int = 0
@@ -65,6 +70,16 @@ class Skill:
         """Its first step opens the app or page it needs, so it does not matter which app is in front."""
         first = self.steps[0]["action"] if self.kind == "macro" and self.steps else {}
         return first.get("kind") in ("open_app", "open_url")
+
+    @property
+    def targets(self) -> list[dict]:
+        """What it looks for on screen to start, [{"text", "role"}]: as recorded, else read off its program (a
+        routine's w.find filters, a macro's step targets up to its first open_app / open_url)."""
+        if self.needs is not None:
+            return [n for n in self.needs if isinstance(n, dict) and n.get("text")]
+        if self.kind == "routine":
+            return find_targets(self.code)
+        return macro_targets(self.steps)
 
     def signature(self) -> str:
         return f"{self.name}({', '.join(self.params)})"
@@ -139,6 +154,19 @@ def short_name(text: str, words: int = 5) -> str:
         what = what.split(",", 1)[1]  # "In the Chrome window ..., play tic tac toe": where, then what
     found = [w for w in _WORD.findall(what.lower()) if w not in _STOPWORDS and w not in _PLACE_WORDS]
     return slugify(" ".join(found[:words]) or text)
+
+
+def macro_targets(steps: list) -> list[dict]:
+    """The labelled elements a macro acts on before it opens an app or page of its own: [{"text", "role"}]."""
+    out: list[dict] = []
+    for step in steps:
+        if (step.get("action") or {}).get("kind") in ("open_app", "open_url"):
+            break
+        target = step.get("target") or {}
+        need = {"text": str(target.get("label") or "").strip(), "role": str(target.get("role") or "")}
+        if need["text"] and need not in out:
+            out.append(need)
+    return out
 
 
 def _tokens(text: str) -> set[str]:
@@ -280,15 +308,17 @@ class SkillStore:
         return skill
 
     @_locked
-    def rewrite(self, name: str, code: str, note: str = "") -> Skill | None:
+    def rewrite(self, name: str, code: str, note: str = "", needs: list | None = None) -> Skill | None:
         """A repaired routine replaces the skill's code as a new version; the old code goes into its history (the
-        last HISTORY_KEEP versions), so `wingman skills rollback NAME` can bring it back."""
+        last HISTORY_KEEP versions), so `wingman skills rollback NAME` can bring it back. needs: what the new code
+        looks for and was seen on screen (else it is read off the code when it replays)."""
         skill = self.get(name)
         if skill is None:
             return None
         skill.history = (skill.history + [{"version": skill.version, "code": skill.code, "replaced": time.time(),
                                            "why": note}])[-HISTORY_KEEP:]
         skill.code = code
+        skill.needs = needs
         skill.version += 1
         skill.fail_streak = 0
         skill.updated = time.time()
@@ -303,6 +333,7 @@ class SkillStore:
             return None
         previous = skill.history.pop()
         skill.code = previous["code"]
+        skill.needs = None  # recorded for the code it replaces
         skill.version += 1
         skill.fail_streak = 0
         skill.updated = time.time()
@@ -330,6 +361,22 @@ class SkillStore:
         self._write(skill)
         if skill.name != name:
             self._path(name).unlink(missing_ok=True)
+        return skill
+
+    @_locked
+    def remember(self, name: str, setup: str = "", window: str = "") -> Skill | None:
+        """After a verified run: keep the setup goal that got its subject on screen and the window it worked in, where
+        the skill has none recorded yet (a skill learned before they were recorded). What is recorded stays."""
+        skill = self.get(name)
+        if skill is None:
+            return None
+        changed = False
+        for key, value in (("setup", setup), ("window", window)):
+            if value and not getattr(skill, key):
+                setattr(skill, key, value)
+                changed = True
+        if changed:
+            self._write(skill)
         return skill
 
     @_locked

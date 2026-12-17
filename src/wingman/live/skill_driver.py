@@ -25,8 +25,8 @@ from wingman.perception import Observation
 from wingman.practice import Trial
 from wingman.routines import API_DOC
 from wingman.runner import resolve, succeeded
-from wingman.skills import (Skill, SkillRunResult, SkillStore, has_specific_values, normalize, parameterize, run_skill,
-                            short_name, slugify)
+from wingman.skills import (Skill, SkillRunResult, SkillStore, has_specific_values, macro_targets, normalize,
+                            parameterize, run_skill, short_name, slugify)
 from wingman.world import Budget, Halt, World, fmt_duration, locator_for
 
 NO_CHANGE_MARK = " (but NOTHING changed"  # what the session appends to an action that changed nothing
@@ -40,7 +40,9 @@ TRIAGE_CONTROLS, TRIAGE_TEXTS = 30, 15  # what triage sees of the window: enough
 # What the step passes are told while the setup runs: the setup, in a new tab, and nothing of the request after it
 SETUP_REQUEST = ("SET UP FIRST, only this: {setup}. In a browser use a new tab (key cmd+t, or open_url); leave the page "
                  'that was open as it is. When it is on screen, ready to use, write "complete": true; do not use it.')
-SETUP_FAILED = "I could not get it on screen first ({setup}), so I wrote no program for it."
+SETUP_FAILED = "I could not get it on screen first ({setup}), so {withheld}."
+NO_PROGRAM = "I wrote no program for it"
+NOT_RUN = "I did not run the skill {name}"
 RESET_WORDS = re.compile(r"\b(reload|refresh|reset|new game|start over|play again|try again|retry|clear form|undo)\b",
                          re.IGNORECASE)
 
@@ -131,6 +133,8 @@ class Task:
     setup: str = ""                       # ... if not, the goal that puts it there first (triage's words)
     setup_state: str = ""                 # "" | "running" (stepping on setup) | "verified" | "done"
     setup_end: int = 0                    # where the lines after the setup begin in session.recent
+    pending: tuple | None = None          # (skill, args): a saved skill that replays once the setup is confirmed
+    window: str = ""                      # the window title it ended in (kept with a skill learned from it)
 
     @property
     def goal(self) -> str:
@@ -144,6 +148,11 @@ class Task:
     @property
     def app(self) -> str:
         return next((a for a, _ in self.apps.most_common() if a), "")
+
+    @property
+    def withheld(self) -> str:
+        """What was not done because the setup failed: the saved skill waiting for it, else the program."""
+        return NOT_RUN.format(name=self.pending[0].name) if self.pending else NO_PROGRAM
 
 
 class SkillDriver:
@@ -166,6 +175,7 @@ class SkillDriver:
         self.triager = stoppable(triager) or deliberate or coder
         self.task: Task | None = None
         self.fast: tuple[Skill, dict] | None = None  # a known skill to run before the next pass
+        self._start_obs: Observation | None = None  # the window the request found it in (for the skill's readiness)
         self.learner = Learner(session.log)
         self.finished = 0                  # tasks ended so far; last_score is the record of the newest one
         self.last_score: dict | None = None
@@ -192,10 +202,11 @@ class SkillDriver:
             task.corrected = True
         if text:
             task.requests.append(text)
-        self.fast = None
+        self.fast = self._start_obs = None
         if self.skills is not None and text and not was_active:
-            app = self.session.observer.observe(vision=False, pid=self.session.target_pid).app
-            self.fast = self.skills.exact(text, app)
+            obs = self.session.observer.observe(vision=False, pid=self.session.target_pid)
+            self.fast = self.skills.exact(text, obs.app)
+            self._start_obs = obs if self.fast is not None else None
 
     def heard(self, text: str) -> None:
         if text and text not in self._task().requests:
@@ -203,12 +214,15 @@ class SkillDriver:
 
     def finish(self, success: bool, summary: str) -> None:
         task, self.task = self.task, None
-        self.fast = None
+        self.fast = self._start_obs = None
         if task is None:
             return
+        task.window = self.session.target_title
         if task.setup_state == "running":
-            self.session.log(f"🧰 setup not done, so no program was written: {task.setup}")
+            not_done = f"the skill {task.pending[0].name} was not run" if task.pending else "no program was written"
+            self.session.log(f"🧰 setup not done, so {not_done}: {task.setup}")
             self.session.record_event({"event": "setup", "stage": "failed", "goal": task.setup,
+                                       "skill": task.pending[0].name if task.pending else None,
                                        "why": summary.lstrip("✅🛑 ")})
         task.steps.extend(task.batch if success else [])
         seconds = self.session.clock() - task.started
@@ -258,7 +272,7 @@ class SkillDriver:
         if task.candidate_for and task.candidate is not None and self._trusted(task, success) and self.skills:
             code, world, goal, routine_seconds = task.candidate
             why = " ".join((task.repair_reason or "a failed run").split())[:160]
-            fixed = self.skills.rewrite(task.candidate_for, code, f"repaired: {why}")
+            fixed = self.skills.rewrite(task.candidate_for, code, f"repaired: {why}", needs=seen_targets(code, world))
             if fixed is not None:
                 self.session.log(f"💾 repaired skill {fixed.name} (v{fixed.version}; the previous version is kept)")
                 task.skill_runs[fixed.name] = [True, routine_seconds]
@@ -272,7 +286,9 @@ class SkillDriver:
             # Found again by what you asked (the fast path matches your words). A provisional name now, usable at
             # once; the deliberate model names it properly in the background.
             saved = self.skills.save(Skill(name=short_name(goal), kind="routine", description=goal, app=task.app,
-                                           request=task.goal or goal, code=code, memory=memory))
+                                           request=task.goal or goal, code=code, memory=memory,
+                                           needs=seen_targets(code, world), window=task.window,
+                                           setup=task.setup if task.setup_state == "done" else ""))
             self.session.log(f"💾 saved skill {saved.name} (routine)")
             task.skill_runs[saved.name] = [True, routine_seconds]
             if world.scores:
@@ -284,6 +300,8 @@ class SkillDriver:
                 record = self.skills.record_run(skill, worked, secs)
                 if worked and skill in task.skill_scores:
                     self.skills.record_score(skill, *task.skill_scores[skill])
+                if worked:  # a skill from before these were recorded keeps the setup and window that worked
+                    self.skills.remember(skill, task.setup if task.setup_state == "done" else "", task.window)
                 if record is not None and not record.enabled and not worked:
                     self.session.log(f"⚠️  skill {skill} failed {record.fail_streak} times in a row: disabled "
                                      "until it is learned again")
@@ -421,15 +439,16 @@ class SkillDriver:
         self.session._retarget(action)
         return self.session.target_pid
 
-    def run_fast(self) -> None:
-        """Run the known skill for this request at once, before any model call. With a deliberate model its result
-        is checked from the screen right away, so a skill that did the job ends the task with no pass at all."""
+    def run_fast(self, after_setup: bool = False) -> None:
+        """Run the known skill for this request at once, before any model call (or right after the setup that put
+        its subject on screen). With a deliberate model its result is checked from the screen right away, so a skill
+        that did the job ends the task with no pass at all."""
         skill, args = self.fast
         self.fast = None
         self.session.cancel.clear()
         self.session.log(f"⚡ I know this one: {skill.signature()}")
         task = self._task()
-        task.fast_path = True
+        task.fast_path = not after_setup
         self.run_skill(skill.name, args, skill)
         if self.task is not task:  # the run (or the repair of a skill that failed) already ended the task
             return
@@ -440,6 +459,86 @@ class SkillDriver:
             self.session._end_task(f"✅ {verdict['evidence'] or 'done by ' + skill.name}")
         else:
             self.advise(verdict["missing"])
+
+    def fast_ready(self) -> bool:
+        """May the known skill replay now, on the window in front? Only when what it works on is on screen, the same
+        decision as for a routine about to be written. Decided from the screen with no model call where the skill
+        says what it needs: it opens its own page, it was learned in this very window, or something it looks for is
+        on screen (ready); none of what it looks for is (not ready). Else triage decides. When not ready, the setup
+        it was learned with (else triage's) runs first and the skill replays after it (after_ready). With no setup
+        goal a routine's task stops, and a macro's is stepped as usual (the brain sees the screen). False: it does not
+        replay now."""
+        skill, args = self.fast
+        sess, task = self.session, self._task()
+        obs, self._start_obs = self._start_obs, None
+        ready, why, looked, found = self._on_screen(skill, obs)
+        setup = skill.setup
+        if ready is None or (not ready and not setup):  # no way to tell from the screen, or no setup goal recorded
+            verdict = self._classify(task.goal, self._triage_screen())
+            task.triaged = True
+            task.kinds[task.goal] = verdict.kind
+            if ready is None:
+                ready, why = verdict.ready, "triage"
+            setup = setup or verdict.setup
+        sess.record_event({"event": "skill_ready", "skill": skill.name, "ready": ready, "by": why,
+                           "looked_for": [n["text"] for n in looked], "found": found, "setup": "" if ready else setup})
+        names = ", ".join(f'"{n["text"]}"' for n in looked[:4])
+        if ready:
+            sess.log(f"🧰 {skill.name}: its subject is on screen ({why}" + (f": {', '.join(found[:3])}" if found
+                                                                            else "") + ")")
+            return True
+        sess.log(f"🧰 {skill.name}: its subject is not on screen ({why}" + (f"; looked for {names}" if names
+                                                                            else "") + ")")
+        self.fast = None
+        task.triaged = True
+        if not setup and skill.kind == "macro" and task.kinds.get(task.goal) != "routine":
+            sess.log(f"   (not replaying {skill.name}; working on it step by step)")  # the brain sees the screen
+            return False
+        task.ready, task.setup, task.pending = False, setup, (skill, args)
+        self.ready_for_routine()  # the setup starts here (or, with no goal for one, the task stops)
+        return False
+
+    def _on_screen(self, skill: Skill, obs: Observation | None) -> tuple[bool | None, str, list, list]:
+        """(on screen: True / False / None = cannot tell, how that was decided, what it looks for, what of that was
+        found). A browser's own toolbar and tabs say nothing about the page, so only the page is searched, and
+        what the skill looks for in the toolbar (its address bar) does not count."""
+        sess = self.session
+        if skill.starts_anywhere:
+            return True, "it opens its own page", [], []
+        if skill.window and sess.target_title and normalize(skill.window) == normalize(sess.target_title):
+            return True, "the window it was learned in", [], []
+        looked = skill.targets
+        if not looked:
+            return None, "", [], []
+        if obs is None:
+            try:
+                obs = sess.observer.observe(vision=False, pid=sess.target_pid)
+            except Exception as e:  # noqa: BLE001 - cannot read it: triage decides
+                sess.log(f"(could not read the window for {skill.name}: {e})")
+                return None, "", looked, []
+        elements = list(obs.elements)
+        page = elements[:obs.content] if obs.page is not None and obs.content is not None else elements
+        toolbar = elements[len(page):]
+        looked = [n for n in looked if not any(grounding.shows(n, e.role, (e.label, e.value)) for e in toolbar)]
+        if not looked:
+            return None, "", [], []
+        found = [n["text"] for n in looked if any(grounding.shows(n, e.role, (e.label, e.value)) for e in page)]
+        return bool(found), "what it looks for" if found else "none of what it looks for is there", looked, found
+
+    def after_ready(self) -> int:
+        """What it acts on is on screen (the setup put it there): replay the saved skill that waited for it, else
+        write a routine. Returns the actions taken."""
+        task = self._task()
+        if task.pending is not None:
+            self.fast, task.pending = task.pending, None
+            self.run_fast(after_setup=True)
+            return 1
+        return self.automate()
+
+    def setup_failed(self) -> str:
+        """Why nothing was run: the setup did not get its subject on screen."""
+        task = self._task()
+        return SETUP_FAILED.format(setup=task.setup, withheld=task.withheld)
 
     # ------------------------------------------------------------------ is it really done?
 
@@ -569,16 +668,18 @@ class SkillDriver:
         if task.setup_state == "running":
             return False
         if not task.setup:
-            sess.record_event({"event": "setup", "stage": "skipped", "goal": task.goal})
-            sess._end_task("🛑 What this request works on is not on screen, and I have no way to open it first, so I "
-                           "wrote no program for it.")
+            sess.record_event({"event": "setup", "stage": "skipped", "goal": task.goal,
+                               "skill": task.pending[0].name if task.pending else None})
+            sess._end_task("🛑 What this request works on is not on screen, and I have no way to open it first, so "
+                           f"{task.withheld}.")
             return False
         task.setup_state = "running"
         sess.requests.extend(sess.typed)  # the request stays on record; the passes are shown the setup goal
         sess.typed = []
         sess.protect_user_pages()
         sess.log(f"🧰 not on screen yet; setting it up first: {task.setup}")
-        sess.record_event({"event": "setup", "stage": "start", "goal": task.setup})
+        sess.record_event({"event": "setup", "stage": "start", "goal": task.setup,
+                           "skill": task.pending[0].name if task.pending else None})
         return False
 
     def shown_requests(self, requests: list[str]) -> list[str]:
@@ -846,7 +947,7 @@ class SkillDriver:
         tries = "; ".join(l.split(NO_CHANGE_MARK)[0] for l in (failed or lines)[-3:])
         where = task.last_check or "the request is not done"
         stuck = f"I'm stuck: {where}." + (f" Last tries: {tries}." if tries else "")
-        return f"{SETUP_FAILED.format(setup=task.setup)} {stuck}" if task.setup_state == "running" else stuck
+        return f"{self.setup_failed()} {stuck}" if task.setup_state == "running" else stuck
 
     @property
     def verifying(self) -> bool:
@@ -972,7 +1073,8 @@ class SkillDriver:
         exact = not params and has_specific_values(request)
         name = short_name(request, words=8) if exact else info["name"]
         saved = self.skills.save(Skill(name=name, kind="macro", description=request if exact else info["description"],
-                                       app=app, request=request, params=params, steps=steps, exact_only=exact))
+                                       app=app, request=request, params=params, steps=steps, exact_only=exact,
+                                       needs=macro_targets(steps), window=task.window))
         self.session.log(f"💾 saved skill {saved.signature()} (macro, {len(steps)} steps"
                          + (", only for this exact request)" if exact else ")"))
 
@@ -998,3 +1100,11 @@ class _Executing:
 
     def __getattr__(self, name):  # executor, host_pid, ...: the runner's
         return getattr(self.runner, name)
+
+
+def seen_targets(code: str, world: World) -> list[dict]:
+    """What a routine looks for (its w.find filters) that its verified run saw on screen, on an element of the role it
+    asked for: kept with the skill, for telling next time whether what it works on is on screen before it replays."""
+    roles = getattr(world, "seen_roles", {}) or {}
+    return [n for n in grounding.find_targets(code)
+            if any(grounding.shows(n, role, [*labels, *values]) for role, (labels, values) in roles.items())]

@@ -52,6 +52,13 @@ triage gives none, it stops and says so, and no program is written. While a task
 lands on your own page in a browser: with your page in front it may only open a new tab or window, so typing
 (the address bar too), clicks, scrolls and keys there are refused, and so is switching to your other tabs.
 
+A saved skill gets the same check before it replays. It keeps what it looks for on screen (the texts its program
+or steps search for that were there when it was learned), the window title it was learned in, and the setup goal
+it needed, if any. If that window is in front, or something it looks for is on the page, it replays at once with
+no model call. If none of it is there, its setup runs first (triage writes one if none was kept), and the skill
+replays in the window the setup left. If the setup fails, the skill is not run. A skill with nothing to look for
+asks triage. Skill files from before this read what they look for off their program.
+
 Routines find things on a canvas by colour name (`grid.box("red")`, any shade, in any colour space) or by an
 exact (r, g, b).
 
@@ -254,8 +261,14 @@ checks them):
   runs each version twice and keeps a candidate only if it beats the current average by more than half that
   version's own spread, and the thinking coder proposes the first candidate. Neither change has run for real yet.
 - **Not yet acted in a real run** (`docs/experiments.md` has no run where they did): watchers, the no-stepping
-  rule for real-time tasks, the blind-run check, the setup before a routine and the guard on your own page, exact-request-only macros, the "already done" and "answered"
-  outcomes, and the settle wait before a saved skill. They are tested with simulated apps and fakes only.
+  rule for real-time tasks, the blind-run check, the setup before a routine or a saved skill and the guard on your
+  own page, exact-request-only macros, the "already done" and "answered" outcomes, and the settle wait before a
+  saved skill. They are tested with simulated apps and fakes only.
+- **Every benchmark task starts with its page already open**, so the 8 of 8 results say nothing about a request
+  whose subject is not on screen. The one real run of that kind (2026-12-17) failed and acted on the owner's own tab.
+- **Whether a saved skill's subject is on screen is a text match.** One of its texts on an unrelated page (a
+  "New game" button) counts as on screen; a page whose texts changed since it was learned counts as not, and gets
+  a setup it did not need.
 - **Every number here is from one machine:** a MacBook Pro M3 Max, 64 GB, macOS 27.2, local models only.
 - A native combo box that ignores its value cannot have its text replaced in the background; that typing is
   refused rather than sent elsewhere.

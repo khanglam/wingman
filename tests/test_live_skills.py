@@ -268,7 +268,7 @@ def test_a_corrected_or_single_step_task_is_not_learned(tmp_path):
 
 def test_a_skill_is_disabled_after_three_verified_failures(tmp_path):
     app = FakeApp(name="Notes")
-    app.add("AXButton", "Something else")
+    app.add("AXButton", "New Note")  # there, but it opens nothing: the macro's second step fails
     SkillStore(tmp_path).save(NOTE_MACRO)
     give_up = [{"action": "done", "summary": "could not", "success": False}]
     sess, brain, logs = live_session(tmp_path, [give_up] * 4, app)

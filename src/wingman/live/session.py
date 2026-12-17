@@ -37,7 +37,7 @@ from wingman.live.protocol import (EARLY_SAFE_KINDS, QUESTION, SCREEN_REPLACING_
                                    Heard, Invalid, LiveContext, Look, Say, SkillCall, Unknown, Watch, lines,
                                    live_system_prompt, parse_line, step_elements)
 from wingman.live.screen_stream import ScreenStream
-from wingman.live.skill_driver import SETUP_FAILED, SkillDriver
+from wingman.live.skill_driver import SkillDriver
 from wingman.memory import RunLog
 from wingman.perception import (CHOICE_ROLES, TEXT_INPUT_ROLES, Element, Geometry, Observation, draw_marks,
                                 resize_to_width)
@@ -274,17 +274,21 @@ class LiveSession:
             self._want_full = self._want_early = False
             self.cancel.clear()  # set by the input that asked for this pass; anything newer is still queued
             if self.skills.fast is not None:
-                self.skills.run_fast()  # a request it has done before: no model call for the actions
-                self._task_actions += 1
-                if self._interrupted() or not self.task_active:
-                    return
-            elif (self.skills.should_triage() and self.skills.triage() == "routine") or self.skills.setup_verified:
-                if self.skills.ready_for_routine():  # what it acts on is on screen: no slow passes first
-                    self._task_actions += self.skills.automate()
+                if self.skills.fast_ready():  # what it works on is on screen
+                    self.skills.run_fast()  # a request it has done before: no model call for the actions
+                    self._task_actions += 1
                     if self._interrupted() or not self.task_active:
                         return
                 elif not self.task_active:
-                    return  # it is not on screen and cannot be set up: stopped, no program written
+                    return  # it is not on screen and cannot be set up: stopped, the skill not run
+                # else the setup runs through the passes below, and the skill replays after it
+            elif (self.skills.should_triage() and self.skills.triage() == "routine") or self.skills.setup_verified:
+                if self.skills.ready_for_routine():  # what it acts on is on screen: no slow passes first
+                    self._task_actions += self.skills.after_ready()  # the saved skill that waited, else a routine
+                    if self._interrupted() or not self.task_active:
+                        return
+                elif not self.task_active:
+                    return  # it is not on screen and cannot be set up: stopped, nothing run or written
                 # else the setup runs through the passes below
             self._pass(early=False)
         elif self._want_early:
@@ -801,8 +805,7 @@ class LiveSession:
         """The last rung: stop, and say plainly what it is stuck on."""
         if self.skills.deliberate is None:
             setup = self.skills.setup_running()
-            self._end_task(f"🛑 Stopped: {SETUP_FAILED.format(setup=setup)} {reason}" if setup else
-                           f"🛑 Stopped: {reason}")
+            self._end_task(f"🛑 Stopped: {self.skills.setup_failed()} {reason}" if setup else f"🛑 Stopped: {reason}")
             return
         message = self.skills.stuck_message()
         self.say(message)

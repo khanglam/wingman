@@ -1268,3 +1268,49 @@ target ("🎯 working in Google Chrome: Wingman bench: Catch - Google Chrome", "
 Four full cold runs on consecutive states of the engine: 7, 8, 8 and 8 of 8. Catch in those: 28, 29, 28 and 17
 of 29: the first program the coder writes varies in quality from run to run, and nothing yet makes a mediocre
 but passing one better.
+
+### Real run, 2026-12-17 08:41: a game that was not open, played blind on the owner's tab
+
+Request, spoken in `wingman live`: "Can you go to Google Chrome and play tic-tac-toe against the bot until you can
+win on medium difficulty?" No game was open. Chrome's front tab was the owner's Reddit thread (r/LocalLLaMA). Log
+folder: `~/.wingman/runs/20261217-084159-can-you-go-to-google-chrome-and-play-tic/`.
+
+- Triage said "routine" (11.6 s). The task went straight to the coder, with the Reddit tab as its screen.
+- The deep coder wrote for 173.8 s (10,513 output tokens) and was cut off at its token limit. No program.
+- The fast coder's first program was not run: the precheck found that its `w.find` texts ("You win", "You lose")
+  matched nothing on screen.
+- Its second program ran on the Reddit tab. Its first branch looks for a "Tic-Tac-Toe" tab and, failing that,
+  types a Google search into the address bar. It took 6 actions in 21.1 s, four of them clicks with the real cursor
+  in the Reddit window ("✋ using your cursor/keyboard for a moment in "Which lab right now releases …""). The owner
+  stopped it by taking over.
+
+Cause: a routine task was never stepped, so nothing got the game on screen before a program was written for it.
+Triage only classified the request; it never looked at the window. No benchmark task covered this: every one starts
+with its page already open, so the 8 of 8 results did not test it.
+
+Fix at 8639f72: triage sees the window and says whether the routine's subject is there, with a setup goal if not.
+The setup is stepped in a new tab and verified, the task re-targets to the window it left, and only then is a routine
+written. If the setup fails there is no coder call. While the user's page is in front, typing (the address bar too),
+page clicks and scrolls are refused.
+
+Follow-up (after 8639f72): a saved skill that matched a request replayed at once on whatever window was in front,
+with no check. A `play_tictactoe_until_win` learned on a game page would have replayed on the Reddit tab. Now,
+before a saved skill replays:
+- It is ready with no model call if it opens its own page, if the window in front has the title it was learned in,
+  or if something it looks for is on the page. What it looks for is its `w.find` texts with their roles, or a
+  macro's step targets up to its first open step. Matching is whole words, page only (the browser's toolbar and tabs
+  do not count). The read reuses the one the fast path already makes, so the fast path has no extra call.
+- If none of it is there, it is not ready. The setup goal kept with the skill runs first (triage is asked for one
+  only if none was kept), then the skill replays in the set-up window, with the guard on the user's page. A failed
+  setup ends the task with "… so I did not run the skill …": no replay, no coder call. A macro with no setup goal is
+  stepped by the brain instead of replayed blind.
+- A skill with nothing to look for asks triage.
+- New skill-file fields: `needs` (what it looked for that was on screen in the run it was learned from), `window`
+  and `setup`. Files without them load, and read what they look for off their program. After a verified run they
+  are given the setup and window that worked.
+- Logged as `skill_ready` in run.jsonl (ready, by, looked_for, found, setup) and a "🧰 <skill>: its subject is (not)
+  on screen" line in agent.log.
+
+Neither the fix nor the follow-up has run on the real desktop yet. Both are tested with fakes only (785 tests pass).
+Known weak spot: readiness is a text match. One of a skill's texts on an unrelated page counts as ready, and a page
+whose texts changed since the skill was learned counts as not ready, so it gets a setup it did not need.

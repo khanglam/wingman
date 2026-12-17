@@ -186,6 +186,28 @@ def precheck(code: str, labels, values, request: str = "", roles: dict | None = 
     return problems
 
 
+def find_targets(code: str) -> list[dict]:
+    """What a routine looks for to act on: the texts of its w.find filters, with their role ("" = any role), once
+    each. Messages it waits for are left out (they appear later). For telling, before it runs, whether what it works
+    on is on screen."""
+    out: list[dict] = []
+    for lit in screen_literals(code):
+        need = {"text": lit.text.strip(), "role": lit.role}
+        if lit.kind == "filter" and re.search(r"\w", lit.text) and need not in out:
+            out.append(need)
+    return out
+
+
+def shows(need: dict, role: str, texts) -> bool:
+    """An element of `role` showing one of `texts` is what `need` ({"text", "role"}) looks for: the role matches (or
+    the need has none) and the text is there as whole words, any case ("X" is not found in "Next")."""
+    want = str(need.get("text") or "").strip()
+    if not want or (need.get("role") and _role(str(need["role"])) != _role(role)):
+        return False
+    pattern = re.compile(rf"(?<!\w){re.escape(want)}(?!\w)", re.IGNORECASE)
+    return any(t and pattern.search(t) for t in texts)
+
+
 def unseen_messages(code: str, labels, values, request: str = "") -> list[str]:
     """Texts the program waits for (has_text, wait_for) that are neither on the screen now nor in the request:
     often a guessed wording ("You win" where the page says "X wins"). A warning, not an error: a message that only
