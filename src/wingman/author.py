@@ -434,15 +434,16 @@ def rethink(client, request: str, screen_text: str, history: list[str], check: s
     reply = client.complete(RETHINK_SYSTEM, "\n\n".join(parts))
     text = re.sub(r"<think>.*?</think>", "", reply, flags=re.DOTALL)
     text = re.sub(r"```\w*|```", "", text)
-    if text.strip().startswith(("{", "[")):  # asked for plain text, got JSON: keep its longest piece of text
+    if text.strip().startswith(("{", "[")):  # asked for plain text, got JSON: its advice, or its longest sentence
         try:
-            text = max(_strings_in(json.loads(text.strip())), key=len, default="")
+            text = prose_in(json.loads(text.strip()))
         except ValueError:
             pass
     text = " ".join(text.split()).strip().strip('"')
     text = re.sub(r"^(advice|answer)\s*:\s*", "", text, flags=re.IGNORECASE)
     sentences = re.split(r"(?<=[.!?])\s+", text)
-    return " ".join(sentences[:3])[:500]
+    text = " ".join(sentences[:3])[:500]
+    return text if plausible(text) else ""
 
 
 NOTHING_DONE_YET = ("NOTHING HAS BEEN DONE YET IN THIS TASK: the screen may show the result of an earlier run")
@@ -465,6 +466,7 @@ def verify_completion(client, request: str, screen_text: str, history: list[str]
                                                  and data["complete"].strip().lower() == "true")
     evidence = " ".join(str(data.get("evidence") or "").split())[:300]
     missing = " ".join(str(data.get("missing") or "").split())[:300]
+    missing = missing if plausible(missing) else ""
     if not complete and not missing:
         missing = "no on-screen evidence that the request is complete"
     return {"complete": complete, "evidence": evidence, "missing": "" if complete else missing}
@@ -486,7 +488,31 @@ def review_progress(client, request: str, elapsed: float, notes: list[str], acti
         value = value.strip().lower() == "true"
     if not isinstance(value, bool):
         return None
-    return {"progressing": value, "why": " ".join(str(data.get("why") or "").split())[:200]}
+    why = " ".join(str(data.get("why") or "").split())[:200]
+    return {"progressing": value, "why": why if plausible(why) else ""}
+
+
+PROSE_KEYS = ("advice", "why", "text", "answer", "reason", "missing", "content", "message")
+
+
+def plausible(text: str) -> bool:
+    """Reads as words a person could act on: a few words, mostly letters and spaces, no long unbroken token (an id
+    such as "msg_bdrk2t3x7d6..." taken from a reply is not advice)."""
+    words = text.split()
+    if len(words) < 3 or max(len(w) for w in words) > 30:
+        return False
+    return sum(c.isalpha() or c.isspace() for c in text) >= 0.7 * len(text)
+
+
+def prose_in(data) -> str:
+    """The text a JSON reply carries: under a key such as advice / why / text / answer first, else its longest
+    plausible string."""
+    if isinstance(data, dict):
+        for key in PROSE_KEYS:
+            value = data.get(key)
+            if isinstance(value, str) and plausible(value):
+                return value
+    return max((t for t in _strings_in(data) if plausible(t)), key=len, default="")
 
 
 def _strings_in(data) -> list[str]:

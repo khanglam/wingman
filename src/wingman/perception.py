@@ -210,6 +210,16 @@ class MacObserver:
             obs.image_jpeg = to_jpeg(draw_marks(img, elements, geo))
         return obs
 
+    def read_all(self, pid: int | None, max_text: int = 1000, budget_s: float = 4.0) -> Observation:
+        """One read with a far higher cap on static text (and more time): for finding a text anywhere on a long
+        page, where the usual read keeps the first max_text lines."""
+        saved = self.max_text, self.budget_s
+        self.max_text, self.budget_s = max_text, budget_s
+        try:
+            return self.observe(vision=False, pid=pid)
+        finally:
+            self.max_text, self.budget_s = saved
+
     def _bundle(self, pid: int) -> str:
         if pid not in self._bundles:
             from AppKit import NSRunningApplication

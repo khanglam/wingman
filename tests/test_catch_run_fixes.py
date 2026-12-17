@@ -428,8 +428,8 @@ def test_a_review_that_fails_or_says_nothing_lets_the_routine_carry_on():
     r = run_routine(code, w)
     assert r.success and w.stop_reason is None
     assert author.review_progress(FakeModel(["I think so"]), "x", 10, [], "", "", "") is None
-    assert author.review_progress(FakeModel(['{"progressing": "false", "why": "lost"}']), "x", 10, [], "", "",
-                                  "") == {"progressing": False, "why": "lost"}
+    assert author.review_progress(FakeModel(['{"progressing": "false", "why": "lost every game"}']), "x", 10, [], "",
+                                  "", "") == {"progressing": False, "why": "lost every game"}
 
 
 # ---------------------------------------------------------------- repairs that start mid-task

@@ -22,7 +22,7 @@ LIVE_SYSTEM = """You are Wingman: you operate this Mac for the user while they w
 You get their request and the app's elements: [id] Role text="..."; inputs show label="..." value="..."
 (value="" means EMPTY); checkboxes say checked or unchecked; greyed ones say disabled.{vision_note} {audio_note}
 
-JSON lines only. No explanations, no thoughts.
+JSON lines only. No explanations.
 {heard_rule}First: {{"check": "<the screen, against the request>", "complete": false, "next": "<rest of your plan>"}}
 "complete": true ONLY when the screen shows it all done; then nothing else.
 Then up to {max_batch} actions whose targets stay put (keys, fields); a screen change stops them.
@@ -33,13 +33,14 @@ Name targets by their text ("label"); "element": N only if text is missing or sh
 {{"action": "type", "label": "Email", "text": "hi"}}  (replaces what is in it; add "append": true to add)
 {{"action": "select", "label": "Plan", "text": "Basic"}}  {{"action": "key", "keys": "cmd+n"}}
 {{"action": "open_app", "app": "Notes"}}  {{"action": "open_url", "url": "..."}}  {{"action": "wait", "seconds": 1}}
-{{"action": "say", "text": "..."}}  (answer or ask)  {{"action": "scroll", "dy": -5}}{extra_actions}{look_line}
+{{"action": "say", "text": "..."}}  {{"action": "find", "text": "launch"}}  (text on the page)
+{{"action": "scroll", "dy": -5}}{extra_actions}{look_line}
 {{"action": "done", "summary": "...", "success": true}}
 
 Do exactly what was asked; never type anything the user did not say. Stop when the screen shows it is done. If an
 action changed nothing, do not repeat it; never press a disabled one. Keys reach the app
 without clicking a canvas first. Add "risky": true to send, delete, buy, submit. No passwords or
-payment details. The newest instruction wins."""
+payment details."""
 
 SKILL_ACTION = """
 {"action": "skill", "name": "make_note", "args": {"title": "x"}}   (one of SKILLS YOU KNOW, when one fits)"""
@@ -97,6 +98,7 @@ class LiveContext:
     advice: list[str] = field(default_factory=list)   # a second opinion on what to do differently, when stuck
     plan: str = ""                                     # the rest of its plan, from its last check line
     nudge: str = ""                                    # its last reply planned but did not act: say so
+    found: str = ""                                    # what its last find matched on the whole page
 
     def render(self) -> str:
         return "\n\n".join(p for p in self.parts().values() if p)
@@ -130,7 +132,7 @@ class LiveContext:
                 "elements": "UI ELEMENTS:\n" + ("\n".join(self.elements) if self.elements else "(none readable)"),
                 "recent": "WHAT YOU DID (most recent last):\n" + ("\n".join(recent) if recent else "(nothing yet)"),
                 "plan": f"YOUR PLAN FROM THE LAST LOOK: {_short(self.plan, 200)}" if self.plan else "",
-                "nudge": self.nudge}
+                "nudge": self.nudge, "found": self.found}
 
     def stable_text(self) -> str:
         return self.parts()["stable"]
@@ -178,6 +180,13 @@ class Invalid:
 
     kind: str
     error: str
+
+
+@dataclass
+class Find:
+    """Look for a text anywhere on the page, beyond the lines the element list shows; answered on the next pass."""
+
+    text: str
 
 
 @dataclass
@@ -289,13 +298,15 @@ def parse_line(line: str) -> Action | Heard | Say | Check | SkillCall | Automate
         return Watch(" ".join(str(data["when"]).split()), then or None)
     if isinstance(data, dict) and data.get("action") == "look":
         return Look(data.get("full") is True)
+    if isinstance(data, dict) and data.get("action") == "find" and str(data.get("text") or "").strip():
+        return Find(" ".join(str(data["text"]).split())[:80])
     if isinstance(data, dict) and data.get("action") == "automate":
         return Automate(" ".join(str(data.get("goal") or "").split()))
     try:
         return parse_action(line)
     except ActionParseError as e:
         kind = data.get("action") if isinstance(data, dict) else None
-        known = KINDS | SKILL_KINDS | {"say", "skill", "automate", "watch", "look"}
+        known = KINDS | SKILL_KINDS | {"say", "skill", "automate", "watch", "look", "find"}
         if isinstance(kind, str) and kind.strip() and kind.strip().lower() not in known:
             return Unknown(kind.strip()[:40])
         if isinstance(kind, str) and kind.strip().lower() in KINDS:

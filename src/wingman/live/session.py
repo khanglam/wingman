@@ -33,8 +33,8 @@ import numpy as np
 from wingman.actions import POINTER_KINDS, Action
 from wingman.config import Settings
 from wingman.control import Control
-from wingman.live.protocol import (EARLY_SAFE_KINDS, QUESTION, SCREEN_REPLACING_KINDS, Automate, Check, Heard,
-                                   Invalid, LiveContext, Look, Say, SkillCall, Unknown, Watch, lines,
+from wingman.live.protocol import (EARLY_SAFE_KINDS, QUESTION, SCREEN_REPLACING_KINDS, Automate, Check, Find,
+                                   Heard, Invalid, LiveContext, Look, Say, SkillCall, Unknown, Watch, lines,
                                    live_system_prompt, parse_line, step_elements)
 from wingman.live.screen_stream import ScreenStream
 from wingman.live.skill_driver import SkillDriver
@@ -64,6 +64,8 @@ class LiveSession:
         self.target_pid: int | None = None
         self.plan = ""  # the rest of the brain's plan, from its last check line ("then 7, then Equals")
         self.nudge = ""  # its last reply had a plan and no action: the next pass is told so, and sampled warmer
+        self.found = ""  # what its find matched on the whole page, shown on the next pass
+        self._dead_scrolls: set = set()  # scrolls that moved nothing in this task: not tried again as they were
         self._cut = False  # its last reply was cut off at the output cap: the next one gets more room
         self.s = settings
         self.brain = brain
@@ -341,6 +343,8 @@ class LiveSession:
         self._task_actions = 0
         self._retried_after_heard = False
         self.plan = self.nudge = ""  # planned for what you said before
+        if not was_active:
+            self._dead_scrolls = set()
         self.control.reset()  # a new instruction resumes from a takeover pause
         self._paused_announced = False
         self.task_active = True
@@ -361,7 +365,8 @@ class LiveSession:
         if not early:
             self.check_covered()
         frame = self.screen.latest()
-        obs = self._read_app(full=self._full_next)
+        question = self.skills.task is not None and self.skills.is_question()
+        obs = self._read_app(full=self._full_next, many_texts=question)
         self._last_app = obs.app
         changed = self._note_if_nothing_changed(obs)
         if changed is not None:
@@ -375,13 +380,16 @@ class LiveSession:
         ctx = LiveContext(
             # the request is in the stable part from the first pass on, so the second pass does not re-read it
             requests=list(self.requests) + ([] if early else list(self.typed)), recent=list(self.recent), app=obs.app,
-            elements=step_elements(obs, image is not None, self.s.step_max_controls, self.s.step_max_text,
-                                   self.s.step_text_chars),
+            # a question is answered from the page's text: more of it, within about 2,000 tokens
+            elements=step_elements(obs, image is not None, self.s.step_max_controls,
+                                   self.s.answer_max_text if question else self.s.step_max_text,
+                                   self.s.answer_text_chars if question else self.s.step_text_chars),
             new_speech_text="; ".join(self.typed) if self.typed else None,
             new_speech_audio=audio is not None,
             speech_in_progress=early,
             screen_size=(obs.geometry.image_w, obs.geometry.image_h) if obs.geometry else None,
             lessons=lessons, skills=skills, advice=advice, plan=self.plan, nudge="" if early else self.nudge,
+            found="" if early else self.found,
         )
         profile = self.brain.profile
         system = live_system_prompt(profile.vision, self.brain.hears_audio, profile.coord_scale,
@@ -398,6 +406,9 @@ class LiveSession:
         failed, dropped = "", 0  # why an action of this reply was not carried out; the later ones not run
         said = ""  # what it said to you (a say line), as opposed to asking with ask_user
         last_check = None  # this reply's check line
+        found_now = False  # it asked to find a text: the next pass shows what matched
+        if not early:
+            self.found = ""  # shown once, on this pass
         last_target = None  # the element the last action of this reply went to, as planned
         wait_enabled = False  # it pressed a disabled control: wait for the screen to change before looking again
         last_action_at = started
@@ -452,6 +463,11 @@ class LiveSession:
                     self.recent.append(f"{item.name} -> not done: that is not an action here (type into a field "
                                        "replaces what is in it)")
                     failed = f"{item.name} is not an action here"
+                elif isinstance(item, Find):
+                    if not early:
+                        self.found, found_now = self._find_on_page(item.text), True
+                        self.log(f"🔍 find \"{item.text}\"")
+                    break
                 elif isinstance(item, Look):
                     look = not early
                     self._full_next = look and item.full
@@ -485,6 +501,8 @@ class LiveSession:
                     if executed >= self.s.live_max_batch:
                         break
                     relabelled, why_not = _by_label(item, obs)
+                    if item.kind == "scroll" and _scroll_key(item) in self._dead_scrolls:
+                        why_not = f"that scroll already failed to move the page; {SCROLL_INSTEAD}"
                     if (not why_not and not executed and item.element is not None and not item.label
                             and PLAN_TARGET.search(plan_said)):
                         why_not = _plan_conflict(item, obs, plan_said)
@@ -523,6 +541,10 @@ class LiveSession:
                     last_action_at = self.clock()
                     self._acted_on_sig = getattr(self, "_current_sig", None)
                     self._retarget(item)
+                    if item.kind == "scroll" and not succeeded(outcome):  # the executor's reason goes to the log
+                        self._dead_scrolls.add(_scroll_key(item))
+                        self.log(f"   (scroll failed: {outcome})")
+                        outcome = f"not done: scrolling did not move the page; {SCROLL_INSTEAD}"
                     self.recent.append(f"[{obs.app}] {said} -> {outcome}{relabelled}")
                     self.skills.record(item, obs, outcome)
                     refused = getattr(self.runner, "refused", "") if not succeeded(outcome) else ""
@@ -560,7 +582,7 @@ class LiveSession:
             self.recent.append(f"(not run) {note}")
         self._consume_inputs(early, heard)
         if not early:
-            self._after_reply(obs, last_check, executed or done or pending is not None or look or asked)
+            self._after_reply(obs, last_check, executed or done or pending is not None or look or asked or found_now)
         self._look_next = look
         self._full_next = self._full_next and look
         if early:
@@ -580,8 +602,8 @@ class LiveSession:
                 self._want_full = True
                 return
             self._retried_after_heard = False
-            if look:
-                self._want_full = True  # it asked to see the screen: that is not doing nothing
+            if look or found_now:
+                self._want_full = True  # it asked to see the screen or find a text: that is not doing nothing
                 return
             if said and "?" not in said and self.skills.is_question():
                 self.skills.answered()  # the request was to be told something: the answer is the result
@@ -739,12 +761,16 @@ class LiveSession:
         self.say(message)
         self._end_task(f"🛑 {message}")
 
-    def _read_app(self, full: bool = False) -> Observation:
-        """The target app's elements. full: without leaving out a browser's own toolbar, bookmarks and menus."""
+    def _read_app(self, full: bool = False, many_texts: bool = False) -> Observation:
+        """The target app's elements. full: without leaving out a browser's own toolbar, bookmarks and menus.
+        many_texts: far more of the page's static text (for a question; the usual read keeps the first 60 lines)."""
         trims = full and getattr(self.observer, "browser_trim", False)
         if trims:
             self.observer.browser_trim = False
         try:
+            read_all = getattr(self.observer, "read_all", None) if many_texts else None
+            if read_all is not None:
+                return read_all(self.target_pid, max_text=ANSWER_READ_TEXT)
             return self.observer.observe(vision=False, pid=self.target_pid)
         finally:
             if trims:
@@ -871,6 +897,31 @@ class LiveSession:
         if self.control.paused.is_set():
             return "you clicked or typed (taking over)"
         return "you started speaking"
+
+    def _find_on_page(self, text: str) -> str:
+        """Every element on the page whose text contains `text`, from one read of the whole page (not the lines the
+        element list shows), with the texts just before and after (a label and its value are often neighbours)."""
+        read_all = getattr(self.observer, "read_all", None)
+        obs = read_all(self.target_pid) if read_all is not None else self.observer.observe(vision=False,
+                                                                                            pid=self.target_pid)
+        els, want = obs.elements, text.lower()
+        hits = [i for i, e in enumerate(els) if want in e.label.lower() or want in e.value.lower()]
+        if not hits:
+            return f'FOUND ON THE PAGE for "{text}": nothing on the page contains it'
+
+        def shown(e: Element, n: int) -> str:
+            return _short_text(" ".join(t for t in (e.label, e.value) if t), n)
+
+        lines = []
+        for i in hits[:FIND_LIMIT]:
+            line = f'- {els[i].role.removeprefix("AX")} "{shown(els[i], 100)}"'
+            if i > 0 and shown(els[i - 1], 60):
+                line += f' | before: "{shown(els[i - 1], 60)}"'
+            if i + 1 < len(els) and shown(els[i + 1], 60):
+                line += f' | after: "{shown(els[i + 1], 60)}"'
+            lines.append(line)
+        more = f" ({FIND_LIMIT} of {len(hits)} shown)" if len(hits) > FIND_LIMIT else ""
+        return f'FOUND ON THE PAGE for "{text}"{more}:\n' + "\n".join(lines)
 
     def _after_reply(self, obs: Observation, check, acted: bool) -> None:
         """A reply with a plan and no action makes the next prompt say so (at temperature 0 the same prompt gets
@@ -1071,6 +1122,15 @@ PLAN_TARGET = re.compile(r"\b(?:click|press|tap|choose)\s+(?:on\s+)?(?:the\s+)?[
 def _claims_done(said: str, request: str) -> bool:
     """A say line that reports the work as done rather than asking something or answering your question."""
     return "?" not in said and not request.strip().endswith("?") and not QUESTION.match(request)
+
+
+SCROLL_INSTEAD = 'use find, or page down with the key "pagedown"'
+FIND_LIMIT = 12  # matches a find shows
+ANSWER_READ_TEXT = 300  # static-text lines read for a question (the prompt shows answer_max_text of them)
+
+
+def _scroll_key(item: Action) -> tuple:
+    return item.element, item.dy, item.x, item.y
 
 
 def _plan_element(obs: Observation, plan: str) -> Element | None:
