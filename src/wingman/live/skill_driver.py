@@ -293,7 +293,7 @@ class SkillDriver:
         """A World on the session's app. While it runs, the panel shows "<label> · N actions · 3m10s" every few
         seconds; `every` runs at the same moments (e.g. saving a skill's memory)."""
         sess, s = self.session, self._s
-        budget = Budget(s.skill_max_actions, s.skill_max_seconds, s.stall_actions, s.stall_seconds)
+        budget = Budget(s.skill_max_actions, s.skill_max_seconds, s.stall_actions, s.stall_seconds, s.compute_seconds)
 
         def progress(w: World) -> None:
             sess._status("acting", f"{label} · {w.actions} actions · {fmt_duration(w.clock() - w._started)}")

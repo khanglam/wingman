@@ -7,9 +7,10 @@ screen and act through the World, which keeps the safety gate and the kill switc
 
 The code is checked before it runs (validate) and gets a namespace with a few safe builtins and an API object
 that exposes nothing but the skill API. Halt (stop, speech, budgets) cannot be caught or swallowed: handlers may
-only name built-in Exception classes, those names cannot be rebound, and finally/with are not allowed. A line
-counter stops Python loops that never touch the World. Not covered: one C-level call that runs for a long time
-(a huge string method call, a pathological regex) cannot be interrupted in-process.
+only name built-in Exception classes, those names cannot be rebound, and finally/with are not allowed. A
+watchdog thread stops a routine that must stop (you, a budget, a stall, or computing too long without reading the
+screen) at no cost to the routine itself: no tracing. Not covered: one C-level call that runs for a long time (a
+huge string method call, a pathological regex) cannot be interrupted in-process.
 """
 
 from __future__ import annotations
@@ -17,11 +18,13 @@ from __future__ import annotations
 import ast
 import builtins
 import collections
+import ctypes
 import itertools
 import math
 import random
 import re
 import sys
+import threading
 import time
 from dataclasses import dataclass
 from types import SimpleNamespace
@@ -30,7 +33,8 @@ from wingman.world import Finished, Halt, World
 
 FILENAME = "<routine>"
 MAX_CODE_CHARS = 20_000
-CHECK_EVERY_LINES = 200
+WATCH_EVERY = 0.05  # s: how often the watchdog looks
+RESEND_AFTER = 0.2  # s: an asynchronous halt not delivered by then is sent again
 
 FORBIDDEN_NAMES = {
     "eval", "exec", "compile", "open", "input", "breakpoint", "getattr", "setattr", "delattr", "globals", "locals",
@@ -208,23 +212,43 @@ class RoutineAPI:
     runner (the safety gate's settings), its cancel event and its budget. Errors from inside Wingman reach the
     routine as plain RuntimeErrors, so they carry no references to Wingman's objects."""
 
-    __slots__ = ("_world", "_closed", "_lines")
+    __slots__ = ("_world", "_closed", "_lock", "_in_world", "_left_world", "_left_real", "_halting")
 
     def __init__(self, world: World):
         self._world = world
         self._closed = False
-        self._lines = 0  # lines run since the routine last used the World (see run_routine's tracer)
+        self._lock = threading.Lock()   # the watchdog delivers a halt only while the routine is in its own code
+        self._in_world = False
+        self._left_world = world.clock()  # when the routine last came back from a World call (World's clock)
+        self._left_real = time.monotonic()  # ... in real time: computing is measured in real seconds
+        self._halting: Halt | None = None  # a halt the watchdog has sent: raised here before any World call
 
     def _call(self, name: str, *args, **kwargs):
         if self._closed:
             raise Halt("the routine has ended")
-        self._lines = 0
+        with self._lock:
+            if self._halting is not None:  # sent but not landed yet: never enter the World after that
+                raise self._halting
+            self._in_world = True
+        world = self._world
+        computed = world.clock() - self._left_world
+        if computed > 0.5:
+            world.credit(computed)  # thinking is not the screen standing still
+        frame = sys._getframe(2)
+        while frame is not None and frame.f_code.co_filename != FILENAME:
+            frame = frame.f_back
+        if frame is not None:
+            world.line = frame.f_lineno
         try:
-            return getattr(self._world, name)(*args, **kwargs)
+            return getattr(world, name)(*args, **kwargs)
         except (Halt, Finished):
             raise
         except Exception as e:  # noqa: BLE001 - re-raised without Wingman's objects attached
             raise RuntimeError(f"{type(e).__name__}: {e}") from None
+        finally:
+            with self._lock:
+                self._in_world = False
+                self._left_world, self._left_real = world.clock(), time.monotonic()
 
     def look(self): return self._call("look")
     def find(self, role=None, text=None, label=None, value=None):
@@ -287,8 +311,90 @@ def restricted_namespace(api) -> dict:
     }
 
 
-def run_routine(code: str, world: World, max_lines: int = 5_000_000) -> RoutineResult:
-    """Validate and run a routine against `world`. Never raises for anything the routine does."""
+def _routine_line(thread_id: int) -> int | None:
+    """The line the routine's thread is running now (its innermost routine frame), without tracing."""
+    frame = sys._current_frames().get(thread_id)
+    while frame is not None and frame.f_code.co_filename != FILENAME:
+        frame = frame.f_back
+    return frame.f_lineno if frame is not None else None
+
+
+def _async_raise(thread_id: int, exc_type) -> None:
+    ctypes.pythonapi.PyThreadState_SetAsyncExc(ctypes.c_ulong(thread_id),
+                                               ctypes.py_object(exc_type) if exc_type is not None else None)
+
+
+def _halt_type(halt: Halt) -> type:
+    """An exception class that, raised with no arguments (as an asynchronous exception is), is this halt."""
+    reason, by_user = str(halt), halt.by_user
+    return type("Halt", (Halt,), {"__init__": lambda self, *a: Halt.__init__(self, reason, by_user)})
+
+
+class _Watchdog:
+    """Stops a running routine from outside, so the routine itself runs at full speed (no tracing). Every
+    WATCH_EVERY seconds: stop / speech / Esc Esc, the budgets, and how long it has computed without reading the
+    screen. While the routine is inside a World call the World stops it itself (its check()); while it is in its
+    own code, the halt is raised in its thread asynchronously, and sent again until it lands."""
+
+    def __init__(self, world: World, api: RoutineAPI, thread_id: int, compute_seconds: float):
+        self.world, self.api, self.thread_id = world, api, thread_id
+        self.compute_seconds = compute_seconds
+        self.sent: Halt | None = None
+        self.line: int | None = None  # where the routine was when it was halted from outside
+        self._stop = threading.Event()
+        self._thread = threading.Thread(target=self._watch, name="wingman-routine-watchdog", daemon=True)
+
+    def start(self) -> None:
+        self._thread.start()
+
+    def stop(self) -> None:
+        with self.api._lock:
+            self._stop.set()
+        self._thread.join(1.0)
+
+    def _due(self) -> Halt | None:
+        try:
+            self.world.check(idle=False)  # the idle rule is the World's, applied when the routine looks again
+        except Halt as h:
+            return h
+        computed = time.monotonic() - self.api._left_real
+        if self.compute_seconds and computed >= self.compute_seconds:
+            line = self.line = _routine_line(self.thread_id)
+            where = f" (last line: {line})" if line else ""
+            return Halt(f"stalled: your program computed for {self.compute_seconds:g} s without reading the screen"
+                        f"{where}. If it is searching all possibilities, limit the depth or remember results; if it "
+                        "is waiting, call w.wait()", by_user=False)
+        return None
+
+    def _watch(self) -> None:
+        last_sent = 0.0
+        while not self._stop.wait(WATCH_EVERY):
+            with self.api._lock:
+                if self._stop.is_set() or self.api._in_world:
+                    continue  # in a World call: the World's own check() stops it there
+                if self.sent is not None:
+                    if time.monotonic() - last_sent >= RESEND_AFTER:  # not landed yet (e.g. inside a C call)
+                        _async_raise(self.thread_id, _halt_type(self.sent))
+                        last_sent = time.monotonic()
+                    continue
+            halt = self._due()
+            if halt is None:
+                continue
+            with self.api._lock:
+                if self._stop.is_set() or self.api._in_world:
+                    continue
+                if not str(halt).startswith("stalled: your program computed"):
+                    self.line = _routine_line(self.thread_id) or self.line
+                    if self.line:
+                        self.world.line = self.line
+                self.sent = self.api._halting = halt
+                _async_raise(self.thread_id, _halt_type(halt))
+                last_sent = time.monotonic()
+
+
+def run_routine(code: str, world: World, compute_seconds: float | None = None) -> RoutineResult:
+    """Validate and run a routine against `world`. Never raises for anything the routine does. compute_seconds:
+    how long it may compute without reading the screen (default: the World's budget; 0 = unlimited)."""
     started = world.clock()
 
     def result(success: bool, summary: str, error: str = "", halted: bool = False) -> RoutineResult:
@@ -300,22 +406,30 @@ def run_routine(code: str, world: World, max_lines: int = 5_000_000) -> RoutineR
         return result(False, "", f"invalid routine: {e}")
     api = RoutineAPI(world)
     namespace = restricted_namespace(api)
-    def tracer(frame, event, arg):
-        # Counts lines run since the routine last used the World, so a loop that never touches it is stopped
-        # while a routine that keeps working can run for hours. Also checks stop/speech every few lines.
-        if frame.f_code.co_filename != FILENAME:
-            return None
-        if event == "line":
-            world.line = frame.f_lineno
-            api._lines += 1
-            if api._lines % CHECK_EVERY_LINES == 0:
-                if api._lines > max_lines:
-                    raise Halt("stalled: the routine looped without using the screen", by_user=False)
-                world.check()
-        return tracer
+    limit = getattr(world.budget, "compute_seconds", 30.0) if compute_seconds is None else compute_seconds
+    thread_id = threading.get_ident()
+    dog = _Watchdog(world, api, thread_id, limit)
+    outcome: RoutineResult | None = None
+    try:
+        try:
+            dog.start()  # also while the top level runs: it could loop too
+            outcome = _run(tree, namespace, api, result)
+        finally:
+            dog.stop()
+            _async_raise(thread_id, None)  # a halt sent just as the routine ended must not land in Wingman
+    except Halt as h:  # it landed in the moment between the routine's end and the line above
+        outcome = outcome or result(False, "", str(h), halted=h.by_user)
+    finally:
+        api._closed = True  # a function the routine left behind must not act later
+        world.release_keys()  # a held key must never outlive the routine, however it ended
+    if dog.sent is not None and dog.line and not outcome.success:
+        outcome.line = dog.line
+    elif outcome.line is None and not outcome.success and outcome.error.startswith(("stalled", "budget")):
+        outcome.line = world.line
+    return outcome
 
-    previous = sys.gettrace()
-    sys.settrace(tracer)  # also while the top level runs: it could loop too
+
+def _run(tree: ast.Module, namespace: dict, api: RoutineAPI, result) -> RoutineResult:
     try:
         try:
             exec(compile(tree, FILENAME, "exec"), namespace)  # noqa: S102 - validated, restricted namespace
@@ -338,10 +452,6 @@ def run_routine(code: str, world: World, max_lines: int = 5_000_000) -> RoutineR
         r = result(False, "", f"{type(e).__name__}: {e}{_where(e)}")
         r.line = _line(e)
         return r
-    finally:
-        sys.settrace(previous)
-        api._closed = True  # a function the routine left behind must not act later
-        world.release_keys()  # a held key must never outlive the routine, however it ended
 
 
 def _line(e: BaseException) -> int | None:

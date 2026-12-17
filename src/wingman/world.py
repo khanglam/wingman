@@ -51,6 +51,7 @@ class Budget:
     stall_actions: int = 8       # this many actions in a row that leave the app unchanged = stalled
     stall_seconds: float = 20.0  # the app unchanged this long, actions or not = stalled (a long wait it asked for
                                  # with w.wait / w.wait_for / w.wait_change extends this to that wait)
+    compute_seconds: float = 30.0  # a routine computing this long without reading the screen = stalled
 
 
 def fmt_duration(seconds: float) -> str:
@@ -527,8 +528,16 @@ class World:
 
     # ------------------------------------------------------------------ plumbing
 
-    def check(self) -> None:
-        """Raises Halt if the skill has to stop. Called before every read and action."""
+    def credit(self, seconds: float) -> None:
+        """The skill was computing, not looking, for `seconds`: that time does not count as an idle screen."""
+        self._changed_at += seconds
+        if self._allow_until > self._changed_at - seconds:
+            self._allow_until += seconds
+
+    def check(self, idle: bool = True) -> None:
+        """Raises Halt if the skill has to stop. Called before every read and action, and by a routine's watchdog
+        (idle=False: without the idle-screen rule and the progress callback, which belong to the skill's own
+        thread)."""
         if self.cancel is not None and self.cancel.is_set():
             raise Halt("interrupted")
         if self.control is not None and (self.control.killed.is_set() or self.control.paused.is_set()):
@@ -538,6 +547,8 @@ class World:
             raise Halt(f"budget: {b.max_actions} actions used", by_user=False)
         if b.max_seconds and now - self._started >= b.max_seconds:
             raise Halt(f"budget: ran for {fmt_duration(b.max_seconds)}", by_user=False)
+        if not idle:
+            return
         if b.stall_seconds and now - self._changed_at >= b.stall_seconds and now >= self._allow_until:
             where = f" (last line executed: {self.line})" if self.line else ""
             raise Halt(f"stalled: nothing changed on screen for {fmt_duration(now - self._changed_at)}{where}",

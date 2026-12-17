@@ -101,7 +101,7 @@ def run(w):
             x += j
         w.progress()
     w.done("long but busy")
-''', make_world(app), max_lines=20_000)
+''', make_world(app), compute_seconds=0.5)
     assert r.success
 
 

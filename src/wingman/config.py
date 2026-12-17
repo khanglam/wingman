@@ -96,6 +96,7 @@ class Settings:
     stall_actions: int = 8              # a skill stops after this many actions in a row change nothing on screen
     stall_seconds: float = 20.0         # ... or when the screen has not changed for this long, beyond any wait it
                                         # asked for (0 = never)
+    compute_seconds: float = 30.0       # a routine may compute this long without reading the screen (0 = no limit)
     skill_max_actions: int = 100_000    # safety valves for one run of a skill (0 = unlimited)
     skill_max_seconds: float = 8 * 3600.0
     live_fps: float = 4.0

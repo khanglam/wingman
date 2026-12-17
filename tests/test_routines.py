@@ -123,13 +123,13 @@ def run(w):
 
 
 def test_a_cpu_loop_is_stopped_by_the_line_budget():
-    r = run_routine("def run(w):\n    while True:\n        pass\n", make_world(FakeApp()), max_lines=5000)
-    assert not r.success and not r.halted and "looped without using the screen" in r.error
+    r = run_routine("def run(w):\n    while True:\n        pass\n", make_world(FakeApp()), compute_seconds=0.3)
+    assert not r.success and not r.halted and "computed for 0.3 s without reading the screen" in r.error
 
 
 def test_a_cpu_loop_at_the_top_level_is_stopped_too():
-    r = run_routine("while True:\n    pass\ndef run(w): pass\n", make_world(FakeApp()), max_lines=5000)
-    assert "looped without using the screen" in r.error
+    r = run_routine("while True:\n    pass\ndef run(w): pass\n", make_world(FakeApp()), compute_seconds=0.3)
+    assert "computed for 0.3 s without reading the screen" in r.error
 
 
 def test_a_cpu_loop_that_swallows_errors_is_stopped_by_cancel():
