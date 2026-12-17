@@ -295,16 +295,21 @@ def test_a_routine_waiting_on_a_frozen_screen_is_stalled_with_its_line():
     code = 'def run(w):\n    while True:\n        if w.has_text("You win"):\n            w.done("won")\n' \
            '        w.wait_change()\n'
     r = run_routine(code, make_world(app, clock=clock))
-    assert not r.halted and r.error.startswith("stalled: nothing changed on screen for 2")
+    assert not r.halted and r.error.startswith("stalled: you were waiting for the screen to change; the screen "
+                                               "has not changed for 2")
     assert r.error.endswith("(last line executed: 5)") and clock.now < 25
 
 
-def test_a_long_wait_it_asked_for_is_not_cut_short():
+def test_a_long_sleep_it_asked_for_is_not_cut_short_but_waiting_for_a_text_on_a_still_screen_is_a_stall():
     app, _ = counter_app()
     clock = SimClock()
-    r = run_routine('def run(w):\n    w.wait_for("Count 9", timeout=60)\n    w.done("waited")\n',
-                    make_world(app, clock=clock))
+    r = run_routine('def run(w):\n    w.wait(30)\n    w.wait(30)\n    w.done("slept")\n', make_world(app, clock=clock))
     assert r.success and clock.now >= 60
+    clock = SimClock()
+    r = run_routine('def run(w):\n    w.wait_for("Game over", timeout=300)\n    w.done("over")\n',
+                    make_world(app, clock=clock))
+    assert r.error == ('stalled: you were waiting for "Game over"; the screen has not changed for 20s and shows: '
+                       '"Add", "Count 0" (last line executed: 2)') and clock.now < 25
 
 
 def test_repeated_actions_that_change_nothing_stall_after_eight():

@@ -309,3 +309,40 @@ def test_develop_logs_the_dropped_import_and_runs_the_program():
     dev = develop(coder, "add one", lambda memory: make_world(app, clock=clock, memory=memory), 1,
                   record=records.append)
     assert dev.success and records[0]["dropped_imports"] == ["import random"]
+
+
+# ---------------------------------------------------------------- 4. waiting on a still screen is a stall
+
+
+def test_sleeping_extends_the_still_screen_allowance_only_up_to_the_cap():
+    from wingman.routines import run_routine
+    from wingman.sims import SimClock
+    from wingman.world import Budget
+
+    from fakes import make_world
+
+    clock = SimClock()
+    r = run_routine('def run(w):\n    while True:\n        w.wait(30)\n', make_world(counter_app(), clock=clock,
+                    budget=Budget(max_sleep_seconds=120)))
+    assert r.error.startswith("stalled: nothing changed on screen") and 120 <= clock.now < 125
+
+
+def test_a_guessed_text_that_the_program_insists_on_gets_a_short_wait():
+    from wingman.develop import develop
+    from wingman.sims import SimClock
+
+    from fakes import make_world
+
+    app, clock, worlds = counter_app(), SimClock(), []
+
+    def world(memory):
+        w = make_world(app, clock=clock, memory=memory)
+        worlds.append(w)
+        return w
+
+    insists = ('```python\ndef run(w):\n    w.click(w.find(text="Add")[0])\n'
+               '    if w.wait_for("Game over", timeout=300):\n        w.done("over")\n    w.fail("no end")\n```')
+    develop(FakeModel([insists, insists]), "count", world, 2)
+    ran = [w for w in worlds if any("Game over" in t for t in w.trace)][0]
+    assert 'wait_for("Game over") shortened to 10 s: that text was never seen on screen' in ran.trace
+    assert clock.now < 40  # not 300 s

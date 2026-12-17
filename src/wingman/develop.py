@@ -272,6 +272,7 @@ def develop(coder, goal: str, new_world: Callable[[dict | None], World], attempt
             return dev
         status("acting", "running the routine")
         world = new_world({})
+        world.guessed = set(guessed)  # it insisted on texts never seen: a wrong guess costs seconds, not minutes
         r = run_routine(new, world)
         attempt.result, dev.result, dev.world = r, r, world
         if r.halted:

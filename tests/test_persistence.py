@@ -61,7 +61,8 @@ def test_an_unchanged_screen_for_too_long_stalls_even_without_actions():
     clock = SimClock()
     r = run_routine("def run(w):\n    while not w.has_text('Count 9'):\n        w.wait_change(timeout=5)\n",
                     make_world(app, clock=clock, budget=Budget(stall_seconds=60)))
-    assert not r.halted and r.error.startswith("stalled: nothing changed on screen for 1m0")
+    assert not r.halted and r.error.startswith("stalled: you were waiting for the screen to change; the screen "
+                                               "has not changed for 1m0")
     assert r.error.endswith("(last line executed: 3)") and 60 <= clock.now < 67
 
 

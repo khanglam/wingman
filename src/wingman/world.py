@@ -11,6 +11,7 @@ budget is only a generous safety valve. A skill can declare progress the app's s
 
 from __future__ import annotations
 
+import contextlib
 import math
 import os
 import threading
@@ -49,9 +50,10 @@ class Budget:
     max_actions: int = 100_000
     max_seconds: float = 8 * 3600.0
     stall_actions: int = 8       # this many actions in a row that leave the app unchanged = stalled
-    stall_seconds: float = 20.0  # the app unchanged this long, actions or not = stalled (a long wait it asked for
-                                 # with w.wait / w.wait_for / w.wait_change extends this to that wait)
+    stall_seconds: float = 20.0  # the app unchanged this long, actions or not = stalled (only a deliberate sleep,
+                                 # w.wait, extends this; waiting for a text or a change on a still screen does not)
     compute_seconds: float = 30.0  # a routine computing this long without reading the screen = stalled
+    max_sleep_seconds: float = 120.0  # how far w.wait may extend the still-screen allowance past the last change
 
 
 def fmt_duration(seconds: float) -> str:
@@ -97,6 +99,7 @@ def relocate(obs: Observation, el: "El") -> Element | None:
     return min(twins, key=lambda e: (e.center[0] - el.x) ** 2 + (e.center[1] - el.y) ** 2, default=None)
 
 
+GUESSED_WAIT = 10.0  # s: the longest wait_for for a text never seen on screen
 MAX_GRID_CELLS = 40_000  # w.pixels samples coarser than one cell per point above this
 
 # Colours by name, by hue, saturation and value, so a shade or another colour space still counts: sRGB red, and the
@@ -378,6 +381,7 @@ class World:
         self.trace: list[str] = []  # what the skill did, for the log and for repairing a routine that failed
         self.notes: list[str] = []  # what the routine wrote down with w.note(): its own view, for a repair
         self.scores: list[tuple[float, str]] = []  # what it reported with w.score(): (value, what it counts)
+        self.guessed: set[str] = set()  # texts the program waits for that were never seen: their waits are short
         # Pixel grounding: per colour argument, [searches, searches that matched]; and what the captured regions
         # showed, by colour name (a sample of every capture).
         self.pixel_searches: dict[str, list[int]] = {}
@@ -466,11 +470,11 @@ class World:
             self.look()
         before = signature(self._baseline)
         deadline = self.clock() + timeout
-        self._allow(timeout + settle)
         changed_at, last = None, before
         while True:
             self._sleep(0.1)
-            self.check()
+            with self._waiting("the screen to change"):
+                self.check()
             obs = self._observe()
             self._obs = obs
             sig, now = signature(obs), self.clock()
@@ -484,11 +488,15 @@ class World:
                 return True
 
     def wait_for(self, text: str, timeout: float = 5.0) -> bool:
-        """Wait until `text` appears anywhere on screen. True if it did."""
+        """Wait until `text` appears anywhere on screen. True if it did. The still-screen rule keeps running: a
+        wait for a text on a screen that does not change ends as a stall that says what was awaited."""
+        if text in self.guessed and timeout > GUESSED_WAIT:
+            self.trace.append(f'wait_for("{text}") shortened to {GUESSED_WAIT:.0f} s: that text was never seen on screen')
+            timeout = GUESSED_WAIT
         deadline = self.clock() + timeout
-        self._allow(timeout)
         while True:
-            self.look()
+            with self._waiting(f'"{text}"'):
+                self.look()
             if self.has_text(text):
                 return True
             if self.clock() >= deadline:
@@ -682,11 +690,30 @@ class World:
             self._changed_at = self.clock()
 
     def _allow(self, seconds: float) -> None:
-        """A wait the skill asked for that is longer than the stall limit may run out, and the skill then gets the
-        usual limit to react. Shorter waits change nothing: a loop of short waits on a frozen screen is a stall."""
+        """A deliberate sleep (w.wait) longer than the stall limit may run out, and the skill then gets the usual
+        limit to react; never more than max_sleep_seconds past the screen's last change. Shorter waits change
+        nothing: a loop of short waits on a frozen screen is a stall."""
         limit = self.budget.stall_seconds
         if limit and seconds > limit:
-            self._allow_until = max(self._allow_until, self.clock() + seconds + limit)
+            until = max(self._allow_until, self.clock() + seconds + limit)
+            cap = self.budget.max_sleep_seconds
+            self._allow_until = min(until, self._changed_at + max(cap, limit)) if cap else until
+
+    @contextlib.contextmanager
+    def _waiting(self, what: str):
+        """A stall during a wait says what was awaited and what the screen shows instead."""
+        try:
+            yield
+        except Halt as h:
+            if h.by_user or not str(h).startswith("stalled"):
+                raise
+            els = self._els() if self._obs is not None else []
+            shown = list(dict.fromkeys(t for e in els for t in (e.label, e.value) if t))[:8]
+            still = fmt_duration(self.clock() - self._changed_at)
+            where = f" (last line executed: {self.line})" if self.line else ""
+            raise Halt(f"stalled: you were waiting for {what}; the screen has not changed for {still} and shows: "
+                       + (", ".join(f'"{t[:60]}"' for t in shown) or "nothing readable") + where,
+                       by_user=False) from None
 
     def wait(self, seconds: float = 0.5) -> None:
         end = self.clock() + max(0.0, min(float(seconds), 30.0))
