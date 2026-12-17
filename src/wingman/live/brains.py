@@ -2,8 +2,8 @@
 
 - OmniMLXBrain: Qwen3-Omni (or another audio+vision model) running locally on the Apple GPU through mlx-vlm.
   It hears your voice directly; no transcription step.
-- ClientBrain:  wraps any step-mode profile (Ollama, OpenAI-compatible, Anthropic). It cannot hear audio;
-  the session gives it your speech as text, transcribed locally by Whisper (live/ears.py).
+- ClientBrain:  wraps any step-mode profile (Ollama, OpenAI-compatible, Anthropic), streaming through its client.
+  It cannot hear audio; the session gives it your speech as text, transcribed locally by Whisper (live/ears.py).
 """
 
 from __future__ import annotations
@@ -69,7 +69,8 @@ class OmniMLXBrain:
 
 
 class ClientBrain:
-    """A non-streaming step-mode model used as a live brain: the whole reply arrives at once."""
+    """A step-mode model client used as a live brain. Its text is passed on as it streams in, so the session runs
+    each action line the moment it is complete; a cancel closes the connection, so the model stops generating."""
 
     hears_audio = False
 
@@ -82,7 +83,12 @@ class ClientBrain:
     def stream(self, system, prompt, image, audio, cancel) -> Iterator[str]:
         from wingman.perception import to_jpeg
 
-        text = self.client.complete(system, prompt, to_jpeg(image) if image is not None else None)
+        image_jpeg = to_jpeg(image) if image is not None else None
+        stream = getattr(self.client, "stream", None)
+        if stream is not None:
+            yield from stream(system, prompt, image_jpeg, cancel)
+            return
+        text = self.client.complete(system, prompt, image_jpeg)  # a client that cannot stream
         if not cancel.is_set():
             yield text
 

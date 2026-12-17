@@ -1,52 +1,229 @@
-"""Swappable model backends. Each takes (system prompt, user text, optional JPEG) and returns the reply text.
+"""Swappable model backends. Each takes (system prompt, user text, optional JPEG) and streams the reply text.
 
 - ollama:    Ollama's native /api/chat (lets us raise num_ctx; the OpenAI-compatible endpoint keeps
              Ollama's small default context and silently truncates screenshots + element lists).
 - openai:    any OpenAI-compatible /chat/completions server: LM Studio, llama.cpp, MLX, vLLM, OpenAI.
 - anthropic: the Anthropic Messages API.
+
+Every client streams, so live mode can run the first action line while the model is still writing the rest, and
+stops reading (closing the connection, which makes a local server stop generating) when `cancel` is set.
+Plain HTTP via httpx for every provider keeps this provider-neutral with one small dependency.
+
+Models differ in which request parameters they accept. Rather than a table of model names, a client that gets a
+400 naming a parameter it knows how to do without adapts the request, retries, and remembers that for its
+lifetime. After every call `last_usage` holds tokens and timings, so models can be compared (see `cost_usd`).
 """
 
 from __future__ import annotations
 
 import base64
-from typing import Protocol
+import json
+import queue
+import socket
+import threading
+import time
+from dataclasses import dataclass
+from typing import Iterator, Protocol
+from urllib.parse import urlsplit
 
 import httpx
 
 from wingman.config import ModelProfile
+
+ANTHROPIC_VERSION = "2026-10-21"
+ANTHROPIC_FALLBACK_BETA = "server-side-fallback-2026-07-01"
 
 
 class ModelError(RuntimeError):
     pass
 
 
+@dataclass
+class Usage:
+    input_tokens: int | None = None   # None = the provider did not report it
+    output_tokens: int | None = None
+    first_text_s: float | None = None  # seconds from sending the request to the first text
+    total_s: float = 0.0
+
+
+def cost_usd(usage: Usage, profile: ModelProfile) -> float:
+    """What a call cost at the profile's prices (0 for local models); unreported tokens count as 0."""
+    return ((usage.input_tokens or 0) * profile.input_usd_per_mtok
+            + (usage.output_tokens or 0) * profile.output_usd_per_mtok) / 1_000_000
+
+
 class ModelClient(Protocol):
     profile: ModelProfile
+    last_usage: Usage | None
 
     def complete(self, system: str, text: str, image_jpeg: bytes | None = None) -> str: ...
+
+    def stream(self, system: str, text: str, image_jpeg: bytes | None = None,
+               cancel: threading.Event | None = None) -> Iterator[str]: ...
 
 
 class _HttpClient:
     def __init__(self, profile: ModelProfile, transport: httpx.BaseTransport | None = None):
         self.profile = profile
-        self._http = httpx.Client(timeout=profile.timeout, transport=transport)
+        # A local server gets a fresh connection per call (it costs nothing there), so a cancel can shut that
+        # socket down even before the response starts and the server stops reading the prompt.
+        self._local = urlsplit(profile.base_url).hostname in ("localhost", "127.0.0.1", "::1")
+        limits = httpx.Limits(max_keepalive_connections=0) if self._local else httpx.Limits()
+        self._http = httpx.Client(timeout=profile.timeout, transport=transport, limits=limits)
+        self.last_usage: Usage | None = None
+        self._dropped: set[str] = set()       # parameters this model rejected
+        self._renamed: dict[str, str] = {}    # parameters it wants under another name
 
-    def _post(self, url: str, payload: dict, headers: dict | None = None) -> dict:
+    def complete(self, system: str, text: str, image_jpeg: bytes | None = None) -> str:
+        return "".join(self.stream(system, text, image_jpeg))
+
+    def stream(self, system: str, text: str, image_jpeg: bytes | None = None,
+               cancel: threading.Event | None = None) -> Iterator[str]:
+        url, payload = self._request(system, text, image_jpeg)
+        usage = self.last_usage = Usage()
+        state: dict = {}
+        started = time.monotonic()
         try:
-            r = self._http.post(url, json=payload, headers=headers or {})
-        except httpx.HTTPError as e:
-            raise ModelError(f"{self.profile.name}: cannot reach {url}: {e}") from e
-        if r.status_code >= 400:
-            raise ModelError(f"{self.profile.name}: HTTP {r.status_code} from {url}: {r.text[:500]}")
-        return r.json()
+            for kind, data in self._pump(url, payload, cancel):
+                for delta in self._parse(kind, data, usage, state):
+                    if delta:
+                        if usage.first_text_s is None:
+                            usage.first_text_s = time.monotonic() - started
+                        yield delta
+            if cancel is None or not cancel.is_set():
+                self._finish(state, usage.first_text_s is not None)
+        finally:
+            usage.total_s = time.monotonic() - started
+
+    # Provider hooks.
+    def _request(self, system: str, text: str, image_jpeg: bytes | None) -> tuple[str, dict]:
+        raise NotImplementedError
+
+    def _headers(self, payload: dict) -> dict:
+        return {}
+
+    def _parse(self, kind: str, data: str, usage: Usage, state: dict) -> Iterator[str]:
+        """kind is "line" (one line of a stream) or "body" (a whole non-streamed JSON reply)."""
+        raise NotImplementedError
+
+    def _finish(self, state: dict, got_text: bool) -> None:
+        pass
+
+    def _heal(self, status: int, body: str, payload: dict) -> bool:
+        """Adapt `payload` after an error response; True if it is worth retrying."""
+        return False
+
+    # Shared plumbing.
+    def _apply_learned(self, payload: dict) -> None:
+        for key in self._dropped:
+            payload.pop(key, None)
+        for old, new in self._renamed.items():
+            if old in payload:
+                payload[new] = payload.pop(old)
+
+    def _open(self, url: str, payload: dict, sockets: list | None = None) -> httpx.Response:
+        def trace(event: str, info: dict) -> None:
+            if event == "connection.connect_tcp.complete" and sockets is not None:
+                sockets.append(info["return_value"].get_extra_info("socket"))
+
+        for _ in range(4):
+            self._apply_learned(payload)
+            request = self._http.build_request("POST", url, json=payload, headers=self._headers(payload),
+                                               extensions={"trace": trace} if self._local else {})
+            try:
+                r = self._http.send(request, stream=True)
+            except httpx.HTTPError as e:
+                raise ModelError(f"{self.profile.name}: cannot reach {url}: {e}") from e
+            if r.status_code < 400:
+                return r
+            body = r.read().decode("utf-8", "replace")
+            r.close()
+            if not self._heal(r.status_code, body, payload):
+                raise ModelError(f"{self.profile.name}: HTTP {r.status_code} from {url}: {body[:500]}")
+        raise ModelError(f"{self.profile.name}: {url} kept rejecting the request's parameters")
+
+    def _pump(self, url: str, payload: dict, cancel: threading.Event | None) -> Iterator[tuple[str, str]]:
+        """Read the response on a worker thread, so a cancel returns at once even while the server is still
+        reading the prompt (Ollama sends no headers until the first token). The worker closes the response the
+        moment it sees the cancel, which is what makes the server stop generating."""
+        out: queue.Queue = queue.Queue()
+        stop, finished = threading.Event(), threading.Event()
+        sockets: list[socket.socket] = []
+
+        def stopped() -> bool:
+            return stop.is_set() or (cancel is not None and cancel.is_set())
+
+        def work() -> None:
+            r = None
+            try:
+                r = self._open(url, payload, sockets)
+                ctype = r.headers.get("content-type", "")
+                if "json" in ctype and "ndjson" not in ctype:
+                    out.put(("body", r.read().decode("utf-8", "replace")))
+                    return
+                for line in r.iter_lines():
+                    if stopped():
+                        return
+                    out.put(("line", line))
+            except httpx.HTTPError as e:
+                if not stopped():
+                    out.put(("error", ModelError(f"{self.profile.name}: connection lost reading {url}: {e}")))
+            except Exception as e:  # noqa: BLE001 - handed to the reading thread
+                out.put(("error", e))
+            finally:
+                if r is not None:
+                    r.close()
+                finished.set()
+                out.put(("end", None))
+
+        threading.Thread(target=work, name=f"model-{self.profile.name}", daemon=True).start()
+        try:
+            while not (cancel is not None and cancel.is_set()):
+                try:
+                    kind, item = out.get(timeout=0.05)
+                except queue.Empty:
+                    continue
+                if kind == "end":
+                    return
+                if kind == "error":
+                    raise item
+                yield kind, item
+        finally:
+            stop.set()
+            if not finished.is_set():
+                for sock in sockets:
+                    try:
+                        sock.shutdown(socket.SHUT_RDWR)  # wakes the worker's blocked read; the server sees the hang-up
+                    except OSError:
+                        pass
+
+    def _json(self, data: str) -> dict:
+        try:
+            obj = json.loads(data)
+        except json.JSONDecodeError as e:
+            raise ModelError(f"{self.profile.name}: unreadable response: {data[:300]}") from e
+        if not isinstance(obj, dict):
+            raise ModelError(f"{self.profile.name}: unexpected response shape: {data[:300]}")
+        return obj
 
     @staticmethod
     def _b64(image: bytes) -> str:
         return base64.b64encode(image).decode("ascii")
 
 
+def _error_message(body: str) -> tuple[str | None, str]:
+    """(the parameter an error names, if it says, and its message) from an OpenAI- or Anthropic-style error."""
+    try:
+        err = json.loads(body).get("error")
+    except (json.JSONDecodeError, AttributeError):
+        return None, body
+    if isinstance(err, dict):
+        return err.get("param"), str(err.get("message", body))
+    return None, str(err) if err else body
+
+
 class OllamaClient(_HttpClient):
-    def complete(self, system: str, text: str, image_jpeg: bytes | None = None) -> str:
+    def _request(self, system, text, image_jpeg):
         p = self.profile
         user: dict = {"role": "user", "content": text}
         if image_jpeg is not None and p.vision:
@@ -54,7 +231,7 @@ class OllamaClient(_HttpClient):
         payload: dict = {
             "model": p.model,
             "messages": [{"role": "system", "content": system}, user],
-            "stream": False,
+            "stream": True,
             "keep_alive": "30m",
             "options": {"temperature": p.temperature, "num_ctx": p.num_ctx, "num_predict": p.max_tokens},
         }
@@ -62,12 +239,27 @@ class OllamaClient(_HttpClient):
             payload["format"] = "json"
         if p.think is not None:
             payload["think"] = p.think
-        data = self._post(f"{p.base_url.rstrip('/')}/api/chat", payload)
-        return data.get("message", {}).get("content", "")
+        return f"{p.base_url.rstrip('/')}/api/chat", payload
+
+    def _parse(self, kind, data, usage, state):
+        if not data.strip():
+            return
+        obj = self._json(data)  # NDJSON: a non-streamed reply is the same shape, on one line
+        if obj.get("error"):
+            raise ModelError(f"{self.profile.name}: {obj['error']}")
+        yield obj.get("message", {}).get("content", "")
+        if obj.get("done"):
+            usage.input_tokens = obj.get("prompt_eval_count")
+            usage.output_tokens = obj.get("eval_count")
 
 
 class OpenAICompatClient(_HttpClient):
-    def complete(self, system: str, text: str, image_jpeg: bytes | None = None) -> str:
+    # Parameters a model may reject: newer OpenAI models want max_completion_tokens and only the default
+    # temperature; some local servers reject response_format, stream_options or reasoning_effort.
+    ADAPTABLE = ("max_tokens", "temperature", "response_format", "stream_options", "reasoning_effort")
+    RENAMES = {"max_tokens": "max_completion_tokens"}
+
+    def _request(self, system, text, image_jpeg):
         p = self.profile
         content: list[dict] = [{"type": "text", "text": text}]
         if image_jpeg is not None and p.vision:
@@ -77,45 +269,174 @@ class OpenAICompatClient(_HttpClient):
             "messages": [{"role": "system", "content": system}, {"role": "user", "content": content}],
             "temperature": p.temperature,
             "max_tokens": p.max_tokens,
+            "stream": True,
+            "stream_options": {"include_usage": True},
         }
         if p.json_mode:
             payload["response_format"] = {"type": "json_object"}
-        headers = {}
-        key = p.api_key()
-        if key:
-            headers["Authorization"] = f"Bearer {key}"
-        url = f"{p.base_url.rstrip('/')}/chat/completions"
-        try:
-            data = self._post(url, payload, headers)
-        except ModelError as e:
-            # Some local servers reject response_format; retry once without it.
-            if not p.json_mode or "HTTP 4" not in str(e):
-                raise
-            payload.pop("response_format")
-            data = self._post(url, payload, headers)
-        try:
-            return data["choices"][0]["message"]["content"] or ""
-        except (KeyError, IndexError) as e:
-            raise ModelError(f"{p.name}: unexpected response shape: {str(data)[:300]}") from e
+        if p.effort:
+            payload["reasoning_effort"] = p.effort
+        return f"{p.base_url.rstrip('/')}/chat/completions", payload
+
+    def _headers(self, payload):
+        key = self.profile.api_key()
+        return {"Authorization": f"Bearer {key}"} if key else {}
+
+    def _heal(self, status, body, payload):
+        if status not in (400, 422):
+            return False
+        param, message = _error_message(body)
+        named = param if param in self.ADAPTABLE and param in payload else next(
+            (k for k in self.ADAPTABLE if k in payload and k in message), None)
+        if named is None and "response_format" in payload:
+            named = "response_format"  # many local servers reject it without saying which parameter
+        if named is None:
+            return False
+        if named in self.RENAMES:
+            self._renamed[named] = self.RENAMES[named]
+        else:
+            self._dropped.add(named)
+        return True
+
+    def _parse(self, kind, data, usage, state):
+        if kind == "body":
+            obj = self._json(data)
+            try:
+                choice = obj["choices"][0]
+                message = choice["message"]
+            except (KeyError, IndexError, TypeError) as e:
+                raise ModelError(f"{self.profile.name}: unexpected response shape: {data[:300]}") from e
+            self._usage(obj, usage)
+            state["finish"] = choice.get("finish_reason")
+            state["refusal"] = message.get("refusal")
+            yield message.get("content") or ""
+            return
+        line = data.strip()
+        if line.startswith("data:"):
+            line = line[5:].strip()
+        elif not line.startswith("{"):
+            return  # blank keep-alives, ": comments", "event:" lines
+        if not line or line == "[DONE]":
+            return
+        obj = self._json(line)
+        if obj.get("error"):
+            raise ModelError(f"{self.profile.name}: {_error_message(line)[1][:300]}")
+        self._usage(obj, usage)
+        for choice in obj.get("choices") or []:
+            delta = choice.get("delta") or choice.get("message") or {}
+            if delta.get("refusal"):
+                state["refusal"] = (state.get("refusal") or "") + delta["refusal"]
+            if choice.get("finish_reason"):
+                state["finish"] = choice["finish_reason"]
+            yield delta.get("content") or ""
+
+    def _finish(self, state, got_text):
+        if got_text:
+            return
+        if state.get("refusal"):
+            raise ModelError(f"{self.profile.name}: the model declined: {state['refusal'][:200]}")
+        if state.get("finish") == "length":
+            raise ModelError(f"{self.profile.name}: hit max_tokens ({self.profile.max_tokens}) before writing any "
+                             "text; raise max_tokens in the profile")
+
+    @staticmethod
+    def _usage(obj: dict, usage: Usage) -> None:
+        u = obj.get("usage")
+        if isinstance(u, dict):
+            usage.input_tokens = u.get("prompt_tokens", usage.input_tokens)
+            usage.output_tokens = u.get("completion_tokens", usage.output_tokens)
 
 
 class AnthropicClient(_HttpClient):
-    def complete(self, system: str, text: str, image_jpeg: bytes | None = None) -> str:
+    def _request(self, system, text, image_jpeg):
         p = self.profile
         content: list[dict] = []
         if image_jpeg is not None and p.vision:
             content.append({"type": "image", "source": {"type": "base64", "media_type": "image/jpeg", "data": self._b64(image_jpeg)}})
         content.append({"type": "text", "text": text})
-        payload = {
+        # No temperature: API version 2026-10-21 rejects sampling parameters on every model. No thinking field:
+        # current models think adaptively by default and some reject any other setting; effort is the control.
+        payload: dict = {
             "model": p.model,
             "max_tokens": p.max_tokens,
-            "temperature": p.temperature,
             "system": system,
             "messages": [{"role": "user", "content": content}],
+            "stream": True,
         }
-        headers = {"x-api-key": p.api_key() or "", "anthropic-version": "2023-06-01"}
-        data = self._post(f"{p.base_url.rstrip('/')}/v1/messages", payload, headers)
-        return "".join(block.get("text", "") for block in data.get("content", []) if block.get("type") == "text")
+        if p.effort:
+            payload["output_config"] = {"effort": p.effort}
+        if p.fallbacks:
+            payload["fallbacks"] = p.fallbacks
+        return f"{p.base_url.rstrip('/')}/v1/messages", payload
+
+    def _headers(self, payload):
+        headers = {"x-api-key": self.profile.api_key() or "", "anthropic-version": ANTHROPIC_VERSION}
+        if "fallbacks" in payload:
+            headers["anthropic-beta"] = ANTHROPIC_FALLBACK_BETA
+        return headers
+
+    def _heal(self, status, body, payload):
+        # Optional features an endpoint or an older model may not offer (a proxy, a cloud platform).
+        if status != 400:
+            return False
+        _, message = _error_message(body)
+        if "fallbacks" in payload and "fallback" in message:
+            self._dropped.add("fallbacks")
+        elif "output_config" in payload and ("output_config" in message or "effort" in message):
+            self._dropped.add("output_config")
+        else:
+            return False
+        return True
+
+    def _parse(self, kind, data, usage, state):
+        if kind == "body":
+            obj = self._json(data)
+            self._message_usage(obj.get("usage"), usage)
+            state["stop_reason"] = obj.get("stop_reason")
+            state["stop_details"] = obj.get("stop_details")
+            for block in obj.get("content") or []:
+                if block.get("type") == "text":
+                    yield block.get("text", "")
+            return
+        line = data.strip()
+        if not line.startswith("data:"):
+            return  # "event:" names repeat the "type" inside the data
+        obj = self._json(line[5:].strip())
+        event = obj.get("type")
+        if event == "message_start":
+            self._message_usage(obj.get("message", {}).get("usage"), usage)
+        elif event == "content_block_delta":
+            delta = obj.get("delta", {})
+            if delta.get("type") == "text_delta":
+                yield delta.get("text", "")
+        elif event == "message_delta":
+            delta = obj.get("delta", {})
+            state["stop_reason"] = delta.get("stop_reason") or state.get("stop_reason")
+            state["stop_details"] = delta.get("stop_details") or obj.get("stop_details")
+            self._message_usage(obj.get("usage"), usage)
+        elif event == "error":
+            err = obj.get("error", {})
+            raise ModelError(f"{self.profile.name}: {err.get('type', 'error')}: {err.get('message', '')}"[:500])
+
+    def _finish(self, state, got_text):
+        reason = state.get("stop_reason")
+        if reason == "refusal":
+            category = (state.get("stop_details") or {}).get("category")
+            raise ModelError(f"{self.profile.name}: Claude declined the request (refusal"
+                             + (f", category {category})" if category else ")"))
+        if reason == "max_tokens" and not got_text:
+            raise ModelError(f"{self.profile.name}: hit max_tokens ({self.profile.max_tokens}) while thinking, "
+                             "before writing any text; raise max_tokens or lower effort in the profile")
+
+    @staticmethod
+    def _message_usage(u: dict | None, usage: Usage) -> None:
+        if not isinstance(u, dict):
+            return
+        if u.get("input_tokens") is not None:
+            usage.input_tokens = (u["input_tokens"] + (u.get("cache_creation_input_tokens") or 0)
+                                  + (u.get("cache_read_input_tokens") or 0))
+        if u.get("output_tokens") is not None:
+            usage.output_tokens = u["output_tokens"]
 
 
 def make_client(profile: ModelProfile, transport: httpx.BaseTransport | None = None) -> ModelClient:
@@ -125,21 +446,11 @@ def make_client(profile: ModelProfile, transport: httpx.BaseTransport | None = N
     return cls(profile, transport)
 
 
-def check_reachable(profile: ModelProfile) -> str:
-    """Return a one-line status for `wingman doctor` / `wingman models`."""
+def check_reachable(profile: ModelProfile, transport: httpx.BaseTransport | None = None) -> str:
+    """Return a one-line status for `wingman doctor` / `wingman models`. Never spends tokens: it only reads the
+    provider's model list."""
     try:
-        if profile.provider == "ollama":
-            r = httpx.get(f"{profile.base_url.rstrip('/')}/api/tags", timeout=5)
-            names = {m["name"] for m in r.json().get("models", [])}
-            if profile.model in names or f"{profile.model}:latest" in names:
-                return "ready"
-            return f"Ollama is up but {profile.model} is not pulled (ollama pull {profile.model})"
-        if profile.provider == "openai":
-            headers = {}
-            if profile.api_key_env:
-                headers["Authorization"] = f"Bearer {profile.api_key()}"
-            r = httpx.get(f"{profile.base_url.rstrip('/')}/models", headers=headers, timeout=5)
-            return "ready" if r.status_code < 400 else f"HTTP {r.status_code}"
+        base = profile.base_url.rstrip("/")
         if profile.provider == "mlx-omni":
             try:
                 from huggingface_hub import try_to_load_from_cache
@@ -148,7 +459,30 @@ def check_reachable(profile: ModelProfile) -> str:
 
             found = try_to_load_from_cache(profile.model, "config.json")
             return "downloaded (live only)" if isinstance(found, str) else f"not downloaded (hf download {profile.model})"
-        profile.api_key()
-        return "API key set (not called)"
+        with httpx.Client(timeout=5, transport=transport) as http:
+            if profile.provider == "ollama":
+                names = {m["name"] for m in http.get(f"{base}/api/tags").json().get("models", [])}
+                if profile.model in names or f"{profile.model}:latest" in names:
+                    return "ready"
+                return f"Ollama is up but {profile.model} is not pulled (ollama pull {profile.model})"
+            if profile.provider == "openai":
+                key = profile.api_key()
+                r = http.get(f"{base}/models", headers={"Authorization": f"Bearer {key}"} if key else {})
+                if r.status_code >= 400:
+                    return f"HTTP {r.status_code}"
+                ids = {m.get("id") for m in r.json().get("data", []) if isinstance(m, dict)}
+                if ids and profile.model not in ids:
+                    return f"up, but {profile.model} is not in its model list"
+                return "ready"
+            # Anthropic: reading the model is free and checks the key and the model id together.
+            r = http.get(f"{base}/v1/models/{profile.model}",
+                         headers={"x-api-key": profile.api_key() or "", "anthropic-version": ANTHROPIC_VERSION})
+            if r.status_code == 200:
+                return "ready (key and model checked, no tokens spent)"
+            if r.status_code in (401, 403):
+                return f"API key rejected (HTTP {r.status_code})"
+            if r.status_code == 404:
+                return f"unknown model {profile.model}"
+            return f"HTTP {r.status_code}"
     except Exception as e:  # noqa: BLE001 - a status line, not control flow
         return f"unavailable: {e}"

@@ -16,6 +16,7 @@ DEFAULT_HOME = Path(os.environ.get("WINGMAN_HOME", "~/.wingman")).expanduser()
 PROVIDERS = ("ollama", "openai", "anthropic", "mlx-omni")
 SPEEDS = {"deliberate": 1.0, "balanced": 0.5, "fast": 0.2}
 CONFIRM_MODES = ("risky", "all", "never")
+ROLES = ("reactive", "deliberate", "coder")
 
 
 @dataclass
@@ -26,13 +27,17 @@ class ModelProfile:
     base_url: str = ""
     api_key_env: str | None = None
     vision: bool = True
-    max_tokens: int = 600
-    temperature: float = 0.0
+    max_tokens: int = 0         # 0 = the provider's default (thinking models need room for the thinking too)
+    temperature: float = 0.0    # not sent to Anthropic: current Claude models reject sampling parameters
     timeout: float = 180.0
     json_mode: bool = True
     num_ctx: int = 16384
     think: bool | None = None
     coord_scale: int = 0  # 0 = the model gives screenshot pixels; 1000 = a 0-1000 grid (Qwen-VL models)
+    effort: str | None = None   # Anthropic output_config.effort / OpenAI reasoning_effort: low, medium, high, ...
+    fallbacks: str | list | None = None  # Anthropic server-side refusal fallbacks: "default" or [{model = ...}]
+    input_usd_per_mtok: float = 0.0   # price per million tokens, for comparing models (0 = local)
+    output_usd_per_mtok: float = 0.0
 
     def __post_init__(self) -> None:
         if self.provider not in PROVIDERS:
@@ -44,6 +49,8 @@ class ModelProfile:
                 "anthropic": "https://api.anthropic.com",
                 "mlx-omni": "",
             }[self.provider]
+        if not self.max_tokens:
+            self.max_tokens = 16000 if self.provider == "anthropic" else 600
 
     def api_key(self) -> str | None:
         if not self.api_key_env:
@@ -60,14 +67,22 @@ BUILTIN_MODELS: dict[str, dict] = {
     "qwen3-vl-fast": {"provider": "ollama", "model": "qwen3-vl:30b-a3b-instruct-q4_K_M", "vision": True,
                       "coord_scale": 1000},
     "qwen3-vl": {"provider": "ollama", "model": "qwen3-vl:32b-instruct-q4_K_M", "vision": True, "coord_scale": 1000},
-    "claude": {"provider": "anthropic", "model": "claude-sonnet-5-5", "api_key_env": "ANTHROPIC_API_KEY", "vision": True},
+    # Thinking cannot be turned off on Opus 5.5; low effort keeps it short for time to first action.
+    "claude": {"provider": "anthropic", "model": "claude-opus-5-5", "api_key_env": "ANTHROPIC_API_KEY", "vision": True,
+               "effort": "low", "fallbacks": "default", "input_usd_per_mtok": 4.0, "output_usd_per_mtok": 20.0},
 }
 
 
 @dataclass
 class Settings:
     default_model: str = "qwen3-vl-fast"
-    live_model: str = "qwen3-vl-fast"
+    live_model: str = "qwen3-vl-fast"   # the "reactive" role: decides each step while it watches the screen
+    deliberate_model: str = "qwen3-vl"  # the "deliberate" role: checks results, writes lessons, names skills
+    coder_model: str = ""               # the "coder" role: writes routines; empty = same as deliberate
+    automate_after: int = 8             # passes on one request before the coder is asked to write a routine
+    routine_attempts: int = 3           # write + repair tries per routine
+    skill_max_actions: int = 400        # budget for one run of a saved skill
+    skill_max_seconds: float = 900.0
     live_fps: float = 4.0
     live_screenshot_width: int = 768  # 1.2 s to first action vs 2.0 s at 1280 (measured, M3 Max)
     live_max_batch: int = 3
@@ -94,12 +109,22 @@ class Settings:
         except KeyError:
             raise KeyError(f"unknown model {name!r}; known: {', '.join(sorted(self.models))}") from None
 
+    def role_profile(self, role: str) -> ModelProfile:
+        """The model profile filling a role: "reactive", "deliberate" or "coder"."""
+        if role not in ROLES:
+            raise KeyError(f"unknown role {role!r}; known: {', '.join(ROLES)}")
+        name = {"reactive": self.live_model, "deliberate": self.deliberate_model,
+                "coder": self.coder_model or self.deliberate_model}[role]
+        return self.profile(name)
+
     def validate(self) -> None:
         if self.speed not in SPEEDS:
             raise ValueError(f"speed must be one of {list(SPEEDS)}, got {self.speed!r}")
         if self.confirm not in CONFIRM_MODES:
             raise ValueError(f"confirm must be one of {CONFIRM_MODES}, got {self.confirm!r}")
         self.profile()
+        for role in ROLES:
+            self.role_profile(role)
 
 
 def load_settings(path: Path | None = None) -> Settings:

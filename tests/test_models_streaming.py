@@ -1,0 +1,301 @@
+import json
+import threading
+import time
+
+import httpx
+import pytest
+
+from wingman.config import BUILTIN_MODELS, ModelProfile
+from wingman.models import ANTHROPIC_FALLBACK_BETA, ModelError, Usage, check_reachable, cost_usd, make_client
+
+
+class Gated(httpx.SyncByteStream):
+    """A response body that hands out its chunks one at a time: each chunk after the first waits for `step`."""
+
+    def __init__(self, chunks: list[bytes], endless: bytes | None = None):
+        self.chunks = chunks
+        self.endless = endless
+        self.sent = 0
+        self.step = threading.Semaphore(0)
+        self.closed = threading.Event()
+
+    def __iter__(self):
+        for i, chunk in enumerate(self.chunks):
+            if i and not self.step.acquire(timeout=5):
+                return
+            self.sent += 1
+            yield chunk
+        while self.endless is not None and not self.closed.is_set():
+            time.sleep(0.01)
+            yield self.endless
+
+    def close(self):
+        self.closed.set()
+
+
+def ndjson(*objs) -> list[bytes]:
+    return [(json.dumps(o) + "\n").encode() for o in objs]
+
+
+def sse(*objs, done: bool = False) -> list[bytes]:
+    chunks = [f"data: {json.dumps(o)}\n\n".encode() for o in objs]
+    return chunks + ([b"data: [DONE]\n\n"] if done else [])
+
+
+def anthropic_sse(*events) -> list[bytes]:
+    return [f"event: {e['type']}\ndata: {json.dumps(e)}\n\n".encode() for e in events]
+
+
+def transport(*responses):
+    seen = []
+    queue = list(responses)
+
+    def handler(request: httpx.Request):
+        seen.append((str(request.url), dict(request.headers), json.loads(request.content)))
+        r = queue.pop(0)
+        return r() if callable(r) else r
+
+    return seen, httpx.MockTransport(handler)
+
+
+def streamed(body: Gated, ctype: str) -> httpx.Response:
+    return httpx.Response(200, headers={"content-type": ctype}, stream=body)
+
+
+OLLAMA = ModelProfile(name="q", provider="ollama", model="m", json_mode=False)
+OPENAI = ModelProfile(name="o", provider="openai", model="m", base_url="http://x/v1", json_mode=False)
+CLAUDE = ModelProfile(name="c", provider="anthropic", model="claude-opus-5-5", api_key_env="ANTHROPIC_API_KEY",
+                      effort="low", fallbacks="default", input_usd_per_mtok=4.0, output_usd_per_mtok=20.0)
+
+
+def text_delta(text):
+    return {"type": "content_block_delta", "index": 0, "delta": {"type": "text_delta", "text": text}}
+
+
+def claude_events(*texts, stop="end_turn", stop_details=None, output_tokens=7):
+    return anthropic_sse(
+        {"type": "message_start", "message": {"usage": {"input_tokens": 100, "output_tokens": 1}}},
+        {"type": "content_block_start", "index": 0, "content_block": {"type": "text", "text": ""}},
+        *[text_delta(t) for t in texts],
+        {"type": "content_block_stop", "index": 0},
+        {"type": "message_delta", "delta": {"stop_reason": stop, "stop_details": stop_details},
+         "usage": {"output_tokens": output_tokens}},
+        {"type": "message_stop"},
+    )
+
+
+CASES = {
+    "ollama": (OLLAMA, "application/x-ndjson", lambda texts: ndjson(
+        *[{"message": {"content": t}, "done": False} for t in texts],
+        {"message": {"content": ""}, "done": True, "prompt_eval_count": 100, "eval_count": 7})),
+    "openai": (OPENAI, "text/event-stream", lambda texts: sse(
+        *[{"choices": [{"index": 0, "delta": {"content": t}}]} for t in texts],
+        {"choices": [], "usage": {"prompt_tokens": 100, "completion_tokens": 7}}, done=True)),
+    "anthropic": (CLAUDE, "text/event-stream", lambda texts: claude_events(*texts)),
+}
+
+
+@pytest.fixture(autouse=True)
+def _key(monkeypatch):
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "k")
+
+
+@pytest.mark.parametrize("provider", CASES)
+def test_deltas_arrive_one_by_one_in_order_and_usage_is_recorded(provider):
+    profile, ctype, chunks = CASES[provider]
+    parts = chunks(["a", "b", "c"])
+    first = parts.index(next(c for c in parts if b'"a"' in c)) + 1
+    body = Gated([b"".join(parts[:first]), parts[first], b"".join(parts[first + 1:])])  # one chunk per delta
+    _, t = transport(streamed(body, ctype))
+    client = make_client(profile, t)
+    got = []
+    for delta in client.stream("s", "u"):
+        got.append(delta)
+        assert body.sent == len(got)  # each delta is handed on before the next chunk is even sent
+        body.step.release()
+    assert got == ["a", "b", "c"]
+    u = client.last_usage
+    assert (u.input_tokens, u.output_tokens) == (100, 7)
+    assert 0 <= u.first_text_s <= u.total_s
+
+
+ONE_DELTA = {
+    "ollama": lambda t: ndjson({"message": {"content": t}, "done": False})[0],
+    "openai": lambda t: sse({"choices": [{"index": 0, "delta": {"content": t}}]})[0],
+    "anthropic": lambda t: anthropic_sse(text_delta(t))[0],
+}
+
+
+@pytest.mark.parametrize("provider", CASES)
+def test_cancel_stops_mid_stream_and_closes_the_response(provider):
+    profile, ctype, _ = CASES[provider]
+    one = ONE_DELTA[provider]
+    body = Gated([one("x"), one("y")], endless=one("more"))  # a model that never stops
+    body.step.release()
+    _, t = transport(streamed(body, ctype))
+    cancel = threading.Event()
+    it = make_client(profile, t).stream("s", "u", cancel=cancel)
+    assert [next(it), next(it)] == ["x", "y"]
+    cancel.set()
+    started = time.monotonic()
+    for _ in it:
+        pass
+    assert time.monotonic() - started < 0.5
+    assert body.closed.wait(1.0)
+
+
+def test_cancel_returns_while_the_server_is_still_reading_the_prompt():
+    release = threading.Event()
+
+    def slow():
+        release.wait(5)  # like Ollama, no headers until the first token
+        return httpx.Response(200, json={"message": {"content": "late"}, "done": True})
+
+    _, t = transport(slow)
+    cancel = threading.Event()
+    threading.Timer(0.1, cancel.set).start()
+    started = time.monotonic()
+    assert list(make_client(OLLAMA, t).stream("s", "u", cancel=cancel)) == []
+    assert time.monotonic() - started < 1.0
+    release.set()
+
+
+@pytest.mark.parametrize("provider", CASES)
+def test_error_statuses_become_model_errors(provider):
+    profile, _, _ = CASES[provider]
+    _, t = transport(httpx.Response(503, text="overloaded"))
+    with pytest.raises(ModelError, match="HTTP 503.*overloaded"):
+        list(make_client(profile, t).stream("s", "u"))
+
+
+def test_errors_inside_a_stream_become_model_errors():
+    _, t = transport(streamed(Gated(ndjson({"error": "model crashed"})), "application/x-ndjson"))
+    with pytest.raises(ModelError, match="model crashed"):
+        make_client(OLLAMA, t).complete("s", "u")
+    overloaded = anthropic_sse({"type": "error", "error": {"type": "overloaded_error", "message": "busy"}})
+    _, t = transport(streamed(Gated(overloaded), "text/event-stream"))
+    with pytest.raises(ModelError, match="overloaded_error: busy"):
+        make_client(CLAUDE, t).complete("s", "u")
+
+
+def test_complete_joins_the_stream():
+    profile, ctype, chunks = CASES["openai"]
+    body = Gated(chunks(["{", '"a": 1', "}"]))
+    for _ in range(10):
+        body.step.release()
+    _, t = transport(streamed(body, ctype))
+    assert make_client(profile, t).complete("s", "u") == '{"a": 1}'
+
+
+def test_ollama_streams_without_json_format_when_json_mode_is_off():
+    seen, t = transport(httpx.Response(200, json={"message": {"content": "{}"}, "done": True}))
+    make_client(OLLAMA, t).complete("s", "u")
+    body = seen[0][2]
+    assert body["stream"] is True and "format" not in body and body["options"]["num_predict"] == 600
+
+
+def test_openai_adapts_to_rejected_parameters_and_remembers():
+    rejected_max = {"error": {"message": "Unsupported parameter: 'max_tokens' is not supported with this model. "
+                                         "Use 'max_completion_tokens' instead.", "param": "max_tokens"}}
+    rejected_temp = {"error": {"message": "Unsupported value: 'temperature' does not support 0.0 with this model.",
+                               "param": "temperature"}}
+    ok = lambda: streamed(Gated([b"".join(CASES["openai"][2](["hi"]))]), "text/event-stream")  # noqa: E731
+    seen, t = transport(httpx.Response(400, json=rejected_max), httpx.Response(400, json=rejected_temp), ok, ok)
+    client = make_client(OPENAI, t)
+    assert client.complete("s", "u") == "hi"
+    assert "max_tokens" in seen[0][2] and seen[1][2]["max_completion_tokens"] == 600 and "max_tokens" not in seen[1][2]
+    assert "temperature" in seen[1][2] and "temperature" not in seen[2][2]
+    assert client.complete("s", "u") == "hi"
+    assert len(seen) == 4  # the second call went out already adapted
+    assert "temperature" not in seen[3][2] and "max_completion_tokens" in seen[3][2]
+
+
+def test_openai_does_not_retry_errors_it_cannot_fix():
+    seen, t = transport(httpx.Response(400, json={"error": {"message": "model 'm' not found"}}))
+    with pytest.raises(ModelError, match="not found"):
+        make_client(OPENAI, t).complete("s", "u")
+    assert len(seen) == 1
+
+
+def test_openai_tolerates_server_quirks():
+    chunks = [b": keep-alive\n\n", b"event: message\n", b'data:{"choices":[{"delta":{"role":"assistant"}}]}\n\n',
+              b'data: {"choices":[{"delta":{"content":null,"reasoning_content":"hmm"}}]}\n\n',
+              b'data: {"choices":[{"delta":{"content":"ok"},"finish_reason":"stop"}]}\n\n', b"data: [DONE]\n\n"]
+    _, t = transport(streamed(Gated([b"".join(chunks)]), "text/event-stream"))
+    client = make_client(OPENAI, t)
+    assert client.complete("s", "u") == "ok"
+    assert client.last_usage.input_tokens is None  # this server reported no usage
+
+
+def test_anthropic_request_sends_only_what_current_models_accept():
+    seen, t = transport(streamed(Gated([b"".join(claude_events("ok"))]), "text/event-stream"))
+    assert make_client(CLAUDE, t).complete("sys", "u", b"J") == "ok"
+    url, headers, body = seen[0]
+    assert url == "https://api.anthropic.com/v1/messages"
+    assert headers["anthropic-version"] == "2026-10-21" and headers["anthropic-beta"] == ANTHROPIC_FALLBACK_BETA
+    assert "temperature" not in body and "thinking" not in body
+    assert body["output_config"] == {"effort": "low"} and body["fallbacks"] == "default"
+    assert body["max_tokens"] == 16000 and body["stream"] is True
+
+
+def test_anthropic_refusal_is_a_clear_model_error():
+    events = claude_events(stop="refusal", stop_details={"type": "refusal", "category": "cyber"}, output_tokens=0)
+    _, t = transport(streamed(Gated([b"".join(events)]), "text/event-stream"))
+    with pytest.raises(ModelError, match=r"declined the request \(refusal, category cyber\)"):
+        make_client(CLAUDE, t).complete("s", "u")
+
+
+def test_anthropic_max_tokens_spent_thinking_is_a_clear_model_error():
+    _, t = transport(streamed(Gated([b"".join(claude_events(stop="max_tokens"))]), "text/event-stream"))
+    with pytest.raises(ModelError, match="max_tokens.*before writing any text"):
+        make_client(CLAUDE, t).complete("s", "u")
+
+
+def test_anthropic_drops_fallbacks_where_they_are_not_offered():
+    error = {"type": "error",
+             "error": {"type": "invalid_request_error", "message": "fallbacks: Extra inputs are not permitted"}}
+    ok = lambda: streamed(Gated([b"".join(claude_events("ok"))]), "text/event-stream")  # noqa: E731
+    seen, t = transport(httpx.Response(400, json=error), ok)
+    assert make_client(CLAUDE, t).complete("s", "u") == "ok"
+    assert "fallbacks" not in seen[1][2] and "anthropic-beta" not in seen[1][1]
+
+
+def test_client_brain_yields_the_first_line_before_the_stream_ends():
+    from wingman.live.brains import ClientBrain
+    from wingman.live.protocol import lines
+
+    body = Gated(ndjson({"message": {"content": '{"action": "wait"}\n{"act'}, "done": False},
+                        {"message": {"content": 'ion": "done"}'}, "done": True}))
+    _, t = transport(streamed(body, "application/x-ndjson"))
+    brain = ClientBrain(make_client(ModelProfile(name="q", provider="ollama", model="m"), t))
+    it = lines(brain.stream("s", "p", None, None, threading.Event()))
+    assert next(it) == '{"action": "wait"}' and body.sent == 1
+    body.step.release()
+    assert list(it) == ['{"action": "done"}']
+
+
+def test_cost_from_usage_and_profile():
+    assert cost_usd(Usage(input_tokens=1_000_000, output_tokens=100_000), CLAUDE) == pytest.approx(6.0)
+    assert cost_usd(Usage(input_tokens=5000, output_tokens=None), OLLAMA) == 0.0
+
+
+def test_max_tokens_defaults_per_provider_and_builtin_claude_profile():
+    assert ModelProfile(name="a", provider="anthropic", model="x").max_tokens == 16000
+    assert ModelProfile(name="o", provider="ollama", model="x").max_tokens == 600
+    assert ModelProfile(name="o", provider="ollama", model="x", max_tokens=99).max_tokens == 99
+    claude = ModelProfile(name="claude", **BUILTIN_MODELS["claude"])
+    assert claude.model == "claude-opus-5-5" and claude.effort == "low" and claude.fallbacks == "default"
+
+
+def test_check_reachable_reads_model_lists_only(monkeypatch):
+    def answer(status, body=None):
+        return httpx.MockTransport(lambda r: httpx.Response(status, json=body or {}))
+
+    assert check_reachable(CLAUDE, answer(200, {"id": "claude-opus-5-5"})).startswith("ready")
+    assert check_reachable(CLAUDE, answer(404)) == "unknown model claude-opus-5-5"
+    assert "rejected" in check_reachable(CLAUDE, answer(401))
+    monkeypatch.delenv("ANTHROPIC_API_KEY")
+    assert "ANTHROPIC_API_KEY" in check_reachable(CLAUDE, answer(200))
+    assert check_reachable(OPENAI, answer(200, {"data": [{"id": "m"}]})) == "ready"
+    assert "not in its model list" in check_reachable(OPENAI, answer(200, {"data": [{"id": "other"}]}))
+    assert "not pulled" in check_reachable(OLLAMA, answer(200, {"models": [{"name": "x"}]}))
