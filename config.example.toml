@@ -21,6 +21,7 @@ learn = true
 # verify_max_tokens = 4000    # output limits for the checker, for advice/naming/lessons, and for triage
 # deliberate_max_tokens = 4000
 # triage_max_tokens = 1000
+# max_sleep_seconds = 120     # a routine's w.wait keeps a still screen from counting as stalled this long; waiting for a text never does
 # routine_attempts = 6        # program attempts per round for a loop or game (a second round follows advice)
 # keep_runs = 50              # run logs kept under <home>/runs, one folder per task (0 = none)
 # live_max_batch = 6           # actions per reply (it stops early when the screen changes under it)
