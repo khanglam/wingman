@@ -460,3 +460,92 @@ authors to keep a real-time loop light, and let a saved routine be improved by p
 Housekeeping that follows from this: `qwen3-vl:32b-instruct-q4_K_M` (20 GB; 2 minutes per program, 0 of 3 on
 the first coder test, lost every game as the step brain) is removed from Ollama and its built-in profile is
 gone. `qwen3-vl:30b-a3b-instruct-q4_K_M` stays installed as a fallback profile (`qwen3-vl-fast`).
+
+## Screen capture from more than one process (macOS 27.2, 2026-12-17)
+
+Symptom: Wingman processes sometimes failed at startup with "no screen frames", although Screen Recording was
+granted, whenever another Wingman process was capturing. Method: small capture processes of our own
+(scratchpad `worker.py`: one capture per period, each on a helper thread with a timeout so a hang is measured, not
+suffered), started with staggered delays. B is the process that starts capturing later; A captured first. Main
+display = `CGWindowListCreateImage` of the display bounds; window = one window by id; SCK = ScreenCaptureKit.
+
+| A (captures first) | B (joins later) | B's first capture | A while B tries | After A exits |
+|---|---|---|---|---|
+| (none) | Python, display | 30-40 ms | - | - |
+| Python, display 4 fps | Python, display | **hangs** (12 s timeout) | the capture in flight when B starts hangs too; later A captures work, except those overlapping B's retries | B's next attempt works at once (27 ms); B's already-hung call never returns |
+| Python, display 1 fps / 30 fps | Python, display | hangs | same | |
+| Python, window 4 fps | Python, display | hangs | same | |
+| Python, window | Python, window | hangs | same | |
+| Python, display | Python, `CGDisplayCreateImage` | hangs | same | |
+| Python, captured once, then idle but alive | Python, display | **hangs** | - | |
+| B started first, captured 3 s after A started | | hangs: the incumbent is whoever captured first, not whoever started first | | |
+| `screencapture -x` CLI loop | Python, display | 44 ms, all fine | fine | |
+| Python, display | `screencapture -x` CLI | fine (148-275 ms per shot) | fine | |
+| compiled C program, display | Python, display | fine | fine | |
+| Python, display | C program | fine | fine | |
+| C program | **same C binary, same path** | **hangs** | A's captures stop | |
+| C program | copy of that binary at another path (identical bytes and code hash) | fine | fine | |
+| C program | rebuilt C binary (other code hash) | fine | fine | |
+| Python (venv `python3.12`) | copy of the same interpreter at another path | fine | fine | |
+| Python, SCK display 4 fps | Python, SCK display | hangs | same | |
+| Python, legacy display | Python, SCK display | hangs | same | |
+| Python, SCK display | Python, legacy display | hangs | same | |
+
+Verdict: on macOS 27.2 only one process per executable path can capture the screen. This holds for
+CGWindowListCreateImage, CGDisplayCreateImage and ScreenCaptureKit alike. As soon as a second process of the
+same program captures, it gets nothing, and the incumbent's captures stall while the newcomer's call is pending.
+The block lasts as long as the incumbent lives, even when it is idle, and a hung call never comes back.
+Different programs coexist: the screencapture CLI, a C program, even a byte-identical copy of the binary at
+another path. Every Wingman process runs the same resolved interpreter
+(`~/.local/share/uv/python/cpython-3.12.12-macos-aarch64-none/bin/python3.12`), which is why a bench and a
+second Wingman process collide. Not tested: two processes whose Screen Recording permission comes from different
+responsible apps, because that would need a new permission grant, which prompts the owner. No permission prompt
+appeared in any run. Also noted: the macOS 15+ SDK marks CGWindowListCreateImage obsoleted ("use
+ScreenCaptureKit"); it still works through pyobjc.
+
+ScreenCaptureKit (pyobjc-framework-ScreenCaptureKit 13.1, one process, no prompt):
+- SCShareableContent: 40 ms, 198 windows.
+- SCScreenshotManager display shot (3456x2234 px): median 30 ms, first 121 ms. One window: median 26 ms. Inside a
+  4 fps loop the display shots took 99-150 ms.
+- SCStream of one window (the canvas game page, frontmost, 60 fps cap, BGRA): 57.6 complete frames/s; buffers 0.5
+  ms old at the callback. The square position drawn by the page reached the stream ~5 ms after it was drawn.
+  This is the best pixel source for a game loop, but it does not help with several processes.
+
+What was implemented: legacy capture stays (fastest single shots), now behind `pixels.capture`.
+- A process-lifetime lock per executable: `~/.wingman/locks/capture-<hash of the interpreter path>.lock`, flock,
+  dropped by the kernel when the holder exits. The holder's pid and command line are written into the file.
+- A process that finds the lock taken gets CaptureBlocked naming the holder in ~0.2 s, instead of hanging and
+  stalling the holder.
+- Every capture call runs on a helper thread with a 2 s timeout (CaptureTimeout). While a hung call is still
+  stuck, further calls fail at once instead of stacking stuck threads.
+- ScreenStream sets `blocked` and `last_error` at once. wait_first_frame returns immediately when blocked, and the
+  stream retries every 2 s, since the holder may exit.
+- grab_app_window returns None on a capture error, so the session falls back to the full frame.
+  WindowPixels.grab raises CaptureError.
+
+Real-machine check with the guard: while a process held the lock, two more Wingman-style processes reported "another
+process of this program is capturing the screen (pid N: …)" in 0.19 s and grab_main_display raised CaptureBlocked in
+0.00 s. (The check overlapped a benchmark run that had just started; the holder's own frame rate was not measured
+cleanly and is to be rechecked on a free desktop.)
+
+### Native apps and the form on the lean step loop (c685920), real apps, Qwen4, cold
+
+First real runs outside the browser, and the first with the smaller prompt and the stable prefix sent separately.
+
+| Task | Result (ground truth read by the harness) | Whole task | What happened |
+|---|---|---|---|
+| textedit | **pass**: the document's text matches exactly | 9.7 s | Triage: steps. One typing action (both lines), verified from the text area's value. |
+| form | **pass**: 5 of 5 fields, 1 submission | 25 s (was 119 s) | Five actions in two passes, verified, and a clean 5-step macro `fill_contact_form(message, email, full_name, plan)` saved. |
+| calc (51 × 17) | **fail**: display 44,217 = 51 × 51 × 17 | 125 s (timeout) | Clicked 5, 1, Multiply, 1, then decided "the user typed 1 instead of 17", pressed All Clear and started over, twice. After 8 passes it asked for a routine; that one gave up on its own check (it read the "Last Expression" text as the display), and the repair ran out of time. |
+
+- **Step time in the real loop: 1.0–1.7 s to the first action, 1.2–1.9 s per pass**, at about 750 estimated
+  (1,000 reported) input tokens, without a screenshot. Earlier tonight a pass took 3.5–5 s.
+- Why calc failed: every click ends the reply, so a number is entered one digit per pass, and at the pass after
+  the first digit of 17 the model no longer knew the "1" was its own half-finished entry. It has no plan that
+  survives from one pass to the next, and it may not batch clicks even when the buttons it needs stay put.
+- One screen capture took 30 s: another agent's capture test overlapped this run for about 15 s (its check for a
+  running benchmark was clear just before this one started).
+
+Verdict: ordinary app work is now quick when a task is a handful of actions (10–25 s whole task). Multi-step
+entry through single clicks is still fragile. Next: let a reply carry several clicks when their targets stay on
+screen, and let the model leave itself a one-line plan for the next pass.
