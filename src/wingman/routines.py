@@ -119,6 +119,17 @@ class RoutineResult:
     line: int | None = None  # where it stopped: the w.fail() call, or the line that raised
     gave_up: bool = False    # it ended itself with w.fail()
 
+    @property
+    def ended(self) -> str:
+        """How it ended: done, gave up, stalled, budget, stopped (by you) or error."""
+        if self.success:
+            return "done"
+        if self.gave_up:
+            return "gave up"
+        if self.error.startswith(("stalled", "budget")):
+            return self.error.split(":")[0]
+        return "stopped" if self.halted else "error"
+
     def problem(self) -> str:
         """Why it did not succeed, in the words a repair needs."""
         where = f" at line {self.line}" if self.line else ""

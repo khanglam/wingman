@@ -81,6 +81,7 @@ class LiveSession:
         self._task_actions = 0
         self._guard_from = 0  # the loop guard only looks at `recent` from here on (moved on after advice)
         self._look_next = False  # the brain asked for a screenshot
+        self._full_next = False  # ... and for the browser's own UI too
         self._empty_passes = 0  # passes in a row in which the brain did nothing
         self.pixels = pixels
         self.uncover = uncover
@@ -259,7 +260,7 @@ class LiveSession:
         if not early:
             self.check_covered()
         frame = self.screen.latest()
-        obs = self.observer.observe(vision=False, pid=self.target_pid)
+        obs = self._read_app(full=self._full_next)
         self._last_app = obs.app
         changed = self._note_if_nothing_changed(obs)
         image = self._screenshot(obs, frame) if self._wants_screenshot(obs, changed) else None
@@ -320,6 +321,7 @@ class LiveSession:
                         break
                 elif isinstance(item, Look):
                     look = not early
+                    self._full_next = look and item.full
                     break
                 elif isinstance(item, (SkillCall, Automate)):
                     if not early:
@@ -390,6 +392,7 @@ class LiveSession:
 
         self._consume_inputs(early, heard)
         self._look_next = look
+        self._full_next = self._full_next and look
         if early:
             self._status("listening", "")
             return
@@ -512,6 +515,17 @@ class LiveSession:
         message = self.skills.stuck_message()
         self.say(message)
         self._end_task(f"🛑 {message}")
+
+    def _read_app(self, full: bool = False) -> Observation:
+        """The target app's elements. full: without leaving out a browser's own toolbar, bookmarks and menus."""
+        trims = full and getattr(self.observer, "browser_trim", False)
+        if trims:
+            self.observer.browser_trim = False
+        try:
+            return self.observer.observe(vision=False, pid=self.target_pid)
+        finally:
+            if trims:
+                self.observer.browser_trim = True
 
     def _wants_screenshot(self, obs: Observation, changed: bool | None) -> bool:
         """Text first: the element list is enough for most passes, and an image costs ~800 tokens of reading. A

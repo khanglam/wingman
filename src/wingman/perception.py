@@ -25,6 +25,12 @@ TEXT_ROLES = {"AXStaticText", "AXHeading"}
 # Chromium browsers build their web-page accessibility tree only when asked, and asynchronously.
 CHROMIUM_BUNDLES = {"com.google.Chrome", "com.google.Chrome.canary", "com.brave.Browser", "com.microsoft.edgemac",
                     "company.thebrowser.Browser", "com.vivaldi.Vivaldi", "org.chromium.Chromium", "com.operasoftware.Opera"}
+BROWSER_BUNDLES = CHROMIUM_BUNDLES | {"com.apple.Safari", "com.apple.SafariTechnologyPreview", "org.mozilla.firefox"}
+# The browser's own controls the agent may need for a page; everything else around the page (your bookmarks,
+# extension buttons, the profile button, the menu bar) is left out of the list. A first real run's first action was
+# a click on the bookmarks bar's "Apps" button.
+BROWSER_CONTROL_LABELS = {"back", "forward", "reload", "reload this page", "stop", "stop loading this page", "home",
+                          "new tab", "close", "close tab"}
 
 
 @dataclass
@@ -123,6 +129,7 @@ class Observation:
     image_jpeg: bytes | None = None
     pid: int | None = None
     content: int | None = None  # elements inside the page (or window content): few = a canvas or custom UI
+    hidden: list = field(default_factory=list)  # browser chrome left out of `elements` (trim_browser_chrome)
 
     def element(self, eid: int) -> Element | None:
         return next((e for e in self.elements if e.id == eid), None)
@@ -173,6 +180,8 @@ class MacObserver:
         self.max_text = max_text
         self.budget_s = budget_s
         self._manual_ax_pids: set[int] = set()
+        self.browser_trim = True  # in a browser with a page: list the page and only the browser's basic controls
+        self._bundles: dict[int, str] = {}
 
     def observe(self, vision: bool, pid: int | None = None) -> Observation:
         """The frontmost app, or the app with `pid` (even in the background) when given."""
@@ -183,9 +192,9 @@ class MacObserver:
                 pid = None
         if pid is None:
             app_name, pid = frontmost_app()
-        self._content = None
+        self._content, self._hidden = None, []
         elements = self._elements(pid) if pid else []
-        obs = Observation(app=app_name, elements=elements, pid=pid, content=self._content)
+        obs = Observation(app=app_name, elements=elements, pid=pid, content=self._content, hidden=self._hidden)
         if vision:
             raw = capture_main_display()
             import Quartz
@@ -196,6 +205,14 @@ class MacObserver:
             obs.geometry = geo
             obs.image_jpeg = to_jpeg(draw_marks(img, elements, geo))
         return obs
+
+    def _bundle(self, pid: int) -> str:
+        if pid not in self._bundles:
+            from AppKit import NSRunningApplication
+
+            app = NSRunningApplication.runningApplicationWithProcessIdentifier_(pid)
+            self._bundles[pid] = str(app.bundleIdentifier() or "") if app is not None else ""
+        return self._bundles[pid]
 
     def _elements(self, pid: int) -> list[Element]:
         from ApplicationServices import AXUIElementCreateApplication
@@ -240,11 +257,26 @@ class MacObserver:
         if menubar is not None:
             for item in _ax(menubar, "AXChildren") or []:
                 visit(item, 0, menus)
-        out = page + app_ui + menus
+        if page and self.browser_trim and self._bundle(pid) in BROWSER_BUNDLES:
+            out, self._hidden = trim_browser_chrome(page, app_ui, menus)
+        else:
+            out = page + app_ui + menus
         self._content = len(page) if page else len(app_ui)
         for i, e in enumerate(out, 1):
             e.id = i
         return out
+
+
+def trim_browser_chrome(page: list[Element], app_ui: list[Element],
+                        menus: list[Element]) -> tuple[list[Element], list[Element]]:
+    """(listed, left out) for a browser showing a page: the page, then only the address field, back, forward,
+    reload, home, the tabs and their close buttons, and new tab."""
+    kept, dropped = [], []
+    for e in app_ui:
+        keep = (e.role in TEXT_INPUT_ROLES or e.role in ("AXRadioButton", "AXTab", "AXTabButton")
+                or (e.role == "AXButton" and " ".join(e.label.lower().split()) in BROWSER_CONTROL_LABELS))
+        (kept if keep else dropped).append(e)
+    return page + kept, dropped + menus
 
 
 def _enable_web_accessibility(app, pid: int) -> bool:

@@ -23,6 +23,7 @@ from wingman.world import Halt, Locator, World
 
 KINDS = ("macro", "routine")
 DISABLE_AFTER = 3
+HISTORY_KEEP = 3
 _PARAM = re.compile(r"\{(\w+)\}")
 _WORD = re.compile(r"[a-z0-9]+")
 _STOPWORDS = {"a", "an", "the", "to", "in", "on", "of", "for", "and", "with", "my", "me", "it", "please", "then",
@@ -40,6 +41,7 @@ class Skill:
     code: str = ""                                # routine
     steps: list = field(default_factory=list)    # macro: {"action": {...}, "target": Locator dict or None}
     memory: dict = field(default_factory=dict)   # kept between runs (World.memory)
+    history: list = field(default_factory=list)  # routine: the last few replaced versions, for a rollback
     runs: int = 0
     successes: int = 0
     fail_streak: int = 0
@@ -84,6 +86,7 @@ class SkillRunResult:
     halted: bool = False            # stopped from outside: you, or a budget
     actions: int = 0
     seconds: float = 0.0
+    ended: str = ""                 # routine: done, gave up, stalled, budget, stopped, error
 
     def describe(self) -> str:
         if self.success:
@@ -178,6 +181,10 @@ class SkillStore:
                 skill.created = old.created
                 skill.runs, skill.successes, skill.total_seconds = old.runs, old.successes, old.total_seconds
                 skill.memory = skill.memory or old.memory
+                skill.history = list(old.history)
+                if old.kind == "routine" and old.code and old.code != skill.code:
+                    skill.history = (skill.history + [{"version": old.version, "code": old.code,
+                                                       "replaced": now, "why": "learned again"}])[-HISTORY_KEEP:]
                 break
             n += 1
             skill.name = f"{base}_{n}"
@@ -209,6 +216,34 @@ class SkillStore:
         skill.successes += bool(success)
         skill.fail_streak = 0 if success else skill.fail_streak + 1
         skill.total_seconds += max(0.0, seconds)
+        skill.updated = time.time()
+        self._write(skill)
+        return skill
+
+    def rewrite(self, name: str, code: str, note: str = "") -> Skill | None:
+        """A repaired routine replaces the skill's code as a new version; the old code goes into its history (the
+        last HISTORY_KEEP versions), so `wingman skills rollback NAME` can bring it back."""
+        skill = self.get(name)
+        if skill is None:
+            return None
+        skill.history = (skill.history + [{"version": skill.version, "code": skill.code, "replaced": time.time(),
+                                           "why": note}])[-HISTORY_KEEP:]
+        skill.code = code
+        skill.version += 1
+        skill.fail_streak = 0
+        skill.updated = time.time()
+        self._write(skill)
+        return skill
+
+    def rollback(self, name: str) -> Skill | None:
+        """Back to the code before the last rewrite (as a new version). None if there is nothing to go back to."""
+        skill = self.get(name)
+        if skill is None or not skill.history:
+            return None
+        previous = skill.history.pop()
+        skill.code = previous["code"]
+        skill.version += 1
+        skill.fail_streak = 0
         skill.updated = time.time()
         self._write(skill)
         return skill
@@ -335,5 +370,5 @@ def run_skill(skill: Skill, args: dict, world: World) -> SkillRunResult:
     if skill.kind == "macro":
         return replay_macro(skill, args or {}, world)
     r = run_routine(skill.code, world)
-    return SkillRunResult(r.success, r.summary, None, r.error or ("" if r.success else r.summary), r.halted,
-                          r.actions, r.seconds)
+    return SkillRunResult(r.success, r.summary, None, "" if r.success else r.problem(), r.halted, r.actions,
+                          r.seconds, r.ended)

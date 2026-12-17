@@ -21,7 +21,7 @@ from wingman.actions import Action
 from wingman.develop import develop
 from wingman.perception import Observation
 from wingman.runner import resolve, succeeded
-from wingman.skills import Skill, SkillStore, parameterize, run_skill, slugify
+from wingman.skills import Skill, SkillRunResult, SkillStore, parameterize, run_skill, slugify
 from wingman.world import Budget, Halt, World, fmt_duration, locator_for
 
 NO_CHANGE_MARK = " (but NOTHING changed"  # what the session appends to an action that changed nothing
@@ -83,6 +83,7 @@ class Task:
     automate_tried: bool = False
     routine_attempts: int = 0
     candidate: tuple | None = None        # (code, world, goal, seconds) of a routine that says it finished
+    candidate_for: str | None = None      # ... a repair of this saved skill (saved over it when confirmed)
     actions: int = 0
     passes: int = 0                       # brain passes, the verifying ones included
     fast_path: bool = False               # a saved skill ran before any model call
@@ -186,6 +187,13 @@ class SkillDriver:
     def _credit(self, task: Task, success: bool) -> str | None:
         """Save a verified routine as a skill, and record each skill run with the task's verified outcome."""
         name = None
+        if task.candidate_for and task.candidate is not None and self._trusted(task, success) and self.skills:
+            code, world, goal, routine_seconds = task.candidate
+            fixed = self.skills.rewrite(task.candidate_for, code, "repaired after a failed run")
+            if fixed is not None:
+                self.session.log(f"💾 repaired skill {fixed.name} (v{fixed.version}; the previous version is kept)")
+                task.skill_runs[fixed.name] = [True, routine_seconds]
+            task.candidate = None
         if task.candidate is not None and self._trusted(task, success) and self.skills is not None and self._learning:
             code, world, goal, routine_seconds = task.candidate
             memory = world.memory
@@ -401,7 +409,75 @@ class SkillDriver:
         line = f"ran skill {skill.name} -> {result.describe()}"
         sess.recent.append(line)
         sess.log(f"⚡ {line}  ({result.seconds:.1f}s, {result.actions} actions)")
-        return max(result.actions, 1)
+        return max(result.actions, 1) + self._repair_saved(skill, result, world)
+
+    def _repair_saved(self, skill: Skill, result: SkillRunResult, world: World) -> int:
+        """A saved routine failed through its own fault (gave up, stalled, error, budget): repair it from its code
+        and the evidence of this run, instead of only counting the failure. If the task is complete anyway, end it
+        and repair in the background. Returns the actions the repair took."""
+        sess, task = self.session, self._task()
+        if (skill.kind != "routine" or result.success or result.halted or self.coder is None or self.skills is None
+                or result.ended not in ("gave up", "stalled", "budget", "error") or sess._interrupted()):
+            return 0
+        facts = grounding.check(skill.code, world.seen_labels, world.seen_values).report()
+        evidence = {"problem": result.reason, "trace": list(world.trace), "notes": list(world.notes), "facts": facts}
+        goal = skill.description or skill.request or task.goal
+        if self.deliberate is not None:
+            verdict = self.verify(f"the skill {skill.name} ran, though it reported: {result.reason}")
+            if verdict["complete"]:  # done anyway: don't make you wait for the repair
+                try:
+                    look = self.world()
+                    screen, app = look.describe(), look.app()
+                except Halt:
+                    return 0
+                sess._end_task(f"✅ {verdict['evidence'] or 'done'}")  # first: this failed run is counted, then
+                self.learner.submit(f"repairing skill {skill.name}",  # the repair resets the streak
+                                    lambda: self._repair_offline(skill, goal, evidence, screen, app))
+                return 0
+        left = self._s.routine_attempts - task.routine_attempts
+        if left <= 0:
+            return 0
+        sess.log(f"🔧 the skill {skill.name} failed ({result.ended}): repairing it")
+        verify = None
+        if self.deliberate is not None:
+            def verify():
+                verdict = self.verify("the repaired routine says it finished")
+                return None if verdict["complete"] else verdict["missing"]
+        dev = develop(self.coder, goal, lambda memory: self.world(memory=memory), left, code=skill.code,
+                      problem=evidence["problem"], trace=evidence["trace"], notes=evidence["notes"], facts=facts,
+                      verify=verify, stop=sess._interrupted, log=sess.log, status=sess._status,
+                      record=sess.record_event)
+        task.routine_attempts += len(dev.attempts)
+        task.actions += dev.actions
+        if not dev.success:
+            sess.recent.append(f"repaired skill {skill.name} -> did not work either: {dev.problem}")
+            return max(dev.actions, 1)
+        task.candidate = (dev.code, dev.world, goal, dev.result.seconds)
+        task.candidate_for = skill.name
+        sess.recent.append(f"repaired skill {skill.name} -> finished: {dev.result.summary}")
+        if verify is not None:  # confirmed from the screen: done, and the repair is saved when the task ends
+            sess._end_task(f"✅ {(task.verdict or {}).get('evidence') or dev.result.summary}")
+        return max(dev.actions, 1)
+
+    def _repair_offline(self, skill: Skill, goal: str, evidence: dict, screen: str, app: str) -> None:
+        """Learner thread: the task is done, so the repair is written from the failure's evidence without running it.
+        Saved as a new version; the previous one stays in the skill's history."""
+        from wingman.develop import same_program
+        from wingman.routines import RoutineError, validate
+
+        code = author.repair_routine(self.coder, goal, skill.code, evidence["problem"], evidence["trace"], screen,
+                                     app, evidence["notes"], evidence["facts"])
+        try:
+            validate(code)
+        except RoutineError as e:
+            self.session.log(f"(the background repair of {skill.name} was not valid: {e})")
+            return
+        if same_program(code, skill.code):
+            return
+        fixed = self.skills.rewrite(skill.name, code, f"repaired in the background after: {evidence['problem']}")
+        if fixed is not None:
+            self.session.log(f"💾 repaired skill {fixed.name} in the background (v{fixed.version}, not yet run; "
+                             "the previous version is kept)")
 
     # ------------------------------------------------------------------ routines
 

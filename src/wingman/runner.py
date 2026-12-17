@@ -63,6 +63,8 @@ class ActionRunner:
             self.log(f"    🛡  {problem}")
             return f"not done: {problem}"
         target, point, problem = resolve(action, obs)
+        if not problem and action.element is None and point is not None:
+            problem = _browser_chrome_at(obs, point, target)
         if problem:
             self.log(f"    ⚠️  {problem}")
             return f"not done: {problem}"
@@ -203,6 +205,18 @@ class ActionRunner:
             self._saved = now
         except OSError as e:
             self.log(f"⚠️  could not save what works in {obs.app}: {e}")
+
+
+def _browser_chrome_at(obs: Observation, point: tuple[float, float], target: Element | None) -> str | None:
+    """A point click on the browser's own UI that was left out of the list (bookmarks, extensions, profile): not
+    the page the request is about, so refused."""
+    hits = [e for e in getattr(obs, "hidden", []) if e.contains(*point)]
+    hit = min(hits, key=lambda e: e.w * e.h, default=None)
+    if hit is None or (target is not None and target.w * target.h < hit.w * hit.h):
+        return None
+    what = f'{hit.role.removeprefix("AX")} "{hit.label or hit.value}"'
+    return (f"that point is the browser's own {what}, not the page; I only act in the page unless the request is "
+            'about the browser itself (then look with {"action": "look", "full": true})')
 
 
 def resolve(action: Action, obs: Observation) -> tuple[Element | None, tuple[float, float] | None, str | None]:

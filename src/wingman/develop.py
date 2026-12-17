@@ -23,19 +23,7 @@ SAME_PROGRAM = "You returned exactly the same program as before. It fails for th
 
 def ended_as(r: RoutineResult | None) -> str:
     """How a run ended, in one word or two: done, gave up, stalled, budget, stopped, error, not run."""
-    if r is None:
-        return "not run"
-    if r.success:
-        return "done"
-    if r.gave_up:
-        return "gave up"
-    if r.error.startswith("stalled"):
-        return "stalled"
-    if r.error.startswith("budget"):
-        return "budget"
-    if r.halted:
-        return "stopped"
-    return "error"
+    return "not run" if r is None else r.ended
 
 
 @dataclass

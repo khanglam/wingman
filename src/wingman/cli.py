@@ -59,8 +59,9 @@ def build_parser() -> argparse.ArgumentParser:
     bench.add_argument("--config", type=Path)
     apps = sub.add_parser("apps", help="what Wingman knows per app: input methods that work, lessons, skills")
     apps.add_argument("--config", type=Path)
-    sk = sub.add_parser("skills", help="list learned skills; `skills show NAME` prints one, `skills rm NAME` deletes it")
-    sk.add_argument("op", nargs="?", choices=["list", "show", "rm"], default="list")
+    sk = sub.add_parser("skills", help="list learned skills; `skills show NAME` prints one, `skills rm NAME` deletes "
+                                       "it, `skills rollback NAME` undoes its last repair")
+    sk.add_argument("op", nargs="?", choices=["list", "show", "rm", "rollback"], default="list")
     sk.add_argument("name", nargs="?")
     sk.add_argument("--config", type=Path)
     return ap
@@ -314,9 +315,16 @@ def cmd_skills(args) -> int:
     from wingman.skills import SkillStore
 
     store = SkillStore(load_settings(args.config).home)
-    if args.op in ("show", "rm") and not args.name:
+    if args.op in ("show", "rm", "rollback") and not args.name:
         print(f"wingman: skills {args.op} needs a skill name", file=sys.stderr)
         return 2
+    if args.op == "rollback":
+        skill = store.rollback(args.name)
+        if skill is None:
+            print(f"wingman: no earlier version of {args.name!r} to go back to", file=sys.stderr)
+            return 1
+        print(f"{skill.name} is back to its previous code (now v{skill.version}, {len(skill.history)} older kept)")
+        return 0
     if args.op == "rm":
         if not store.delete(args.name):
             print(f"wingman: no skill named {args.name!r}", file=sys.stderr)
@@ -339,6 +347,10 @@ def cmd_skills(args) -> int:
             print(f"{i:>3}. {describe_step(step)}")
         if skill.memory:
             print(f"memory: {skill.memory}")
+        for old in reversed(skill.history):
+            print(f"earlier: v{old.get('version')} ({old.get('why') or 'replaced'}); `wingman skills rollback "
+                  f"{skill.name}` restores the newest of these")
+            break
         return 0
     skills = store.all()
     if not skills:

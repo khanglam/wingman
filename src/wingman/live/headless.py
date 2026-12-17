@@ -245,7 +245,8 @@ def first_frame_problem(screen, timeout: float = 10.0, permitted=None) -> str:
     cause = getattr(screen, "last_error", "") or "the capture call returned nothing in time"
     message = f"no screen frames after {2 * timeout:.0f}s: {cause}"
     if not (permitted or _screen_recording_permitted)():
-        message += " (Screen Recording is off for this app: System Settings → Privacy & Security → Screen Recording)"
+        message += (" (Screen Recording is off for this app: System Settings → Privacy & Security → "
+                    "Screen Recording)")
     return message
 
 

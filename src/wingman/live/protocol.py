@@ -87,7 +87,8 @@ def live_system_prompt(vision: bool, hears_audio: bool, coord_scale: int, max_ba
         vision_note=(", and a screenshot with the ids drawn on it when the list alone is not enough" if vision
                      else ""),
         look_line=('\n{"action": "look"}   (you need to see the screen: you get a screenshot on the next pass)'
-                   if vision else ""),
+                   if vision else "") + ('\n{"action": "look", "full": true}   (only when the request is about the '
+                                         "browser itself: also lists its toolbar, bookmarks and menus)"),
         audio_note=("You also hear the user's newest speech as audio." if hears_audio
                     else "The user's newest words are given as text."),
         coord_note=coord_note,
@@ -153,7 +154,9 @@ class Check:
 
 @dataclass
 class Look:
-    """The brain wants a screenshot on the next pass."""
+    """The brain wants a screenshot on the next pass; full: also the browser's own toolbar, bookmarks and menus."""
+
+    full: bool = False
 
 
 @dataclass
@@ -209,7 +212,7 @@ def parse_line(line: str) -> Action | Heard | Say | Check | SkillCall | Automate
         args = data.get("args") if isinstance(data.get("args"), dict) else {}
         return SkillCall(str(data["name"]).strip(), {str(k): v for k, v in args.items()})
     if isinstance(data, dict) and data.get("action") == "look":
-        return Look()
+        return Look(data.get("full") is True)
     if isinstance(data, dict) and data.get("action") == "automate":
         return Automate(" ".join(str(data.get("goal") or "").split()))
     try:
