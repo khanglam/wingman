@@ -7,7 +7,6 @@ push-to-talk mic · model loading when you switch brains.
 from __future__ import annotations
 
 import threading
-import time
 
 from wingman.author import checker_clients, role_clients
 from wingman.config import Settings
@@ -22,7 +21,7 @@ from wingman.live.watching import start_watching
 from wingman.live.ptt import PushToTalk
 from wingman.live.screen_stream import ScreenStream
 from wingman.live.session import LiveSession
-from wingman.memory import CapabilityStore, Memory, RunLog
+from wingman.memory import CapabilityStore, Memory
 from wingman.perception import MacObserver, host_app_pid
 from wingman.prefs import Prefs
 from wingman.runner import ActionRunner
@@ -92,9 +91,6 @@ def run_panel_app(s: Settings, model: str | None, dry_run: bool, confirm_flag: s
     screen.exclude_window_id = int(panel.window.windowNumber())
     screen.start()
 
-    (s.home / "live").mkdir(parents=True, exist_ok=True)
-    run_log = RunLog(s.home / "live" / f"{time.strftime('%Y%m%d-%H%M%S')}.jsonl")
-
     ears = Ears(s.voice_model, log)
     ears.load_in_background()  # so every brain can hear you, not only omni
     session_box: dict = {}
@@ -109,7 +105,7 @@ def run_panel_app(s: Settings, model: str | None, dry_run: bool, confirm_flag: s
         deliberate, coder = role_clients(s, log)
         triager, verifier = checker_clients(s, log)
         session = LiveSession(s, brain, screen, MacObserver(s.live_screenshot_width, s.max_elements), runner,
-                              control, log=log, run_log=run_log, on_status=panel.set_status, ears=ears,
+                              control, log=log, on_status=panel.set_status, ears=ears,
                               skills=SkillStore(s.home), memory=Memory(s.home), deliberate=deliberate, coder=coder,
                               foreground=foreground, uncover=uncover, pixels=WindowPixelSource(), triager=triager,
                               verifier=verifier, say=speaker, watchers=watch_store)

@@ -23,7 +23,7 @@ def test_the_system_prompt_is_small_and_keeps_the_rules_real_runs_needed():
     full = live_system_prompt(True, False, 1000, 3, True, True, True)
     assert len(full) // 4 <= 520 and len(live_system_prompt(False, False, 0, 3)) // 4 <= 430  # was ~1050
     for rule in ("never type anything the user did not say", "Do exactly what was asked", '"check"', "First:",
-                 "A second check line ends the reply", "Repeat an action only on purpose", "targets stay put", "Stop when the screen shows it is done",
+                 "A second check line ends the reply", "Repeat an action only on purpose", "targets stay put", "without clicking a canvas", "Stop when the screen shows it is done",
                  'replaces what is in it; add "append": true', 'value="" means EMPTY', '"risky": true'):
         assert rule in full, rule
     bare = live_system_prompt(False, False, 0, 3)

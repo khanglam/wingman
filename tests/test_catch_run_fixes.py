@@ -173,3 +173,82 @@ def test_the_coder_is_told_up_front_when_a_request_runs_for_a_while():
     assert '"Play again"' in author.RUNS_A_WHILE and "never earlier" in author.RUNS_A_WHILE
     assert author.RUNS_A_WHILE in author.repair_routine_prompt("keep clicking until it says done", "def run(w): pass",
                                                                "x", [], "")
+
+
+# ---------------------------------------------------------------- 4. API misuse explained
+
+
+def misuse(body):
+    from wingman.routines import run_routine
+    from wingman.sims import SimClock
+
+    from fakes import make_world
+
+    app = counter_app()
+    return run_routine("def run(w):\n" + body, make_world(app, clock=SimClock())).error
+
+
+def test_misuse_of_elements_lists_and_w_gets_a_line_saying_how_to_use_them():
+    assert "TypeError: 'El' object is not subscriptable" in (e := misuse('    w.find(text="Add")[0][0]\n'))
+    assert "HOW TO FIX: an element is one object with no methods" in e and "index the list, not the element" in e
+    assert "HOW TO FIX: an element is one object" in misuse('    w.find(text="Add")[0].click()\n')
+    assert "HOW TO FIX: w.find(...) and w.look() return a list" in misuse('    w.find(text="Add").text\n')
+    e = misuse('    w.type_keys("Left")\n')
+    assert "HOW TO FIX: w has no type_keys; the nearest real methods:" in e and "w.type()" in e
+    assert "HOW TO FIX" not in misuse('    1 / 0\n')
+    from wingman.routines import API_DOC
+
+    assert "Elements are plain data with no methods" in API_DOC
+    from wingman.routines import misuse_hint
+
+    assert "grid.centroid(c)" in misuse_hint(TypeError("'PixelGrid' object is not subscriptable"))
+
+
+# ---------------------------------------------------------------- 5. a run log for every run
+
+
+def test_every_task_gets_its_own_run_folder_with_passes_verdicts_attempts_and_log(tmp_path):
+    import json
+
+    coder = FakeModel(failing(2), name="coder")
+    sess, brain, logs = live_session(tmp_path, [[{"action": "automate", "goal": "count"}], FAIL], counter_app(),
+                                     coder=coder, routine_attempts=2)
+    sess.submit_text("count to nine")
+    run_until_idle(sess)
+    [folder] = list((tmp_path / "runs").iterdir())
+    assert folder.name.endswith("-count-to-nine") and sess.run_dir == folder
+    events = [json.loads(line)["event"] for line in (folder / "run.jsonl").read_text().splitlines()]
+    assert events[0] == "task_start" and "task_end" in events[-2:]  # the ending pass is recorded as it closes
+    assert {"triage", "ladder", "routine_attempt", "pass"} <= set(events)
+    assert 'w.fail("bug number 1")' in (folder / "routines" / "attempt-02.py").read_text()
+    assert "⌨️  count to nine" in (folder / "agent.log").read_text()
+    sess.submit_text("count to ten")
+    run_until_idle(sess)
+    assert len(list((tmp_path / "runs").iterdir())) == 2
+
+
+def test_only_the_newest_runs_are_kept(tmp_path):
+    from wingman.runs import run_dir
+
+    made = [run_dir(tmp_path, f"task {i}", keep=3, now=1_700_000_000 + i) for i in range(5)]
+    assert sorted(p.name for p in tmp_path.iterdir()) == [p.name for p in made[2:]]
+    assert run_dir(tmp_path, "task 4", keep=3, now=1_700_000_004).name.endswith("-task-4-2")
+
+
+def test_wingman_run_prints_the_run_folder_when_it_did_not_succeed(tmp_path, monkeypatch, capsys):
+    from types import SimpleNamespace
+
+    import wingman.cli as cli
+
+    (tmp_path / "c.toml").write_text(f'home = "{tmp_path}"\n')
+
+    class Engine:
+        session = SimpleNamespace(stop_task=lambda: None, run_dir=tmp_path / "runs" / "20261217-101500-play-catch")
+
+        def close(self):
+            pass
+
+    monkeypatch.setattr(cli, "_engine", lambda s, args: Engine())
+    monkeypatch.setattr("wingman.live.console.Console.run_one", lambda self, request: {"success": False})
+    assert cli.main(["run", "play", "catch", "--config", str(tmp_path / "c.toml")]) == 1
+    assert "run log: " in capsys.readouterr().out and "20261217-101500-play-catch" in Engine.session.run_dir.name

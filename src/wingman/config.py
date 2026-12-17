@@ -130,6 +130,7 @@ class Settings:
     step_max_text: int = 40             # ... lines of static text, each shortened to step_text_chars
     step_text_chars: int = 60
     learn: bool = True
+    keep_runs: int = 50                 # run logs kept under <home>/runs, one folder per task (0 = none)
     speak: bool = False                 # say short replies aloud: questions, "done", "I'm stuck", watcher alerts
     home: Path = DEFAULT_HOME
     voice_model: str = "mlx-community/whisper-large-v3-turbo"

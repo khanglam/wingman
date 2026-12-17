@@ -285,7 +285,8 @@ def test_wingman_practice_runs_rounds_through_the_agent(tmp_path, monkeypatch):
     assert calls[0] == (False, "catch them all", 60.0, "Google Chrome")
     assert store.get("play_catch").code.strip() == LEAN.strip()
     assert any(l.startswith("🏁 no better version for 2 rounds: play_catch is at v2") for l in lines)
-    logged = [json.loads(l) for l in next((tmp_path / "practice").glob("play_catch-*.jsonl")).read_text().splitlines()]
+    folder = next((tmp_path / "runs").glob("*-practice-play-catch"))
+    logged = [json.loads(l) for l in (folder / "run.jsonl").read_text().splitlines()]
     assert [r["kept"] for r in logged] == [True, False, False] and logged[0]["change"] == "lean loop"
 
 

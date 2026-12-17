@@ -117,6 +117,9 @@ def cmd_run(args) -> int:
         return 130
     finally:
         agent.close()
+    folder = getattr(agent.session, "run_dir", None)
+    if not result.get("success") and folder is not None:
+        print(f"run log: {folder}")
     return 0 if result.get("success") else 1
 
 
@@ -151,7 +154,7 @@ def cmd_live(args) -> int:
     from wingman.watchers import WatcherStore
     from wingman.live.screen_stream import ScreenStream
     from wingman.live.session import LiveSession
-    from wingman.memory import CapabilityStore, Memory, RunLog
+    from wingman.memory import CapabilityStore, Memory
     from wingman.perception import MacObserver, host_app_pid
     from wingman.runner import ActionRunner
     from wingman.safety import ask_dialog
@@ -181,15 +184,13 @@ def cmd_live(args) -> int:
     if problem:
         print(f"wingman: {problem}", file=sys.stderr)
         return 2
-    (s.home / "live").mkdir(parents=True, exist_ok=True)
-    run_log = RunLog(s.home / "live" / f"{time.strftime('%Y%m%d-%H%M%S')}.jsonl")
     speaker = Speaker(args.say or s.speak)
     watch_store = WatcherStore(s.home)
 
     deliberate, coder = role_clients(s)
     triager, verifier = checker_clients(s)
     session = LiveSession(s, brain, screen, MacObserver(s.screenshot_width, s.max_elements), runner, control,
-                          say=speaker, run_log=run_log, skills=SkillStore(s.home), memory=Memory(s.home),
+                          say=speaker, skills=SkillStore(s.home), memory=Memory(s.home),
                           deliberate=deliberate, coder=coder, foreground=foreground, uncover=uncover,
                           pixels=WindowPixelSource(), triager=triager, verifier=verifier, watchers=watch_store)
     watching = start_watching(session, watch_store, speak=speaker)
@@ -314,6 +315,7 @@ def cmd_skills(args) -> int:
 def cmd_practice(args, make_agent=None, log=print) -> int:
     from wingman.memory import RunLog
     from wingman.practice import practice
+    from wingman.runs import run_dir
     from wingman.skills import SkillStore, score_history
 
     s = load_settings(args.config)
@@ -339,8 +341,9 @@ def cmd_practice(args, make_agent=None, log=print) -> int:
         agent.close()
         print("wingman: practice needs a coder model (coder_model or deliberate_model)", file=sys.stderr)
         return 2
-    (s.home / "practice").mkdir(parents=True, exist_ok=True)
-    run_log = RunLog(s.home / "practice" / f"{skill.name}-{time.strftime('%Y%m%d-%H%M%S')}.jsonl")
+    folder = run_dir(s.home / "runs", f"practice {skill.name}", max(s.keep_runs, 1))
+    run_log = RunLog(folder / "run.jsonl")
+    agent.session.run_log, agent.session.pinned_log = run_log, True  # the runs' verdicts go to the same log
     if skill.app:
         log(f"🏋️  practising {skill.name} in {skill.app}: bring it to the front with the page where it starts")
     try:

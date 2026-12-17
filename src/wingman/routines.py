@@ -19,6 +19,7 @@ import ast
 import builtins
 import collections
 import ctypes
+import difflib
 import itertools
 import math
 import random
@@ -67,6 +68,7 @@ ALLOWED_DUNDERS = {
 API_DOC = """\
 Every element has el.text: the words it shows ("" when it shows none). Read and compare el.text, nothing else.
 Also: el.role ("Button", "TextField", "StaticText", "Link", "CheckBox", ...), el.x, el.y (centre), el.w, el.h.
+Elements are plain data with no methods: act on them through w (w.click(el), w.type("hi", el)).
 (el.label and el.value are the two parts el.text comes from; you rarely need them.)
 
 w.find(role=None, text=None) -> list of elements, in reading order
@@ -444,7 +446,7 @@ def _run(tree: ast.Module, namespace: dict, api: RoutineAPI, result) -> RoutineR
         except (Halt, Finished):
             raise
         except Exception as e:  # noqa: BLE001 - top-level code of the routine failed
-            return result(False, "", f"{type(e).__name__} while loading: {e}{_where(e)}")
+            return result(False, "", f"{type(e).__name__} while loading: {e}{_where(e)}{misuse_hint(e)}")
         run(api)
         return result(False, "", "the routine returned without calling w.done() or w.fail()")
     except Finished as f:
@@ -456,9 +458,43 @@ def _run(tree: ast.Module, namespace: dict, api: RoutineAPI, result) -> RoutineR
     except RecursionError:
         return result(False, "", "RecursionError: the routine recursed too deeply")
     except Exception as e:  # noqa: BLE001 - reported to the author for repair
-        r = result(False, "", f"{type(e).__name__}: {e}{_where(e)}")
+        r = result(False, "", f"{type(e).__name__}: {e}{_where(e)}{misuse_hint(e)}")
         r.line = _line(e)
         return r
+
+
+EL_HINT = ("an element is one object with no methods: read el.text, el.role, el.x, el.y, el.w, el.h and act on it "
+           "with w.click(el) or w.type(text, el); w.find(...) returns a list of them, so index the list, not the "
+           "element")
+LIST_HINT = ("w.find(...) and w.look() return a list of elements: take one from it (els[0], or loop over it) before "
+             "reading .text or passing it to w.click")
+GRID_HINT = ("a pixel grid is one object: grid.at(x, y), grid.box(c), grid.centroid(c), grid.lowest(c), "
+             "grid.highest(c), grid.count(c), grid.find_color(c), grid.width, grid.height; c = (r, g, b) or a list")
+EL_FIELDS = {"text", "role", "label", "value", "x", "y", "w", "h", "id", "enabled", "locator"}
+_MISUSE = re.compile(r"'(\w+)' object (?:has no attribute '(\w+)'|is not (?:subscriptable|iterable|callable))")
+
+
+def misuse_hint(e: BaseException) -> str:
+    """How to use the object a routine misused, in one line the repair can act on ("" when the error alone says
+    enough): an element indexed or given methods, a list read as if it were one element, an unknown w method."""
+    m = _MISUSE.search(str(e))
+    if not m:
+        return ""
+    kind, attr = m.group(1), m.group(2) or ""
+    if kind == "El":
+        hint = EL_HINT
+    elif kind == "PixelGrid":
+        hint = GRID_HINT
+    elif kind == "list" and attr in EL_FIELDS:
+        hint = LIST_HINT
+    elif kind == "RoutineAPI" and attr:
+        names = sorted(n for n in dir(RoutineAPI) if not n.startswith("_"))
+        near = difflib.get_close_matches(attr, names, n=3, cutoff=0.4) or [n for n in names if n in attr][:3]
+        hint = (f"w has no {attr}" + (f"; the nearest real methods: {', '.join(f'w.{n}()' for n in near)}" if near
+                                      else "") + "; only the methods in the API exist")
+    else:
+        return ""
+    return f". HOW TO FIX: {hint}"
 
 
 def _line(e: BaseException) -> int | None:

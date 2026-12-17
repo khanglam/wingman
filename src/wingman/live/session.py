@@ -24,6 +24,7 @@ import queue
 import threading
 import time
 from concurrent.futures import Future
+from pathlib import Path
 from typing import Callable
 
 import numpy as np
@@ -35,8 +36,10 @@ from wingman.live.protocol import (EARLY_SAFE_KINDS, SCREEN_REPLACING_KINDS, Aut
                                    Say, SkillCall, Unknown, Watch, lines, live_system_prompt, parse_line, step_elements)
 from wingman.live.screen_stream import ScreenStream
 from wingman.live.skill_driver import SkillDriver
+from wingman.memory import RunLog
 from wingman.perception import Element, Geometry, Observation, draw_marks, resize_to_width
 from wingman.runner import ActionRunner, resolve
+from wingman.runs import run_dir, write_attempts
 
 MAX_PENDING_AUDIO_S = 30.0
 
@@ -62,9 +65,12 @@ class LiveSession:
         self.observer = observer
         self.runner = runner
         self.control = control
-        self.log = log
+        self._out = log
+        self.log = self._log
         self.say = say or (lambda text: None)
-        self.run_log = run_log
+        self._run_log = run_log
+        self.pinned_log = run_log is not None  # a run log given by the caller: no folder per task
+        self.run_dir: Path | None = None  # this task's folder under <home>/runs (runs.py)
         self.clock = clock
         self.sleep: Callable[[float], None] = time.sleep  # skills wait with this (a seam for tests)
         self.on_status = on_status or (lambda state, detail: None)
@@ -146,6 +152,38 @@ class LiveSession:
         """Carry on with the current request after a takeover pause."""
         self.events.put(("resume", None))
 
+    def _log(self, line: str) -> None:
+        self._out(line)
+        if self.run_dir is not None and not self.pinned_log:
+            try:
+                with (self.run_dir / "agent.log").open("a", encoding="utf-8") as f:
+                    f.write(line + "\n")
+            except OSError:
+                pass
+
+    def _open_run(self, request: str) -> None:
+        """A folder for this task's run log, unless the caller keeps one (the benchmark) or keep_runs is 0."""
+        if self.pinned_log or self.s.keep_runs <= 0 or self.s.home is None:
+            return
+        try:
+            self.run_dir = run_dir(self.s.home / "runs", request, self.s.keep_runs)
+        except OSError as e:
+            self.run_dir, self._run_log = None, None
+            self._out(f"⚠️  no run log for this task: {e}")
+            return
+        self._run_log = RunLog(self.run_dir / "run.jsonl")
+        self.record_event({"event": "task_start", "request": request})
+
+    @property
+    def run_log(self):
+        return self._run_log
+
+    @run_log.setter
+    def run_log(self, log) -> None:
+        """A run log set by a caller is kept for every task (no folder of its own per task)."""
+        self._run_log = log
+        self.pinned_log = log is not None
+
     def call(self, fn: Callable[[], object]) -> Future:
         """Run fn on the session's own thread, between tasks (practice runs a skill version this way, so nothing
         else acts at the same time). Its result, or its exception, arrives in the Future."""
@@ -221,12 +259,12 @@ class LiveSession:
                 text = self._transcribe(payload)
                 if text:
                     self.typed.append(text)
+                    self._new_instruction(text)  # first: a new task opens its run folder
                     self.log(f"🗣  {text}")
-                    self._new_instruction(text)
             elif kind == "text":
                 self.typed.append(payload)
+                self._new_instruction(payload)  # first: a new task opens its run folder
                 self.log(f"⌨️  {payload}")
-                self._new_instruction(payload)
             elif kind == "brain":
                 self.brain = payload
                 self.log(f"🔁 brain: {payload.profile.name}")
@@ -273,6 +311,8 @@ class LiveSession:
         self.steps = 0
         self._empty_passes = 0
         self._want_full = True
+        if not was_active:
+            self._open_run(text or "speech")
         if self.uncover is not None and not was_active:
             self.uncover.new_task()
         self.skills.begin(text, was_active)
@@ -712,12 +752,16 @@ class LiveSession:
             if self.task_active and message.startswith("✅"):
                 self.say(message.removeprefix("✅").strip())  # "done", in one line (a no-op unless speech is on)
             self._status("done" if message.startswith("✅") else "stopped", message.lstrip("✅🛑 "))
+        if self.task_active or message.startswith("stopped"):
+            self.record_event({"event": "task_end", "success": message.startswith("✅"), "message": message})
         self.task_active = False
         self._want_full = self._want_early = False
         self.plan = ""
         self.pending_audio, self.partial_audio, self.typed = [], None, []
         self.runner.release_keys()
         self.skills.finish(message.startswith("✅"), message)
+        if self.run_dir is not None and not self.pinned_log:
+            write_attempts(self.run_dir)
 
     def _interrupt_reason(self) -> str:
         if self.control.killed.is_set():

@@ -399,6 +399,7 @@ class SkillDriver:
             return {"complete": True, "evidence": "", "missing": ""}
         task.verdict = verdict
         task.verified = verdict["complete"]
+        sess.record_event({"event": "verdict", "claim": claim, **verdict})
         said = f"confirmed: {verdict['evidence']}" if verdict["complete"] else f"not done yet: {verdict['missing']}"
         sess.log(f"🔎 {said}")
         return verdict
@@ -440,8 +441,10 @@ class SkillDriver:
             kind, reason = author.triage(self.triager, request)
         except Exception as e:  # noqa: BLE001 - no triage: step as usual
             self.session.log(f"(skipped triage: {e})")
-            return "steps"
-        self.session.log(f"🧭 {kind}" + (f": {reason}" if reason else ""))
+            kind, reason = "steps", f"no triage: {e}"
+        else:
+            self.session.log(f"🧭 {kind}" + (f": {reason}" if reason else ""))
+        self.session.record_event({"event": "triage", "request": request, "kind": kind, "reason": reason})
         return kind
 
     def watch_asked(self) -> tuple[bool, bool]:
@@ -648,6 +651,7 @@ class SkillDriver:
         except Exception as e:  # noqa: BLE001 - no advice; the ladder goes on
             sess.log(f"❌ could not get advice: {e}")
             return 1
+        sess.record_event({"event": "ladder", "step": "rethink", "for_routine": for_routine, "advice": advice})
         if advice:
             task.advice = [advice]
             sess.log(f"💡 {advice}")
@@ -676,6 +680,7 @@ class SkillDriver:
         task = self._task()
         task.automate_tried = True
         task.learnable = False
+        self.session.record_event({"event": "ladder", "step": "automate", "goal": goal or task.goal})
         return self._routine_loop(goal or task.goal or "; ".join(self.session.requests[-1:]))
 
     def unverified(self, check: str) -> int:
@@ -758,6 +763,7 @@ class SkillDriver:
                 else ""
             return self._routine_loop(goal, dev.code, f"{dev.problem}{advice}", world.trace if world else None,
                                       world.notes if world else None, facts)
+        sess.record_event({"event": "ladder", "step": "stop", "why": task.routine_problem or dev.problem})
         sess._end_task(f"🛑 no program for this worked after {task.routine_attempts} tries; the last one: "
                        f"{task.routine_problem or dev.problem}")
         return 0
