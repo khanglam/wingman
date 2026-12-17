@@ -812,3 +812,31 @@ rewrite for fast searches made an int16 copy of the whole full-resolution region
 
 With a colour name instead of an exact colour a round is 2.3 ms. Stall detection, halting and the grounding
 counts are unchanged. Not yet remeasured on the real desktop.
+
+### Full benchmark on the two-speed coder, fast first (9ff271a), real pages and apps, cold: 5 of 8
+
+Default settings: reactive qwen4, coder qwen4-code with qwen4-think as the deep coder after three failed fast
+attempts. Screen capture: 4,396 of 4,396 frames, none slow. This commit predates the blind-run check and colour
+names.
+
+| Task | Result (ground truth) | Whole task | Notes |
+|---|---|---|---|
+| reaction | **pass**: 10 of 10, 0 false starts, median 109 ms | 53 s | |
+| whack | **pass**: 32 hits, 3 misses | 60 s | one program (150 s and two programs with the thinking coder) |
+| form | **pass**: 5 of 5 | 25 s | |
+| calc | **pass**: 867 | 44 s | |
+| textedit | **pass**: exact | 14 s | tear-down: closed 2 documents, quit TextEdit |
+| tictactoe (medium) | **fail**: 22 games, 0 wins, 19 losses, 3 draws | 304 s (timeout) | Attempt 1 was not run: it looked for "Play again" / "Restart", names the prompt itself had suggested, and the pre-run check rejected them as not on screen. Attempt 2 ran and played legally but badly until the timeout; nothing counted as a stall, so nothing was repaired. |
+| tictactoe-random | **fail**: no moves registered | 304 s (timeout) | Attempt 1 refused for `import`; attempts 2 and 3 stalled; the deep attempt, a repair, was cut off at its 12,000-token limit; attempt 5 was running at the timeout. |
+| catch | **fail**: caught 4 (the idle score), 0 key presses | 305 s (timeout) | The program waited for "Game over" / "Final score" / "Time's up" (the page says "Time up: ..."). It was warned once, came back, and ran: one action, then a long explicit wait that the stall rule allows, 267 s. |
+
+Compared with the thinking coder writing first (earlier tonight): tic-tac-toe (medium) passed three times out of
+four (62–213 s; the failure was the line-count guard), reaction passed (72–80 s), whack passed after a repair
+(150 s), and catch got a program that played (10 of 29).
+
+Verdict: "fast first, deep after three failures" is wrong for programs that need strategy, and a thinking
+repair overflows where a thinking first write does not. Change to: the thinking coder writes the first program
+from scratch, the fast coder does the repairs. Also: texts the prompt suggests must not be rejected by the
+pre-run check; an `import` of an allowed module should be dropped, not refused; waiting for a text while the
+screen stays still must count as a stall; and a program that keeps acting without getting anywhere needs a
+periodic review.
