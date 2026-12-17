@@ -14,6 +14,7 @@ class Prefs:
     live_model: str | None = None
     confirm: str | None = None
     show_transcript: bool = False
+    speak_replies: bool = False
 
     @classmethod
     def load(cls, home: Path) -> "Prefs":

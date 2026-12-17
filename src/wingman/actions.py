@@ -9,7 +9,7 @@ from dataclasses import asdict, dataclass
 POINTER_KINDS = {"click", "double_click", "right_click"}
 KINDS = POINTER_KINDS | {"type", "key", "scroll", "select", "open_app", "open_url", "wait", "done", "ask_user"}
 # Only skills use these (through the World); a model's reply never contains them.
-SKILL_KINDS = {"adjust", "key_down", "key_up"}
+SKILL_KINDS = {"adjust", "key_down", "key_up", "click_at"}
 
 
 class ActionParseError(ValueError):
@@ -33,6 +33,8 @@ class Action:
     success: bool = True
     question: str | None = None
     risky: bool = False
+    button: str = "left"  # click_at
+    count: int = 1        # click_at: 2 = double click
 
     @property
     def targets_screen(self) -> bool:
@@ -48,6 +50,7 @@ class Action:
             "select": lambda: f"choose {self.text!r} in {self._target()}",
             "adjust": lambda: f"adjust {self._target()} by {self.dy}",
             "key_down": lambda: f"hold {self.keys}",
+            "click_at": lambda: f"{'double-' if self.count == 2 else ''}click at ({self.x:.0f}, {self.y:.0f})",
             "key_up": lambda: f"release {self.keys}",
             "scroll": lambda: f"scroll {self.dy}" + (f" at {self._target()}" if self.targets_screen else ""),
             "open_app": lambda: f"open app {self.app}",
@@ -64,7 +67,10 @@ class Action:
         return f"({self.x:.0f}, {self.y:.0f})"
 
     def to_dict(self) -> dict:
-        return {k: v for k, v in asdict(self).items() if v not in (None, "", False) or k == "kind"}
+        d = {k: v for k, v in asdict(self).items() if v not in (None, "", False) or k == "kind"}
+        if self.kind != "click_at":
+            d.pop("button", None), d.pop("count", None)
+        return d
 
 
 _FENCE = re.compile(r"^```(?:json)?\s*|\s*```$", re.MULTILINE)

@@ -6,7 +6,7 @@
                  “open notes and make a groceries list”                    captions: what you said,
                  Opening Notes                                             what it's doing; they fade
                                                                            (click-through window)
-  ⋯ menu: Model ▸ · Ask before ▸ · Talk key ▸ · Show transcript · Quit
+  ⋯ menu: Model ▸ · Ask before ▸ · Talk key ▸ · Show transcript · Speak replies · Quit
   Asking for your OK turns the pill amber:  ●  Allow clicking “Send”?        [Deny] [Allow ↩]
 
 The pill is a non-activating panel: clicking or typing in it never takes focus away from the app Wingman is
@@ -175,10 +175,12 @@ class Panel(NSObject):
         self.on_talk_key_preset: Callable[[str], None] = noop
         self.on_record_talk_key: Callable[[], None] = noop
         self.on_transcript_toggled: Callable[[bool], None] = noop
+        self.on_speak_toggled: Callable[[bool], None] = noop
         self.on_quit: Callable[[], None] = noop
         self._models, self._current_model, self._ask_mode = models, current, ask_mode
         self._talk_label = talk_label
         self._show_transcript = show_transcript
+        self._speak_replies = False  # set by the app after construction, from prefs / --say
         self._state = "idle"
         self._confirm_event: threading.Event | None = None
         self._confirm_answer = False
@@ -473,6 +475,7 @@ class Panel(NSObject):
                 talk + [NSMenuItem.separatorItem(), item("Record a key or mouse button…", "recordTalkKey:")])
         menu.addItem_(NSMenuItem.separatorItem())
         menu.addItem_(item("Show transcript", "toggleTranscript:", None, self._show_transcript))
+        menu.addItem_(item("Speak replies", "toggleSpeak:", None, self._speak_replies))
         menu.addItem_(NSMenuItem.separatorItem())
         menu.addItem_(item("Quit Wingman", "quitClicked:"))
         menu.popUpMenuPositioningItem_atLocation_inView_(None, (0, -6), sender)
@@ -497,6 +500,10 @@ class Panel(NSObject):
     def toggleTranscript_(self, it):
         self._set_transcript_visible(not self._show_transcript)
         self.on_transcript_toggled(self._show_transcript)
+
+    def toggleSpeak_(self, it):
+        self._speak_replies = not self._speak_replies
+        self.on_speak_toggled(self._speak_replies)
 
     # ------------------------------------------------------------------ other actions (main thread)
 

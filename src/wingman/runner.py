@@ -19,7 +19,7 @@ from wingman.lanes import Outcome
 from wingman.perception import TEXT_INPUT_ROLES, Element, Observation
 from wingman.safety import needs_confirmation
 
-HOST_BLOCKED_KINDS = POINTER_KINDS | {"type", "key", "scroll", "select", "adjust", "key_down", "key_up"}
+HOST_BLOCKED_KINDS = POINTER_KINDS | {"type", "key", "scroll", "select", "adjust", "key_down", "key_up", "click_at"}
 # Where "it said it worked but nothing changed" points at the method, not at a no-op target: text that did not go
 # in, a scroll that did not move, an option that was not chosen. A click on a disabled button or an occupied
 # square legitimately changes nothing, so clicks are never marked.
@@ -43,7 +43,6 @@ class ActionRunner:
         self.capabilities = capabilities
         self.last: tuple[int | None, str, Outcome | None] | None = None  # (pid, app, outcome) of the last action
         self._strikes: dict[tuple[str, str, str], int] = {}
-        self._bundles: dict[int, str] = {}
         self._saved: list | None = None
         self._observe: Callable[[int | None], Observation] | None = None  # for checking that typed text landed
         self.sleep: Callable[[float], None] = time.sleep
@@ -62,7 +61,11 @@ class ActionRunner:
                        "bring the target app to the front first (open_app)")
             self.log(f"    🛡  {problem}")
             return f"not done: {problem}"
-        target, point, problem = resolve(action, obs)
+        if action.kind == "click_at":  # a skill's click at a screen point (points, like el.x): no screenshot involved
+            point = (float(action.x), float(action.y))
+            target, problem = obs.element_at(*point), None
+        else:
+            target, point, problem = resolve(action, obs)
         if not problem and action.element is None and point is not None:
             problem = _browser_chrome_at(obs, point, target)
         if problem:
@@ -96,6 +99,13 @@ class ActionRunner:
     def _execute(self, action: Action, target: Element | None, point, pid: int | None):
         ref = target.ref if target else None
         k, ex = action.kind, self.executor
+        if k == "click_at":
+            if not hasattr(ex, "click_at"):
+                raise RuntimeError("this executor cannot click at a point")
+            result = ex.click_at(point, pid, action.button, action.count)
+            if isinstance(result, Outcome) and not result.ok:
+                raise RuntimeError(f"could not click there: {result.detail}")
+            return result
         if k in ("select", "adjust", "key_down", "key_up"):
             method = "select_option" if k == "select" else k
             if not hasattr(ex, method):
@@ -134,7 +144,7 @@ class ActionRunner:
         field = min(twins, key=lambda e: (e.center[0] - cx) ** 2 + (e.center[1] - cy) ** 2)
         if " ".join(action.text.split()).lower() in " ".join(field.value.split()).lower():
             return None
-        if outcome is not None and outcome.method and obs.pid is not None and (bundle := self._bundle(obs.pid)):
+        if outcome is not None and outcome.method and (bundle := outcome.bundle):
             driver = getattr(self.executor, "driver", None)
             if driver is not None:
                 cap = driver.mark_failed(bundle, "type", outcome.method)
@@ -160,11 +170,9 @@ class ActionRunner:
         if self.last is None or self.last[2] is None:
             return
         pid, app, o = self.last
-        if not o.ok or o.kind not in NO_EFFECT_SUSPECT_KINDS or not o.method or pid is None:
+        if not o.ok or o.kind not in NO_EFFECT_SUSPECT_KINDS or not o.method or not o.bundle:
             return
-        bundle = self._bundle(pid)
-        if not bundle:
-            return
+        bundle = o.bundle
         key = (bundle, o.kind, o.method)
         if changed:
             self._strikes.pop(key, None)
@@ -180,15 +188,6 @@ class ActionRunner:
             self.capabilities.merge([cap], {bundle: app})
             self._saved = self._snapshot()
 
-    def _bundle(self, pid: int) -> str:
-        if pid not in self._bundles:
-            backend = getattr(self.executor, "backend", None)
-            try:
-                self._bundles[pid] = backend.inspect(pid, None, None).bundle if backend is not None else ""
-            except Exception:  # noqa: BLE001 - unknown app: nothing to learn
-                self._bundles[pid] = ""
-        return self._bundles[pid]
-
     def _snapshot(self) -> list:
         caps = self.executor.capabilities() if hasattr(self.executor, "capabilities") else []
         return sorted((c.bundle, c.kind, c.method, c.ok) for c in caps)
@@ -199,7 +198,7 @@ class ActionRunner:
         now = self._snapshot()
         if now == self._saved:
             return
-        bundle = self._bundle(obs.pid) if obs.pid is not None else ""
+        bundle = self.last[2].bundle if self.last and self.last[2] is not None else ""
         try:
             self.capabilities.merge(self.executor.capabilities(), {bundle: obs.app} if bundle else {})
             self._saved = now

@@ -9,7 +9,7 @@ import pytest
 from fakes import FakeApp, live_session, run_until_idle
 from wingman.actions import Action, parse_action
 from wingman.control import Control
-from wingman.etiquette import ForegroundPolicy, UncoverPolicy, acting_marker, mac_executor
+from wingman.etiquette import ForegroundPolicy, UncoverPolicy, mac_executor
 from wingman.lanes import BACKGROUND, FOREGROUND, Capability, Outcome, Target
 from wingman.live.protocol import live_system_prompt
 from wingman.memory import CapabilityStore
@@ -55,7 +55,7 @@ class LaneExecutor:
         self.calls.append(("execute", action.kind, getattr(ref, "label", None)))
         if isinstance(ref, Element):
             self.app.execute(action, point, pid, ref)
-        return Outcome(True, action.kind, self.method, self.lane, self.lane == FOREGROUND)
+        return Outcome(True, action.kind, self.method, self.lane, self.lane == FOREGROUND, bundle=BUNDLE)
 
     def select_option(self, ref, option, pid=None):
         self.calls.append(("select", getattr(ref, "label", None), option))
@@ -151,16 +151,12 @@ def test_click_through_returns_the_outcome_and_passes_everything_else_on():
     assert ex.released == 1
 
 
-def test_the_real_executor_is_wired_to_the_policy_and_a_short_acting_window():
+def test_the_real_executor_is_wired_to_the_policy_and_the_input_watcher():
     control = Control()
     policy = ForegroundPolicy(control)
     ex = mac_executor(control, policy)
     assert ex.driver.on_foreground == policy.before_foreground
-    ex.backend._on_acting(0.25)
-    assert control._acting_until - time.monotonic() <= 0.06
-    marker = acting_marker(control, cap=0.05)
-    marker(5)
-    assert control._acting_until - time.monotonic() <= 0.06
+    assert ex.backend._on_acting == control.mark_acting  # the executor marks only real HID events now
 
 
 # ---------------------------------------------------------------- capability memory

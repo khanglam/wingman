@@ -17,6 +17,8 @@ from wingman.executor import DryRunExecutor
 from wingman.live.brains import make_brain
 from wingman.live.ears import Ears
 from wingman.live.protocol import reactive_profile
+from wingman.live.speech import Speaker
+from wingman.live.watching import start_watching
 from wingman.live.ptt import PushToTalk
 from wingman.live.screen_stream import ScreenStream
 from wingman.live.session import LiveSession
@@ -25,6 +27,7 @@ from wingman.perception import MacObserver, host_app_pid
 from wingman.prefs import Prefs
 from wingman.runner import ActionRunner
 from wingman.skills import SkillStore
+from wingman.watchers import WatcherStore
 from wingman.world import WindowPixelSource
 from wingman.talkkey import parse_talk_key
 
@@ -47,7 +50,8 @@ class ClickThrough:
         return getattr(self.executor, name)
 
 
-def run_panel_app(s: Settings, model: str | None, dry_run: bool, confirm_flag: str | None = None) -> int:
+def run_panel_app(s: Settings, model: str | None, dry_run: bool, confirm_flag: str | None = None,
+                  say: bool = False) -> int:
     from wingman.live import panel as ui
 
     prefs = Prefs.load(s.home)
@@ -63,6 +67,9 @@ def run_panel_app(s: Settings, model: str | None, dry_run: bool, confirm_flag: s
     models = [(name, p.provider == "mlx-omni") for name, p in sorted(s.models.items())]
     panel = ui.Panel.alloc().initWithModels_current_askMode_talkLabel_showTranscript_(
         models, profile.name, ask_mode, talk_key.label, prefs.show_transcript)
+    speaker = Speaker(say or s.speak or prefs.speak_replies)
+    panel._speak_replies = speaker.enabled
+    watch_store = WatcherStore(s.home)
 
     def log(line: str) -> None:
         print(line, flush=True)
@@ -105,8 +112,9 @@ def run_panel_app(s: Settings, model: str | None, dry_run: bool, confirm_flag: s
                               control, log=log, run_log=run_log, on_status=panel.set_status, ears=ears,
                               skills=SkillStore(s.home), memory=Memory(s.home), deliberate=deliberate, coder=coder,
                               foreground=foreground, uncover=uncover, pixels=WindowPixelSource(), triager=triager,
-                              verifier=verifier)
+                              verifier=verifier, say=speaker, watchers=watch_store)
         session_box["s"] = session
+        session_box["watching"] = start_watching(session, watch_store, speak=speaker)
         panel.set_status("idle", "")
         log(f"Ready · brain: {profile.name} · hold {control.talk_key.label} to talk")
         session.run_forever(stop)
@@ -174,8 +182,16 @@ def run_panel_app(s: Settings, model: str | None, dry_run: bool, confirm_flag: s
         prefs.show_transcript = on
         prefs.save(s.home)
 
+    def speak_toggled(on: bool) -> None:
+        speaker.enabled = on
+        prefs.speak_replies = on
+        prefs.save(s.home)
+        log(f"⚙️  speak replies: {'on' if on else 'off'}")
+
     def quit_all() -> None:
         runner.release_keys()
+        if "watching" in session_box:
+            session_box["watching"].stop(timeout=1.0)
         stop.set()
         screen.stop()
         control.stop()
@@ -192,6 +208,7 @@ def run_panel_app(s: Settings, model: str | None, dry_run: bool, confirm_flag: s
     panel.on_talk_key_preset = lambda name: use_talk_key(parse_talk_key(name))
     panel.on_record_talk_key = record_talk_key
     panel.on_transcript_toggled = transcript_toggled
+    panel.on_speak_toggled = speak_toggled
     control.on_talk_key = lambda down: on_talk_press() if down else on_talk_release()
 
     threading.Thread(target=boot, name="wingman-session", daemon=True).start()

@@ -17,6 +17,7 @@ def _common(p: argparse.ArgumentParser) -> None:
     p.add_argument("--confirm", choices=CONFIRM_MODES, help="which actions need your OK (default: risky)")
     p.add_argument("--dry-run", action="store_true", help="decide but don't act: print what it would do")
     p.add_argument("--no-learn", action="store_true", help="don't read or write lessons")
+    p.add_argument("--say", action="store_true", help="speak short replies aloud (questions, done, stuck, alerts)")
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -31,7 +32,6 @@ def build_parser() -> argparse.ArgumentParser:
     _common(live)
     live.add_argument("--terminal", action="store_true", help="no panel: type in this terminal, hold the talk key "
                                                               "(right ⌥) to speak")
-    live.add_argument("--say", action="store_true", help="speak replies aloud (terminal mode)")
     doc = sub.add_parser("doctor", help="check macOS permissions and model availability")
     doc.add_argument("--config", type=Path)
     mod = sub.add_parser("models", help="list model profiles and whether each is reachable")
@@ -52,6 +52,10 @@ def build_parser() -> argparse.ArgumentParser:
     bench.add_argument("--keep", type=Path, help="folder for each run's log, run log and routine attempts "
                                                  "(default: ~/.wingman/bench/runs/<date-time>/, kept with --fresh too)")
     bench.add_argument("--config", type=Path)
+    watch = sub.add_parser("watch", help="your watchers ('tell me when ...'); `watch rm ID`, `watch on|off ID`")
+    watch.add_argument("op", nargs="?", choices=["list", "rm", "on", "off"], default="list")
+    watch.add_argument("id", nargs="?")
+    watch.add_argument("--config", type=Path)
     apps = sub.add_parser("apps", help="what Wingman knows per app: input methods that work, lessons, skills")
     apps.add_argument("--config", type=Path)
     sk = sub.add_parser("skills", help="list learned skills; `skills show NAME` prints one, `skills rm NAME` deletes "
@@ -84,7 +88,7 @@ def _engine(s: Settings, args):
     from wingman.safety import ask_dialog
 
     return HeadlessAgent(s, model=getattr(args, "model", None), confirm=ask_dialog, log=print,
-                         executor=DryRunExecutor(print) if args.dry_run else None)
+                         executor=DryRunExecutor(print) if args.dry_run else None, speak=args.say)
 
 
 def cmd_run(args) -> int:
@@ -129,6 +133,9 @@ def cmd_live(args) -> int:
     from wingman.live.headless import first_frame_problem
     from wingman.live.protocol import reactive_profile
     from wingman.live.ptt import PushToTalk
+    from wingman.live.speech import Speaker
+    from wingman.live.watching import start_watching
+    from wingman.watchers import WatcherStore
     from wingman.live.screen_stream import ScreenStream
     from wingman.live.session import LiveSession
     from wingman.memory import CapabilityStore, Memory, RunLog
@@ -142,7 +149,7 @@ def cmd_live(args) -> int:
     if not args.terminal:
         from wingman.live.app import run_panel_app
 
-        return run_panel_app(s, args.model, args.dry_run, args.confirm)
+        return run_panel_app(s, args.model, args.dry_run, args.confirm, say=args.say)
     profile = s.profile(args.model or s.live_model)
     brain = make_brain(reactive_profile(profile, s.live_max_tokens))
     if hasattr(brain, "load"):
@@ -163,16 +170,16 @@ def cmd_live(args) -> int:
         return 2
     (s.home / "live").mkdir(parents=True, exist_ok=True)
     run_log = RunLog(s.home / "live" / f"{time.strftime('%Y%m%d-%H%M%S')}.jsonl")
-    say = None
-    if args.say:
-        from wingman.voice import say
+    speaker = Speaker(args.say or s.speak)
+    watch_store = WatcherStore(s.home)
 
     deliberate, coder = role_clients(s)
     triager, verifier = checker_clients(s)
     session = LiveSession(s, brain, screen, MacObserver(s.screenshot_width, s.max_elements), runner, control,
-                          say=say, run_log=run_log, skills=SkillStore(s.home), memory=Memory(s.home),
+                          say=speaker, run_log=run_log, skills=SkillStore(s.home), memory=Memory(s.home),
                           deliberate=deliberate, coder=coder, foreground=foreground, uncover=uncover,
-                          pixels=WindowPixelSource(), triager=triager, verifier=verifier)
+                          pixels=WindowPixelSource(), triager=triager, verifier=verifier, watchers=watch_store)
+    watching = start_watching(session, watch_store, speak=speaker)
     if not brain.hears_audio:  # speech to text, as in the panel, so every brain can be talked to
         from wingman.live.ears import Ears
 
@@ -206,6 +213,7 @@ def cmd_live(args) -> int:
         print()
     finally:
         runner.release_keys()
+        watching.stop(timeout=1.0)
         screen.stop()
         control.stop()
     return 0
@@ -305,6 +313,32 @@ def cmd_skills(args) -> int:
 BENCH_UNSUPPORTED: dict[str, str] = {}
 
 
+def cmd_watch(args) -> int:
+    from wingman.watchers import WatcherStore
+
+    store = WatcherStore(load_settings(args.config).home)
+    if args.op != "list":
+        if not args.id:
+            print(f"wingman: watch {args.op} needs a watcher id (see: wingman watch)", file=sys.stderr)
+            return 2
+        done = store.delete(args.id) if args.op == "rm" else store.set_enabled(args.id, args.op == "on")
+        if not done:
+            print(f"wingman: no watcher {args.id!r}", file=sys.stderr)
+            return 1
+        print({"rm": f"deleted {args.id}", "on": f"{args.id} is on", "off": f"{args.id} is off"}[args.op])
+        return 0
+    watchers = store.all()
+    if not watchers:
+        print("no watchers: ask in `wingman live`, e.g. \"tell me when the download finishes\"")
+    for w in watchers:
+        print(w.summary())
+        if w.last_error:
+            print(f"   last error: {w.last_error}")
+        if w.last_fired:
+            print(f"   fired {w.fire_count}× · last: {w.last_detail}")
+    return 0
+
+
 def cmd_apps(args) -> int:
     from wingman.memory import CapabilityStore, Memory
     from wingman.skills import SkillStore
@@ -372,7 +406,8 @@ def cmd_bench(args, make_agent=None, suite=None, log=print) -> int:
 
     if make_agent is None:
         from wingman.live.headless import HeadlessAgent as make_agent
-    agent = make_agent(s, home=new_home() if args.fresh else None, confirm=lambda description, reason: True, log=log)
+    agent = make_agent(s, home=new_home() if args.fresh else None, confirm=lambda description, reason: True, log=log,
+                       watch=False)  # your own watchers stay out of benchmark runs
 
     def run_request(request: str, timeout: float) -> dict:
         if args.fresh and agent.runs_done():
@@ -414,7 +449,8 @@ def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
     try:
         return {"run": cmd_run, "chat": cmd_chat, "live": cmd_live, "doctor": cmd_doctor,
-                "models": cmd_models, "skills": cmd_skills, "apps": cmd_apps, "bench": cmd_bench}[args.cmd](args)
+                "models": cmd_models, "skills": cmd_skills, "apps": cmd_apps, "watch": cmd_watch,
+                "bench": cmd_bench}[args.cmd](args)
     except (KeyError, ValueError, FileNotFoundError, RuntimeError) as e:
         print(f"wingman: {e}", file=sys.stderr)
         return 2

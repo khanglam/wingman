@@ -274,7 +274,8 @@ def test_typing_that_did_not_land_is_reported_and_held_against_the_method(tmp_pa
             return Capability(bundle, kind, method, BACKGROUND, False, 0.0)
 
         def execute(self, action, point, pid=None, ref=None):
-            return Outcome(True, action.kind, "ax_selected_text", BACKGROUND)  # says ok, types nothing
+            return Outcome(True, action.kind, "ax_selected_text", BACKGROUND,  # says ok, types nothing
+                           bundle="com.google.Chrome")
 
     sess, brain, logs = live_session(tmp_path, [[{"action": "type", "text": "ada@example.com", "element": 1}],
                                                 [{"action": "done", "summary": "x", "success": False}]], app)

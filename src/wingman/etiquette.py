@@ -61,17 +61,11 @@ class ForegroundPolicy:
         self._last_used = self.clock()
 
 
-def acting_marker(control, cap: float = 0.05) -> Callable[[float], None]:
-    """The executor's on_acting hook, capped: every event it posts is tagged, so the input watcher already tells
-    them apart, and a long acting window after each event would hide your input during a fast loop."""
-    return lambda seconds: control.mark_acting(min(seconds, cap))
-
-
 def mac_executor(control, foreground: ForegroundPolicy):
     """The real executor, wired to the input watcher (its events are not you) and to the foreground policy."""
     from wingman.executor import MacExecutor
 
-    return MacExecutor(on_acting=acting_marker(control), on_foreground=foreground.before_foreground)
+    return MacExecutor(on_acting=control.mark_acting, on_foreground=foreground.before_foreground)
 
 
 class UncoverPolicy:

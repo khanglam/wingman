@@ -79,11 +79,14 @@ w.scroll(dy, el=None)                negative = down
 w.select(el, "Medium")               choose an option in a pop-up menu or drop-down
 w.adjust(el, 3)                      move a slider or stepper by steps (negative = down)
 w.key_down("left") / w.key_up("left")  hold and release a key (games); held keys are released when it ends
+w.click_at(x, y)                     click at a screen point: uses your real cursor briefly; only for things with
+                                     no element (a canvas, a game board)
 w.window() -> (x, y, w, h)           the app's window, in the same screen points as el.x / el.y
 w.pixel(x, y) -> (r, g, b)           colour at a screen point, captured fresh on every call
 w.pixels(x, y, w, h) -> grid         grid.at(x, y) -> (r, g, b); grid.find_color((r, g, b)) -> [(x, y), ...];
                                      grid.box((r, g, b)) -> (x, y, w, h) or None. Colours come as the display
                                      shows them (pure red may read (234, 51, 35)): these match within tol=60
+A pixel-reading loop runs well at 20-30 Hz: w.wait(0.03) to w.wait(0.05) per round.
 w.open_app("Notes") / w.open_url("https://...")
 w.wait(seconds)
 w.wait_change(timeout=3) -> bool     waits until the screen changes (compared with your last read, or with just
@@ -159,7 +162,7 @@ def validate(code: str) -> ast.Module:
     except SyntaxError as e:
         raise RoutineError(f"syntax error on line {e.lineno}: {e.msg}") from None
     for node in ast.walk(tree):
-        problem = _problem(node)
+        problem = node_problem(node)
         if problem:
             raise RoutineError(f"line {getattr(node, 'lineno', '?')}: {problem}")
     if not any(isinstance(n, ast.FunctionDef) and n.name == "run" for n in tree.body):
@@ -167,7 +170,8 @@ def validate(code: str) -> ast.Module:
     return tree
 
 
-def _problem(node: ast.AST) -> str | None:
+def node_problem(node: ast.AST) -> str | None:
+    """Why one syntax node is not allowed in a routine (or a watcher's check), or None."""
     if isinstance(node, (ast.Import, ast.ImportFrom)):
         return "import is not allowed (math, random, re, itertools, collections and time are already available)"
     if isinstance(node, FORBIDDEN_NODES):
@@ -244,6 +248,7 @@ class RoutineAPI:
     def adjust(self, el, steps): return self._call("adjust", el, steps)
     def key_down(self, keys): return self._call("key_down", keys)
     def key_up(self, keys): return self._call("key_up", keys)
+    def click_at(self, x, y, button="left", count=1): return self._call("click_at", x, y, button, count)
     def window(self): return self._call("window")
     def pixel(self, x, y): return self._call("pixel", x, y)
     def pixels(self, x, y, w, h): return self._call("pixels", x, y, w, h)
@@ -257,7 +262,8 @@ class RoutineAPI:
         return self._world.memory
 
 
-def _namespace(api: RoutineAPI) -> dict:
+def restricted_namespace(api) -> dict:
+    """The globals model-written code runs with: `api` behind print/time.sleep, safe builtins, a few modules."""
     rng = random.Random()
     safe_builtins = {name: getattr(builtins, name) for name in SAFE_BUILTINS}
     safe_builtins["print"] = lambda *a, **k: api.note(" ".join(str(x) for x in a))
@@ -293,7 +299,7 @@ def run_routine(code: str, world: World, max_lines: int = 5_000_000) -> RoutineR
     except RoutineError as e:
         return result(False, "", f"invalid routine: {e}")
     api = RoutineAPI(world)
-    namespace = _namespace(api)
+    namespace = restricted_namespace(api)
     def tracer(frame, event, arg):
         # Counts lines run since the routine last used the World, so a loop that never touches it is stopped
         # while a routine that keeps working can run for hours. Also checks stop/speech every few lines.
@@ -351,3 +357,7 @@ def _line(e: BaseException) -> int | None:
 def _where(e: BaseException) -> str:
     line = _line(e)
     return f" (line {line} of the routine)" if line else ""
+
+
+_problem = node_problem  # older names, still imported elsewhere
+_namespace = restricted_namespace

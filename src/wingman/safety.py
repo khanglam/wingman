@@ -32,7 +32,7 @@ def needs_confirmation(action: Action, target: Element | None, mode: str) -> str
         return "every action needs confirmation (--confirm all)"
     if action.risky:
         return "the model flagged this action as risky"
-    if action.kind in POINTER_KINDS and target is not None:
+    if action.kind in POINTER_KINDS | {"click_at"} and target is not None:
         label = f"{target.label} {target.value}"
         if m := RISKY_LABEL.search(label):
             return f"it clicks {target.role.removeprefix('AX')} \"{target.label or target.value}\" ({m.group(0)!r})"

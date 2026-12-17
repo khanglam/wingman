@@ -643,3 +643,6 @@ class _Executing:
             return self.runner.run(action, obs, coord_scale)
         finally:
             self.control.executing.clear()
+
+    def __getattr__(self, name):  # executor, host_pid, ...: the runner's
+        return getattr(self.runner, name)

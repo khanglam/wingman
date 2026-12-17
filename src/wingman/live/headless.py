@@ -15,8 +15,11 @@ from typing import Callable
 
 from wingman.config import Settings
 from wingman.live.protocol import reactive_profile
+from wingman.live.speech import Speaker
+from wingman.live.watching import start_watching
 from wingman.memory import CapabilityStore, Memory, RunLog
 from wingman.skills import SkillStore
+from wingman.watchers import WatcherStore
 
 FRONT_TIMEOUT = 10.0
 STOP_GRACE = 5.0
@@ -32,9 +35,11 @@ class HeadlessAgent:
                  shots_dir: Path | None = None, learn_timeout: float = 120.0, *, brain=None, observer=None,
                  executor=None, screen=None, control=None, clients: tuple | None = None, checkers: tuple | None = None,
                  frontmost: Callable[[], tuple[str, int | None]] | None = None, uncover=None, pixels=None,
+                 speak: bool = False, watch: bool = True,
                  clock: Callable[[], float] = time.monotonic, poll: float = 0.1):
-        """confirm: answers "may I do this risky action?"; default: deny (nobody is watching). The keyword-only
-        arguments replace the real desktop pieces (tests pass fakes)."""
+        """confirm: answers "may I do this risky action?"; default: deny (nobody is watching). speak: short
+        replies aloud. watch: run your watchers (watchers.py) while it is up. The other keyword-only arguments
+        replace the real desktop pieces (tests pass fakes)."""
         from wingman.author import checker_clients, role_clients
         from wingman.etiquette import ForegroundPolicy, UncoverPolicy, mac_executor
         from wingman.live.session import LiveSession
@@ -102,7 +107,10 @@ class HeadlessAgent:
                                    clock=clock, on_status=self._on_status, skills=SkillStore(settings.home),
                                    memory=Memory(settings.home), deliberate=deliberate, coder=coder,
                                    foreground=foreground, uncover=uncover, pixels=pixels, triager=checkers[0],
-                                   verifier=checkers[1])
+                                   verifier=checkers[1], say=Speaker(speak or settings.speak),
+                                   watchers=WatcherStore(settings.home) if watch else None)
+        self.watching = start_watching(self.session, self.session.watchers, speak=self.session.say) if watch \
+            else None
         if frontmost is not None:
             self.session._frontmost = frontmost
         self._stop = threading.Event()
@@ -192,6 +200,8 @@ class HeadlessAgent:
 
     def close(self) -> None:
         self.session.runner.release_keys()
+        if self.watching is not None:
+            self.watching.stop(timeout=1.0)
         self._stop.set()
         self._thread.join(timeout=2.0)
         if self._owns_desktop:

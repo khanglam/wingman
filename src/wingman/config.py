@@ -38,6 +38,7 @@ class ModelProfile:
     fallbacks: str | list | None = None  # Anthropic server-side refusal fallbacks: "default" or [{model = ...}]
     input_usd_per_mtok: float = 0.0   # price per million tokens, for comparing models (0 = local)
     output_usd_per_mtok: float = 0.0
+    cached_input_usd_per_mtok: float | None = None  # prompt-cache reads; None = the input price
 
     def __post_init__(self) -> None:
         if self.provider not in PROVIDERS:
@@ -74,7 +75,8 @@ BUILTIN_MODELS: dict[str, dict] = {
     "qwen3-vl": {"provider": "ollama", "model": "qwen3-vl:32b-instruct-q4_K_M", "vision": True, "coord_scale": 1000},
     # Thinking cannot be turned off on Opus 5.5; low effort keeps it short for time to first action.
     "claude": {"provider": "anthropic", "model": "claude-opus-5-5", "api_key_env": "ANTHROPIC_API_KEY", "vision": True,
-               "effort": "low", "fallbacks": "default", "input_usd_per_mtok": 4.0, "output_usd_per_mtok": 20.0},
+               "effort": "low", "fallbacks": "default", "input_usd_per_mtok": 4.0, "output_usd_per_mtok": 20.0,
+               "cached_input_usd_per_mtok": 0.2},
 }
 
 
@@ -114,6 +116,7 @@ class Settings:
     history_steps: int = 8
     max_elements: int = 150
     learn: bool = True
+    speak: bool = False                 # say short replies aloud: questions, "done", "I'm stuck", watcher alerts
     home: Path = DEFAULT_HOME
     voice_model: str = "mlx-community/whisper-large-v3-turbo"
     models: dict[str, ModelProfile] = field(default_factory=dict)

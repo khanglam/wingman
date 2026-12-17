@@ -12,6 +12,7 @@ budget is only a generous safety valve. A skill can declare progress the app's s
 from __future__ import annotations
 
 import math
+import os
 import threading
 import time
 from dataclasses import dataclass, field, replace
@@ -249,6 +250,8 @@ class World:
         self._pixels = pixels
         self._last_pixels: dict[tuple, int] = {}  # region -> hash of what it showed: changed pixels are progress
         self.held: list[str] = []  # keys held down with key_down, released when the skill ends
+        self._key_pids_ok: set = set()  # apps already checked not to be Wingman's own console
+        self._key_counts: dict[str, int] = {}
 
     # ------------------------------------------------------------------ seeing
 
@@ -367,7 +370,7 @@ class World:
 
     def key_down(self, keys: str) -> bool:
         keys = str(keys).strip().lower()
-        ok = self._act(Action("key_down", keys=keys), None)
+        ok = self._held_key("key_down", keys)
         if ok and keys not in self.held:
             self.held.append(keys)
         return ok
@@ -376,18 +379,62 @@ class World:
         keys = str(keys).strip().lower()
         if keys in self.held:
             self.held.remove(keys)
-        return self._act(Action("key_up", keys=keys), None)
+        return self._held_key("key_up", keys)
+
+    def click_at(self, x: float, y: float, button: str = "left", count: int = 1) -> bool:
+        """A real click at a screen point, for things with no element (a canvas, a game board)."""
+        return self._act(Action("click_at", x=float(x), y=float(y), button=str(button), count=int(count)), None)
 
     def release_keys(self) -> None:
         """Let go of every held key. Runs when the skill ends for any reason, so it skips the stop checks."""
-        obs = None
+        ex = self._executor()
         for keys in list(self.held):
             try:
-                obs = obs or self.observer.observe(vision=False, pid=self.pid)
-                self.runner.run(Action("key_up", keys=keys), obs)
+                if ex is not None and hasattr(ex, "key_up"):
+                    ex.key_up(keys, pid=self.pid)
+                else:
+                    self.runner.run(Action("key_up", keys=keys), self.observer.observe(vision=False, pid=self.pid))
             except Exception:  # noqa: BLE001 - the executor also releases everything on stop
                 pass
         self.held.clear()
+
+    def _executor(self):
+        return getattr(self.runner, "executor", None)
+
+    def _held_key(self, kind: str, keys: str) -> bool:
+        """Held keys in a game loop go straight to the executor: no Accessibility read and no runner per key (48 ms
+        that way, against 0.2 ms; measured). They target no element. Wingman's own console stays off limits,
+        checked once per app; the safety gate has nothing to ask about a held key."""
+        self.check()
+        ex = self._executor()
+        if ex is None or not hasattr(ex, kind):
+            return self._act(Action(kind, keys=keys), None)  # an executor without the fast path
+        if self.pid not in self._key_pids_ok:
+            host = getattr(self.runner, "host_pid", None)
+            if self.pid is None or self.pid in (host, os.getpid()):
+                self.trace.append(f"{kind} {keys} -> not done: no target app, or it is Wingman's own console")
+                return False
+            self._key_pids_ok.add(self.pid)
+        if self.budget.stall_actions and self._unchanged_actions >= self.budget.stall_actions:
+            raise Halt(f"stalled: nothing on screen changed for {self.budget.stall_actions} actions", by_user=False)
+        try:
+            outcome = getattr(ex, kind)(keys, pid=self.pid)
+        except Exception as e:  # noqa: BLE001 - reported to the routine like any action that failed
+            self.trace.append(f"{kind} {keys} -> error: {e}")
+            return False
+        self.actions += 1
+        self._unchanged_actions += 1
+        self._tally_key(kind, keys)
+        return getattr(outcome, "ok", True)
+
+    def _tally_key(self, kind: str, keys: str) -> None:
+        """One trace line counting held-key events, not one line per event (a 30 Hz loop makes thousands)."""
+        if not (self.trace and self.trace[-1].startswith("held keys: ")):
+            self._key_counts = {}
+            self.trace.append("")
+        key = f"{keys} {'down' if kind == 'key_down' else 'up'}"
+        self._key_counts[key] = self._key_counts.get(key, 0) + 1
+        self.trace[-1] = "held keys: " + ", ".join(f"{k} ×{n}" for k, n in self._key_counts.items())
 
     def window(self) -> tuple[float, float, float, float]:
         """The app's window (x, y, w, h) in screen points."""
@@ -421,8 +468,12 @@ class World:
     def _grab(self, region: tuple[float, float, float, float]):
         self.check()
         frame = self._need_pixels().grab(self.pid, region)
+        if frame is None:  # seen right after windows are restacked: a moment later it works
+            self._sleep(0.01)
+            frame = self._need_pixels().grab(self.pid, region)
         if frame is None:
-            raise RuntimeError("the app's window cannot be captured (minimized, closed or off screen)")
+            raise RuntimeError("no frame from the app's window this time; read again (if it keeps failing, the "
+                               "window is minimized, closed or off screen)")
         if region[2] <= 1 and region[3] <= 1:
             self._pixels_progress(region, hash(frame.pixel(region[0], region[1])))
         return frame

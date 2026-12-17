@@ -61,6 +61,10 @@ Rules:
 SKILL_ACTION = """
 {"action": "skill", "name": "make_note", "args": {"title": "groceries"}}   runs one of SKILLS YOU KNOW at
   machine speed. Use it whenever one fits the request: it is much faster than single steps."""
+WATCH_ACTION = """
+{"action": "watch", "when": "the download finishes", "then": "open the file"}   ("then" optional) keeps an eye on
+  the app and tells the user when it happens (or then does it). Use it when they ask to be told when something
+  happens, or to do something when it happens."""
 AUTOMATE_ACTION = """
 {"action": "automate", "goal": "<the request>"}   has a program written that plays it out at machine speed.
   Use it when the request is a loop or a game: many similar steps whose details depend on what the screen shows."""
@@ -71,7 +75,7 @@ SCREEN_REPLACING_KINDS = {"open_app", "open_url", "click", "double_click", "righ
 
 
 def live_system_prompt(vision: bool, hears_audio: bool, coord_scale: int, max_batch: int, skills: bool = False,
-                       automate: bool = False) -> str:
+                       automate: bool = False, watch: bool = False) -> str:
     """vision: the brain can see screenshots at all (not: this pass has one), so the prompt stays the same."""
     if not vision:
         coord_note = "   (needs a screenshot: you have none, use element ids)"
@@ -79,7 +83,8 @@ def live_system_prompt(vision: bool, hears_audio: bool, coord_scale: int, max_ba
         coord_note = f"   (only with a screenshot attached: x, y on a 0-{coord_scale} grid over it)"
     else:
         coord_note = "   (only with a screenshot attached: x, y = its pixels)"
-    extra = (SKILL_ACTION if skills else "") + (AUTOMATE_ACTION if automate else "")
+    extra = "".join(text for text, on in ((SKILL_ACTION, skills), (AUTOMATE_ACTION, automate), (WATCH_ACTION, watch))
+                    if on)
     heard_rule = ('First, if there is new speech from the user, write what they said:\n{"heard": "<their words>"}\n'
                   'Then:\n' if hears_audio else '')
     return LIVE_SYSTEM.format(
@@ -170,6 +175,12 @@ class Automate:
     goal: str
 
 
+@dataclass
+class Watch:
+    when: str
+    then: str | None = None
+
+
 def reactive_profile(profile, max_tokens: int):
     """The reactive brain's profile with its output capped (a rambling reply costs seconds), unless it thinks
     first: thinking tokens count against the same cap."""
@@ -193,7 +204,7 @@ def lines(chunks: Iterable[str]) -> Iterator[str]:
         yield buf.strip()
 
 
-def parse_line(line: str) -> Action | Heard | Say | Check | SkillCall | Automate | Look | None:
+def parse_line(line: str) -> Action | Heard | Say | Check | SkillCall | Automate | Look | Watch | None:
     """One streamed line -> an action, a transcript, a reply to the user, or None (noise, fences, prose)."""
     line = line.strip().strip(",")
     if not line.startswith("{"):
@@ -211,6 +222,9 @@ def parse_line(line: str) -> Action | Heard | Say | Check | SkillCall | Automate
     if isinstance(data, dict) and data.get("action") == "skill" and data.get("name"):
         args = data.get("args") if isinstance(data.get("args"), dict) else {}
         return SkillCall(str(data["name"]).strip(), {str(k): v for k, v in args.items()})
+    if isinstance(data, dict) and data.get("action") == "watch" and str(data.get("when") or "").strip():
+        then = " ".join(str(data.get("then") or "").split())
+        return Watch(" ".join(str(data["when"]).split()), then or None)
     if isinstance(data, dict) and data.get("action") == "look":
         return Look(data.get("full") is True)
     if isinstance(data, dict) and data.get("action") == "automate":
