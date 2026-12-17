@@ -70,6 +70,19 @@ You are fixing a program that did not reach the goal. Find the cause in the fact
 it looked for that never appeared, what it did, its notes and the screen. Change what caused the failure (do not
 return the same program) and reply with the whole corrected program."""
 
+IMPROVE_SYSTEM = WRITE_SYSTEM + """
+
+You are improving a program that works: it reaches the goal and reports its score with w.score() (higher is
+better). Make it score higher. Change ONE thing (how fast the loop runs, a timing, where it aims, when it reacts)
+so its effect can be measured, and keep the rest as it is. Each run starts where the last one ended: if the screen
+shows a finished game ("Play again", "Game over"), the program itself must press the button that starts a new
+game. Keep calling w.score() once, before w.done(), with the number the screen shows.
+Reply with one line "CHANGE: what you changed and why", then the whole program in one ```python block."""
+
+SCORE_SYSTEM = """You read the score of a finished run off the screen. You get the request and the screen now.
+Reply with one JSON object and nothing else: {"score": 12, "label": "catches"}, with the number exactly as the
+screen shows it. If the screen shows no score, reply {"score": null}."""
+
 GENERALIZE_SYSTEM = """You turn a recorded computer task into a reusable skill, or decide it is not reusable.
 Reply with one JSON object and nothing else:
 {"reusable": true, "name": "make_note", "description": "Create a note in Notes with a title", "params": {"title": "groceries"}}
@@ -184,6 +197,58 @@ def repair_routine(client, request: str, code: str, problem: str, trace: list[st
     reply = client.complete(REPAIR_SYSTEM, repair_routine_prompt(request, code, problem, trace, screen_text, app,
                                                                  notes, grounding))
     return _code_from(reply)
+
+
+def improve_routine_prompt(request: str, code: str, scores: list[str], last_run: str, facts: str,
+                           trace: list[str], notes: list[str], screen_text: str, app: str = "",
+                           tried: list[str] | None = None) -> str:
+    numbered = "\n".join(f"{i:>3}| {line}" for i, line in enumerate(code.rstrip("\n").split("\n"), start=1))
+    parts = [f"REQUEST: {request}", f"YOUR PROGRAM:\n{numbered}",
+             "ITS SCORES (oldest first):\n" + ("\n".join(scores) or "(none reported yet: call w.score())"),
+             f"ITS LAST RUN: {last_run}"]
+    if facts:
+        parts.append(facts)
+    if tried:
+        parts.append("CHANGES ALREADY TRIED THAT DID NOT SCORE HIGHER:\n" + "\n".join(f"- {t}" for t in tried[-6:]))
+    steps = [t for t in trace if not t.startswith("note: ")]
+    if steps:
+        parts.append("WHAT IT DID (last steps):\n" + "\n".join(steps[-15:]))
+    if notes:
+        parts.append("ITS NOTES (last):\n" + "\n".join(f"- {n[:200]}" for n in notes[-10:]))
+    parts.append(screen_block(app, screen_text))
+    parts.append('Change one thing and say what: reply with "CHANGE: ..." and the whole improved program.')
+    return "\n\n".join(parts)
+
+
+def improve_routine(client, request: str, code: str, scores: list[str], last_run: str, facts: str,
+                    trace: list[str], notes: list[str], screen_text: str, app: str = "",
+                    tried: list[str] | None = None) -> tuple[str, str]:
+    """(program, what it changed) for a working routine that should score higher."""
+    reply = client.complete(IMPROVE_SYSTEM, improve_routine_prompt(request, code, scores, last_run, facts, trace,
+                                                                   notes, screen_text, app, tried))
+    text = re.sub(r"<think>.*?</think>", "", reply, flags=re.DOTALL)
+    said = re.search(r"^\W*CHANGE\W*:\s*(.+)$", text, flags=re.MULTILINE | re.IGNORECASE)
+    change = " ".join(said.group(1).split())[:200] if said else "(it did not say what it changed)"
+    return _code_from(text), change
+
+
+def read_score(client, request: str, screen_text: str, app: str = "") -> tuple[float, str] | None:
+    """(value, label) of the score the screen shows, or None. A number that is not on the screen is refused: the
+    model may only read one, never supply one."""
+    reply = client.complete(SCORE_SYSTEM, f"REQUEST: {request}\n\n{screen_block(app, screen_text)}")
+    data = _loose_json(re.sub(r"<think>.*?</think>", "", reply, flags=re.DOTALL))
+    value = data.get("score")
+    if isinstance(value, str):
+        value = value.strip().replace(",", "")
+    try:
+        value = float(value)
+    except (TypeError, ValueError):
+        return None
+    shown = {float(n.replace(",", "")) for n in re.findall(r"-?\d[\d,]*(?:\.\d+)?", screen_text)}
+    if value not in shown:
+        return None
+    label = " ".join(str(data.get("label") or "score").split())[:40]
+    return value, label
 
 
 def _loose_json(reply: str) -> dict:

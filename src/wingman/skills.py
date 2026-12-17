@@ -25,6 +25,7 @@ from wingman.world import Halt, Locator, World
 KINDS = ("macro", "routine")
 DISABLE_AFTER = 3
 HISTORY_KEEP = 3
+SCORES_KEEP = 20
 _PARAM = re.compile(r"\{(\w+)\}")
 _WORD = re.compile(r"[a-z0-9]+")
 _STOPWORDS = {"a", "an", "the", "to", "in", "on", "of", "for", "and", "with", "my", "me", "it", "please", "then",
@@ -43,6 +44,7 @@ class Skill:
     steps: list = field(default_factory=list)    # macro: {"action": {...}, "target": Locator dict or None}
     memory: dict = field(default_factory=dict)   # kept between runs (World.memory)
     history: list = field(default_factory=list)  # routine: the last few replaced versions, for a rollback
+    scores: list = field(default_factory=list)   # what its runs reported with w.score(): value, label, version, when
     runs: int = 0
     successes: int = 0
     fail_streak: int = 0
@@ -213,6 +215,7 @@ class SkillStore:
                 skill.runs, skill.successes, skill.total_seconds = old.runs, old.successes, old.total_seconds
                 skill.memory = skill.memory or old.memory
                 skill.history = list(old.history)
+                skill.scores = list(old.scores) + list(skill.scores)
                 if old.kind == "routine" and old.code and old.code != skill.code:
                     skill.history = (skill.history + [{"version": old.version, "code": old.code,
                                                        "replaced": now, "why": "learned again"}])[-HISTORY_KEEP:]
@@ -250,6 +253,18 @@ class SkillStore:
         skill.fail_streak = 0 if success else skill.fail_streak + 1
         skill.total_seconds += max(0.0, seconds)
         skill.updated = time.time()
+        self._write(skill)
+        return skill
+
+    @_locked
+    def record_score(self, name: str, value: float, label: str, version: int | None = None) -> Skill | None:
+        """One run's score, kept with the version that achieved it (the newest SCORES_KEEP)."""
+        skill = self.get(name)
+        if skill is None:
+            return None
+        skill.scores = (skill.scores + [{"value": float(value), "label": label,
+                                         "version": skill.version if version is None else version,
+                                         "when": time.time()}])[-SCORES_KEEP:]
         self._write(skill)
         return skill
 
@@ -353,6 +368,15 @@ class SkillStore:
     def for_prompt(self, request: str, app: str = "", limit: int = 6, this_app: bool = False) -> list[str]:
         return [f"{s.signature()}: {s.description or s.request} [{s.kind}, {s.record()}]"
                 for s in self.candidates(request, app, limit, this_app)]
+
+
+def score_history(skill: Skill, limit: int = 10, dates: bool = True) -> list[str]:
+    """Its newest scores, oldest first, one per line: "v3: 12 catches (2026-12-17 14:02)"."""
+    out = []
+    for s in skill.scores[-limit:]:
+        when = time.strftime(" (%Y-%m-%d %H:%M)", time.localtime(s.get("when") or 0)) if dates else ""
+        out.append(f"v{s.get('version')}: {float(s.get('value', 0)):g} {s.get('label') or ''}".rstrip() + when)
+    return out
 
 
 def _original_case(request: str, args: dict) -> dict:

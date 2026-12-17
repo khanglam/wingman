@@ -291,6 +291,7 @@ class World:
         self.actions = 0
         self.trace: list[str] = []  # what the skill did, for the log and for repairing a routine that failed
         self.notes: list[str] = []  # what the routine wrote down with w.note(): its own view, for a repair
+        self.scores: list[tuple[float, str]] = []  # what it reported with w.score(): (value, what it counts)
         # Every label and value read during the run, in the order first seen: shows a repair which texts really
         # appeared on screen. Dicts, not sets, to keep that order.
         self.seen_labels: dict[str, None] = {}
@@ -583,6 +584,15 @@ class World:
         self.notes.append(str(text))
         self.trace.append(f"note: {text}")
         self.log(f"   · {text}")
+
+    def score(self, value, what: str = "score") -> None:
+        """A number this run achieved, higher is better (catches, points): what practice compares versions by."""
+        if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value):
+            raise ValueError(f"w.score needs a number, got {value!r}")
+        what = " ".join(str(what).split())[:40] or "score"
+        self.scores.append((float(value), what))
+        self.trace.append(f"score: {value:g} {what}")
+        self.log(f"   🎯 {value:g} {what}")
 
     def done(self, summary: str = "done") -> None:
         raise Finished(True, str(summary))

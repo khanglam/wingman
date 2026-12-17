@@ -53,13 +53,13 @@ LEAN_LOOP_HZ = 30
 SLOW_LOOP_HZ = 10
 
 
-def loop_rate(world: World, seconds: float) -> str:
-    """A fact for the repair when a pixel-reading loop ran slowly: its rate, and how many element reads each round
-    cost (each one reads the whole app, the usual reason)."""
+def loop_rate(world: World, seconds: float, always: bool = False) -> str:
+    """A fact for the repair when a pixel-reading loop ran slowly (with `always`, at any rate): its rate, and how
+    many element reads each round cost (each one reads the whole app, the usual reason)."""
     if not world.pixel_reads or seconds <= 0.5:
         return ""
     rate = world.pixel_reads / seconds
-    if rate >= SLOW_LOOP_HZ:
+    if rate >= SLOW_LOOP_HZ and not always:
         return ""
     per_round = world.element_reads / world.pixel_reads
     return (f"LOOP RATE: your loop ran {rate:.1f} rounds a second with {per_round:.1f} element reads per round; a "

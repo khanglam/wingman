@@ -198,6 +198,31 @@ class HeadlessAgent:
             "seconds": score.get("seconds", round(self.clock() - started, 2)), "models": score.get("models", {}),
         }
 
+    def trial(self, skill, request: str = "", timeout: float = 900.0, app: str | None = None):
+        """One verified run of a skill version for `wingman practice` (SkillDriver.trial), on the session's thread,
+        in the app in front (with `app`: once that app is in front). Stopped at the timeout."""
+        if app:
+            self._wait_front(app)
+        sess = self.session
+        if not self._wait(lambda: not sess.task_active and sess.events.empty(), STOP_GRACE):
+            raise HeadlessError("the previous task is still running")
+        sess.new_conversation()
+
+        def run():
+            sess.aim()
+            return sess.skills.trial(skill, request)
+
+        future = sess.call(run)
+        try:
+            return future.result(timeout)
+        except TimeoutError:
+            self.log(f"⏱  no result after {timeout:.0f}s: stopping the run")
+            sess.stop_task()
+            try:
+                return future.result(STOP_GRACE)
+            except TimeoutError:
+                raise HeadlessError("the run did not stop") from None
+
     def close(self) -> None:
         self.session.runner.release_keys()
         if self.watching is not None:

@@ -23,6 +23,7 @@ import os
 import queue
 import threading
 import time
+from concurrent.futures import Future
 from typing import Callable
 
 import numpy as np
@@ -144,6 +145,19 @@ class LiveSession:
         """Carry on with the current request after a takeover pause."""
         self.events.put(("resume", None))
 
+    def call(self, fn: Callable[[], object]) -> Future:
+        """Run fn on the session's own thread, between tasks (practice runs a skill version this way, so nothing
+        else acts at the same time). Its result, or its exception, arrives in the Future."""
+        future: Future = Future()
+        self.events.put(("call", (fn, future)))
+        return future
+
+    def aim(self) -> None:
+        """Work in the app you are looking at (not Wingman's own console)."""
+        _, pid = self._frontmost()
+        if pid is not None and pid not in (self.runner.host_pid, os.getpid()):
+            self.target_pid = pid
+
     # ------------------------------------------------------------------ main loop (one thread)
 
     def run_forever(self, stop: threading.Event) -> None:
@@ -216,6 +230,13 @@ class LiveSession:
                 self.brain = payload
                 self.log(f"🔁 brain: {payload.profile.name}")
                 self._status("idle", "")
+            elif kind == "call":
+                fn, future = payload
+                if future.set_running_or_notify_cancel():
+                    try:
+                        future.set_result(fn())
+                    except Exception as e:  # noqa: BLE001 - handed to whoever waits on it
+                        future.set_exception(e)
             elif kind == "resume":
                 self.control.reset()
                 self._paused_announced = False
@@ -241,9 +262,7 @@ class LiveSession:
 
     def _new_instruction(self, text: str | None = None) -> None:
         was_active = self.task_active
-        name, pid = self._frontmost()
-        if pid is not None and pid not in (self.runner.host_pid, os.getpid()):
-            self.target_pid = pid  # the app you were looking at when you asked
+        self.aim()  # the app you were looking at when you asked
         self._task_actions = 0
         self._retried_after_heard = False
         self.control.reset()  # a new instruction resumes from a takeover pause

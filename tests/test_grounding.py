@@ -246,4 +246,4 @@ def test_probe_accepts_profiles_and_raw_ollama_tags():
     assert probe.coder_profile(s, "big").provider == "anthropic" and probe.coder_profile(s, "big").max_tokens == 2048
     tag = probe.coder_profile(s, "qwen3-coder:30b")
     assert (tag.provider, tag.model, tag.json_mode, tag.vision) == ("ollama", "qwen3-coder:30b", False, False)
-    assert set(SIM_TASKS) == {"pagination", "tictactoe-random", "tictactoe-medium", "whack"}
+    assert set(SIM_TASKS) == {"pagination", "tictactoe-random", "tictactoe-medium", "whack", "catch"}

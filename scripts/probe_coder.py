@@ -42,7 +42,7 @@ def probe(client, task_id: str, seed: int, attempts: int, log=lambda _: None) ->
         # Live mode's stall rules (8 actions or 20 s with nothing changing) and a 10-minute valve, in sim time: a
         # program that hangs shows up as stalled, not as a silent pass.
         return World(sim, runner, pid=sim.pid, memory=memory, budget=Budget(max_actions=2000, max_seconds=600),
-                     clock=clock, sleep=clock.sleep, log=lambda _: None)
+                     clock=clock, sleep=clock.sleep, log=lambda _: None, pixels=sim if hasattr(sim, "grab") else None)
 
     started = time.monotonic()
     dev = develop(client, sim.request, new_world, attempts, verify=lambda: None if sim.solved() else sim.unsolved(),
