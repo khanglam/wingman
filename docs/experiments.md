@@ -1059,3 +1059,26 @@ control share a text, an unresolved action did not stop the reply, and a submit 
   seed 2, the slowest run at 61 s).
 
 Verdict: across three seeds the everyday tasks pass, mostly by the short route, in 13–61 s.
+
+### Full benchmark again after the step-loop changes (094638d), cold: 8 of 8
+
+A regression check after labels, the nudge, the stop-the-reply rule and the no-action rule. One uninterrupted
+run, 2,354 of 2,355 frames captured, no task timed out.
+
+| Task | Result | Whole task |
+|---|---|---|
+| tictactoe (medium) | pass, won the first game | 57 s |
+| tictactoe-random | pass, won the first game | 50 s |
+| reaction | pass, 10 of 10, median 43 ms | 91 s |
+| whack | pass, 35 of 35, median 41 ms | 55 s |
+| catch | pass, caught 28 of 29 in its third game | 247 s |
+| form | pass, 5 of 5 | 19 s |
+| calc | pass, 867 | 47 s |
+| textedit | pass, exact | 12 s |
+
+Catch took the long road this time, and the repair machinery carried it: a warning for texts not on screen, an
+early "done" rejected by the verifier (score 0, 29 s left), a forbidden `getattr`, `el.disabled` (elements have
+no such attribute; programs want to know whether a button is enabled), a fresh program from the deep coder that
+stalled, an identical repair retried at a higher temperature, and then a repair that played: 28 caught, 1 missed.
+
+Three full cold runs on consecutive commits: 7 of 8, 8 of 8, 8 of 8. Catch in those: 28, 29 and 28 of 29.
