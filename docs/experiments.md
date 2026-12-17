@@ -308,3 +308,36 @@ Temperature is 0, so both seeds of a task get the same first program; the seed o
   difference is the simulation's timing, the wording of the request or luck is not established.
 - The earlier claim that qwen3-vl-fast solved 4 of 4 was scored wrongly (see the correction above). Scored
   properly it solves the same tasks, but needs 3 attempts for the games.
+
+### Full engine on the fixed step loop (2da45f7), real pages, Qwen4 defaults, cold, all five tasks
+
+`wingman bench form reaction whack tictactoe catch --fresh --keep DIR` with `qwen4-think` max_tokens 8000.
+Screen capture: 3064 of 3064 frames. Scores are the pages' own reports.
+
+| Task | Result | Whole task | What happened |
+|---|---|---|---|
+| form | **pass**: 5 of 5 fields | 119 s | Triage: steps. Filled and submitted, but the message was typed twice. The verifier rejected the claim from the screen ("the message was typed twice"); the agent reloaded the page, refilled, submitted; verified against "Thanks, your message was sent." |
+| reaction | **pass**: 10 of 10, 0 false starts, median 58 ms, p90 87 ms | 72 s | Triage: routine, so no slow step clicked a trial first (p90 was 3.4 s before). |
+| whack | **pass**: last game 35 hits, 0 misses | 150 s | First routine: about 5 hits, 30 misses. Repaired; second game perfect. The page's totals (40 hits, 30 misses) add both games. |
+| tictactoe (medium) | **fail**: 0 wins, 1 loss | 305 s (timeout) | The coder wrote a correct full minimax. All three attempts were killed after about 1 s as "stalled: the routine looped without using the screen": the guard against CPU loops counts executed lines, and a full game-tree search from an empty board exceeds it. The advice step then got a wrong diagnosis (as a JSON blob), and stepping lost a game and ran out of time. |
+| catch (canvas) | **fail**: caught 4 of 29, 0 key presses | 125 s (timeout) | The first routine (41 s to write) was a plausible 30 Hz pixel loop: found the canvas element, read pixels, thresholded red and green, held arrow keys. But its loop condition tested for a status text "Ready" that is not on the page, so it left the loop at once and reported success. The verifier rejected it (score 0, 29 s left). The repair was still being written at the 120 s limit, while the 30 s game ran out untouched. |
+
+Causes found in the kept logs:
+- **Tic-tac-toe is a regression caused by a guard, not by the model.** The same task passed twice earlier tonight
+  with heuristic programs. A correct but compute-heavy program must be allowed to run.
+- **The form's double typing:** the brain's reply is written against one reading of the screen. In one reply it
+  typed the message, then wrote a check line still describing the old screen ("the message field is empty") and
+  typed it again; typing appends, so the field held the text twice.
+- **"Ready" should have been caught before the run:** a `w.find(text=...)` filter for a text that is not on screen
+  is supposed to send the program back without running it. It ran. Not yet explained.
+- The macro saved from the form run has 14 steps: it recorded the mistake, the reload and the redo.
+- The first three form passes took 19–25 s to the first action, later ones 1.5–2.5 s. Another job (the
+  connectors agent's cache measurements, which load a second model) was probably using the GPU at the same time;
+  that is my scheduling, not established as a product problem. The whole-task times of this run are therefore
+  not clean numbers.
+
+Verdict: 3 of 5 pass, and the two fixes this run was meant to check (false "done" on the form, whack started
+before its routine existed) are confirmed on the real pages. Next: replace the line-count guard with a time
+budget that has no overhead, make typing into a field replace its content, end a batch when the brain
+re-evaluates, find why the "Ready" filter was not caught, learn macros only from clean runs, and give the catch
+task enough time for a second attempt.
