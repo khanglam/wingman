@@ -1491,3 +1491,101 @@ Accessibility elements (Chrome clamps elements scrolled out of view, so their pl
 the two window captures per pass for the pixel print, and the timings of a real pass. Fakes only (833 tests pass).
 Known limits: "close tab" tells Wingman's tab apart by window title; a "find" whose words appear on the page is
 taken as a page search even if a task was meant; the hint words are English.
+
+## The popover interface and the mode switch, rendered offscreen only (2026-12-17)
+
+A second interface for `wingman live`, modelled on Freefall's menu-bar popover (MIT; layout and interaction only,
+not its name, mark or colour): a menu-bar item, a panel with the ask box, a Dry-run / Background / Drive switch, the
+task in progress as a step timeline with live timers, a Deny / Allow question inside the card, and Recent (read from
+`~/.wingman/runs`, expandable by replaying a run log). A companion marker (a rounded diamond) sits beside the cursor
+and glides to the point Wingman acts on. The pill stays (`ui = "pill"`, `--ui pill`, or Interface ▸ in the menu).
+
+What was checked, and how: the views were built without ordering any window front, with no menu-bar item and no
+marker windows, fed scripted session events, and drawn to PNG with `cacheDisplayInRect:toBitmapImageRep:` at 2x
+(scratchpad script `render_ui.py`): idle (empty and with Recent), listening, thinking, working with 5 rows, waiting
+for confirmation, error, done with the verifier's evidence, a 19-row timeline (scrolls, newest in view, "6 earlier
+steps above"), a dry run, setup + scout + an aborted deep write + a running routine, a Background refusal while
+paused; dark and light; the seven marker states; the menu-bar icon. Fixed from looking at them: the header state
+and the mode line truncating, the confirm row repeating the reason, an opaque glow that made the marker read as a
+badge, the "Done" pill cutting its word, a scroller over the durations, no Resume button when paused.
+
+Not verified: it has **not been used live**. Nothing was shown on screen, so the following are untested: the
+menu-bar item and opening the panel under it, typing in the panel while another app stays active (the same
+non-activating panel as the pill, so expected to behave like it), Return answering a question, closing on a click
+outside, the marker following the cursor and gliding (the movement math is unit-tested; the windows are not), its
+animations (drawn at fixed phases only), its stop button and the click-through during Wingman's own clicks, the
+capture anchor keeping the panel and marker out of screen captures, and dark/light switching while running.
+
+Engine changes behind the switch (fakes-only tests in `tests/test_modes.py`): `ActionRunner.mode`. Dry-run: every
+guard runs, nothing is carried out, nothing is asked, the task ends at its first decision, no routine is written,
+no saved skill or watcher runs, nothing is scored, credited or learned. Background: `Driver.background_only` drops
+the foreground methods (real click, keys, wheel, select-all) and refuses what only they could do
+(`refused="foreground"`, the brain is told why); apps and pages open with `open -g`; a covered window is only
+warned about; a named window is not raised. Drive: unchanged.
+
+Same day, after the owner's first two real runs with the new engine: the transcript was cleaned at the causes, and
+reasoning added. One line per action (the cursor use is a suffix: the foreground policy's and the runner's lines go
+to agent.log); the window title is re-read every pass and before the cursor is used (it named the tic-tac-toe tab
+after it had navigated to humanbenchmark.com); the checker's evidence was cut at 300 characters mid-word ("... plus")
+and printed twice, now kept whole in the record and said once in plain words; "coordinates need a screenshot; this
+model has no vision" was false for a vision model on a look sent without a screenshot (`vision = "auto"`), and the
+same coordinates passed later only because that later look happened to carry one: now the message says the look had
+no screenshot and the next look carries one. Thinking models' thinking (Ollama `message.thinking`) is kept in
+`Usage.thinking` and recorded. Tested with fakes (`tests/test_transcript.py`); not yet seen in a live run.
+
+## 2026-12-17 (night): lessons grounded in the run, scoped to the site, and taken from what you say
+
+Khang asked to see what Wingman has learned and where it is kept, and to teach it by voice while it works.
+`~/.wingman/lessons.json` held 21 lessons: three about Notes filed under "python3", generic advice the engine already
+enforces ("verify by reading the page", "take a screenshot", "prefer element ids"), advice against the design
+("prefer a scripted skill", "read the game logic"), a false claim ("such pages only accept one trial per load";
+humanbenchmark.com showed "Click to keep going"), and lessons from failed runs about a missing API key.
+
+**Why "python3".** The Notes request was typed into Wingman's own panel. `aim()` would not target Wingman's pid, so
+`target_pid` stayed empty and the first passes read the frontmost app, the panel (process python3). The work was
+done by a routine in Notes, which makes no brain passes, and `Task.app` was the app most read by brain passes:
+python3 (run `20261217-085356-…`: `target` python3, then Notes; both passes show `FRONTMOST APP: python3`). Now
+the app is the one the session last announced as its target when that is not Wingman's own process, and passes
+that read Wingman's own window are not counted.
+
+**Changes** (`lessons.py`, `skill_driver.py`, `author.py`, `memory.py`, `cli.py`; session.py: three one-line
+edits, passing the observation to `context`, the app name to `set_target`, and "remember …" with no task to
+`SkillDriver.remember`).
+- Lessons come from facts read off the run's actions (`lessons.derive_facts`): refused or failed then something else
+  worked; the same action changed nothing twice; a popup choice; a point click where no element was listed; the
+  verifier's quoted success text (verified successes only, no numbers, not the request's words or the window
+  title). The deliberate model phrases them (`author.phrase_lessons`); each lesson is checked
+  (`lessons.rejection`) and falls back to the fact's template. Each keeps its run id and events.
+- Scope app + site (host from the address field, `*.ext` from a document title) + optional kind (not yet filled
+  in). Prompts get the matching ones, told-by-you first, then most specific and most recently confirmed, ≤ 150
+  tokens; the prompt cache is per app and site.
+- Lifecycle: confirmed when seen again or shown in a verified success; retired when contradicted, shown only in 3
+  failed runs, or unused 90 days; merged by word overlap ≥ 0.6, the model asked between 0.25 and 0.6. The old list
+  format loads as unverified (failed-run ones retired).
+- Told by you: every utterance during a task is a `utterance` event (text, seconds in, the last 3 actions, the check
+  line); the deliberate model decides correction/tip vs steering (`author.told_lesson`), on its own thread and not
+  stopped by the next instruction; "remember / note that / next time / from now on" needs no model. Saved with
+  source `told`, logged as `📝 Noted for <site>: …` (`SkillDriver.last_noted`, `noted` event); what was done after
+  it is added to the lesson's evidence when the task ends. Only a later told lesson on the same point (word overlap
+  ≥ 0.5, the model asked from 0.25) or `--forget` removes one.
+- `wingman lessons [--all] [--forget ID] [--path]`; `lessons.summary(home, include_all)` returns the same grouping
+  for the UI; `SkillDriver.last_learned` lists what the last task added, confirmed and retired (also a `lessons`
+  event).
+
+**Real model, text only, no desktop** (qwen4-think as deliberate, qwen4 as triage):
+- Phrasing, facts replayed from the two real runs of 12:35-12:41: the first prompt asked for quoted labels as written,
+  and the model's double quotes inside JSON broke the reply (`"Medium` cut off, the win text dropped); with single
+  quotes in the prompt and "a text that shows success is worth a note", both runs phrased every fact in both tries
+  (0.8-2.5 s). One phrasing per try was rejected and its template used ("…clicked by coordinates…", "…clickable by
+  element id": both engine advice taken from the refusal text in the events).
+- Correction vs steering, 16 utterances (8 teach, 8 steer): qwen4 13 of 16, missing the three short ones ("don't
+  click that", "use the search box instead", "that's wrong, the button is at the bottom"); qwen4-think 16 of 16 in
+  three runs (0.7-4.8 s), so the deliberate model judges. Its first wording added reasons nobody gave ("since
+  resetting locks in the current level"); with "add nothing: no reason, consequence or 'since …'" none did in two runs.
+- Same-point / same-meaning, 6 pairs: 3 of 6 at first because qwen4-think answers `{"answer": "yes"}`; read as
+  yes/no anywhere in the reply, 6 of 6.
+
+**Not checked.** No real-desktop run: reading the host from a real Chrome/Safari/Firefox address field, whether
+utterance lessons help a later run, the told-lesson judge racing the end of a task (then its "what came next"
+evidence is missing), and whether the templates read well in real prompts. The proposed cleaned version of the
+owner's file is in the scratchpad for review, not applied. Fakes only (see the test count in the commit).

@@ -79,6 +79,10 @@ NOUNS = {"AXButton": "button", "AXPopUpButton": "menu", "AXMenuButton": "menu bu
          "AXComboBox": "field", "AXTextField": "field", "AXTextArea": "text area", "AXSearchField": "search field",
          "AXSecureTextField": "field"}
 ELEMENT_KINDS = {"click", "double_click", "right_click", "type", "select", "adjust"}
+# Background mode (Driver.background_only): what only the real cursor or keyboard could do is refused, and the brain
+# is told so in these words. Nothing is tried in the foreground lane.
+NEEDS_CURSOR = ("that needs your real cursor or keyboard ({how}), and Background mode never uses them; do it another "
+                "way, or say what you could not do (Drive mode can)")
 
 
 @dataclass
@@ -315,6 +319,7 @@ class Driver:
         self._learned: dict[tuple[str, str], Capability] = {}
         self.avoid: dict[tuple[str, str], set[str]] = {}  # (bundle, kind) -> methods known not to work there
         self._last_typeahead: dict[int | None, float] = {}
+        self.background_only = False  # Background mode: the foreground lane is off (ActionRunner.mode sets it)
 
     # --- per-app capability memory (the store lives elsewhere) ---
 
@@ -356,6 +361,8 @@ class Driver:
         methods = plan(kind, t, text, mods, self.avoid.get((t.bundle, kind), frozenset()), known and known.method)
         if only is not None:
             methods = [m for m in methods if m in only]
+        withheld = [m for m in methods if lane_of(m) == FOREGROUND] if self.background_only else []
+        methods = [m for m in methods if m not in withheld]
         tried = []
         for m in methods:
             lane = lane_of(m)
@@ -376,7 +383,14 @@ class Driver:
                     self._learned[(t.bundle, kind)] = Capability(t.bundle, kind, m, lane, True, time.time())
                 return Outcome(True, kind, m, lane, activated, "; ".join(tried), t.bundle)
             tried.append(f"{m}: no effect")
+        if withheld:
+            return self._needs_cursor(kind, t, withheld[0], tried)
         return Outcome(False, kind, detail="; ".join(tried) or "no method applies", bundle=t.bundle)
+
+    def _needs_cursor(self, kind: str, t: Target, method: str, tried: list[str]) -> Outcome:
+        """Background mode: the action was left undone because only the foreground lane could still do it."""
+        how = f"{kind} by {method}" + (f", after {'; '.join(tried)}" if tried else "")
+        return Outcome(False, kind, detail=NEEDS_CURSOR.format(how=how), bundle=t.bundle, refused="foreground")
 
     def set_text(self, t: Target, text: str, append: bool = False) -> Outcome:
         """Make the field's content equal `text` (append=False), whatever it held before, so typing the same
@@ -394,6 +408,8 @@ class Driver:
         if known is not None and known.method in methods and lane_of(known.method) == BACKGROUND:
             methods.remove(known.method)
             methods.insert(0, known.method)
+        withheld = [m for m in methods if lane_of(m) == FOREGROUND] if self.background_only else []
+        methods = [m for m in methods if m not in withheld]
         tried: list[str] = []
         done: Outcome | None = None
         for m in methods:
@@ -426,6 +442,8 @@ class Driver:
         if done is not None:
             done.detail = "; ".join(tried)
             return done
+        if withheld:
+            return self._needs_cursor("type", t, withheld[0], tried)
         return Outcome(False, "type", detail="; ".join(tried) or "no method applies", bundle=t.bundle)
 
     def _replace(self, m: str, t: Target, body: str, enter: bool) -> bool:
@@ -493,6 +511,10 @@ class Driver:
             methods = ["hid_wheel"]
         avoid = self.avoid.get((t.bundle, "scroll"), set())
         methods = [m for m in methods if m not in avoid]
+        withheld = [m for m in methods if lane_of(m) == FOREGROUND] if self.background_only else []
+        methods = [m for m in methods if m not in withheld]
+        if not methods and withheld:
+            return self._needs_cursor("scroll", t, withheld[0], [])
         probe = self.b.scroll_probe(t)
         before = probe()
         tried: list[str] = []
@@ -529,6 +551,8 @@ class Driver:
                 return Outcome(True, "scroll", m, lane, lane == FOREGROUND and not t.frontmost, "; ".join(tried),
                                t.bundle, verified=True)
             tried.append(f"{m}: {'nothing moved' if done else 'not possible here'}")
+        if withheld and not background_ran:  # the background could not reach the view; the real wheel was not tried
+            return self._needs_cursor("scroll", t, withheld[0], tried)
         where = "bottom" if down else "top"
         if t.web and t.pid is not None and not self.b.covered(t):
             detail = f"the page did not move; it is probably already at the {where}"

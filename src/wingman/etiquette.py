@@ -92,8 +92,9 @@ class UncoverPolicy:
     def new_task(self) -> None:
         self._handled = False
 
-    def check(self, pid: int | None, app: str = "") -> bool:
-        """Before a pass or a skill run. True if the window was brought forward."""
+    def check(self, pid: int | None, app: str = "", may_raise: bool = True) -> bool:
+        """Before a pass or a skill run. True if the window was brought forward. may_raise False (Background mode):
+        only warn, as with "never"."""
         if pid is None or self._handled:
             return False
         try:
@@ -104,10 +105,10 @@ class UncoverPolicy:
         self._handled = True
         name = app or "the app"
         why = "it is covered, and a covered Chrome window stops updating"
-        if self.mode == "ask" and not self.ask(f"bring {name}'s window to the front", why):
+        if may_raise and self.mode == "ask" and not self.ask(f"bring {name}'s window to the front", why):
             self.mode_never_message(name)
             return False
-        if self.mode == "never":
+        if self.mode == "never" or not may_raise:
             self.mode_never_message(name)
             return False
         if self.foreground is not None:

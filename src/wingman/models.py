@@ -39,6 +39,15 @@ ANTHROPIC_VERSION = "2026-10-21"
 ANTHROPIC_FALLBACK_BETA = "server-side-fallback-2026-07-01"
 
 
+THINKING_KEPT = 20_000  # characters of a reply's thinking kept in Usage.thinking
+
+
+def thinking_of(client) -> str:
+    """What the client's last call thought (Usage.thinking), or "" when it did not think or the provider does not
+    stream it."""
+    return getattr(getattr(client, "last_usage", None), "thinking", "") or ""
+
+
 class ModelError(RuntimeError):
     pass
 
@@ -50,6 +59,7 @@ class Usage:
     cache_read_tokens: int | None = None   # part of input_tokens served from the provider's prompt cache
     cache_write_tokens: int | None = None  # part of input_tokens written to it
     thinking_tokens: int | None = None     # part of output_tokens spent thinking, where the provider says
+    thinking: str = ""                     # what it thought, where the provider streams it (Ollama), capped
     finish: str | None = None  # how the reply ended: "stop", "length" (cut off at max_tokens), or the provider's word
     first_text_s: float | None = None  # seconds from sending the request to the first text
     total_s: float = 0.0
@@ -324,6 +334,8 @@ class OllamaClient(_HttpClient):
             # Thinking streams in message.thinking, apart from the answer in message.content (Ollama's thinking
             # docs). One streamed chunk is taken as one token: updated live, so a caller can bound the thinking.
             usage.thinking_tokens = (usage.thinking_tokens or 0) + 1
+            if len(usage.thinking) < THINKING_KEPT:  # kept for the run log and the panel, never sent back
+                usage.thinking += message["thinking"]
         yield message.get("content", "")
         if obj.get("done"):
             usage.input_tokens = obj.get("prompt_eval_count")

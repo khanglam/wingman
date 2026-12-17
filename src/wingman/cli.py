@@ -1,4 +1,4 @@
-"""wingman run "goal" | chat | live | skills | practice | apps | watch | bench | doctor | models"""
+"""wingman run "goal" | chat | live | skills | practice | apps | lessons | watch | bench | doctor | models"""
 
 from __future__ import annotations
 
@@ -32,6 +32,7 @@ def build_parser() -> argparse.ArgumentParser:
     _common(live)
     live.add_argument("--terminal", action="store_true", help="no panel: type in this terminal, hold the talk key "
                                                               "(right ⌥) to speak")
+    live.add_argument("--ui", choices=["popover", "pill"], help="the menu-bar popover (default) or the slim pill")
     doc = sub.add_parser("doctor", help="is Wingman ready? permissions, models per role, memory, home, config")
     doc.add_argument("--config", type=Path)
     doc.add_argument("--json", action="store_true", help="print the checks as JSON")
@@ -57,6 +58,12 @@ def build_parser() -> argparse.ArgumentParser:
     watch.add_argument("op", nargs="?", choices=["list", "rm", "on", "off"], default="list")
     watch.add_argument("id", nargs="?")
     watch.add_argument("--config", type=Path)
+    les = sub.add_parser("lessons", help="what it has learned, by app and site: each lesson, how often confirmed, "
+                                         "when last used; lessons you told it are marked")
+    les.add_argument("--all", action="store_true", help="include retired lessons and unverified ones it is not shown")
+    les.add_argument("--forget", metavar="ID", help="delete one lesson (its id, or the start of it)")
+    les.add_argument("--path", action="store_true", help="print where lessons are stored")
+    les.add_argument("--config", type=Path)
     apps = sub.add_parser("apps", help="what Wingman knows per app: input methods that work, lessons, skills")
     apps.add_argument("--config", type=Path)
     sk = sub.add_parser("skills", help="list learned skills; `skills show NAME` prints one, `skills rm NAME` deletes "
@@ -166,7 +173,7 @@ def cmd_live(args) -> int:
     if not args.terminal:
         from wingman.live.app import run_panel_app
 
-        return run_panel_app(s, args.model, args.dry_run, args.confirm, say=args.say)
+        return run_panel_app(s, args.model, args.dry_run, args.confirm, say=args.say, ui_choice=args.ui)
     profile = s.profile(args.model or s.live_model)
     brain = make_brain(reactive_profile(profile, s.live_max_tokens))
     if hasattr(brain, "load"):
@@ -406,6 +413,28 @@ def cmd_watch(args) -> int:
     return 0
 
 
+def cmd_lessons(args) -> int:
+    from wingman.lessons import LessonStore, format_summary, summary
+
+    s = load_settings(args.config)
+    store = LessonStore(s.home)
+    if args.path:
+        print(store.path)
+        return 0
+    if args.forget:
+        gone = store.forget(args.forget)
+        if gone is None:
+            print(f"wingman: no lesson with id {args.forget}", file=sys.stderr)
+            return 1
+        print(f"forgot {gone.id}: {gone.text}")
+        return 0
+    groups = summary(s.home, include_all=args.all)
+    shown = sum(len(site["lessons"]) for g in groups for site in g["sites"])
+    hidden = 0 if args.all else len(store.all()) - shown
+    print(format_summary(groups, store.path, include_all=args.all, hidden=hidden))
+    return 0
+
+
 def cmd_apps(args) -> int:
     from wingman.memory import CapabilityStore, Memory
     from wingman.skills import SkillStore
@@ -517,7 +546,8 @@ def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
     try:
         return {"run": cmd_run, "chat": cmd_chat, "live": cmd_live, "doctor": cmd_doctor,
-                "models": cmd_models, "skills": cmd_skills, "apps": cmd_apps, "watch": cmd_watch,
+                "models": cmd_models, "skills": cmd_skills, "apps": cmd_apps, "lessons": cmd_lessons,
+                "watch": cmd_watch,
                 "bench": cmd_bench, "practice": cmd_practice}[args.cmd](args)
     except (KeyError, ValueError, FileNotFoundError, RuntimeError) as e:
         print(f"wingman: {e}", file=sys.stderr)

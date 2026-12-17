@@ -27,7 +27,7 @@ def saved(tmp_path, **fields):
 
 def systems(model):
     """The calls made for the task (the lessons written after it ends are left out)."""
-    return [s for s, _ in model.prompts if s != author.REFLECT_SYSTEM]
+    return [s for s, _ in model.prompts if s != author.PHRASE_SYSTEM]
 
 
 def test_on_screen_it_replays_at_once_with_no_model_call_before_it(tmp_path):

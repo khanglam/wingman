@@ -447,10 +447,11 @@ class MacExecutor:
             if not outcome.ok:
                 raise RuntimeError(f"could not {k}: {outcome.detail}")
             return outcome
+        behind = ["-g"] if self.driver.background_only else []  # Background mode: open it without bringing it forward
         if k == "open_app":
-            subprocess.run(["open", "-a", action.app], check=True, capture_output=True)
+            subprocess.run(["open", *behind, "-a", action.app], check=True, capture_output=True)
         elif k == "open_url":
-            subprocess.run(["open", action.url], check=True, capture_output=True)
+            subprocess.run(["open", *behind, action.url], check=True, capture_output=True)
         elif k == "wait":
             time.sleep(action.seconds or 1)
         self.last_outcome = Outcome(True, k, "system", BACKGROUND)

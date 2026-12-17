@@ -50,7 +50,9 @@ class ClickThrough:
 
 
 def run_panel_app(s: Settings, model: str | None, dry_run: bool, confirm_flag: str | None = None,
-                  say: bool = False) -> int:
+                  say: bool = False, ui_choice: str | None = None) -> int:
+    """The panel app. ui_choice (--ui) wins over prefs, which win over the config file's `ui`: "popover" (the
+    menu-bar item with the task timeline and the marker) or "pill". Both get the same wiring below."""
     from wingman.live import panel as ui
 
     prefs = Prefs.load(s.home)
@@ -62,10 +64,24 @@ def run_panel_app(s: Settings, model: str | None, dry_run: bool, confirm_flag: s
     chosen = model or (prefs.live_model if prefs.live_model in s.models else None) or s.live_model
     profile = s.profile(chosen)
 
+    kind = ui_choice or prefs.ui or s.ui
+    mode = "dry_run" if dry_run else prefs.mode
+    marker_on = s.marker if prefs.show_marker is None else prefs.show_marker
+
     ui.start_app()
     models = [(name, p.provider == "mlx-omni") for name, p in sorted(s.models.items())]
-    panel = ui.Panel.alloc().initWithModels_current_askMode_talkLabel_showTranscript_(
-        models, profile.name, ask_mode, talk_key.label, prefs.show_transcript)
+    if kind == "pill":
+        panel = ui.Panel.alloc().initWithModels_current_askMode_talkLabel_showTranscript_(
+            models, profile.name, ask_mode, talk_key.label, prefs.show_transcript)
+    else:
+        from wingman.live.popover import Popover
+
+        panel = Popover.alloc().initWithModels_current_askMode_talkLabel_showTranscript_(
+            models, profile.name, ask_mode, talk_key.label, prefs.show_transcript)
+        panel._show_marker = marker_on
+        panel.build(live=True, runs=s.home / "runs")
+    panel._ui = kind
+    panel.set_mode(mode, locked=dry_run)
     speaker = Speaker(say or s.speak or prefs.speak_replies)
     panel._speak_replies = speaker.enabled
     watch_store = WatcherStore(s.home)
@@ -85,10 +101,11 @@ def run_panel_app(s: Settings, model: str | None, dry_run: bool, confirm_flag: s
     confirm = control.confirm_via(panel.ask_confirm)
     runner = ActionRunner(ClickThrough(executor, panel), confirm, ask_mode, host_app_pid(), log,
                           capabilities=CapabilityStore(s.home))
+    runner.mode = mode
     uncover = UncoverPolicy(s.uncover_target, ask=confirm, foreground=foreground)
 
     screen = ScreenStream(fps=s.live_fps)
-    screen.exclude_window_id = int(panel.window.windowNumber())
+    screen.exclude_window_id = panel.capture_anchor()
     screen.start()
 
     ears = Ears(s.voice_model, log)
@@ -109,7 +126,8 @@ def run_panel_app(s: Settings, model: str | None, dry_run: bool, confirm_flag: s
                               skills=SkillStore(s.home), memory=Memory(s.home), deliberate=deliberate, coder=coder,
                               coder_deep=deep_coder_client(s, log),
                               foreground=foreground, uncover=uncover, pixels=WindowPixelSource(), triager=triager,
-                              verifier=verifier, say=speaker, watchers=watch_store, windows=MacWindows())
+                              verifier=verifier, say=speaker, watchers=watch_store, windows=MacWindows(),
+                              on_event=panel.event)
         session_box["s"] = session
         session_box["watching"] = start_watching(session, watch_store, speak=speaker)
         panel.set_status("idle", "")
@@ -185,6 +203,28 @@ def run_panel_app(s: Settings, model: str | None, dry_run: bool, confirm_flag: s
         prefs.save(s.home)
         log(f"⚙️  speak replies: {'on' if on else 'off'}")
 
+    def set_mode(new: str) -> None:
+        if dry_run:
+            log("⚙️  started with --dry-run: the mode stays Dry-run for this run")
+            return
+        runner.mode = new  # from the next action on, also mid-task
+        prefs.mode = new
+        prefs.save(s.home)
+        panel.set_mode(new)
+        log(f"⚙️  mode: {dict(dry_run='Dry-run', background='Background', drive='Drive')[new]}")
+
+    def marker_toggled(on: bool) -> None:
+        prefs.show_marker = on
+        prefs.save(s.home)
+        if hasattr(panel, "set_marker"):
+            panel.set_marker(on)
+        log(f"⚙️  marker: {'on' if on else 'off'}")
+
+    def ui_chosen(choice: str) -> None:
+        prefs.ui = choice
+        prefs.save(s.home)
+        log(f"⚙️  interface: {choice}, from the next launch")
+
     def quit_all() -> None:
         runner.release_keys()
         if "watching" in session_box:
@@ -206,6 +246,9 @@ def run_panel_app(s: Settings, model: str | None, dry_run: bool, confirm_flag: s
     panel.on_record_talk_key = record_talk_key
     panel.on_transcript_toggled = transcript_toggled
     panel.on_speak_toggled = speak_toggled
+    panel.on_mode = set_mode
+    panel.on_marker_toggled = marker_toggled
+    panel.on_ui_choice = ui_chosen
     control.on_talk_key = lambda down: on_talk_press() if down else on_talk_release()
 
     threading.Thread(target=boot, name="wingman-session", daemon=True).start()

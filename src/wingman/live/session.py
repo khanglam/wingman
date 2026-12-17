@@ -39,10 +39,11 @@ from wingman.live.protocol import (EARLY_SAFE_KINDS, QUESTION, SCREEN_REPLACING_
                                    live_system_prompt, parse_line, step_elements)
 from wingman.live.screen_stream import ScreenStream
 from wingman.live.skill_driver import SkillDriver
+from wingman.live.timeline import action_line, past, plain, stopped_note
 from wingman.memory import RunLog
 from wingman.perception import (CHOICE_ROLES, TEXT_INPUT_ROLES, Element, Geometry, Observation, draw_marks,
                                 resize_to_width)
-from wingman.runner import ActionRunner, resolve, succeeded
+from wingman.runner import NO_SCREENSHOT, ActionRunner, resolve, succeeded
 from wingman.runs import run_dir, write_attempts
 from wingman.world import Halt
 
@@ -55,10 +56,13 @@ class LiveSession:
                  run_log=None, clock: Callable[[], float] = time.monotonic,
                  on_status: Callable[[str, str], None] | None = None, ears=None, skills=None, memory=None,
                  deliberate=None, coder=None, foreground=None, uncover=None, pixels=None, triager=None,
-                 verifier=None, watchers=None, coder_deep=None, windows=None):
+                 verifier=None, watchers=None, coder_deep=None, windows=None,
+                 on_event: Callable[[dict], None] | None = None):
         """foreground / uncover: etiquette.ForegroundPolicy / UncoverPolicy (how it shares the cursor with you, and
         what it does about a covered Chrome window); pixels: a world.WindowPixelSource for skills that read
-        pixels."""
+        pixels. on_event: every run-log record as it happens, plus a few for the panel's timeline only (a pass and
+        its model call starting, the check line, the action about to run and where), whether or not there is a
+        run log."""
         self.ears = ears  # speech-to-text for brains that cannot hear audio themselves
         # The app Wingman is working in. It keeps working there (reading it through Accessibility and capturing
         # its window) even if you switch to another app meanwhile.
@@ -83,6 +87,9 @@ class LiveSession:
         self.clock = clock
         self.sleep: Callable[[float], None] = time.sleep  # skills wait with this (a seam for tests)
         self.on_status = on_status or (lambda state, detail: None)
+        self.on_event = on_event or (lambda record: None)
+        self.on_detail: Callable[[str], None] = lambda line: None  # detail lines as they are written (tests)
+        self._shot_next = False  # coordinates came on a pass without a screenshot: the next pass gets one
 
         self.events: queue.Queue = queue.Queue()
         self.cancel = threading.Event()
@@ -127,9 +134,10 @@ class LiveSession:
         self.uncover = uncover
         self.watchers = watchers  # a watchers.WatcherStore: "tell me when ..." requests
         self._last_app = ""
-        for policy in (foreground, uncover):
-            if policy is not None:
-                policy.attach(self.log, self._status)
+        if foreground is not None:  # "using your cursor": a suffix on the action's own line; the detail goes to agent.log
+            foreground.attach(self.detail, self._status)
+        if uncover is not None:
+            uncover.attach(self.log, self._status)
         # Which window a task works in: windows (perception.MacWindows) lists app processes, their window titles,
         # and raises one; without it nothing can be checked and the app in front is used, as before.
         self.windows = windows
@@ -139,12 +147,14 @@ class LiveSession:
         # (pid, window titles) of the user's own pages when a task had to set itself up: kept out of (_guard)
         self._user_pages: tuple[int, set[str]] | None = None
         if foreground is not None:
-            foreground.where = lambda: self.target_title
+            foreground.where = self.current_title
         self.skills = SkillDriver(self, skills, memory, deliberate, coder, triager, verifier, coder_deep)
         if hasattr(runner, "check_typing_with"):
             runner.check_typing_with(lambda pid: self.observer.observe(vision=False, pid=pid))
         if hasattr(runner, "guard"):
             runner.guard = self._guard
+        if hasattr(runner, "detail"):
+            runner.detail = self.detail  # how an action was done (method, lane) goes to agent.log, not the transcript
 
     # ------------------------------------------------------------------ inputs (any thread)
 
@@ -408,6 +418,8 @@ class LiveSession:
         self._instant_text = text if (text and not was_active) else None  # a correction is the brain's to read
         if not was_active:
             self._open_run(text or "speech")
+            if self.run_log is None or self.pinned_log:  # no record of its own: the panel still hears of it
+                self._notify({"event": "task_start", "request": text or "speech"})
             self._resolve_target(text or "")
             self._announce_target()
         if self.uncover is not None and not was_active:
@@ -424,6 +436,8 @@ class LiveSession:
         self._timing = {"pass": self._pass_no, "early": early}
         self._pass_at = self.clock()
         self._pass_record = None
+        if not early:
+            self._notify({"event": "pass_start", "pass": self._pass_no})
         try:
             self._one_pass(early, self._timing)
         finally:
@@ -439,6 +453,8 @@ class LiveSession:
         obs = self._read_app(full=self._full_next, many_texts=question)
         t["read_s"] = self._since_pass()
         self._follow_own_tab(obs.pid)
+        if not early:
+            self.current_title()
         seen = None if early else self._print(obs)  # the window's pixels now: did the last actions change them?
         self._last_app = obs.app
         changed = self._note_if_nothing_changed(obs, seen)
@@ -449,7 +465,7 @@ class LiveSession:
         if changed is not None:
             self.runner.effect(changed)  # an input method that keeps doing nothing in this app is dropped
         audio = self._audio_for_pass(early)
-        lessons, skills, advice = self.skills.context(obs.app)
+        lessons, skills, advice = self.skills.context(obs.app, obs)
         ctx = LiveContext(
             # the request is in the stable part from the first pass on, so the second pass does not re-read it
             requests=self.skills.shown_requests(list(self.requests) + ([] if early else list(self.typed))),
@@ -495,6 +511,8 @@ class LiveSession:
         self._last_stable = stable
         self._acted_keys = []
         t["prompt_s"] = self._since_pass()  # the read, the screenshot (if any) and the prompt, before the model
+        if not early:
+            self._notify({"event": "model_start", "pass": self._pass_no, "screenshot": image is not None})
         try:
             prompt = ctx.render()
             for line in lines(self._timed(self._stream(system, ctx, image, audio), t), cut=self._reply_cut,
@@ -523,6 +541,10 @@ class LiveSession:
                     checked = True
                     t.setdefault("check_s", self._since_pass())
                     if not early:
+                        self._notify({"event": "check", "text": item.text, "next": item.next,
+                                      "complete": item.complete})
+                        self.log(f"💭 {plain(item.text, 120)}" + (f" → next: {plain(item.next, 80)}"
+                                                                  if item.next and not item.complete else ""))
                         self.skills.checked(item.text)
                         self.plan = item.next
                         plan_said = item.next or item.text  # what this reply itself says it will do next
@@ -598,7 +620,8 @@ class LiveSession:
                         why, view = _batch_broken(item, obs, self.observer.observe(vision=False, pid=self.target_pid),
                                                   last_target)
                         if why:
-                            self.log(f"   (stopped the reply there: {why}; looking again)")
+                            self.log(stopped_note(why))
+                            self.detail(f"   (stopped the reply there: {why}; looking again)")
                             break
                     else:
                         view = obs
@@ -636,6 +659,7 @@ class LiveSession:
                     self._in_own_tab = self._wingman_tab_in_front(obs.pid)
                     at = self.clock() - started
                     said = friendly(item, obs)
+                    self._notify({"event": "acting", "said": said, "point": resolve(item, obs)[1]})
                     self._status("acting", said)
                     self.control.executing.set()
                     acting_at = self.clock()
@@ -648,7 +672,8 @@ class LiveSession:
                     last_action_at = self.clock()
                     self._acted_keys.append(key)
                     self._note_new_tab(item, obs, tabs, outcome)
-                    self._record_action(t, executed, item, raw[-1], checked_at, acting_at, last_action_at, outcome)
+                    self._record_action(t, executed, item, raw[-1], checked_at, acting_at, last_action_at, outcome,
+                                        said)
                     self._acted_on_sig = getattr(self, "_current_sig", None)
                     self._retarget(item)
                     took = getattr((getattr(self.runner, "last", None) or (None, None, None))[2], "took_over", False)
@@ -674,7 +699,10 @@ class LiveSession:
                             self._give_up("I was repeating the same action without getting anywhere.")
                             done = True
                         break
-                    self.log(f"▶ {said}  ({at:.1f}s)" + ("" if outcome == "ok" else f"  → {outcome}"))
+                    self.log(action_line(said, outcome, acting_at - started if executed == 1 else None))
+                    self.detail(f"▶ {item.describe()}  ({at:.1f}s)  → {outcome}")
+                    if outcome.startswith(f"not done: {NO_SCREENSHOT}"):
+                        self._shot_next = self.brain.profile.vision and self.s.vision != "never"
                     if not succeeded(outcome):
                         wait_enabled = refused == "disabled"
                         failed = outcome
@@ -711,12 +739,16 @@ class LiveSession:
         self._consume_inputs(early, heard)
         if not early:
             self._after_reply(obs, last_check, executed or done or pending is not None or look or asked or found_now)
-        self._look_next = look
+        self._look_next = look or self._shot_next
+        self._shot_next = False
         self._full_next = self._full_next and look
         if early:
             self._status("listening", "")
             return
         if done or self._interrupted():
+            return
+        if executed and self.dry_run:
+            self.end_dry_run(f"the next {'step' if executed == 1 else f'{executed} steps'} shown above")
             return
         if pending is not None:
             executed += self._run_pending(pending)
@@ -790,6 +822,8 @@ class LiveSession:
     def _control(self, text: str) -> bool:
         """"stop", "pause" or "resume" said or typed on its own: done to the task at once, with no model call. True if
         it was one of those (a "continue" with no task to continue is a request like any other)."""
+        if not self.task_active and self.skills.remember(text):  # "remember ...", "next time ...": a lesson only
+            return True
         what = instant.control_intent(text)
         if not what or (what == "resume" and not self.task_active):
             return False
@@ -843,6 +877,7 @@ class LiveSession:
         for action in hit.actions:
             tabs = self._titles_before_new_tab(action, obs)
             said = friendly(action, obs)
+            self._notify({"event": "acting", "said": said, "point": resolve(action, obs)[1]})
             self._status("acting", said)
             self.control.executing.set()
             try:
@@ -855,12 +890,15 @@ class LiveSession:
                 self._tabs_opened[obs.pid] -= 1
             self.recent.append(f"[{obs.app}] {said} -> {outcome}")
             self.record_event({"event": "instant", "intent": hit.kind, "request": text, "action": action.describe(),
-                               "outcome": outcome, "seconds": round(self.clock() - started, 3)})
+                               "outcome": outcome, "seconds": round(self.clock() - started, 3), "said": said})
             self._task_actions += 1
             if not succeeded(outcome):
                 break
-        self.log(f"▶ {said}  ({self.clock() - started:.1f}s, no model call)"
-                 + ("" if outcome == "ok" else f"  → {outcome}"))
+        self.log(action_line(said, outcome) + " · no model needed")
+        self.detail(f"▶ {said}  ({self.clock() - started:.1f}s, no model call)  → {outcome}")
+        if self.dry_run and succeeded(outcome):
+            self.end_dry_run(f"would be {_done(said)}, no model needed")
+            return True
         self._end_task(f"✅ {_done(said)}" if succeeded(outcome) else f"🛑 {said}: {outcome}")
         return True
 
@@ -977,14 +1015,15 @@ class LiveSession:
         return getattr(usage, "finish", None) == "length"
 
     def _record_action(self, t: dict, index: int, item: Action, line: str, checked_at: float, acting_at: float,
-                       done_at: float, outcome: str) -> None:
+                       done_at: float, outcome: str, said: str = "") -> None:
         t["actions_s"] = round(t.get("actions_s", 0.0) + done_at - acting_at, 3)
         last = getattr(self.runner, "last", None)
         how = last[2] if last else None
         self.record_event({"event": "action", "in_pass": self._pass_no, "index": index, "action": item.describe(),
                            "line": line[:200], "start_s": round(acting_at - self._pass_at, 3),
                            "check_s": round(acting_at - checked_at, 3), "run_s": round(done_at - acting_at, 3),
-                           "outcome": outcome, "method": getattr(how, "method", None), "lane": getattr(how, "lane", None)})
+                           "outcome": outcome, "method": getattr(how, "method", None), "lane": getattr(how, "lane", None),
+                           "said": said})
 
     def _write_timing(self, t: dict) -> None:
         """The pass record, written once the pass is over (settle included) with its timing in "timing", and one ⏱
@@ -994,10 +1033,31 @@ class LiveSession:
         record, self._pass_record = self._pass_record, None
         if record is not None and self.run_log:
             self.record_event({**record, "timing": t})
+        elif not t.get("early"):
+            self._notify({"event": "pass", "early": False, "executed": t.get("executed", 0), "timing": t})
         parts = [("read", "read_s"), ("first token", "first_token_s"), ("first action", "first_action_s"),
                  ("model", "model_s"), ("actions", "actions_s"), ("settle", "settle_s"), ("total", "total_s")]
         shown = " · ".join(f"{name} {t[key]:.2f}" for name, key in parts if t.get(key) is not None)
         self._log_file(f"⏱ pass {t['pass']}{' (early)' if t['early'] else ''}: {shown} s")
+
+    def detail(self, line: str) -> None:
+        """A line for agent.log only (ids, lanes, timings, whole texts): the transcript stays plain."""
+        self._log_file(line)
+        try:
+            self.on_detail(line)
+        except Exception:  # noqa: BLE001
+            pass
+
+    def current_title(self) -> str:
+        """The target window's title as it is now (a tab that navigated has a new one), kept in target_title."""
+        if self.windows is not None and self.target_pid is not None:
+            try:
+                titles = self.windows.titles(self.target_pid)[:1]
+            except Exception:  # noqa: BLE001 - keep the last one known
+                titles = []
+            if titles:
+                self.target_title = titles[0]
+        return self.target_title
 
     def _log_file(self, line: str) -> None:
         """A line for agent.log only (timings): the panel and the terminal stay readable."""
@@ -1015,6 +1075,9 @@ class LiveSession:
             self.recent.append("watch -> not done: watching is not set up here (it needs a coder model)")
             return 1
         asked, only = self.skills.watch_asked()
+        if asked and self.dry_run:
+            self.end_dry_run(f"it would keep an eye out for: {item.when}")
+            return 0
         if not asked:
             self.log(f"   (no watcher: nobody asked to be told about {item.when!r})")
             self.recent.append("watch -> not done: the user did not ask to be told about something later; do what "
@@ -1090,12 +1153,35 @@ class LiveSession:
         return False
 
     def record_event(self, record: dict) -> None:
-        """One line in the run log (e.g. each routine attempt), for finding out later what happened."""
+        """One line in the run log (e.g. each routine attempt), for finding out later what happened. The panel hears
+        of it too (on_event)."""
+        self._notify(record)
         if self.run_log:
             try:
                 self.run_log.write(record)
             except OSError as e:
                 self.log(f"⚠️  could not write the run log: {e}")
+
+    def _notify(self, record: dict) -> None:
+        """A record for the panel only (on_event); a UI hiccup must not stop the agent."""
+        try:
+            self.on_event(dict(record))
+        except Exception:  # noqa: BLE001
+            pass
+
+    @property
+    def dry_run(self) -> bool:
+        """Dry-run mode: actions are decided and reported, none is carried out (ActionRunner.mode)."""
+        return getattr(self.runner, "mode", "drive") == "dry_run"
+
+    @property
+    def background_only(self) -> bool:
+        """Background mode: nothing takes the real cursor, the keyboard or the front window."""
+        return getattr(self.runner, "mode", "drive") == "background"
+
+    def end_dry_run(self, what: str) -> None:
+        """A dry run ends at its first decision: the screen never changes, so there is nothing more to decide."""
+        self._end_task(f"🧪 dry run: {what}; nothing was carried out")
 
     def _run_pending(self, item) -> int:
         """Run what the brain's line asked for after its stream closed. Returns the actions taken."""
@@ -1135,7 +1221,7 @@ class LiveSession:
         """Before working in the target app: a fully covered Chrome window shows stale pixels and builds no page
         tree, so bring it forward (once per task) or warn, as settings.uncover_target says."""
         if self.uncover is not None and self.target_pid is not None:
-            self.uncover.check(self.target_pid, self._last_app)
+            self.uncover.check(self.target_pid, self._last_app, may_raise=not self.background_only)
 
     def _give_up(self, reason: str) -> None:
         """The last rung: stop, and say plainly what it is stuck on."""
@@ -1226,7 +1312,7 @@ class LiveSession:
                 self.target_pid = pid
         elif action.kind == "open_url":
             time.sleep(0.4)
-            name, pid = self._frontmost()
+            name, pid = self._frontmost() if not self.background_only else ("", self._pid_for_url(action.url or ""))
             if pid is not None and pid not in (self.runner.host_pid, os.getpid()):
                 self.target_pid = pid
         if action.kind in ("open_app", "open_url") and (self.target_pid != before or action.kind == "open_url"):
@@ -1269,6 +1355,9 @@ class LiveSession:
         self.target_pid = pid
         if front_pid != pid or self.windows.titles(pid)[:1] != [hit]:
             self.target_title = hit
+            if self.background_only:  # it works in that window where it is, through the background lane
+                self.log(f'   (Background mode: not bringing "{hit}" forward)')
+                return
             if self.foreground is not None:
                 self.foreground.before_foreground("raise", "window")
             self.windows.raise_window(pid, title)
@@ -1334,7 +1423,7 @@ class LiveSession:
         self.log(f"🎯 working in {where}")
         self._status("watching", f"working in {where}")
         self.record_event({"event": "target", "app": name, "title": self.target_title, "pid": self.target_pid})
-        self.skills.set_target(where)
+        self.skills.set_target(where, name)
 
     # seams for tests
     def _frontmost(self) -> tuple[str, int | None]:
@@ -1346,6 +1435,12 @@ class LiveSession:
         from wingman.perception import pid_for_app
 
         return pid_for_app(name)
+
+    def _pid_for_url(self, url: str) -> int | None:
+        """The running app that opens `url` (Background mode opens it behind, so it is not the app in front)."""
+        from wingman.perception import pid_for_url
+
+        return pid_for_url(url)
 
     def _grab_window(self, pid: int):
         from wingman.live.screen_stream import grab_app_window
@@ -1384,7 +1479,11 @@ class LiveSession:
 
     def _end_task(self, message: str, speak: bool = True) -> None:
         if self.task_active or message.startswith("stopped"):
-            self.log(message)
+            head = next((m for m in ("✅ ", "🛑 ", "💬 ", "🧪 ") if message.startswith(m)), "")
+            shown = head + plain(message[len(head):], 200)
+            self.log(shown)  # plain words; the whole message (the checker's evidence) is in agent.log and run.jsonl
+            if shown != message:
+                self.detail(message)
             if speak and self.task_active and message.startswith("✅"):
                 self.say(message.removeprefix("✅").strip())  # "done", in one line (a no-op unless speech is on)
             self._status("done" if message.startswith("✅") else "stopped", message.lstrip("✅🛑 "))
@@ -1503,14 +1602,10 @@ def _takes_stable(stream) -> bool:
     return "stable" in params or any(p.kind is inspect.Parameter.VAR_KEYWORD for p in params.values())
 
 
-DONE_WORDS = {"Clicking": "clicked", "Double-clicking": "double-clicked", "Right-clicking": "right-clicked",
-              "Typing": "typed", "Pressing": "pressed", "Scrolling": "scrolled", "Opening": "opened"}
-
-
 def _done(said: str) -> str:
     """'Clicking “Go”' -> 'clicked “Go”': what an instant action did, as its result."""
-    first, _, rest = said.partition(" ")
-    return f"{DONE_WORDS[first]} {rest}".strip() if first in DONE_WORDS else said
+    done = past(said)
+    return done[:1].lower() + done[1:] if done != said else said
 
 
 def friendly(action: Action, obs: Observation) -> str:
@@ -1538,7 +1633,7 @@ def friendly(action: Action, obs: Observation) -> str:
     if k == "open_url":
         return f"Opening {action.url}"
     if k == "wait":
-        return "Waiting"
+        return f"Waiting {action.seconds or 1:g} s"
     return action.describe()
 
 

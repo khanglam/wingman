@@ -65,16 +65,30 @@ def test_generalize_reads_sloppy_replies(reply, reusable, params):
     assert "a game" in model.prompts[0][0]
 
 
-@pytest.mark.parametrize("reply, lessons", [
-    ('{"lessons": ["In Notes, cmd+n makes a note", "In Notes, cmd+n makes a note"]}', ["In Notes, cmd+n makes a note"]),
-    ('<think>x</think>["a", "b", "c", "d"]', ["a", "b", "c"]),
-    ("Lessons:\n- Reset starts a new game\n2. Squares are buttons", ["Reset starts a new game", "Squares are buttons"]),
-    ("nothing to learn", []),
+FACTS = [{"template": "On a.com, clicking “Start” works", "events": ["action 1: clicking “Start” -> ok"]},
+         {"template": "On a.com, “Won!” is shown once it is done", "events": ["verifier: Won! shown"]}]
+
+
+@pytest.mark.parametrize("reply, phrased", [
+    ('{"lessons": [{"fact": 1, "text": "On a.com, “Start” begins the test"}, {"fact": 1, "text": "dup"}]}',
+     {1: "On a.com, “Start” begins the test"}),
+    ('<think>x</think>[{"fact": 2, "text": "On a.com, “Won!” means a win"}, {"fact": 9, "text": "out of range"}]',
+     {2: "On a.com, “Won!” means a win"}),
+    ('{"lessons": ["not an object", {"fact": "x", "text": "bad number"}]}', {}),
+    ("nothing to learn", {}),
 ])
-def test_reflect_reads_sloppy_replies(reply, lessons):
+def test_phrase_lessons_reads_sloppy_replies(reply, phrased):
     model = FakeModel([reply])
-    assert author.reflect(model, "win", "SUCCESS: won", ["a", "b"]) == lessons
-    assert "GOAL: win" in model.prompts[0][1] and "lessons" in model.prompts[0][0]
+    assert author.phrase_lessons(model, "win", "SUCCESS: won", FACTS) == phrased
+    system, text = model.prompts[0]
+    assert system == author.PHRASE_SYSTEM and "GOAL: win" in text
+    assert "1. On a.com, clicking 'Start' works\n   seen: action 1: clicking 'Start' -> ok" in text
+
+
+def test_same_meaning_reads_yes_or_no():
+    assert author.same_meaning(FakeModel(["Yes."]), "a", "b") is True
+    assert author.same_meaning(FakeModel(["<think>hm</think>no"]), "a", "b") is False
+    assert author.same_meaning(FakeModel(['{"answer": "yes"}']), "a", "b") is True  # as qwen4-think replies
 
 
 def test_role_clients_give_the_coder_room_and_plain_text():

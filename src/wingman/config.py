@@ -166,6 +166,8 @@ class Settings:
     learn: bool = True
     keep_runs: int = 50                 # run logs kept under <home>/runs, one folder per task (0 = none)
     speak: bool = False                 # say short replies aloud: questions, "done", "I'm stuck", watcher alerts
+    ui: str = "popover"                 # `wingman live`: "popover" (menu-bar item, task timeline) or "pill"
+    marker: bool = True                 # popover: the small marker that shows where Wingman is working
     home: Path = DEFAULT_HOME
     voice_model: str = "mlx-community/whisper-large-v3-turbo"
     models: dict[str, ModelProfile] = field(default_factory=dict)
@@ -205,6 +207,8 @@ class Settings:
             raise ValueError(f"coder_first must be deep or fast, got {self.coder_first!r}")
         if self.confirm not in CONFIRM_MODES:
             raise ValueError(f"confirm must be one of {CONFIRM_MODES}, got {self.confirm!r}")
+        if self.ui not in ("popover", "pill"):
+            raise ValueError(f"ui must be popover or pill, got {self.ui!r}")
         self.profile()
         for role in ROLES:
             self.role_profile(role)

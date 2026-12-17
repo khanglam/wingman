@@ -102,7 +102,12 @@ def test_a_stop_ends_the_model_call_in_flight_within_a_second(tmp_path, kind):
 
 def test_the_learner_is_stopped_too_but_not_by_your_next_request(tmp_path):
     app = counter_app()
-    deliberate = Blocking(answers, block={author.REFLECT_SYSTEM})
+    def quoting(system, text):  # evidence that quotes a text: a fact to phrase, so the learner calls the model
+        if system == author.VERIFY_SYSTEM:
+            return '{"complete": true, "evidence": "the page says \\"Added\\""}'
+        return answers(system, text)
+
+    deliberate = Blocking(quoting, block={author.PHRASE_SYSTEM})
     sess, brain, _ = live_session(tmp_path, [[{"action": "click", "element": 1}], DONE], app, coder=FakeModel([]),
                                   deliberate=deliberate)
     sess.submit_text("press Add once")

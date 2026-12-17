@@ -340,7 +340,7 @@ def test_a_follow_up_is_resolved_to_a_self_contained_goal_used_everywhere(tmp_pa
     assert coder.prompts[1][1].startswith(f"REQUEST: {goal}\n")  # the coder works on the goal, not the sentence
     verified = [t for s, t in deliberate.prompts if s == author.VERIFY_SYSTEM]
     assert verified[-1].startswith(f"REQUEST: {goal}\n")
-    assert app.elements[1].label == "Count 6" and f"🧭 taken as: {goal}" in logs
+    assert app.elements[1].label == "Count 6" and f"💭 taken as: {goal}" in logs
     assert sess.skills.last_score["request"] == goal
     saved = sorted(s.request for s in SkillStore(tmp_path).all())
     assert saved == [first, goal]  # saved under the goal, never "Can you try again now ..."

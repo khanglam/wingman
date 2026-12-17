@@ -23,6 +23,8 @@ verify_model = ""                 # checks "it is done" from the screen; empty =
 live_max_steps = 0        # passes per request; 0 = until done or stuck
 confirm = "risky"         # risky | all | never
 speak = false             # speak short replies aloud
+ui = "popover"            # wingman live: popover (menu-bar item with the task timeline) | pill (the slim bar)
+marker = true             # popover: the small marker that shows where it is working
 learn = true
 # verify_max_tokens = 4000    # output limits for the checker, for advice/naming/lessons, and for triage
 # deliberate_max_tokens = 4000

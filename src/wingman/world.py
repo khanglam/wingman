@@ -728,7 +728,7 @@ class World:
         stop = self._review_misses >= 2
         self.on_review({"event": "review", "elapsed": round(elapsed, 1),
                         "progressing": None if verdict is None else verdict.get("progressing"), "why": why,
-                        "stopped": stop})
+                        "stopped": stop, "thinking": (verdict or {}).get("thinking", "")})
         said = "no verdict" if verdict is None else \
             ("not progressing" if verdict.get("progressing") is False else "progressing") + (f" ({why})" if why else "")
         self.trace.append(f"review at {fmt_duration(elapsed)}: {said}")
@@ -830,7 +830,7 @@ class World:
     def note(self, text: str) -> None:
         self.notes.append(str(text))
         self.trace.append(f"note: {text}")
-        self.log(f"   · {text}")
+        getattr(self, "detail", self.log)(f"   · {text}")  # the program's own notes: agent.log only
 
     def score(self, value, what: str = "score") -> None:
         """A number this run achieved, higher is better (catches, points): what practice compares versions by."""

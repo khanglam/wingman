@@ -2,7 +2,7 @@
 
 The reactive brain decides one step at a time while you watch. The models here run off that path: the coder
 writes and repairs routines (routines.py), the deliberate model turns a run that worked into a reusable skill
-and writes lessons. They are often mid-size local models, so every prompt is short, explicit and ends with
+and phrases lessons. They are often mid-size local models, so every prompt is short, explicit and ends with
 the exact reply format; every parser accepts the usual sloppiness (fences, <think> blocks, prose around JSON).
 """
 
@@ -109,9 +109,32 @@ Reply with one JSON object and nothing else:
 - "name": a short snake_case verb phrase (2 to 5 words) saying what it does, not where (no app or window names).
 - "description": one line, what it does."""
 
-REFLECT_SYSTEM = """You review a finished computer-use run and write lessons that will help next time.
-Reply with one JSON object: {"lessons": ["...", "..."]}  (0 to 3 lessons, each one short, concrete and reusable,
-e.g. "In Safari, cmd+l focuses the address bar". No lessons about this specific goal's content.)"""
+PHRASE_SYSTEM = """You turn facts observed in a finished computer-use run into short notes for the next run on the
+same site or app. Reply with one JSON object and nothing else:
+{"lessons": [{"fact": 1, "text": "On example.com, the 'AI Level' popup sets the difficulty"}]}
+- One note per fact. Leave a fact out only if it would teach nothing next time. A text that shows success is worth
+  a note: it tells the next run when it is done.
+- Each note: one sentence under 25 words, starting with the fact's "On <site>," or "In <app>,". Copy every quoted
+  label and text exactly, in single quotes. You may say what a control is for if the goal makes it plain.
+- Only what the fact shows. No general advice (verify, confirm, make sure, take a screenshot, retry), nothing about
+  scripts, routines or code."""
+
+TOLD_SYSTEM = """An assistant is operating a Mac app for a user, and the user just said something to it. Decide whether
+it teaches how to do things here: a correction or a tip that would still hold next time ("no, don't click that",
+"use the search box instead", "that's wrong, the button is at the bottom", "wait for it to turn green first").
+Or does it only steer this task: a new request, a redirect, stop, thanks, yes, or a value for this one task ("ok now
+open Notes", "stop", "make it 5 instead", "try again", "good")?
+Reply with one JSON object and nothing else:
+{"teaches": true, "lesson": "On example.com, wait for the box to turn green before clicking"}  or  {"teaches": false}
+- "lesson": what the user meant, as a rule for next time, one sentence starting with the given "On <site>," or
+  "In <app>,". Use the assistant's last actions to say what "that" or "it" refers to. Keep the user's meaning and
+  add nothing: no reason, consequence or "since ..." the user did not say."""
+
+SAME_POINT_SYSTEM = """A user gave an assistant two instructions about the same app, the second later. Is the second about
+the same point as the first, so that it replaces it (even if it says the opposite)? Reply with one word: yes or no."""
+
+SAME_SYSTEM = """Do these two notes about an app say the same thing (one could replace the other)? Reply with one word:
+yes or no."""
 
 
 RETHINK_SYSTEM = """An assistant operating a Mac app for a user is stuck: it keeps trying without getting closer to
@@ -585,7 +608,7 @@ def verify_completion(client, request: str, screen_text: str, history: list[str]
     data = _loose_json(re.sub(r"<think>.*?</think>", "", reply, flags=re.DOTALL))
     complete = data.get("complete") is True or (isinstance(data.get("complete"), str)
                                                  and data["complete"].strip().lower() == "true")
-    evidence = " ".join(str(data.get("evidence") or "").split())[:300]
+    evidence = " ".join(str(data.get("evidence") or "").split())[:1000]  # timeline.plain shortens it
     missing = " ".join(str(data.get("missing") or "").split())[:300]
     missing = missing if plausible(missing) else ""
     if not complete and not missing:
@@ -689,30 +712,69 @@ def name_skill(client, request: str, code: str = "") -> dict:
     return {"name": name, "description": description}
 
 
-def reflect_prompt(request: str, outcome: str, history: list[str]) -> str:
-    return f"GOAL: {request}\nOUTCOME: {outcome}\nSTEPS:\n" + "\n".join(history[-30:])
+def phrase_prompt(goal: str, outcome: str, facts: list[dict]) -> str:
+    lines = [f"GOAL: {goal}", f"OUTCOME: {outcome}", "FACTS:"]
+    for n, f in enumerate(facts, start=1):
+        lines.append(f"{n}. {_single_quotes(f['template'])}")
+        lines.extend(f"   seen: {_single_quotes(e)}" for e in f["events"][:3])
+    return "\n".join(lines)
 
 
-def reflect(client, request: str, outcome: str, history: list[str]) -> list[str]:
-    """Up to 3 short lessons. Accepts {"lessons": [...]}, a bare JSON list, or a bulleted list."""
-    reply = client.complete(REFLECT_SYSTEM, reflect_prompt(request, outcome, history))
+def _single_quotes(text: str) -> str:
+    """“x” -> 'x': a model copying double quotes into a JSON string tends to leave them unescaped."""
+    return re.sub(r"[“”]", "'", text)
+
+
+def phrase_lessons(client, goal: str, outcome: str, facts: list[dict]) -> dict[int, str]:
+    """fact number (1-based) -> the model's phrasing of it. Facts it leaves out get none; the caller checks each
+    phrasing (lessons.rejection) and falls back to the fact's own template."""
+    reply = client.complete(PHRASE_SYSTEM, phrase_prompt(goal, outcome, facts))
     reply = re.sub(r"<think>.*?</think>", "", reply, flags=re.DOTALL)
-    lessons = _loose_json(reply).get("lessons")
-    if not isinstance(lessons, list):
+    items = _loose_json(reply).get("lessons")
+    if not isinstance(items, list):
         m = re.search(r"\[.*\]", reply, flags=re.DOTALL)
         try:
-            lessons = json.loads(m.group(0)) if m else None
+            items = json.loads(m.group(0)) if m else []
         except json.JSONDecodeError:
-            lessons = None
-    if not isinstance(lessons, list):
-        lessons = [re.sub(r"^\s*(?:[-*•]|\d+[.)])\s*", "", line) for line in reply.splitlines()
-                   if re.match(r"^\s*(?:[-*•]|\d+[.)])\s+\S", line)]
-    out = []
-    for lesson in lessons:
-        text = " ".join(str(lesson).split()).strip('"')
-        if text and len(text) <= 300 and text not in out:
-            out.append(text)
-    return out[:3]
+            items = []
+    out: dict[int, str] = {}
+    for item in items if isinstance(items, list) else []:
+        if not isinstance(item, dict):
+            continue
+        try:
+            n = int(item.get("fact"))
+        except (TypeError, ValueError):
+            continue
+        text = " ".join(str(item.get("text") or "").split()).strip('"')
+        if 1 <= n <= len(facts) and text and n not in out:
+            out[n] = text
+    return out
+
+
+def told_prompt(said: str, where: str, goal: str, last_actions: list[str], check: str) -> str:
+    lines = [f"WHERE: {where}", f"THE TASK: {goal or '(none)'}"]
+    if check:
+        lines.append(f"WHAT THE ASSISTANT SAW LAST: {check}")
+    lines.append("ITS LAST ACTIONS:\n" + ("\n".join(f"- {a}" for a in last_actions[-4:]) or "- (none yet)"))
+    lines.append(f"THE USER SAID: {said}")
+    return "\n".join(lines)
+
+
+def told_lesson(client, said: str, where: str, goal: str, last_actions: list[str], check: str = "") -> str:
+    """The lesson in something the user said mid-task, or "" when it only steers this task."""
+    reply = client.complete(TOLD_SYSTEM, told_prompt(said, where, goal, last_actions, check))
+    reply = re.sub(r"<think>.*?</think>", "", reply, flags=re.DOTALL)
+    data = _loose_json(reply)
+    if not _truthy(data.get("teaches")):
+        return ""
+    return " ".join(str(data.get("lesson") or "").split()).strip('"')[:300]
+
+
+def same_meaning(client, a: str, b: str, system: str | None = None) -> bool:
+    reply = client.complete(system or SAME_SYSTEM, f"1. {a}\n2. {b}")
+    reply = re.sub(r"<think>.*?</think>", "", reply, flags=re.DOTALL).lower()
+    m = re.search(r"\b(yes|no|true|false)\b", reply)  # local models wrap it: {"answer": "yes"}
+    return bool(m) and m.group(1) in ("yes", "true")
 
 
 def checker_clients(settings, log: Callable[[str], None] = print, factory: Callable | None = None):

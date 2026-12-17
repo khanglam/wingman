@@ -6,7 +6,8 @@
                  “open notes and make a groceries list”                    captions: what you said,
                  Opening Notes                                             what it's doing; they fade
                                                                            (click-through window)
-  ⋯ menu: Model ▸ · Ask before ▸ · Talk key ▸ · Show transcript · Speak replies · Quit
+  ⋯ menu (SettingsMenu, shared with the popover): Model ▸ · Ask before ▸ · Mode ▸ · Talk key ▸ · Show transcript ·
+  Speak replies · Interface ▸ · Quit
   Asking for your OK turns the pill amber:  ●  Allow clicking “Send”?        [Deny] [Allow ↩]
 
 The pill is a non-activating panel: clicking or typing in it never takes focus away from the app Wingman is
@@ -177,7 +178,14 @@ class Panel(NSObject):
         self.on_transcript_toggled: Callable[[bool], None] = noop
         self.on_speak_toggled: Callable[[bool], None] = noop
         self.on_quit: Callable[[], None] = noop
+        self.on_mode: Callable[[str], None] = noop
+        self.on_marker_toggled: Callable[[bool], None] = noop
+        self.on_ui_choice: Callable[[str], None] = noop
         self._models, self._current_model, self._ask_mode = models, current, ask_mode
+        self._mode = "drive"
+        self._ui = "pill"
+        self._show_marker = None  # None: the pill has no marker, so the menu does not offer it
+        self.menu = SettingsMenu.alloc().initWithOwner_(self)
         self._talk_label = talk_label
         self._show_transcript = show_transcript
         self._speak_replies = False  # set by the app after construction, from prefs / --say
@@ -446,64 +454,18 @@ class Panel(NSObject):
     # ------------------------------------------------------------------ the ⋯ menu (main thread)
 
     def moreClicked_(self, sender):
-        menu = NSMenu.alloc().init()
-        menu.setAutoenablesItems_(False)
+        self.menu.popUp(sender)
 
-        def item(title, action, value=None, checked=False):
-            it = NSMenuItem.alloc().initWithTitle_action_keyEquivalent_(title, action, "")
-            it.setTarget_(self)
-            if value is not None:
-                it.setRepresentedObject_(value)
-            it.setState_(1 if checked else 0)
-            return it
-
-        def submenu(title, entries):
-            parent = NSMenuItem.alloc().initWithTitle_action_keyEquivalent_(title, None, "")
-            sub = NSMenu.alloc().init()
-            for e in entries:
-                sub.addItem_(e)
-            parent.setSubmenu_(sub)
-            menu.addItem_(parent)
-
-        submenu("Model", [item(f"{n}   {'— hears audio directly' if hears else ''}".rstrip(), "modelPicked:", n,
-                               n == self._current_model) for n, hears in self._models])
-        submenu("Ask before", [item(t, "askPicked:", v, v == self._ask_mode) for t, v in ASK_MODES])
-        talk = [item(t, "talkPresetPicked:", v, t == self._talk_label) for t, v in TALK_PRESETS]
-        if self._talk_label not in [t for t, _ in TALK_PRESETS]:
-            talk.insert(0, item(self._talk_label, None, None, True))
-        submenu(f"Talk key: {self._talk_label}",
-                talk + [NSMenuItem.separatorItem(), item("Record a key or mouse button…", "recordTalkKey:")])
-        menu.addItem_(NSMenuItem.separatorItem())
-        menu.addItem_(item("Show transcript", "toggleTranscript:", None, self._show_transcript))
-        menu.addItem_(item("Speak replies", "toggleSpeak:", None, self._speak_replies))
-        menu.addItem_(NSMenuItem.separatorItem())
-        menu.addItem_(item("Quit Wingman", "quitClicked:"))
-        menu.popUpMenuPositioningItem_atLocation_inView_(None, (0, -6), sender)
-
-    def modelPicked_(self, it):
-        self._current_model = str(it.representedObject())
-        self.on_model(self._current_model)
-
-    def askPicked_(self, it):
-        self._ask_mode = str(it.representedObject())
-        self.on_ask_mode(self._ask_mode)
-
-    def talkPresetPicked_(self, it):
-        self.on_talk_key_preset(str(it.representedObject()))
-
-    def recordTalkKey_(self, it):
+    @objc.python_method
+    def begin_record_talk_key(self):
         self._apply_state("confirm", "Press the key or mouse button to talk with…   (Esc cancels)")
         for b in (self.deny_btn, self.allow_btn):
             b.setHidden_(True)
-        self.on_record_talk_key()
 
-    def toggleTranscript_(self, it):
+    @objc.python_method
+    def toggle_transcript(self):
         self._set_transcript_visible(not self._show_transcript)
         self.on_transcript_toggled(self._show_transcript)
-
-    def toggleSpeak_(self, it):
-        self._speak_replies = not self._speak_replies
-        self.on_speak_toggled(self._speak_replies)
 
     # ------------------------------------------------------------------ other actions (main thread)
 
@@ -521,9 +483,6 @@ class Panel(NSObject):
 
     def resumeClicked_(self, sender):
         self.on_resume()
-
-    def quitClicked_(self, sender):
-        self.on_quit()
 
     def allowClicked_(self, sender):
         self._answer(True)
@@ -584,6 +543,21 @@ class Panel(NSObject):
         AppHelper.callAfter(apply)
 
     @objc.python_method
+    def event(self, record: dict) -> None:
+        """The session's events (session.on_event): the pill shows status and log lines only."""
+
+    @objc.python_method
+    def set_mode(self, mode: str, locked: bool = False) -> None:
+        def apply():
+            self._mode = mode
+        AppHelper.callAfter(apply)
+
+    @objc.python_method
+    def capture_anchor(self) -> int:
+        """The window screen captures stop below (ScreenStream.exclude_window_id): Wingman's own UI is left out."""
+        return int(self.window.windowNumber())
+
+    @objc.python_method
     def set_click_through(self, on: bool) -> None:
         """While Wingman clicks, let its clicks pass through the pill to the app underneath. Blocks until applied."""
         self._on_main(lambda: self.window.setIgnoresMouseEvents_(on))
@@ -618,6 +592,100 @@ class Panel(NSObject):
 
         AppHelper.callAfter(run)
         done.wait(1.0)
+
+
+MODE_TITLES = [("Dry-run: show the steps, do nothing", "dry_run"), ("Background: never use my cursor", "background"),
+               ("Drive: may use my cursor", "drive")]
+UI_TITLES = [("Menu-bar popover", "popover"), ("Slim pill", "pill")]
+
+
+class SettingsMenu(NSObject):
+    """The settings menu (the pill's ⋯, the popover's gear): model, ask before, mode, talk key, transcript, speech,
+    the marker and the interface, quit. It reads and sets the owner's _fields and calls its on_* callbacks."""
+
+    def initWithOwner_(self, owner):
+        self = objc.super(SettingsMenu, self).init()
+        if self is None:
+            return None
+        self.owner = owner
+        return self
+
+    @objc.python_method
+    def popUp(self, sender):
+        o = self.owner
+        menu = NSMenu.alloc().init()
+        menu.setAutoenablesItems_(False)
+
+        def item(title, action, value=None, checked=False):
+            it = NSMenuItem.alloc().initWithTitle_action_keyEquivalent_(title, action, "")
+            it.setTarget_(self)
+            if value is not None:
+                it.setRepresentedObject_(value)
+            it.setState_(1 if checked else 0)
+            return it
+
+        def submenu(title, entries):
+            parent = NSMenuItem.alloc().initWithTitle_action_keyEquivalent_(title, None, "")
+            sub = NSMenu.alloc().init()
+            for e in entries:
+                sub.addItem_(e)
+            parent.setSubmenu_(sub)
+            menu.addItem_(parent)
+
+        submenu("Model", [item(f"{n}   {'— hears audio directly' if hears else ''}".rstrip(), "modelPicked:", n,
+                               n == o._current_model) for n, hears in o._models])
+        submenu("Ask before", [item(t, "askPicked:", v, v == o._ask_mode) for t, v in ASK_MODES])
+        submenu("Mode", [item(t, "modePicked:", v, v == o._mode) for t, v in MODE_TITLES])
+        talk = [item(t, "talkPresetPicked:", v, t == o._talk_label) for t, v in TALK_PRESETS]
+        if o._talk_label not in [t for t, _ in TALK_PRESETS]:
+            talk.insert(0, item(o._talk_label, None, None, True))
+        submenu(f"Talk key: {o._talk_label}",
+                talk + [NSMenuItem.separatorItem(), item("Record a key or mouse button…", "recordTalkKey:")])
+        menu.addItem_(NSMenuItem.separatorItem())
+        menu.addItem_(item("Show transcript", "toggleTranscript:", None, o._show_transcript))
+        menu.addItem_(item("Speak replies", "toggleSpeak:", None, o._speak_replies))
+        if o._show_marker is not None:
+            menu.addItem_(item("Show marker", "toggleMarker:", None, o._show_marker))
+        submenu("Interface (next launch)", [item(t, "uiPicked:", v, v == o._ui) for t, v in UI_TITLES])
+        menu.addItem_(NSMenuItem.separatorItem())
+        menu.addItem_(item("Quit Wingman", "quitClicked:"))
+        menu.popUpMenuPositioningItem_atLocation_inView_(None, (0, sender.bounds().size.height + 4)
+                                                         if sender.isFlipped() else (0, -6), sender)
+
+    def modelPicked_(self, it):
+        self.owner._current_model = str(it.representedObject())
+        self.owner.on_model(self.owner._current_model)
+
+    def askPicked_(self, it):
+        self.owner._ask_mode = str(it.representedObject())
+        self.owner.on_ask_mode(self.owner._ask_mode)
+
+    def modePicked_(self, it):
+        self.owner.on_mode(str(it.representedObject()))
+
+    def talkPresetPicked_(self, it):
+        self.owner.on_talk_key_preset(str(it.representedObject()))
+
+    def recordTalkKey_(self, it):
+        self.owner.begin_record_talk_key()
+        self.owner.on_record_talk_key()
+
+    def toggleTranscript_(self, it):
+        self.owner.toggle_transcript()
+
+    def toggleSpeak_(self, it):
+        self.owner._speak_replies = not self.owner._speak_replies
+        self.owner.on_speak_toggled(self.owner._speak_replies)
+
+    def toggleMarker_(self, it):
+        self.owner.on_marker_toggled(not self.owner._show_marker)
+
+    def uiPicked_(self, it):
+        self.owner._ui = str(it.representedObject())
+        self.owner.on_ui_choice(self.owner._ui)
+
+    def quitClicked_(self, it):
+        self.owner.on_quit()
 
 
 def caption_for(line: str):

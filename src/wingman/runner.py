@@ -6,6 +6,10 @@ The executor decides how (background lane first, your cursor and keyboard only w
 lanes.py) and reports it in an Outcome; the outcome string says when your cursor or keyboard was used. The
 runner also keeps the executor's per-app knowledge of which input methods work (CapabilityStore), so it is not
 relearned every session, and marks a method as not working there when it keeps reporting success to no effect.
+
+Modes (the panel's switch, `mode`): "drive" uses the real cursor and keyboard when nothing in the background can do
+an action, with the etiquette in etiquette.py; "background" never does (the driver refuses what would need them and
+the brain hears why); "dry_run" decides and reports each action, guards and all, and carries out none.
 """
 
 from __future__ import annotations
@@ -25,6 +29,11 @@ HOST_BLOCKED_KINDS = POINTER_KINDS | {"type", "key", "scroll", "select", "adjust
 # square legitimately changes nothing, so clicks are never marked.
 NO_EFFECT_SUSPECT_KINDS = {"type", "scroll", "select"}
 NO_EFFECT_STRIKES = 2
+MODES = ("dry_run", "background", "drive")
+DRY_RUN = "ok (dry run: not carried out)"
+# Coordinates are read against the screenshot of the same look; a look sent without one (vision = "auto" sends one
+# only when the elements are not enough) has nothing to map them to. The session sends one on the next look.
+NO_SCREENSHOT = "coordinates need a screenshot, and this look had none; use an element id, or look again"
 
 
 def succeeded(outcome: str) -> bool:
@@ -49,9 +58,25 @@ class ActionRunner:
         # A last say before an action runs: (action, its target, the read it was planned on) -> why it must not run,
         # or "". The live session uses it to keep a task that had to set itself up off the user's own page.
         self.guard: Callable[[Action, Element | None, Observation], str] | None = None
+        self._mode = "drive"
+        self.detail: Callable[[str], None] = log  # how an action was done (the session sends it to agent.log only)
         if capabilities is not None and hasattr(executor, "load_capabilities"):
             executor.load_capabilities(capabilities.load())
             self._saved = self._snapshot()
+
+    @property
+    def mode(self) -> str:
+        return self._mode
+
+    @mode.setter
+    def mode(self, value: str) -> None:
+        """Switch between MODES. Background mode is enforced where the lanes are chosen: the executor's driver."""
+        if value not in MODES:
+            raise ValueError(f"mode must be one of {MODES}, got {value!r}")
+        self._mode = value
+        driver = getattr(self.executor, "driver", None)
+        if driver is not None and hasattr(driver, "background_only"):
+            driver.background_only = value == "background"
 
     def run(self, action: Action, obs: Observation, coord_scale: int = 0) -> str:
         """Execute `action` against `obs`. Returns a short outcome for the model's history."""
@@ -78,6 +103,11 @@ class ActionRunner:
             return f"not done: {problem}"
 
         reason = needs_confirmation(action, target, self.confirm_mode)
+        if self._mode == "dry_run":  # every check above ran; nothing is carried out, so there is nothing to allow
+            ask = f"; it would ask you first ({reason})" if reason else ""
+            self.log(f"    🧪 dry run: would {action.describe()}" + (f" on {target.line()}" if target else "") + ask)
+            self.last = None
+            return DRY_RUN[:-1] + ask + ")"
         if reason:
             self.log(f"    ✋ asking you to confirm ({reason})")
             if not self.confirm(action.describe() + (f" on {target.line()}" if target else ""), reason):
@@ -102,7 +132,7 @@ class ActionRunner:
             self.log(f"    ⚠️  {problem}")
             return problem
         if outcome is not None and outcome.took_over:
-            self.log(f"    ✋ used your cursor/keyboard ({outcome.method})")
+            self.detail(f"    ✋ used your cursor/keyboard ({outcome.method})")
             return f"ok (used your cursor/keyboard: {outcome.method})"
         return "ok"
 
@@ -115,6 +145,9 @@ class ActionRunner:
         problem = self.guard(action, target, obs) if self.guard is not None else ""
         if problem:
             return f"not done: {problem}"
+        if self._mode == "dry_run":
+            self.log(f"    🧪 dry run: would scroll {target.line()} into view")
+            return DRY_RUN
         if not hasattr(self.executor, "scroll_to"):
             return "not done: this executor cannot scroll to an element"
         try:
@@ -275,6 +308,6 @@ def resolve(action: Action, obs: Observation) -> tuple[Element | None, tuple[flo
             return None, None, f"element [{action.element}] is not on screen now"
         return el, el.center, None
     if obs.geometry is None:
-        return None, None, "coordinates need a screenshot; this model has no vision, use element ids"
+        return None, None, NO_SCREENSHOT
     point = obs.geometry.to_points(action.x, action.y)
     return obs.element_at(*point), point, None

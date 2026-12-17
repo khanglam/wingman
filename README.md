@@ -7,7 +7,7 @@ or stop it at any moment.
 ```bash
 uv sync                      # add --extra voice for talking to it (Whisper speech-to-text)
 uv run wingman doctor        # permissions, a model for every role, memory, config
-uv run wingman live          # a small panel: type or hold right ⌥ to talk
+uv run wingman live          # a menu-bar item: type in its panel, or hold right ⌥ to talk
 ```
 
 ## How it acts
@@ -160,13 +160,64 @@ uv run wingman bench --compare "qwen4+qwen4-code" "qwen4+mine"
 ## Ways to use it
 
 ```bash
-uv run wingman live                       # the panel; --terminal for this terminal instead (also talk with ⌥)
+uv run wingman live                       # the menu-bar panel; --ui pill for the slim bar; --terminal for this terminal
 uv run wingman run "make a note titled groceries"   # one request; exit code 0 if it was done
 uv run wingman chat                       # requests one after another; /model NAME, /models, /skills, /quit
 uv run wingman doctor                     # what is missing, and how to fix it (--json for scripts)
 ```
 
 While it works, a line you type (or something you say) is a correction, and `--dry-run` decides without acting.
+
+## The panel
+
+`wingman live` puts a small diamond in the menu bar. Click it for the panel (click again, or Esc, to close it; a
+click in another app closes it unless a task is running or it is asking you something):
+
+- **Header:** the state (Idle, Listening, Thinking, Working, Waiting for you, Paused, Error, Done) and a gear for
+  the settings menu: model, ask before, mode, talk key, show transcript, speak replies, show marker, interface, quit.
+- **Ask box:** type a request and press Return, or hold the mic button (or the talk key shown on the right). The
+  panel never activates Wingman, so the app you are in stays in front while you type.
+- **Mode**, remembered between launches:
+
+  | | What it does |
+  |---|---|
+  | **Dry-run** | Decides and shows the steps, carries out none ("Would click “Send”"). Every guard still runs, nothing is asked, the task ends at its first decision, no routine is written, no saved skill or watcher runs, and nothing is scored or learned. `--dry-run` fixes this mode for the run. |
+  | **Background** | Never uses your cursor or keyboard and never brings a window forward: the foreground lane is off. What only they could do (a click on a canvas, a double-click, a covered page's scroll) is not done; the step says "needs your cursor (Background)" and the brain is told why. Apps and pages open behind your window. |
+  | **Drive** | As described under "Your input and its input": the background lane first, your cursor only when nothing else can do it, after a quiet moment, and given back. |
+
+- **Now:** the request as the title, a running clock and Stop (Resume when paused), then one row per step with its
+  duration: what you said or typed, each action in plain words ("Clicked “Search field” · 1.1 s"), "Thinking" with
+  a live timer while the model decides, setup, trying first, writing and running a routine (and why an attempt
+  stopped), checking it is done, refusals and "nothing changed", and how it ended (with the checker's evidence).
+  The brain's stated next step is the last, hollow row. Long lists scroll and the newest step stays in view.
+  When it asks before a risky action the card shows the question with Deny and Allow (Return allows; no answer in
+  a minute is Deny).
+- **Recent:** the last few tasks from `~/.wingman/runs`, with how they ended and how long they took; click one for
+  its steps.
+
+**What it prints, and where the detail is.** The transcript (the panel, the popover's steps, `wingman chat`) is
+plain words: one line per action ("▶ Clicked “Search” · used your cursor · thought 2.6 s"; the model time is
+labelled, a wait says how long it waited), a quiet "↻ ... looking again" when a reply's remaining actions are
+dropped, and one result line without element ids. Each model call shows what the model itself wrote, as a 💭 line:
+the step brain's check line (what it sees, and "→ next:" its plan), triage's reason, the checker's "not done yet:
+...", a running routine's progress check, and the first sentences of a coder's thinking. Lessons learned are listed
+under "📝 learned for <app>:". Nothing is made up: a model that wrote no reason shows none. `agent.log` and
+`run.jsonl` in the task's folder keep everything else: element ids, input methods and lanes, timings, raw replies,
+the checker's whole evidence, and each thinking model's full thinking (the `thinking` field of `triage`,
+`verdict`, `review`, `ladder` and `routine_attempt` records), which the popover shows when you click a step marked
+▸.
+
+**The marker:** a small diamond beside your cursor that shows what Wingman is doing: rings while it listens, a
+shimmer while it thinks, it glides to what it acts on while it works (with a label: Working, Paused, what went wrong,
+Done, and a stop button), amber when paused, a red shake on an error, a green tick when done. It never moves your
+cursor, ignores clicks except on its stop button (and lets Wingman's own clicks through), and is kept out of what
+Wingman sees. Turn it off with Show marker in the settings menu, or `marker = false`.
+
+**The old pill:** `wingman live --ui pill`, Interface ▸ Slim pill in the settings menu (from the next launch), or
+`ui = "pill"` in the config. Both interfaces run on the same session wiring.
+
+The panel and the marker have been drawn offscreen only (`docs/experiments.md`, "The popover interface"); they have
+not been used live yet.
 `--say` (or "Speak replies" in the panel's menu, or `speak = true`) reads short replies aloud: its questions,
 "done", "I'm stuck", watcher alerts. Logs are never read aloud.
 
@@ -188,10 +239,11 @@ region, +10 ms per full display, about 0.7 s once at start).
 
 ## Stopping it
 
-- **Esc Esc** (within a second), anywhere, or the panel's stop button: ends the task. So does typing or saying
+- **Esc Esc** (within a second), anywhere, or the panel's (or the marker's) stop button: ends the task. So does typing or saying
   "stop" on its own; "pause" and "resume" pause and resume it.
 - **Talk or type over it**: it stops what it is doing and follows the newest instruction.
-- Risky actions (send, delete, buy, submit, ...) ask first in a dialog; `--confirm all|never` changes that.
+- Risky actions (send, delete, buy, submit, ...) ask first (in the panel, or the pill turns amber); `--confirm
+  all|never` changes that.
 
 ## Your input and its input
 
@@ -227,7 +279,7 @@ Everything is under `~/.wingman/`:
 | | What | Inspect |
 |---|---|---|
 | `skills/` | saved macros and routines, with their track record, scores, and the last 3 versions of a changed routine; a recorded run whose values cannot be changed (51 × 17) replays only for that exact request | `wingman skills`, `skills show NAME`, `skills rollback NAME`, `skills rm NAME` |
-| `lessons.json` | up to 3 short lessons per finished task, per app, shown in later runs in that app | `wingman apps` |
+| `lessons.json` | short lessons per app and site, each with the run and events it came from, shown in later runs there (see below) | `wingman lessons` (`--all`, `--forget ID`, `--path`) |
 | `capabilities.json` | which background input method works in which app (so it is not relearned) | `wingman apps` |
 | `scores.jsonl` | one line per task: how it was done, verified or not, seconds, passes | the file |
 | `runs/` | one folder per task: every pass with where its time went (`timing`: read, first token, first action, model, actions, settle), every action with its own timing and input lane, routine attempts (their code too), verdicts and escalation steps (`run.jsonl`); the printed log plus one `⏱` line per pass (`agent.log`); each routine attempt as a file (`routines/`); the newest 50 are kept (`keep_runs`) | `wingman run` prints the folder when a task fails |
@@ -235,6 +287,32 @@ Everything is under `~/.wingman/`:
 | `bench/` | benchmark results and each benchmark run's log and routine attempts | `wingman bench --table` |
 
 With a verifier (the default), only verified successes teach it skills. `--no-learn` turns learning off for a run.
+
+**Lessons.** `wingman lessons` prints what it has learned, grouped by app and then site, one line per lesson with how
+many times it was confirmed and when it was last used; lessons you told it are marked "told by you". They live in
+`~/.wingman/lessons.json` (`wingman lessons --path`).
+- *Where they come from.* After each task, facts are read off what happened: an action that was refused or failed
+  followed by one that worked, an action that changed nothing twice, a popup choice that worked, a click at a point
+  where no element was listed, and (after a verified success only) the text the verifier quoted. The deliberate
+  model only phrases those facts. A lesson is rejected when it names nothing seen in the run, repeats what the engine
+  already does (screenshots, element ids, retries, verifying), or talks about scripts or routines; the fact's own
+  wording is used instead when the model's is rejected.
+- *Told by you.* What you say or type while it works is recorded with what it had just done; if the deliberate model
+  reads it as a correction or a tip ("no, wait for green first", "use the search box instead"), not a redirect ("ok
+  now open Notes", "stop"), it is saved in your meaning and the log says `📝 Noted for <site>: …` at once. A
+  sentence starting "remember", "note that", "next time" or "from now on" is always saved, even with no task running
+  (and then starts no task). Lessons you told it come first in prompts and are never retired by a run: only a later
+  instruction from you on the same point replaces one, or `wingman lessons --forget ID`.
+- *Scope.* App, site (the page's host in a browser, `*.ext` for a document window, nothing for the rest of the app)
+  and an optional task kind. A prompt gets only the lessons for the app and page it is on, the most specific and the
+  most recently confirmed first, within about 150 tokens.
+- *Confirmation.* A lesson gains a confirmation when its fact is seen again or when it was shown in a run that was
+  verified a success. One contradicted by a later run (it worked, now it changes nothing, or the reverse), shown in
+  3 failed runs and no successful one, or unused for 90 days is retired; retired lessons stay in the file
+  (`--all`). Near-duplicates in one scope are merged (word overlap, the model asked when it is unclear).
+- *Old files.* A `lessons.json` from before (a plain list) still loads: its lessons are marked unverified and reach a
+  prompt only if they name something specific (a quoted text, a site, a key combination); those from failed runs are
+  retired.
 
 ## Benchmark and measured numbers
 
@@ -318,7 +396,8 @@ checks them):
   own page, exact-request-only macros, the "already done" and "answered" outcomes, the settle wait before a
   saved skill, trying before writing, the bounds on a deep write, follow-ups restated by triage, refusing a
   repair that repeats an empty search, instant requests, triage only when hinted, the target re-check before
-  acting, the pixel print for "nothing changed", the same-actions refusal, and the per-pass timings. They are tested
+  acting, the pixel print for "nothing changed", the same-actions refusal, the per-pass timings, the Dry-run and
+  Background modes, and the panel and marker (drawn offscreen only). They are tested
   with simulated apps and fakes only (the prompt changes and the triage gate were also checked against the real
   model, text only).
 - **"The same actions before a search" is read from the source**, in the order the lines are written, not traced

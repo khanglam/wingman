@@ -9,6 +9,7 @@ finishes is only a candidate until the brain's next look at the screen confirms 
 
 from __future__ import annotations
 
+import os
 import queue
 import re
 import threading
@@ -20,7 +21,10 @@ from typing import Callable
 from wingman import author, grounding
 from wingman.actions import Action
 from wingman.develop import blind, develop, loop_rate
+from wingman.lessons import RunFacts, Step, explicit_lesson, site_of
 from wingman.live.protocol import QUESTION, step_elements
+from wingman.live.timeline import plain
+from wingman.models import thinking_of
 from wingman.perception import Observation
 from wingman.practice import Trial
 from wingman.routines import API_DOC
@@ -93,6 +97,12 @@ class Task:
     recent_start: int                     # where this task's lines begin in session.recent
     requests: list[str] = field(default_factory=list)
     apps: Counter = field(default_factory=Counter)
+    target_app: str = ""                  # the app it was announced working in (never Wingman's own window)
+    site: str = ""                        # where in the app it last looked: a page's host, "*.ext", or ""
+    trace: list = field(default_factory=list)  # every action as lessons.Step, refused ones too
+    shown_lessons: list = field(default_factory=list)  # ids of the lessons its prompts showed
+    final_texts: list = field(default_factory=list)  # texts on screen at its last read
+    utterances: list = field(default_factory=list)  # what you said while it worked: text, at, after_action, lesson
     steps: list[dict] = field(default_factory=list)  # recorded steps that changed the app
     batch: list[dict] = field(default_factory=list)  # the last batch's steps, kept once the app is seen changed
     learnable: bool = True                # only plain steps so far, all of them replayable
@@ -140,6 +150,7 @@ class Task:
     restated: dict = field(default_factory=dict)  # request -> triage's self-contained goal for it (a follow-up)
     scouted: bool = False                 # the first actions were tried before the first program (scout.py)
     observed: str = ""                    # ... and what they showed: given to every coder call of the task
+    dry_run: bool = False                 # it ran (partly) in dry-run mode: nothing scored, credited or learned
 
     @property
     def goal(self) -> str:
@@ -154,7 +165,8 @@ class Task:
 
     @property
     def app(self) -> str:
-        return next((a for a, _ in self.apps.most_common() if a), "")
+        """The app it worked in: the one announced last (an open_app moves it), else the one its passes read most."""
+        return self.target_app or next((a for a, _ in self.apps.most_common() if a), "")
 
     @property
     def withheld(self) -> str:
@@ -191,6 +203,8 @@ class SkillDriver:
         self.last_score: dict | None = None
         self._triage_app = ""  # the app triage last saw
         self.previous = ""  # the last request and how it ended, for reading a follow-up ("try again")
+        self.last_learned: list[str] = []  # what the last finished task taught (Learned.lines), for display
+        self.last_noted = ""  # "Noted for <site>: ..." for the last thing you said that became a lesson
 
     # ------------------------------------------------------------------ task lifecycle
 
@@ -210,8 +224,11 @@ class SkillDriver:
     def begin(self, text: str | None, was_active: bool) -> None:
         """A new instruction arrived (typed or transcribed text; None for audio the brain has not written down)."""
         task = self._task()
+        task.dry_run = task.dry_run or self.session.dry_run
         if was_active:
             task.corrected = True
+        if text and was_active:
+            self._utterance(task, text)
         if text:
             task.requests.append(text)
         self.fast = self._start_obs = None
@@ -221,8 +238,88 @@ class SkillDriver:
             self._start_obs = obs if self.fast is not None else None
 
     def heard(self, text: str) -> None:
-        if text and text not in self._task().requests:
-            self._task().requests.append(text)
+        task = self._task()
+        if text and text not in task.requests:
+            if task.requests or task.actions:  # said while it worked (an audio brain writes down what it heard)
+                self._utterance(task, text)
+            task.requests.append(text)
+
+    # ------------------------------------------------------------------ what you say while it works
+
+    def remember(self, text: str) -> bool:
+        """'remember ...', 'next time ...', 'from now on ...' with no task running: saved as a lesson for the app in
+        front (and its site), and no task starts. False if it does not start so."""
+        lesson = explicit_lesson(text)
+        if not lesson or self.memory is None:
+            return False
+        self.session.aim()
+        pid = getattr(self.session, "target_pid", None)
+        app = site = ""
+        if pid is not None and pid not in self._own_pids():
+            try:
+                obs = self.session.observer.observe(vision=False, pid=pid)
+                app, site = obs.app, site_of(obs, self.session.target_title or "")
+            except Exception:  # noqa: BLE001 - an unreadable window: filed for every app
+                pass
+        self._noted(app or "*", site, lesson, text, [], None)
+        return True
+
+    def _utterance(self, task: Task, text: str) -> None:
+        """Something you said or typed while it worked: recorded with what it had just done, and kept as a lesson if
+        it teaches (a correction or a tip, not a redirect or a new request). 'remember ...' and the like always do;
+        anything else is judged by the model, off the session's thread."""
+        after = [s.event() for s in task.trace[-3:]]
+        record = {"text": text, "at": round(self.session.clock() - task.started, 3), "after_action": len(task.trace),
+                  "lesson": None}
+        task.utterances.append(record)
+        self.session.record_event({"event": "utterance", "text": text, "seconds_in": record["at"],
+                                   "after": after, "check": task.last_check or None})
+        if self.memory is None or not self._learning or task.dry_run:
+            return
+        app, site = task.app, task.site
+        explicit = explicit_lesson(text)
+        if explicit:
+            self._noted(app or "*", site, explicit, text, after, record)
+            return
+        client = self.deliberate or self.triager  # the reactive model missed short corrections ("don't click that")
+        if client is None:
+            return
+        # Not stoppable: what you say next (a new instruction) stops the task's model calls, and this one is short,
+        # on its own thread, about what you already said.
+        client = getattr(client, "inner", client)
+        where = f"On {site}" if site and not site.startswith("*.") else f"In {app or 'this app'}"
+        goal, check = task.goal, task.last_check
+
+        def judge():
+            try:
+                lesson = author.told_lesson(client, text, where, goal, after, check)
+            except (Exception, Halt) as e:  # noqa: BLE001 - a missed lesson is not an error (a stop is a Halt)
+                getattr(self.session, "detail", self.session.log)(f"(could not judge what you said: {e})")
+                return
+            self.session.record_event({"event": "utterance_judged", "text": text, "lesson": lesson or None})
+            if lesson:
+                self._noted(app or "*", site, lesson, text, after, record)
+
+        threading.Thread(target=judge, name="wingman-noted", daemon=True).start()
+
+    def _noted(self, app: str, site: str, text: str, said: str, after: list[str], record: dict | None) -> None:
+        def same_point(a, b):
+            return author.same_meaning(getattr(self.deliberate, "inner", self.deliberate), a, b,
+                                       author.SAME_POINT_SYSTEM)
+        run_dir = getattr(self.session, "run_dir", None)
+        lesson, replaced = self.memory.lesson_store.tell(
+            app, site, text, said, run=run_dir.name if run_dir is not None else "", events=after,
+            same_point=same_point if self.deliberate is not None else None)
+        if record is not None:
+            record["lesson"] = lesson.id
+        where = site or (app if app != "*" else "every app")
+        line = f"Noted for {where}: {plain(text, 140)}"
+        self.last_noted = line
+        self.session.log(f"📝 {line}")
+        for old in replaced:
+            self.session.log(f"   (replaces: {plain(old.text, 100)})")
+        self.session.record_event({"event": "noted", "id": lesson.id, "app": app, "site": site, "text": text,
+                                   "said": said, "replaced": [l.id for l in replaced]})
 
     def finish(self, success: bool, summary: str) -> None:
         task, self.task = self.task, None
@@ -243,7 +340,8 @@ class SkillDriver:
                                        "why": summary.lstrip("✅🛑 ")})
         task.steps.extend(task.batch if success else [])
         seconds = self.session.clock() - task.started
-        skill_name = None if task.already_done or task.answered else self._credit(task, success)  # nothing credited
+        dry = task.dry_run or self.session.dry_run  # nothing was carried out: nothing to score, credit or learn
+        skill_name = None if task.already_done or task.answered or dry else self._credit(task, success)
         no_macro = self._not_clean(task) if success and task.method == "step" else ""
         score = {
             "request": task.goal, "app": task.app, "target": task.target, "method": task.method or "none",
@@ -255,9 +353,9 @@ class SkillDriver:
             "success": success, "verified": task.verified, "seconds": round(seconds, 2), "passes": task.passes,
             "actions": task.actions, "models": self._model_names(),
         }
-        if self.memory is not None and self._learning:
+        if self.memory is not None and self._learning and not dry:
             self.memory.add_score(score)
-        if self._learning and not task.already_done and not task.answered:
+        if self._learning and not task.already_done and not task.answered and not dry:
             self._learn(task, success, summary)
         self.last_score = score
         self.finished += 1  # last: whoever waits on it also finds the learning jobs already queued
@@ -278,10 +376,9 @@ class SkillDriver:
                 and not self._not_clean(task) and self.skills is not None
                 and MACRO_MIN_STEPS <= len(task.steps) <= MACRO_MAX_STEPS and task.goal):
             self.learner.submit("learning a skill", lambda: self._learn_macro(task))
-        if task.actions and self.memory is not None and self.deliberate is not None and task.goal:
-            history = self.session.recent[task.recent_start:]
-            outcome = ("SUCCESS: " if success else "FAILED: ") + summary.lstrip("✅🛑 ")
-            self.learner.submit("reflection", lambda: self._reflect(task, outcome, history, success))
+        if (task.actions or task.shown_lessons or task.utterances) and self.memory is not None and task.goal:
+            run = self._run_facts(task, success, summary)
+            self.learner.submit("lessons", lambda: self._learn_lessons(run))
 
     def _credit(self, task: Task, success: bool) -> str | None:
         """Save a verified routine as a skill, and record each skill run with the task's verified outcome."""
@@ -355,31 +452,44 @@ class SkillDriver:
     def checked(self, text: str) -> None:
         self._task().last_check = text
 
-    def context(self, app: str) -> tuple[list[str], list[str], list[str]]:
+    def context(self, app: str, obs: Observation | None = None) -> tuple[list[str], list[str], list[str]]:
         task = self._task()
-        task.apps[app] += 1
         task.passes += 1
-        if app not in task.prompt_cache:  # once per task and app: the prompt's stable part must not drift
+        own = obs is not None and obs.pid is not None and obs.pid in self._own_pids()
+        if own:  # Wingman's own window: not where the task works, and nothing learned applies to it
+            app = ""
+        else:
+            task.apps[app] += 1
+        site = site_of(obs, self.session.target_title or "") if obs is not None and not own else ""
+        if obs is not None and not own:
+            task.site = site
+            task.final_texts = [t for e in obs.elements for t in (e.label, e.value) if t][:200]
+        key = (app, site)
+        if key not in task.prompt_cache:  # once per task, app and site: the stable part must not drift
             request = " ".join(self.session.requests[-2:] + self.session.typed) or task.goal
             lessons, skills = [], []
             try:
-                if self.memory is not None and self._learning:
-                    lessons = self.memory.lessons_for([app], limit=4)
-                if self.skills is not None:
+                if self.memory is not None and self._learning and app:
+                    picked = self.memory.lesson_store.for_prompt(app, site, limit=4)
+                    task.shown_lessons.extend(l.id for l in picked if l.id not in task.shown_lessons)
+                    lessons = [l.prompt_line() for l in picked]
+                if self.skills is not None and app:
                     skills = self.skills.for_prompt(request, app, limit=4, this_app=True)
             except Exception as e:  # noqa: BLE001 - a half-written file must not stop the pass
                 self.session.log(f"(skipped lessons/skills: {e})")
-            task.prompt_cache[app] = (lessons, skills)
-        lessons, skills = task.prompt_cache[app]
+            task.prompt_cache[key] = (lessons, skills)
+        lessons, skills = task.prompt_cache[key]
         return list(lessons), list(skills), list(task.advice)
 
     # ------------------------------------------------------------------ recording steps
 
     def record(self, action: Action, obs: Observation, outcome: str) -> None:
         task = self._task()
+        task.dry_run = task.dry_run or self.session.dry_run
         task.actions += 1
         task.method = "step"
         task.candidate = None  # the brain acted on its own: whatever finishes the task now, it is not the routine
+        self._trace(task, action, obs, outcome)
         if not succeeded(outcome) or action.kind == "wait":
             return
         target, _, _ = resolve(action, obs)
@@ -407,8 +517,27 @@ class SkillDriver:
             return "it typed into the same field twice"
         return ""
 
+    def _trace(self, task: Task, action: Action, obs: Observation, outcome: str) -> None:
+        """Every action as it happened, refused ones too: what lessons are derived from (lessons.derive_facts)."""
+        if action.kind == "wait" or (obs.pid is not None and obs.pid in self._own_pids()):
+            return
+        try:
+            target = resolve(action, obs)[0]
+        except Exception:  # noqa: BLE001 - the trace is best-effort
+            target = None
+        label = " ".join(((target.label or target.value) if target is not None else "").split())[:80]
+        task.trace.append(Step(n=len(task.trace) + 1, app=obs.app, site=site_of(obs, self.session.target_title or ""),
+                               kind=action.kind, target=label, point=action.targets_screen and target is None,
+                               text=(action.text or "")[:60] if action.kind == "select" else "",
+                               outcome=outcome, foreground="used your cursor" in outcome))
+
     def commit_batch(self, changed: bool | None) -> None:
         """After the next read: keep the last batch's steps if the app changed, drop them if nothing did."""
+        if self.task is not None and changed is not None:
+            for step in reversed(self.task.trace):  # the actions since the last read
+                if step.changed is not None:
+                    break
+                step.changed = changed
         if self.task is None or changed is None:
             return
         if changed:
@@ -434,6 +563,7 @@ class SkillDriver:
                       control=sess.control, log=sess.log, say=sess.say, budget=budget, memory=memory,
                       clock=sess.clock, sleep=sess.sleep, on_retarget=self._retarget, on_progress=progress,
                       pixels=sess.pixels)
+        world.detail = getattr(sess, "detail", sess.log)  # a program's own notes (w.note) go to agent.log
         if review and self.verifier is not None and s.review_seconds > 0:
             goal = self._task().goal
             world.reviewer = lambda w, elapsed: self._review(w, elapsed, goal)
@@ -448,8 +578,9 @@ class SkillDriver:
                                          facts, world.screen_text(), world.last_app())
         if verdict is not None:
             said = "getting there" if verdict["progressing"] else "not getting anywhere"
-            self.session.log(f"🔎 review at {fmt_duration(elapsed)}: {said}" + (f" ({verdict['why']})"
-                                                                               if verdict["why"] else ""))
+            self.session.log(f"💭 progress at {fmt_duration(elapsed)}: {said}" + (f": {plain(verdict['why'], 100)}"
+                                                                                if verdict["why"] else ""))
+            verdict = {**verdict, "thinking": thinking_of(self.verifier)}  # recorded with the review
         return verdict
 
     def _retarget(self, action: Action) -> int | None:
@@ -579,13 +710,24 @@ class SkillDriver:
             return {"complete": True, "evidence": "", "missing": ""}
         task.verdict = verdict
         task.verified = verdict["complete"]
-        sess.record_event({"event": "verdict", "claim": claim, **verdict})
+        sess.record_event({"event": "verdict", "claim": claim, **verdict, "thinking": thinking_of(self.verifier)})
         said = f"confirmed: {verdict['evidence']}" if verdict["complete"] else f"not done yet: {verdict['missing']}"
-        sess.log(f"🔎 {said}")
+        sess.detail(f"🔎 {said}")
+        if not verdict["complete"]:  # a confirmed claim is said once, by the task's result line
+            sess.log(f"💭 not done yet: {plain(verdict['missing'], 140)}")
         return verdict
 
-    def set_target(self, where: str) -> None:
-        self._task().target = where
+    def set_target(self, where: str, app: str = "") -> None:
+        """The app and window the task now works in, as announced. Wingman's own window (its panel or console, in
+        front when you typed the request) is never taken as the app: lessons would be filed under "python3"."""
+        task = self._task()
+        task.target = where
+        pid = getattr(self.session, "target_pid", None)
+        if app and pid is not None and pid not in self._own_pids():
+            task.target_app = app
+
+    def _own_pids(self) -> set:
+        return {os.getpid(), getattr(self.session.runner, "host_pid", None)} - {None}
 
     def is_question(self) -> bool:
         """The request only asks to be told something: triage said "answer", or it is phrased as a question."""
@@ -637,8 +779,8 @@ class SkillDriver:
         if not why:
             task.kinds[task.goal], task.triage_by = "steps", "hints"
             task.realtime, task.ready, task.setup = False, True, ""
-            self.session.log("🧭 steps (no triage call: nothing in the request hints at a timed task, a watch, a "
-                             "question or a follow-up)")
+            self.session.detail("🧭 steps (no triage call: nothing in the request hints at a timed task, a watch, a "
+                                "question or a follow-up)")
             self.session.record_event({"event": "triage", "request": task.goal, "kind": "steps", "by": "hints",
                                        "seconds": 0.0, "previous": self.previous or None})
             return "steps"
@@ -646,7 +788,7 @@ class SkillDriver:
         verdict = self._classify(task.goal, self._triage_screen(), self.previous, why=why)
         if verdict.goal and len(task.requests) == 1:  # a follow-up: from here on the task works on the restated goal
             task.restated[task.requests[0]] = verdict.goal
-            self.session.log(f"🧭 taken as: {verdict.goal}")
+            self.session.log(f"💭 taken as: {plain(verdict.goal, 140)}")
         task.kinds[task.goal] = kind = verdict.kind
         task.realtime = kind == "routine"
         task.ready, task.setup = verdict.ready, verdict.setup
@@ -677,8 +819,12 @@ class SkillDriver:
             self.session.log(f"(skipped triage: {e})")
             verdict = author.Triage("unknown", f"no triage: {e}")  # stepped as usual, with no verdict to go by
         else:
-            self.session.log(f"🧭 {verdict.kind}" + (f": {verdict.reason}" if verdict.reason else ""))
+            self.session.detail(f"🧭 {verdict.kind}" + (f": {verdict.reason}" if verdict.reason else ""))
+            words = {"steps": "step by step", "routine": "a routine (timed)", "watch": "something to watch for",
+                     "answer": "a question"}.get(verdict.kind, verdict.kind)
+            self.session.log(f"💭 {words}" + (f": {plain(verdict.reason, 120)}" if verdict.reason else ""))
         self.session.record_event({"event": "triage", "request": request, "kind": verdict.kind,
+                                   "thinking": thinking_of(self.triager),
                                    "reason": verdict.reason, "ready": verdict.ready, "setup": verdict.setup,
                                    "previous": previous or None, "goal": verdict.goal or None, "by": "model",
                                    "why": why or None, "seconds": round(self.session.clock() - started, 3)})
@@ -766,6 +912,10 @@ class SkillDriver:
             sess.recent.append(f"skill {name} -> not done: it only repeats the exact request it was learned from "
                                f"({skill.request!r}); do this one step by step")
             return 1
+        if sess.dry_run:  # its program or recorded steps would act at once: that is the decision to show
+            self._task().dry_run = True
+            sess.end_dry_run(f"it would run the saved skill {skill.signature()}")
+            return 0
         sess.check_covered()
         sess._status("acting", f"Running skill {skill.name}")
         keeps_memory = self.skills is not None and skill.kind == "routine"
@@ -978,7 +1128,8 @@ class SkillDriver:
         except Exception as e:  # noqa: BLE001 - no advice; the ladder goes on
             sess.log(f"❌ could not get advice: {e}")
             return 1
-        sess.record_event({"event": "ladder", "step": "rethink", "for_routine": for_routine, "advice": advice})
+        sess.record_event({"event": "ladder", "step": "rethink", "for_routine": for_routine, "advice": advice,
+                           "thinking": thinking_of(self.deliberate)})
         if advice:
             task.advice = [advice]
             sess.log(f"💡 {advice}")
@@ -1010,6 +1161,11 @@ class SkillDriver:
             self.session.log(f"   (no routine yet: first {task.setup})")
             self.session.recent.append(f"automate -> not done: first get it on screen step by step: {task.setup}")
             return 1
+        if self.session.dry_run:  # a program acts at machine speed as it runs: none is written in a dry run
+            task.dry_run = True
+            self.session.end_dry_run("this needs a routine (a small program), and none is written or run in a "
+                                     "dry run")
+            return 0
         task.automate_tried = True
         task.learnable = False
         goal = goal or task.goal or "; ".join(self.session.requests[-1:])
@@ -1062,7 +1218,8 @@ class SkillDriver:
         if left <= 0:
             sess.recent.append(f"automate -> not done: no routine attempts left for this request ({problem})")
             return 1
-        lessons = self.memory.lessons_for([task.app], limit=6) if self.memory is not None and task.app else []
+        lessons = [l.prompt_line() for l in self.memory.lesson_store.for_prompt(task.app, task.site, limit=6)] \
+            if self.memory is not None and task.app else []
         sess.check_covered()
         verify = None
         if self.verifier is not None:
@@ -1151,11 +1308,46 @@ class SkillDriver:
         self.session.log(f"💾 saved skill {saved.signature()} (macro, {len(steps)} steps"
                          + (", only for this exact request)" if exact else ")"))
 
-    def _reflect(self, task: Task, outcome: str, history: list[str], success: bool) -> None:
-        lessons = author.reflect(self.deliberate, task.goal, outcome, history)
-        added = self.memory.add_lessons(task.app or "*", lessons, success)
-        if added:
-            self.session.log(f"📝 learned {added} lesson(s) for {task.app or 'any app'}")
+    def _run_facts(self, task: Task, success: bool, summary: str) -> RunFacts:
+        """What lessons are learned from (lessons.py), taken when the task ends: the next task changes the session."""
+        run_dir = getattr(self.session, "run_dir", None)
+        verdict = task.verdict or {}
+        return RunFacts(run=run_dir.name if run_dir is not None else time.strftime("%Y%m%d-%H%M%S"),
+                        app=task.app, goal=task.goal, success=self._trusted(task, success),
+                        outcome=("SUCCESS: " if success else "FAILED: ") + summary.lstrip("✅🛑 "),
+                        steps=list(task.trace), evidence=verdict.get("evidence", "") if verdict.get("complete") else "",
+                        final_texts=list(task.final_texts), window_title=self.session.target_title or "",
+                        site=task.site, shown=list(task.shown_lessons),
+                        told=[(u["lesson"], u["after_action"]) for u in task.utterances if u.get("lesson")])
+
+    def _learn_lessons(self, run: RunFacts) -> None:
+        phrase = same = None
+        if self.deliberate is not None:
+            def phrase(r, facts):
+                return author.phrase_lessons(self.deliberate, r.goal, r.outcome, facts)
+
+            def same(a, b):
+                return author.same_meaning(self.deliberate, a, b)
+        store = self.memory.lesson_store
+        for lesson_id, then in run_then(run):
+            store.add_evidence(lesson_id, then)
+        learned = store.learn(run, phrase, same)
+        self.last_learned = learned.lines()
+        if learned.added or learned.confirmed or learned.retired:
+            self.session.record_event({"event": "lessons", "run": run.run, "app": run.app, "site": run.site,
+                                       "added": [l.text for l in learned.added],
+                                       "confirmed": [l.text for l in learned.confirmed],
+                                       "retired": [f"{l.text} ({l.retired_why})" for l in learned.retired],
+                                       "rejected": [f"{t} ({why})" for t, why in learned.rejected]})
+        if learned.added:  # the lessons themselves, short: they are what it will be told next time here
+            where = " · ".join(p for p in (run.app, learned.added[0].site) if p)
+            self.session.log(f"📝 learned for {where or 'any app'}:")
+            for l in learned.added:
+                self.session.log(f"   · {plain(l.text, 140)}")
+        if learned.confirmed:
+            self.session.log(f"📝 {len(learned.confirmed)} lesson(s) confirmed by this run")
+        for l in learned.retired:
+            self.session.log(f"📝 retired: {plain(l.text, 100)} ({l.retired_why})")
 
 
 class _Executing:
@@ -1173,6 +1365,11 @@ class _Executing:
 
     def __getattr__(self, name):  # executor, host_pid, ...: the runner's
         return getattr(self.runner, name)
+
+
+def run_then(run: RunFacts) -> list[tuple[str, list[str]]]:
+    """(lesson id, the next actions) for each lesson you told it during the run: what it did after you said it."""
+    return [(lid, [s.event() for s in run.steps[at:at + 3]]) for lid, at in run.told]
 
 
 def seen_targets(code: str, world: World) -> list[dict]:

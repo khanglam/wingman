@@ -1,0 +1,236 @@
+"""The popover's mode switch, as the engine carries it out: Dry-run (decide and report, carry out nothing, learn
+nothing), Background (the foreground lane off: what needs the real cursor or keyboard is refused and reported, no
+window brought forward) and Drive (as before). Fakes only."""
+
+import pytest
+
+from fakes import FakeApp, FakeModel, live_session, run_until_idle
+from test_lanes import FakeBackend
+from test_target_window import Desktop, Windows, chrome
+from wingman.actions import Action
+from wingman.etiquette import UncoverPolicy
+from wingman.executor import MacExecutor
+from wingman.lanes import FOREGROUND, Driver, Refused, Target
+from wingman.perception import Element, Observation
+from wingman.prefs import Prefs
+from wingman.runner import DRY_RUN, MODES, ActionRunner
+
+
+def obs(*elements, pid=7):
+    return Observation("App", [Element(i, role, label, "", 10 * i, 10, 20, 20) for i, (role, label) in
+                               enumerate(elements, start=1)], pid=pid)
+
+
+# ---------------------------------------------------------------- the runner
+
+
+def test_dry_run_carries_out_nothing_and_says_what_it_would_have_asked():
+    app = FakeApp()
+    asked = []
+    runner = ActionRunner(app, lambda d, r: asked.append(d) or True, "risky", None, log=lambda *_: None)
+    runner.mode = "dry_run"
+    assert runner.run(Action("click", element=1), obs(("AXButton", "Go"))) == DRY_RUN
+    out = runner.run(Action("click", element=1), obs(("AXButton", "Send")))
+    assert out.startswith("ok (dry run: not carried out; it would ask you first (") and out.endswith(")")
+    assert app.log == [] and asked == []  # nothing ran, so there was nothing to allow
+    assert runner.scroll_to(obs(("AXButton", "Go")).elements[0], obs(("AXButton", "Go"))) == DRY_RUN
+
+
+def test_dry_run_keeps_every_guard():
+    runner = ActionRunner(FakeApp(), lambda d, r: True, "risky", host_pid=7, log=lambda *_: None)
+    runner.mode = "dry_run"
+    assert runner.run(Action("click", element=1), obs(("AXButton", "Go"))).startswith("not done:")  # own console
+    runner.host_pid = None
+    runner.guard = lambda action, target, o: "that is the user's own page"
+    assert runner.run(Action("click", element=1), obs(("AXButton", "Go"))) == "not done: that is the user's own page"
+    assert runner.run(Action("click", element=9), obs(("AXButton", "Go"))).startswith("not done: element [9]")
+
+
+def test_the_mode_reaches_the_driver_and_only_known_modes_are_taken():
+    ex = MacExecutor(backend=FakeBackend())
+    runner = ActionRunner(ex, lambda d, r: True, "risky", None, log=lambda *_: None)
+    assert runner.mode == "drive" and set(MODES) == {"dry_run", "background", "drive"}
+    runner.mode = "background"
+    assert ex.driver.background_only is True
+    runner.mode = "drive"
+    assert ex.driver.background_only is False
+    with pytest.raises(ValueError):
+        runner.mode = "guide"
+
+
+# ---------------------------------------------------------------- the lanes in Background mode
+
+
+def background(target):
+    backend = FakeBackend(target)
+    driver = Driver(backend, on_foreground=lambda kind, method: backend.calls.append(("FOREGROUND", kind, method)))
+    driver.background_only = True
+    return driver, backend
+
+
+def test_background_presses_in_the_background_and_refuses_a_click_only_the_cursor_can_do():
+    driver, backend = background(Target(pid=7, ref="btn", role="AXButton", actions=("AXPress",), point=(5, 5)))
+    assert driver.run("click", backend.target).method == "ax_press"
+    canvas = Target(pid=7, ref="canvas", role="AXImage", size=(600, 400), point=(300, 200))
+    driver, backend = background(canvas)
+    out = driver.run("click", canvas)
+    assert not out.ok and out.refused == "foreground" and "Background mode never uses them" in out.detail
+    assert not any(c[0] in ("FOREGROUND", "hid_click") for c in backend.calls)
+    assert driver.click_at(canvas).refused == "foreground"
+    assert driver.run("double_click", canvas).refused == "foreground"
+
+
+def test_background_typing_and_scrolling_never_fall_back_to_the_real_keyboard_or_wheel():
+    field = Target(pid=7, ref="f", role="AXTextField", value="old", web=False)
+    driver, backend = background(field)
+    backend.results["AXValue"] = False  # the field takes no value; select-all keys then typing would be next
+    backend.results["key_target"] = False  # ... and it cannot be made the key target in the background
+    out = driver.set_text(field, "new")
+    assert out.refused == "foreground" and "hid_select_all" in out.detail
+    assert not any(c[0] == "FOREGROUND" for c in backend.calls)
+    page = Target(pid=7, ref="web", role="AXWebArea", web=True, point=(10, 10))
+    driver, backend = background(page)
+    backend.window_covered = True  # a covered page scrolls only with the real wheel
+    out = driver.scroll(page, -5)
+    assert out.refused == "foreground" and not any(c[0] == "FOREGROUND" for c in backend.calls)
+
+
+def test_drive_still_uses_the_real_cursor_when_nothing_else_works():
+    canvas = Target(pid=7, ref="canvas", role="AXImage", size=(600, 400), point=(300, 200))
+    backend = FakeBackend(canvas)
+    used = []
+    out = Driver(backend, on_foreground=lambda kind, method: used.append(method)).run("click", canvas)
+    assert out.ok and out.lane == FOREGROUND and used == ["hid_click"]
+
+
+def test_the_runner_reports_a_refused_foreground_action_to_the_brain():
+    canvas = Target(pid=7, ref="canvas", role="AXImage", size=(600, 400), point=(300, 200))
+    ex = MacExecutor(backend=FakeBackend(canvas))
+    runner = ActionRunner(ex, lambda d, r: True, "risky", None, log=lambda *_: None)
+    runner.mode = "background"
+    view = Observation("Game", [Element(1, "AXImage", "board", "", 0, 0, 600, 400, ref="canvas")], pid=7)
+    out = runner.run(Action("click", element=1), view)
+    assert out.startswith("not done: that needs your real cursor or keyboard") and runner.refused == "foreground"
+    with pytest.raises(Refused):
+        ex.execute(Action("double_click", element=1), (300, 200), pid=7, ref="canvas")
+
+
+def test_background_opens_apps_and_pages_without_bringing_them_forward(monkeypatch):
+    ran = []
+    monkeypatch.setattr("wingman.executor.subprocess.run", lambda cmd, **kw: ran.append(cmd))
+    ex = MacExecutor(backend=FakeBackend())
+    ex.execute(Action("open_app", app="Notes"), None)
+    ex.driver.background_only = True
+    ex.execute(Action("open_app", app="Notes"), None)
+    ex.execute(Action("open_url", url="https://example.com"), None)
+    assert ran == [["open", "-a", "Notes"], ["open", "-g", "-a", "Notes"], ["open", "-g", "https://example.com"]]
+
+
+def test_background_only_warns_about_a_covered_window_and_never_raises_one():
+    raised, said = [], []
+    policy = UncoverPolicy("auto", covered=lambda pid: True, bring_forward=lambda pid: raised.append(pid) or True)
+    policy.attach(said.append, lambda state, detail: None)
+    assert policy.check(42, "Google Chrome", may_raise=False) is False
+    assert raised == [] and "covered" in said[0]
+    asked = []
+    ask = UncoverPolicy("ask", covered=lambda pid: True, bring_forward=raised.append,
+                        ask=lambda d, r: asked.append(d) or True)
+    assert ask.check(42, may_raise=False) is False and asked == [] and raised == []
+
+
+# ---------------------------------------------------------------- the session
+
+
+def test_a_dry_run_task_ends_at_its_first_decision_with_nothing_done_or_learned(tmp_path):
+    app = FakeApp()
+    app.add("AXTextField", "Search")
+    app.add("AXButton", "Go")
+    sess, brain, logs = live_session(tmp_path, [[{"action": "type", "element": 1, "text": "Jev"},
+                                                 {"action": "click", "element": 2}], [{"action": "done", "summary": "x"}]],
+                                     app)
+    sess.runner.mode = "dry_run"
+    sess.submit_text("search for Jev")
+    run_until_idle(sess)
+    assert app.log == [] and len(brain.calls) == 1
+    assert logs[-1] == "🧪 dry run: the next 2 steps shown above; nothing was carried out"
+    assert not sess.task_active and sess.skills.memory.scores() == [] and sess.skills.skills.all() == []
+
+
+def test_a_dry_run_writes_no_routine_and_runs_no_saved_skill(tmp_path):
+    app = FakeApp()
+    app.add("AXButton", "Go")
+    coder = FakeModel([])
+    sess, brain, logs = live_session(tmp_path, [[{"action": "automate", "goal": "play"}]], app, coder=coder)
+    sess.runner.mode = "dry_run"
+    sess.submit_text("press go until it stops")
+    run_until_idle(sess)
+    assert coder.prompts == [] and app.log == []
+    assert logs[-1].startswith("🧪 dry run: this needs a routine")
+
+
+def test_an_instant_request_in_a_dry_run_says_what_it_would_do(tmp_path):
+    app = FakeApp()
+    app.add("AXButton", "Go")
+    sess, brain, logs = live_session(tmp_path, [], app)
+    sess.runner.mode = "dry_run"
+    sess.submit_text("press go")
+    run_until_idle(sess)
+    assert app.log == [] and brain.calls == []
+    assert logs[-1] == "🧪 dry run: would be clicked “Go”, no model needed; nothing was carried out"
+
+
+def test_background_does_not_raise_the_window_a_request_names(tmp_path):
+    theirs, ours = chrome(42, "Reply"), chrome(43, "Submit")
+    windows = Windows({42: ["Reddit"], 43: ["Wingman bench: Contact form"]}, {42: "Google Chrome", 43: "Google Chrome"})
+    sess, brain, logs = live_session(tmp_path, [[{"action": "click", "label": "Submit"}],
+                                                [{"action": "done", "summary": "x", "success": False}]],
+                                     Desktop(theirs, theirs, ours))
+    sess.windows = windows
+    sess.runner.mode = "background"
+    sess.submit_text('In the Chrome window titled "Wingman bench: Contact form", press Submit')
+    run_until_idle(sess)
+    assert windows.raised == [] and sess.target_pid == 43 and ours.log and not theirs.log
+    assert any("Background mode: not bringing" in line for line in logs)
+
+
+def test_the_panel_hears_every_step_through_on_event(tmp_path):
+    app = FakeApp()
+    app.add("AXButton", "Go")
+    sess, brain, logs = live_session(tmp_path, [[{"check": "go is there", "next": "then done"},
+                                                 {"action": "click", "element": 1}],
+                                                [{"action": "done", "summary": "x"}]], app)
+    events = []
+    sess.on_event = events.append
+    sess.submit_text("push the go button")
+    run_until_idle(sess)
+    kinds = [e["event"] for e in events]
+    for want in ("task_start", "pass_start", "model_start", "check", "acting", "action", "pass", "task_end"):
+        assert want in kinds, want
+    acting = next(e for e in events if e["event"] == "acting")
+    action = next(e for e in events if e["event"] == "action")
+    assert acting["said"] == action["said"] == "Clicking “Go”" and acting["point"] == (10.0, 10.0)
+    assert next(e for e in events if e["event"] == "check")["next"] == "then done"
+
+
+# ---------------------------------------------------------------- prefs
+
+
+def test_the_mode_the_interface_and_the_marker_are_remembered(tmp_path):
+    assert Prefs.load(tmp_path).mode == "drive" and Prefs.load(tmp_path).ui is None
+    Prefs(mode="background", ui="pill", show_marker=False).save(tmp_path)
+    p = Prefs.load(tmp_path)
+    assert (p.mode, p.ui, p.show_marker) == ("background", "pill", False)
+    (tmp_path / "prefs.json").write_text('{"mode": "guide", "ui": "window"}')
+    p = Prefs.load(tmp_path)
+    assert (p.mode, p.ui) == ("drive", None)  # never an unknown mode or interface
+
+
+def test_ui_setting_is_validated(tmp_path):
+    from wingman.config import load_settings
+
+    (tmp_path / "c.toml").write_text('ui = "pill"\n')
+    s = load_settings(tmp_path / "c.toml")
+    assert s.ui == "pill" and s.marker is True
+    s.ui = "window"
+    with pytest.raises(ValueError, match="ui must be popover or pill"):
+        s.validate()

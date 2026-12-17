@@ -16,7 +16,8 @@ from dataclasses import dataclass, field
 from typing import Callable
 
 from wingman import author, grounding
-from wingman.models import was_cut_off
+from wingman.live.timeline import thought_line
+from wingman.models import thinking_of, was_cut_off
 from wingman.routines import RoutineResult, drop_provided_imports, run_routine
 from wingman.skills import NOTHING_DONE
 from wingman.world import Halt, World
@@ -157,13 +158,16 @@ def develop(coder, goal: str, new_world: Callable[[dict | None], World], attempt
 
     def note(attempt: Attempt, ended: str, world: World | None = None) -> None:
         r = attempt.result
+        thought = thinking_of(deep if attempt.coder == "deep" else coder) if (deep or coder) is not None else ""
         record({"event": "routine_attempt", "goal": goal, "attempt": len(dev.attempts), "code": attempt.code,
                 "ended": ended, "problem": attempt.problem, "facts": facts, "summary": r.summary if r else "",
                 "actions": r.actions if r else 0, "seconds": round(r.seconds, 2) if r else 0.0,
                 "model_seconds": round(attempt.model_seconds, 2), "notes": list(world.notes[-10:]) if world else [],
                 "coder": attempt.coder, "coder_model": _name(deep if attempt.coder == "deep" else coder),
-                "dropped_imports": attempt.dropped,
+                "dropped_imports": attempt.dropped, "thinking": thought,
                 **attempt.usage})
+        if thought.strip():  # what the coder itself thought, briefly (the whole of it is in the record above)
+            log(f"💭 coder: {thought_line(thought)}")
 
     def ask(client, temperature: float | None = None, fresh: bool = False) -> str:
         if fresh:  # the deep coder: the request, the screen and what went wrong, never the failed program

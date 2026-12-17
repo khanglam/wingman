@@ -214,10 +214,10 @@ def test_a_run_that_worked_is_saved_as_a_macro_and_replayed_next_time(tmp_path):
 
     def deliberate_reply(system, text):
         if "really finished" in system:
-            return '{"complete": true, "evidence": "the title field shows the title", "missing": ""}'
+            return '{"complete": true, "evidence": "the editor shows \\"Untitled draft\\"", "missing": ""}'
         if "reusable skill" in system:
             return '{"reusable": true, "name": "make_note", "description": "Create a note", "params": {"title": "groceries"}}'
-        return '{"lessons": ["In Notes, New Note opens an empty title field"]}'
+        return '{"lessons": [{"fact": 1, "text": "In Notes, “Untitled draft” shows once a note is made"}]}'
 
     deliberate = FakeModel(deliberate_reply, name="deliberate")
     sess, brain, logs = live_session(tmp_path, [
@@ -233,15 +233,16 @@ def test_a_run_that_worked_is_saved_as_a_macro_and_replayed_next_time(tmp_path):
     assert [s["action"] for s in skill.steps] == [{"kind": "click"}, {"kind": "key", "keys": "left"},
                                                   {"kind": "type", "text": "{title}"}]
     assert skill.steps[2]["target"] == {"role": "AXTextField", "label": "Title", "index": 0}
-    assert Memory(tmp_path).lessons_for(["Notes"]) == ["(Notes) In Notes, New Note opens an empty title field"], logs
-    assert any("saved skill make_note(title)" in l for l in logs) and any("learned 1 lesson" in l for l in logs)
+    assert Memory(tmp_path).lessons_for(["Notes"]) == ["In Notes, “Untitled draft” shows once a note is made"], logs
+    assert any("saved skill make_note(title)" in l for l in logs) and "📝 learned for Notes:" in logs
+    assert "   · In Notes, “Untitled draft” shows once a note is made" in logs
 
     app.log.clear()
     sess.submit_text("make a note titled todo")
     run_until_idle(sess)
     assert len(brain.calls) == 3  # the second time: replayed and confirmed from the screen, no pass at all
     assert app.log == [("click", "New Note", None), ("key", None, "left"), ("type", "Title", "todo")]
-    assert any(l.startswith("✅ the title field shows the title") for l in logs)
+    assert any(l.startswith('✅ the editor shows "Untitled draft"') for l in logs)
     assert SkillStore(tmp_path).get("make_note").successes == 1
 
 

@@ -160,13 +160,13 @@ def test_a_run_that_reloaded_or_had_a_claim_rejected_teaches_no_macro(tmp_path):
 
     app = form_app()
     app.handlers["Submit"] = lambda a, action: a.add("AXStaticText", "Thanks")
-    verdicts = iter([(False, "", "Submit was not pressed"), (True, "Thanks is shown", "")])
+    verdicts = iter([(False, "", "Submit was not pressed"), (True, 'the page shows "Thanks"', "")])
 
     def judge(system, text):
         if system == author.VERIFY_SYSTEM:
             ok, ev, missing = next(verdicts)
             return json.dumps({"complete": ok, "evidence": ev, "missing": missing})
-        return '{"lessons": ["Submit sends it"]}'
+        return '{"lessons": [{"fact": 1, "text": "In Google Chrome, “Thanks” appears once the form is sent"}]}'
 
     home = tmp_path / "b"
     sess, brain, logs = live_session(home, [
@@ -177,7 +177,8 @@ def test_a_run_that_reloaded_or_had_a_claim_rejected_teaches_no_macro(tmp_path):
     run_until_idle(sess)
     assert SkillStore(home).all() == []
     assert Memory(home).scores()[0]["no_macro"] == "a completion claim was rejected along the way"
-    assert Memory(home).lessons_for(["Google Chrome"]) == ["(Google Chrome) Submit sends it"]  # lessons kept
+    assert Memory(home).lessons_for(["Google Chrome"]) == [  # lessons kept
+        "In Google Chrome, “Thanks” appears once the form is sent"]
 
 
 # ---------------------------------------------------------------- item 6: plain advice with the real reason

@@ -405,7 +405,7 @@ def test_a_routine_that_keeps_losing_is_reviewed_halted_and_replaced(tmp_path):
     logged = [e for e in events if e["event"] == "review"]
     assert [e["stopped"] for e in logged][-1] is True and all(e["progressing"] is False for e in logged[-2:])
     assert "WHAT THE PROGRAM DID: the program pressed 0 keys, clicked" in reviews[0] and "RUNNING FOR:" in reviews[0]
-    assert any("review at" in line and "not getting anywhere" in line for line in logs)
+    assert any("💭 progress at" in line and "not getting anywhere" in line for line in logs)
 
 
 def test_a_review_that_fails_or_says_nothing_lets_the_routine_carry_on():
