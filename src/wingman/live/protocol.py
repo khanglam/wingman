@@ -17,59 +17,34 @@ from typing import Iterable, Iterator
 
 from wingman.actions import KINDS, SKILL_KINDS, Action, ActionParseError, parse_action
 
-LIVE_SYSTEM = """You are Wingman, a live assistant that operates this Mac for the user while they watch.
-You get a numbered list of on-screen UI elements{vision_note}. {audio_note}
-Element lines are literal: [id] Role text="..." x=.. y=..; inputs, pop-ups and sliders show label="..." and
-value="..." (value="" means EMPTY); checkboxes say checked or unchecked; greyed-out ones say disabled.
+LIVE_SYSTEM = """You are Wingman: you operate this Mac for the user while they watch.
+You get their request and the app's elements: [id] Role text="..."; inputs show label="..." value="..."
+(value="" means EMPTY); checkboxes say checked or unchecked; greyed ones say disabled.{vision_note} {audio_note}
 
-Write ONE JSON object per line, no other text. Each line is executed the moment you finish it.
-{heard_rule}Next, compare the screen with what the user asked, in one line:
-{{"check": "<what the screen shows now, relative to the request>", "complete": false}}
-Set "complete": true ONLY if the request is fully satisfied right now (then write nothing else).
-Then write ALWAYS at least one action (or a "say" line if you truly cannot help). Write only actions you can do
-without seeing their result first (at most {max_batch}); you see the screen again right after they run.
-No explanations and no thoughts: just the check line and the action lines. One reply is one look at the screen:
-the check line comes first, a second check line ends the reply, and an action is never repeated in it.
-If the app you need is not in front, start with open_app.
+Reply with JSON lines only. No explanations and no thoughts.
+{heard_rule}First: {{"check": "<what the screen shows, against the request>", "complete": false}}
+"complete": true ONLY when the screen shows the request is fully done; then write nothing else.
+Then at most {max_batch} actions you can do without seeing their result; you look again after them.
+One reply is one look: a second check line ends the reply, and an action is never repeated in it.
 
-{{"action": "click", "element": 12}}
-{{"action": "click", "x": 640, "y": 300}}{coord_note}
-{{"action": "double_click", "element": 5}}
-{{"action": "right_click", "element": 5}}
-{{"action": "type", "text": "hello", "element": 3}}   (into a field: replaces what is in it; add "append": true to add
-to it; "element" optional; "\\n" = Return)
-{{"action": "key", "keys": "cmd+n"}}   (return, esc, tab, space, delete, arrows, cmd/shift/alt/ctrl+<key>)
-{{"action": "select", "element": 7, "text": "Medium"}}   (choose an option in a pop-up menu or drop-down)
-{{"action": "scroll", "dy": -5}}   (negative = down)
-{{"action": "open_app", "app": "Notes"}}
-{{"action": "open_url", "url": "https://example.com"}}
-{{"action": "wait", "seconds": 1}}{look_line}
-{{"action": "say", "text": "short reply to the user"}}   (answers, or a question if you are stuck)
-{{"action": "done", "summary": "what you did", "success": true}}
+{{"action": "click", "element": 12}}   (also double_click, right_click{coord_note})
+{{"action": "type", "element": 3, "text": "hi"}}   (replaces what is in it; add "append": true to add to it)
+{{"action": "select", "element": 7, "text": "Medium"}}  {{"action": "key", "keys": "cmd+n"}}
+{{"action": "scroll", "dy": -5}}
+{{"action": "open_app", "app": "Notes"}}  {{"action": "open_url", "url": "..."}}  {{"action": "wait", "seconds": 1}}
+{{"action": "say", "text": "..."}}   (an answer, or a question when you need information){extra_actions}{look_line}
+{{"action": "done", "summary": "...", "success": true}}
 
-Rules:
-- Do exactly what the user asked and nothing more. NEVER invent content: only type text the user actually said
-  (e.g. "make a groceries list" means create the list with its title, NOT make up items to put in it).
-- The moment the request is satisfied, write a done line. Do not keep going "to be helpful". Look for on-screen
-  messages that say it is complete (e.g. "won", "finished", "saved", "sent", "success") and finish when you see one.
-- If an action changed nothing on screen, do not repeat it: the target is disabled, already done, or wrong.
-- If finishing needs information the user did not give, do what you can, then say what you need and stop.
-- Prefer element ids, keyboard shortcuts and open_app/open_url. Check the screen confirms your last actions worked.
-- The newest thing the user said always wins. If they correct you, follow the correction.
-- Add "risky": true to anything hard to undo (send, delete, buy, submit, post).
-- Never type passwords or payment details.
-- When the user's request is complete, write a done line.{extra_actions}"""
+Do exactly what was asked; never type anything the user did not say. Stop when the screen shows it is done. If an
+action changed nothing, do not repeat it. Add "risky": true to send, delete, buy, submit. No passwords or payment
+details. The newest instruction wins."""
 
 SKILL_ACTION = """
-{"action": "skill", "name": "make_note", "args": {"title": "groceries"}}   runs one of SKILLS YOU KNOW at
-  machine speed. Use it whenever one fits the request: it is much faster than single steps."""
+{"action": "skill", "name": "make_note", "args": {"title": "x"}}   (one of SKILLS YOU KNOW, when one fits)"""
 WATCH_ACTION = """
-{"action": "watch", "when": "the download finishes", "then": "open the file"}   ("then" optional) keeps an eye on
-  the app and tells the user when it happens (or then does it). Use it when they ask to be told when something
-  happens, or to do something when it happens."""
+{"action": "watch", "when": "it finishes", "then": "open it"}   ("tell me when ...")"""
 AUTOMATE_ACTION = """
-{"action": "automate", "goal": "<the request>"}   has a program written that plays it out at machine speed.
-  Use it when the request is a loop or a game: many similar steps whose details depend on what the screen shows."""
+{"action": "automate", "goal": "<the request>"}   (a loop or a game: a program does it fast)"""
 
 EARLY_SAFE_KINDS = {"open_app", "open_url", "wait"}  # allowed while the user is still talking (plus "say")
 # What comes after these must be planned on the screen they produce, so a batch ends right after one.
@@ -80,27 +55,24 @@ def live_system_prompt(vision: bool, hears_audio: bool, coord_scale: int, max_ba
                        automate: bool = False, watch: bool = False) -> str:
     """vision: the brain can see screenshots at all (not: this pass has one), so the prompt stays the same."""
     if not vision:
-        coord_note = "   (needs a screenshot: you have none, use element ids)"
+        coord_note = ""
     elif coord_scale:
-        coord_note = f"   (only with a screenshot attached: x, y on a 0-{coord_scale} grid over it)"
+        coord_note = f'; "x", "y" on a 0-{coord_scale} grid of a screenshot'
     else:
-        coord_note = "   (only with a screenshot attached: x, y = its pixels)"
+        coord_note = '; "x", "y" in screenshot pixels'
     extra = "".join(text for text, on in ((SKILL_ACTION, skills), (AUTOMATE_ACTION, automate), (WATCH_ACTION, watch))
                     if on)
-    heard_rule = ('First, if there is new speech from the user, write what they said:\n{"heard": "<their words>"}\n'
-                  'Then:\n' if hears_audio else '')
+    heard_rule = ('New speech? Write it down first: {"heard": "<their words>"}\n' if hears_audio else '')
     return LIVE_SYSTEM.format(
         heard_rule=heard_rule,
-        vision_note=(", and a screenshot with the ids drawn on it when the list alone is not enough" if vision
-                     else ""),
-        look_line=('\n{"action": "look"}   (you need to see the screen: you get a screenshot on the next pass)'
-                   if vision else "") + ('\n{"action": "look", "full": true}   (only when the request is about the '
-                                         "browser itself: also lists its toolbar, bookmarks and menus)"),
+        vision_note=" Sometimes also a screenshot." if vision else "",
+        look_line=('\n{"action": "look"}   (a screenshot next time; "full": true adds the browser\'s own toolbar)'
+                   if vision else '\n{"action": "look", "full": true}   (adds the browser\'s own toolbar and menus)'),
         audio_note=("You also hear the user's newest speech as audio." if hears_audio
                     else "The user's newest words are given as text."),
         coord_note=coord_note,
         max_batch=max_batch,
-        extra_actions=("\n\nMore actions:" + extra) if extra else "",
+        extra_actions=extra,
     )
 
 
@@ -119,14 +91,19 @@ class LiveContext:
     advice: list[str] = field(default_factory=list)   # a second opinion on what to do differently, when stuck
 
     def render(self) -> str:
-        # What stays the same during a task first (a cached prefix), what changes from pass to pass last.
-        parts = []
+        return "\n\n".join(p for p in self.parts().values() if p)
+
+    def parts(self) -> dict[str, str]:
+        """The prompt in named parts (stable: the same all task; then the screen and what was done), so its size
+        can be logged per part. What stays the same comes first, for providers that cache a prefix."""
+        stable = []
         if self.requests:
-            parts.append("WHAT THE USER ASKED (oldest first):\n" + "\n".join(f"- {r}" for r in self.requests[-8:]))
+            stable.append("WHAT THE USER ASKED (oldest first):\n" + "\n".join(f"- {r}" for r in self.requests[-8:]))
         if self.lessons:
-            parts.append("LESSONS FROM EARLIER:\n" + "\n".join(f"- {l}" for l in self.lessons))
+            stable.append("LESSONS FROM EARLIER:\n" + "\n".join(f"- {l}" for l in self.lessons[:STEP_LESSONS]))
         if self.skills:
-            parts.append("SKILLS YOU KNOW:\n" + "\n".join(f"- {s}" for s in self.skills))
+            stable.append("SKILLS YOU KNOW:\n" + "\n".join(f"- {s}" for s in self.skills[:STEP_SKILLS]))
+        parts = stable
         if self.advice:
             parts.append("ADVICE (you were stuck; follow this now):\n" + "\n".join(f"- {a}" for a in self.advice))
         if self.new_speech_text:
@@ -135,12 +112,22 @@ class LiveContext:
             parts.append('NEW SPEECH FROM THE USER IS ATTACHED AS AUDIO. Your first line must be {"heard": "<their exact words>"}.')
         if self.speech_in_progress:
             parts.append("The user is STILL SPEAKING. Only open_app / open_url / wait / say for now, if clearly useful.")
-        parts.append(f"FRONTMOST APP: {self.app or 'unknown'}")
-        parts.append("UI ELEMENTS:\n" + ("\n".join(self.elements) if self.elements else "(none readable)"))
+        stable_text = "\n\n".join(parts)
+        screen = [f"FRONTMOST APP: {self.app or 'unknown'}"]
         if self.screen_size:
-            parts.append(f"SCREENSHOT: {self.screen_size[0]}x{self.screen_size[1]} px")
-        parts.append("RECENTLY DONE:\n" + ("\n".join(self.recent[-10:]) if self.recent else "(nothing yet)"))
-        return "\n\n".join(parts)
+            screen.append(f"SCREENSHOT: {self.screen_size[0]}x{self.screen_size[1]} px")
+        recent = [_short(r, RECENT_CHARS) for r in self.recent[-STEP_RECENT:]]
+        return {"stable": stable_text, "screen": "\n\n".join(screen),
+                "elements": "UI ELEMENTS:\n" + ("\n".join(self.elements) if self.elements else "(none readable)"),
+                "recent": "RECENTLY DONE:\n" + ("\n".join(recent) if recent else "(nothing yet)")}
+
+    def token_estimate(self, system: str = "") -> dict[str, int]:
+        """About how many tokens each part costs (4 characters a token): every token is read again on each pass
+        by a model whose cache only helps when the whole prompt repeats (Qwen4 on Ollama, ~1.1 ms a token)."""
+        sizes = {name: len(text) // 4 for name, text in self.parts().items()}
+        sizes["system"] = len(system) // 4
+        sizes["total"] = sum(sizes.values())
+        return sizes
 
 
 @dataclass
@@ -188,6 +175,44 @@ class Automate:
 class Watch:
     when: str
     then: str | None = None
+
+
+STEP_RECENT, RECENT_CHARS = 6, 140  # the last few actions, one short line each
+STEP_LESSONS = STEP_SKILLS = 4
+STEP_LESS_ROLES = {"AXMenuBarItem", "AXMenuItem"}
+
+
+def _short(text: str, n: int) -> str:
+    text = " ".join(text.split())
+    return text if len(text) <= n else text[: n - 1] + "…"
+
+
+def step_elements(obs, with_image: bool, max_controls: int = 120, max_text: int = 40, text_chars: int = 60,
+                  max_other: int = 12) -> list[str]:
+    """The element lines one step is given, by relevance rather than a flat cap: every control inside the page or
+    window first (inputs, buttons, links, in reading order, up to max_controls), static text shortened to
+    text_chars and capped at max_text lines, then the few controls around it (browser controls, menus). Images
+    that show no text are left out, and so are positions without a screenshot (they matter only with one, or for
+    an element that shows no text)."""
+    content = obs.content if obs.content is not None else len(obs.elements)
+    inside, around = obs.elements[:content], obs.elements[content:]
+    named = {e.label.strip().lower() for e in inside if e.interactive and e.label}
+    chosen, controls, texts = [], 0, 0
+    for e in inside:
+        shows = bool(e.label or e.value)
+        if e.role == "AXImage" and not shows:
+            continue
+        if not e.interactive and (e.label or e.value).strip().lower() in named:
+            continue  # a field's own caption, already in the field's label
+        if e.interactive and e.role not in STEP_LESS_ROLES:
+            if controls < max_controls:
+                chosen.append((e, 70))
+                controls += 1
+        elif texts < max_text:
+            chosen.append((e, text_chars))
+            texts += 1
+    chosen += [(e, 40) for e in around[:max_other] if e.label or e.value]
+    return [e.line(obs.geometry, coords=with_image or not (e.label or e.value), clip=clip) for e, clip in chosen]
 
 
 def reactive_profile(profile, max_tokens: int):

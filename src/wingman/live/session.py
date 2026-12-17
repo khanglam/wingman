@@ -30,7 +30,7 @@ from wingman.actions import Action
 from wingman.config import Settings
 from wingman.control import Control
 from wingman.live.protocol import (EARLY_SAFE_KINDS, SCREEN_REPLACING_KINDS, Automate, Check, Heard, LiveContext, Look,
-                                   Say, SkillCall, Unknown, Watch, lines, live_system_prompt, parse_line)
+                                   Say, SkillCall, Unknown, Watch, lines, live_system_prompt, parse_line, step_elements)
 from wingman.live.screen_stream import ScreenStream
 from wingman.live.skill_driver import SkillDriver
 from wingman.perception import Geometry, Observation, draw_marks, resize_to_width
@@ -273,7 +273,8 @@ class LiveSession:
         lessons, skills, advice = self.skills.context(obs.app)
         ctx = LiveContext(
             requests=list(self.requests), recent=list(self.recent), app=obs.app,
-            elements=[e.line(obs.geometry) for e in obs.elements[: self.s.max_elements]],
+            elements=step_elements(obs, image is not None, self.s.step_max_controls, self.s.step_max_text,
+                                   self.s.step_text_chars),
             new_speech_text="; ".join(self.typed) if self.typed else None,
             new_speech_audio=audio is not None,
             speech_in_progress=early,
@@ -403,7 +404,8 @@ class LiveSession:
             self.skills.finish(False, f"brain error: {e}")
             return
         finally:
-            self._record(early, started, first_line_at, executed, heard, done, raw, locals().get("prompt"))
+            self._record(early, started, first_line_at, executed, heard, done, raw, locals().get("prompt"),
+                         ctx.token_estimate(system))
 
         self._consume_inputs(early, heard)
         self._look_next = look
@@ -674,11 +676,13 @@ class LiveSession:
             return "you clicked or typed (taking over)"
         return "you started speaking"
 
-    def _record(self, early, started, first_line_at, executed, heard, done, raw, prompt=None) -> None:
+    def _record(self, early, started, first_line_at, executed, heard, done, raw, prompt=None, tokens=None) -> None:
         if self.run_log:
+            usage = getattr(getattr(self.brain, "client", None), "last_usage", None)
             self.run_log.write({"event": "pass", "early": early, "total_s": round(self.clock() - started, 3),
                                 "first_line_s": None if first_line_at is None else round(first_line_at, 3),
-                                "executed": executed, "heard": heard, "done": done, "raw": raw, "prompt": prompt})
+                                "executed": executed, "heard": heard, "done": done, "raw": raw, "prompt": prompt,
+                                "tokens_est": tokens, "input_tokens": getattr(usage, "input_tokens", None)})
 
 
 def friendly(action: Action, obs: Observation) -> str:

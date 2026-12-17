@@ -331,13 +331,15 @@ class SkillStore:
                 return skill, _original_case(request, m.groupdict())
         return None
 
-    def candidates(self, request: str, app: str = "", limit: int = 6) -> list[Skill]:
+    def candidates(self, request: str, app: str = "", limit: int = 6, this_app: bool = False) -> list[Skill]:
         """Enabled skills that look relevant to the request: words shared with the skill's request,
         description and name, with a bonus for the same app."""
         words = _tokens(request)
         scored = []
         for skill in self.all():
             if not skill.enabled:
+                continue
+            if this_app and app and skill.app and skill.app.lower() != app.lower() and not skill.starts_anywhere:
                 continue
             theirs = _tokens(f"{skill.request} {skill.description} {skill.name.replace('_', ' ')}")
             overlap = len(words & theirs)
@@ -348,9 +350,9 @@ class SkillStore:
         scored.sort(key=lambda t: (-t[0], -t[1], t[2]))
         return [t[3] for t in scored[:limit]]
 
-    def for_prompt(self, request: str, app: str = "", limit: int = 6) -> list[str]:
+    def for_prompt(self, request: str, app: str = "", limit: int = 6, this_app: bool = False) -> list[str]:
         return [f"{s.signature()}: {s.description or s.request} [{s.kind}, {s.record()}]"
-                for s in self.candidates(request, app, limit)]
+                for s in self.candidates(request, app, limit, this_app)]
 
 
 def _original_case(request: str, args: dict) -> dict:

@@ -271,9 +271,9 @@ class SkillDriver:
         lessons, skills = [], []
         try:
             if self.memory is not None and self._learning:
-                lessons = self.memory.lessons_for([app], limit=6)
+                lessons = self.memory.lessons_for([app], limit=4)
             if self.skills is not None:
-                skills = self.skills.for_prompt(request, app, limit=6)
+                skills = self.skills.for_prompt(request, app, limit=4, this_app=True)
         except Exception as e:  # noqa: BLE001 - a half-written file must not stop the pass
             self.session.log(f"(skipped lessons/skills: {e})")
         return lessons, skills, list(task.advice)

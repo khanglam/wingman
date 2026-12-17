@@ -115,7 +115,10 @@ class Settings:
     max_steps: int = 40
     speed: str = "balanced"
     history_steps: int = 8
-    max_elements: int = 150
+    max_elements: int = 150             # elements read from an app
+    step_max_controls: int = 120        # a step's prompt: controls inside the page/window, in reading order
+    step_max_text: int = 40             # ... lines of static text, each shortened to step_text_chars
+    step_text_chars: int = 60
     learn: bool = True
     speak: bool = False                 # say short replies aloud: questions, "done", "I'm stuck", watcher alerts
     home: Path = DEFAULT_HOME

@@ -54,11 +54,11 @@ class Element:
     def contains(self, px: float, py: float) -> bool:
         return self.x <= px <= self.x + self.w and self.y <= py <= self.y + self.h
 
-    def line(self, geo: "Geometry | None" = None) -> str:
+    def line(self, geo: "Geometry | None" = None, coords: bool = True, clip: int = 70) -> str:
         """The element as the brain sees it (element_line). With `geo`, its centre in screenshot pixels, so the
         model can relate it to the image; otherwise in screen points."""
         x, y = geo.to_image(*self.center) if geo is not None else self.center
-        return element_line(self.id, self.role, self.label, self.value, self.enabled, x, y)
+        return element_line(self.id, self.role, self.label, self.value, self.enabled, x, y, coords, clip)
 
 
 # Roles whose state must always be visible, empty included: a blank field and a field whose content is not shown
@@ -70,13 +70,16 @@ TOGGLE_ROLES = {"AXCheckBox", "AXRadioButton", "AXSwitch"}
 TOGGLE_STATES = {"1": "checked", "0": "unchecked", "": "unchecked", "2": "mixed"}
 
 
-def element_line(eid: int, role: str, label: str, value: str, enabled: bool, x: float, y: float) -> str:
+def element_line(eid: int, role: str, label: str, value: str, enabled: bool, x: float, y: float,
+                 coords: bool = True, clip: int = 70) -> str:
     """One literal line per element, the same for the live brain and for routine authors:
 
         [3] Button text="X" x=160 y=100              what it shows ("" when nothing)
         [5] TextField label="Email" value="" x=.. y=..  inputs, pop-ups, sliders: always label and value
         [7] CheckBox label="Newsletter" unchecked x=.. y=..
         [9] Button text="Submit" disabled x=.. y=..
+
+    coords=False leaves the position out (a step without a screenshot); clip caps the main text's length.
     """
     short = role.removeprefix("AX")
     if role in TEXT_INPUT_ROLES or role in CHOICE_ROLES or role in VALUE_ROLES:
@@ -86,10 +89,10 @@ def element_line(eid: int, role: str, label: str, value: str, enabled: bool, x: 
         state = TOGGLE_STATES.get(value.strip(), f'value="{_quote(value, 20)}"')
         shown = f'label="{_quote(label, 60)}" {state}'
     elif label and value and value != label:
-        shown = f'label="{_quote(label, 70)}" value="{_quote(value, 50)}"'
+        shown = f'label="{_quote(label, clip)}" value="{_quote(value, min(50, clip))}"'
     else:
-        shown = f'text="{_quote(label or value, 70)}"'
-    return f"[{eid}] {short} {shown}" + ("" if enabled else " disabled") + f" x={x:.0f} y={y:.0f}"
+        shown = f'text="{_quote(label or value, clip)}"'
+    return f"[{eid}] {short} {shown}" + ("" if enabled else " disabled") + (f" x={x:.0f} y={y:.0f}" if coords else "")
 
 
 def _quote(s: str, n: int) -> str:

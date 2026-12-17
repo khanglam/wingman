@@ -20,8 +20,8 @@ from pathlib import Path
 
 from PIL import Image
 
-from wingman.live.protocol import LiveContext, lines, live_system_prompt, reactive_profile
-from wingman.perception import Element, Geometry, draw_marks, resize_to_width
+from wingman.live.protocol import LiveContext, lines, live_system_prompt, reactive_profile, step_elements
+from wingman.perception import Element, Geometry, Observation, draw_marks, resize_to_width
 
 
 def save_fixture(out: Path, app: str, elements: list[Element], image: Image.Image | None,
@@ -44,18 +44,32 @@ def load_fixture(folder: Path) -> tuple[str, list[Element], Image.Image | None, 
 
 def build_pass(app: str, elements: list[Element], image: Image.Image | None, window, request: str, width: int,
                with_image: bool, profile, max_batch: int = 3, max_elements: int = 150):
-    """(system, prompt, image) for one pass, as the live session builds them."""
+    """(system, prompt, image) for one pass, as the live session builds them (see build_context)."""
+    system, ctx, marked = build_context(app, elements, image, window, request, width, with_image, profile, max_batch)
+    return system, ctx.render(), marked
+
+
+def build_context(app: str, elements: list[Element], image, window, request: str, width: int, with_image: bool,
+                  profile, max_batch: int = 3, content: int | None = None):
     geo, marked = None, None
     if with_image and image is not None:
         img = resize_to_width(image, width)
         wx, wy, ww, wh = window or (0, 0, image.width, image.height)
         geo = Geometry(img.width, img.height, ww, wh, wx, wy)
         marked = draw_marks(img, elements, geo)
-    ctx = LiveContext(requests=[], new_speech_text=request, app=app,
-                      elements=[e.line(geo) for e in elements[:max_elements]],
+    obs = Observation(app, elements, geo, content=content)
+    ctx = LiveContext(requests=[], new_speech_text=request, app=app, elements=step_elements(obs, marked is not None),
                       screen_size=(geo.image_w, geo.image_h) if geo else None)
     system = live_system_prompt(profile.vision, False, profile.coord_scale, max_batch)
-    return system, ctx.render(), marked
+    return system, ctx, marked
+
+
+def breakdown(system: str, ctx: LiveContext, reported: int | None = None) -> str:
+    """One line: the estimated tokens per part, and what the provider reported."""
+    t = ctx.token_estimate(system)
+    told = f"; reported input {reported}" if reported is not None else ""
+    return (f"tokens (est.): system {t['system']}, request/lessons/skills {t['stable']}, elements {t['elements']}, "
+            f"recent {t['recent']}, total {t['total']}{told}")
 
 
 def time_pass(brain, system: str, prompt: str, image) -> tuple[float | None, float, list[str]]:
@@ -94,13 +108,15 @@ def run(folder: Path, model: str | None, request: str, repeats: int) -> None:
     variants = [("text only", False)] + ([("with screenshot", True)] if image is not None and profile.vision else [])
     print(f"model {profile.name} ({profile.model}), max_tokens {profile.max_tokens}, {len(elements)} elements")
     for name, with_image in variants:
-        system, prompt, img = build_pass(app, elements, image, window, request, s.live_screenshot_width, with_image,
-                                         profile, s.live_max_batch, s.max_elements)
+        system, ctx, img = build_context(app, elements, image, window, request, s.live_screenshot_width,
+                                         with_image, profile, s.live_max_batch)
+        prompt = ctx.render()
         for i in range(repeats):
             first, total, reply = time_pass(brain, system, prompt, img)
             first_s = f"{first:.2f}s" if first is not None else "-"
-            print(f"{name:<16} run {i + 1}: first line {first_s}, total {total:.2f}s, "
-                  f"prompt {len(system) + len(prompt)} chars")
+            usage = getattr(getattr(brain, "client", None), "last_usage", None)
+            print(f"{name:<16} run {i + 1}: first line {first_s}, total {total:.2f}s")
+            print(f"    {breakdown(system, ctx, getattr(usage, 'input_tokens', None))}")
             for line in reply:
                 print(f"    {line}")
 
