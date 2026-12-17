@@ -1368,12 +1368,19 @@ Changes, all general (nothing site- or game-specific):
    replies without one behave as before.
 4. **A repair must use the evidence**: before a program runs after a failed run, it is compared with that run's
    counts. If it repeats unchanged a search that matched 0 times (the same colour(s) in the same region, literal or the
-   same expression; or the same `w.find` filters), it is not run ("not run: it repeats the search that found nothing:
+   same expression; or the same `w.find` filters) after the same actions (kind, target expression and order, read from
+   the source), and the scout did not see that colour or text appear, it is not run ("not run: it repeats the search that found nothing:
    …") and the repair is told so; if the next program repeats it again, the one after is written afresh (deep coder
    when it may still write) with the observed block and the facts. The pixel facts now lead with what was there ("the
    regions you captured showed blue 92 %; "green" matched 0 of 100 times").
 
 Not checked: none of this has run on the real desktop. It is tested with fakes only (802 tests pass). Known limits:
 run 2's repair would not have been refused by change 4, because it enlarged the region; only change 1's observations
-and the reordered facts address that case. A repair that fixes the action before a search and keeps the (right)
-search is refused as well. One streamed Ollama chunk is taken as one token, not measured.
+and the reordered facts address that case. One streamed Ollama chunk is taken as one token, not measured.
+
+Follow-up (after 50951f1): change 4 as first built refused the right repair. On the reaction page "green matched 0
+times" because the click before the search never started the test; the right repair changes that click and keeps the
+green search. The rule now refuses only when nothing that could change the search's outcome changed: the search is
+unchanged AND the actions before it in the program (clicks, keys, typing: kind, target expression, order, in source
+order) are unchanged. A search for a colour or text that the scout block shows appearing after an action is never
+refused. Fakes only (806 tests pass); not run on the real desktop.

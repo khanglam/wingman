@@ -305,24 +305,77 @@ def find_searches(code: str) -> list[tuple[tuple, str, int]]:
     return out
 
 
-def repeated_empty_searches(new: str, old: str, pixel_tally: dict, find_tally: dict) -> list[str]:
-    """Searches in `new` that the failed run of `old` made and that matched nothing there, repeated unchanged: the
-    same colour(s) in the same region (the same literal or the same expression), or the same w.find filters.
+ACTION_CALLS = ("click", "double_click", "click_at", "key", "key_down", "key_up", "type", "select", "adjust",
+                "scroll", "open_url", "open_app")
+
+
+def actions_before(code: str) -> list[tuple[int, str]]:
+    """The program's actions in source order: (line, "kind(target expression)"), e.g. (4, "click_at(cx, cy)")."""
+    try:
+        tree = ast.parse(code)
+    except SyntaxError:
+        return []
+    calls = [n for n in ast.walk(tree) if isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute)
+             and n.func.attr in ACTION_CALLS and isinstance(n.func.value, ast.Name)]
+    calls.sort(key=lambda n: (n.lineno, n.col_offset))
+    return [(n.lineno, f"{n.func.attr}({', '.join(ast.unparse(a) for a in [*n.args, *n.keywords])})")
+            for n in calls]
+
+
+def _leading(actions: list[tuple[int, str]], line: int) -> tuple[str, ...]:
+    return tuple(a for at, a in actions if at < line)
+
+
+def seen_by_trying(observed: str, color: str = "", text: str = "") -> bool:
+    """The scout's block (live/scout.py) shows the colour appearing, or the text added, after one of its actions."""
+    for line in observed.splitlines():
+        line = line.strip()
+        if not line.startswith("+"):
+            continue
+        if color and "colours now" in line:
+            shown = line.split("colours now", 1)[1]
+            if re.search(rf"(?<!\w){re.escape(color)} \d+ %", shown, re.IGNORECASE):
+                return True
+        if text and "added " in line:
+            added = line.split("added ", 1)[1].split(";")[0]
+            if any(text.lower() in q.lower() for q in re.findall(r'"([^"]*)"', added)):
+                return True
+    return False
+
+
+def repeated_empty_searches(new: str, old: str, pixel_tally: dict, find_tally: dict, observed: str = "") -> list[str]:
+    """Searches in `new` that matched nothing in the failed run of `old` and that nothing could make match now: the
+    same colour(s) in the same region (the same literal or the same expression), or the same w.find filters, AND the
+    same actions before it (kind, target expression, order). A search after changed actions may find its thing now
+    (the click that starts the test was fixed), and so may one for a colour or text the scout saw appear (`observed`).
     pixel_tally / find_tally: the failed run's counts, key -> [searches, matches]."""
     problems = []
+    old_acts, new_acts = actions_before(old), actions_before(new)
     empty = {k: n for k, (n, hit) in pixel_tally.items() if n and not hit}
     if empty:
-        old_regions: dict[str, set[str]] = {}
-        for key, regions, _, _ in pixel_searches(old):
+        before: dict[tuple[str, str], set[tuple]] = {}  # (colour, region) -> the actions before it in `old`
+        for key, regions, _, line in pixel_searches(old):
             if key in empty:
-                old_regions.setdefault(key, set()).update(regions)
+                for region in regions:
+                    before.setdefault((key, region), set()).add(_leading(old_acts, line))
         for key, regions, method, line in pixel_searches(new):
-            same = regions & old_regions.get(key, set())
-            if key in empty and same:
-                problems.append(f"line {line}: grid.{method}({key}) on w.pixels({sorted(same)[0]}) matched 0 of "
-                                f"{empty[key]} times in the last run")
+            names = re.findall(r'"([a-z]+)"', key)
+            if key not in empty or (names and all(seen_by_trying(observed, color=c) for c in names)):
+                continue
+            lead = _leading(new_acts, line)
+            same = sorted(r for r in regions if lead in before.get((key, r), set()))
+            if same:
+                problems.append(f"line {line}: grid.{method}({key}) on w.pixels({same[0]}) after the same actions "
+                                f"matched 0 of {empty[key]} times in the last run")
+    old_finds: dict[tuple, set[tuple]] = {}
+    for key, _, line in find_searches(old):
+        old_finds.setdefault(key, set()).add(_leading(old_acts, line))
     for key, shown, line in find_searches(new):
         n, hit = find_tally.get(key, (0, 0))
-        if n and not hit:
-            problems.append(f"line {line}: {shown} found nothing in any of its {n} reads in the last run")
+        if not n or hit or _leading(new_acts, line) not in old_finds.get(key, set()):
+            continue
+        if any(t and seen_by_trying(observed, text=t) for t in key[1:3]):
+            continue
+        problems.append(f"line {line}: {shown} after the same actions found nothing in any of its {n} reads in the "
+                        "last run")
     return list(dict.fromkeys(problems))

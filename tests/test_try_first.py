@@ -412,7 +412,7 @@ def test_a_repeated_search_that_found_nothing_is_refused_then_written_afresh_by_
     assert ended == ["failed", "not run", "not run", "done"]
     refusal = dev.attempts[1].problem
     assert refusal.startswith('not run: it repeats the search that found nothing: line 3: w.find(role="Heading") '
-                              "found nothing in any of its 1 reads in the last run")
+                              "after the same actions found nothing in any of its 1 reads in the last run")
     repair = fast.prompts[2][1]  # the fast coder is told exactly that, once
     assert fast.prompts[2][0] == author.REPAIR_SYSTEM and "PROBLEM: not run: it repeats the search" in repair
     system, fresh = deep.prompts[0]
@@ -441,7 +441,8 @@ def test_the_comparison_matches_the_same_colour_in_the_same_region_literal_or_ex
     tally = {'"green"': [100, 0], '"red"': [100, 0], '"blue"': [100, 100]}
     same = CLICK_AND_POLL.replace("w.wait(0.1)", "w.wait(0.05)")
     [problem] = grounding.repeated_empty_searches(same, CLICK_AND_POLL, tally, {})
-    assert problem == f'line 7: grid.count("green") on w.pixels({REGION}) matched 0 of 100 times in the last run'
+    assert problem == (f'line 7: grid.count("green") on w.pixels({REGION}) after the same actions matched 0 of 100 '
+                       "times in the last run")
     inline = CLICK_AND_POLL.replace('grid.count("green")', f'w.pixels({REGION}).count("green")')
     assert grounding.repeated_empty_searches(inline, CLICK_AND_POLL, tally, {})
     assert not grounding.repeated_empty_searches(CLICK_AND_POLL.replace(REGION, "cx - 100, cy - 100, 200, 200"),
@@ -458,3 +459,58 @@ def test_the_failed_run_facts_lead_with_what_was_there():
     w.pixel_colors.update({"blue": 92, "white": 5, "black": 3})
     assert w.pixel_report() == ('YOUR PIXEL SEARCHES: the regions you captured showed blue 92 %, white 5 %, black 3 %; '
                                 '"green" matched 0 of 1 times')
+
+
+# The rule refuses only a repair in which nothing that could change the search's outcome has changed. On the reaction
+# page "green matched 0 times" because the click before the search never started the test: the right repair changes
+# that click and keeps the green search.
+TALLY = {'"green"': [100, 0], '"blue"': [100, 100]}
+
+
+def test_a_same_search_after_the_same_actions_is_refused():
+    repeat = CLICK_AND_POLL.replace("w.wait(0.1)", "w.wait(0.05)").replace('w.fail("never green")', 'w.fail("no")')
+    assert grounding.repeated_empty_searches(repeat, CLICK_AND_POLL, TALLY, {})
+    assert grounding.actions_before(CLICK_AND_POLL)[0] == (4, "click_at(cx, cy)")
+
+
+def test_a_same_search_after_a_different_action_runs():
+    moved = CLICK_AND_POLL.replace("    w.click_at(cx, cy)\n    for", "    w.click_at(cx, cy - 120)\n    for")
+    assert moved != CLICK_AND_POLL and not grounding.repeated_empty_searches(moved, CLICK_AND_POLL, TALLY, {})
+    added = CLICK_AND_POLL.replace("    for i", "    w.key(\"space\")\n    for i")
+    assert not grounding.repeated_empty_searches(added, CLICK_AND_POLL, TALLY, {})  # one more action before it
+    find_old = 'def run(w):\n    w.click_at(1, 2)\n    w.find(role="Heading")\n    w.fail("x")\n'
+    find_new = 'def run(w):\n    w.click_at(5, 2)\n    w.find(role="Heading")\n    w.fail("x")\n'
+    tally = {grounding.find_key(role="Heading"): [3, 0]}
+    assert grounding.repeated_empty_searches(find_old.replace('"x"', '"y"'), find_old, {}, tally)
+    assert not grounding.repeated_empty_searches(find_new, find_old, {}, tally)
+
+
+def test_a_same_search_for_what_the_scout_saw_appear_runs():
+    repeat = CLICK_AND_POLL.replace("w.wait(0.1)", "w.wait(0.05)")
+    observed = ("OBSERVED BY TRYING (...):\nbefore: texts \"Click to start\"; colours blue 70 % (43, 135, 209)\n"
+                "1. click on StaticText \"Click to start\" at 640,410 (carried out) ->\n"
+                "   +3.0 s: added \"Click!\"; removed \"Wait for green\"; colours now green 70 % (75, 219, 106)")
+    assert not grounding.repeated_empty_searches(repeat, CLICK_AND_POLL, TALLY, {}, observed)
+    blue_only = observed.replace("colours now green", "colours now red")
+    assert grounding.repeated_empty_searches(repeat, CLICK_AND_POLL, TALLY, {}, blue_only)  # green never appeared
+    find_old = 'def run(w):\n    w.find(text="Click!")\n    w.fail("x")\n'
+    tally = {grounding.find_key(text="Click!"): [3, 0]}
+    assert not grounding.repeated_empty_searches(find_old.replace('"x"', '"y"'), find_old, {}, tally, observed)
+
+
+def test_in_develop_a_repair_that_changes_the_action_before_the_search_is_run():
+    app = counter()
+    runs = []
+
+    def new_world(memory):
+        if memory is not None:
+            runs.append(1)
+        return make_world(app)
+
+    fixed = ('```python\ndef run(w):\n    w.click(w.find(role="Button", text="Add")[0])\n'
+             '    heads = w.find(role="Heading")\n    if not heads:\n        w.fail("still no heading")\n'
+             '    w.done("x")\n```')
+    fast = FakeModel([NO_HEADING, fixed], name="fast")
+    dev = develop(fast, "press Add", new_world, 2)
+    assert len(runs) == 2 and dev.attempts[1].result is not None  # it ran (and failed for its own reason)
+    assert not dev.attempts[1].problem.startswith("not run")

@@ -67,10 +67,12 @@ that nothing changed. Every coder call of the task gets that as an "OBSERVED BY 
 (`scout_seconds`, 30) and off with `scout = false`; it never runs before a saved skill or for a task triaged as
 steps, and its actions go through the same guards as any step.
 
-**A repair must use the evidence.** A repaired program that repeats, unchanged, a search that matched nothing in
-the failed run (the same colour in the same region, or the same `w.find` filters) is not run: the coder is told
-which search and what the region showed instead; if the next program repeats it again, the one after is written
-afresh. The facts of a failed run lead with what was there ("the regions you captured showed blue 92 %").
+**A repair must use the evidence.** A repaired program in which nothing that could change a failed search's
+outcome has changed is not run: the same search that matched nothing (the same colour in the same region, or the
+same `w.find` filters) after the same actions (kind, target expression, order). The coder is told which search and
+what the region showed instead; if the next program repeats it again, the one after is written afresh. A search
+after a changed action runs (the fixed click may be what makes the colour appear), and so does one for a colour or
+text the scout saw appear. The facts of a failed run lead with what was there ("the regions you captured showed blue 92 %").
 
 **Follow-ups.** Triage is shown the previous request and how it ended, and restates a follow-up ("try again") as
 a request that stands alone; the setup, the scout, the coder, the verifier and the skills work on that, never on
@@ -286,8 +288,8 @@ checks them):
   own page, exact-request-only macros, the "already done" and "answered" outcomes, the settle wait before a
   saved skill, trying before writing, the bounds on a deep write, follow-ups restated by triage, and refusing a
   repair that repeats an empty search. They are tested with simulated apps and fakes only.
-- **A repair that keeps a right search is refused too** when that search found nothing because of an earlier
-  mistake (it never started the test): the refusal is a rule on the code, not on why the search came up empty.
+- **"The same actions before a search" is read from the source**, in the order the lines are written, not traced
+  at run time: an action later in a loop body that runs before the search on the next round does not count.
 - **Every benchmark task starts with its page already open**, so the 8 of 8 results say nothing about a request
   whose subject is not on screen. The one real run of that kind (2026-12-17) failed and acted on the owner's own tab.
 - **Whether a saved skill's subject is on screen is a text match.** One of its texts on an unrelated page (a

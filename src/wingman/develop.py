@@ -142,8 +142,9 @@ def develop(coder, goal: str, new_world: Callable[[dict | None], World], attempt
     limits before any code (author.Overrun) is aborted and hands over the same way.
 
     observed: what trying the first actions showed (scout.py), given to every coder call. A program written after a
-    failed run (this call's, or `failed_run`: its code and World) that repeats a search which matched nothing there is
-    not run; the repair is told so, and if the next program repeats it too, the one after is written afresh (by the
+    failed run (this call's, or `failed_run`: its code and World) that repeats a search which matched nothing there,
+    after the same actions, is not run (unless `observed` shows what it searches for appearing); the repair is told
+    so, and if the next program repeats it too, the one after is written afresh (by the
     deep coder when it may still write) with the last run's facts."""
     dev = Development(code=code, fast_fails=fast_fails, deep_off=deep_off or deep is None)
     other_next = False  # a thinking coder returned the same program: the next attempt goes to the other coder
@@ -273,7 +274,7 @@ def develop(coder, goal: str, new_world: Callable[[dict | None], World], attempt
             continue
         previous = dev.code = new
         repeats = grounding.repeated_empty_searches(new, last_run[0], last_run[1].pixel_searches,
-                                                    last_run[1].find_searches) if last_run is not None else []
+                                                    last_run[1].find_searches, observed) if last_run else []
         if repeats:
             refused += 1
             shown = last_run[1].pixel_report()
