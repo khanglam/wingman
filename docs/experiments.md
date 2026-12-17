@@ -399,3 +399,14 @@ Not possible in the background: replacing the text of a native combo box that ig
 focused through Accessibility, so neither the key bindings nor the foreground cmd+a can be aimed at it, and
 set_text fails rather than typing elsewhere. Every other field replaced correctly in the background lane, with
 no foreground use.
+
+### After the watchdog replaced line tracing (1f2b885): simulated tic-tac-toe, qwen4-think, 2 seeds
+
+| Task | Before (line-count guard) | After (time budget, no tracing) |
+|---|---|---|
+| tictactoe-medium | 0 of 2, three attempts each, ended "stalled" | **2 of 2, first attempt** (65–71 s to write, 54 lines) |
+| tictactoe-random | 2 of 2, two attempts each | **2 of 2, first attempt** (41–42 s to write, 47 lines) |
+
+Verdict: the guard, not the model, was failing these. It also explains the earlier puzzle that no coder solved
+the medium opponent in simulation while qwen4-think beat it on the real page: programs that searched the game
+tree were being killed. The real-page rerun of tic-tac-toe is still to do.
