@@ -1399,3 +1399,16 @@ you win" → steps; reaction test, whack-a-mole, catch, "150 rows" → routine; 
 per call. Not checked: the panel's default triage profile is the reactive model, not `qwen4-think`; and whether the
 step brain can actually play tic-tac-toe on a real page (it reads elements as text; a board drawn on a canvas
 needs the screenshot path). No real-desktop run.
+
+### 2026-12-17 (later still): stepping is the default; routines are rare
+
+Khang's direction: the agent should look at the real screen and decide; routines are for the rare automatable or
+timed task. Triage now says "steps" is the default (turn-based games and repetition over a list included) and
+"routine" only when the screen must be answered within a second or two, or the user asks for a script.
+
+First rewording, real model, 15 sample requests: `qwen4` 7 of 15, `qwen4-think` 8 of 15: Calculator, a form, "scroll
+down" and a booking all came back "routine". Cause: the reply example in the prompt still read `{"kind":
+"routine", …}` and the model copied it once the kinds were described without keywords. With the example changed to
+`"steps"`: 14 of 15 on both profiles (1.1–2.9 s per call); the miss is whack-a-mole → steps, which the ladder can
+still escalate. Model calls only; no real-desktop run. Lesson: a prompt change is checked on the real model before
+it is committed; the fake tests passed both wordings.
