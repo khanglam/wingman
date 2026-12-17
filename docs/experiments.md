@@ -147,3 +147,21 @@ needs the foreground lane on one desktop: a click or right-click at a precise po
 map, game board), double-click, drag, scroll-wheel semantics, and shortcuts that only exist as menu key
 equivalents of items disabled while the app is inactive (cmd+a measured; cmd+c/v likely the same, not measured). Chrome windows should not be
 fully covered while the agent works in them: rendering, scrolling and tree building pause.
+
+**Correction to runs 3–4 above (same night):** the probe counted a run as solved whenever the simulated game
+was won, even if the program never noticed and was only stopped by the budget. So "solved on the first attempt"
+is not established for tic-tac-toe; the paginated-list result is less exposed to this but was scored the same
+way. The probe is being changed to require both: the program finished by itself and the simulation agrees.
+
+## First real runs on the bench page (tictactoe-random, real Chrome, qwen3-vl-fast in every role)
+
+| Run | What ran | Result |
+|---|---|---|
+| 1 | `wingman bench tictactoe-random --fresh` | Stepped 8 passes at 3.6–5.8 s each (first click was Chrome's "Restore" bubble, a new Chrome process shows it), lost a game, pressed New game. Escalated to a routine at pass 8 as designed. The page recorded an X win at 51 s, but the routine never noticed: it made 71 invalid clicks on the finished board over 250 s until the 300 s task timeout. Bench score: success (ground truth: 1 win). Agent verdict: timed out. |
+| 2 | one routine written and run directly on the page | Written in 3.5 s. It tested for "You win" / "You lose" (invented; the page says "X wins" / "O wins"), lost in 4 moves, then waited in `wait_change()` until the 120 s budget. No repair was triggered, so the grounding facts were never used. |
+
+Verdict: reading the page (0.14 s, squares as `Row R column C: empty|X|O`), pressing squares and the escalation
+to a routine all work on the real page. What fails is the end of the game: the model guesses the wording of
+result messages, and a routine that waits forever or clicks a finished board was never stopped and repaired.
+Next: stall detection for routines that stop making progress (with or without actions), so the repair loop
+gets the texts that did appear.
