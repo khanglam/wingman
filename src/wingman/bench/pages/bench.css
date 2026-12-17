@@ -1,0 +1,10 @@
+body { font: 16px -apple-system, "Helvetica Neue", sans-serif; margin: 24px; color: #1d1d1f; background: #fafafa; }
+h1 { font-size: 22px; margin: 0 0 8px; }
+p.hint { color: #555; margin: 0 0 16px; }
+#status { font-size: 20px; font-weight: 600; margin: 16px 0; min-height: 28px; }
+button { font: inherit; cursor: pointer; }
+.toolbar button { padding: 8px 16px; border-radius: 8px; border: 1px solid #888; background: #fff; }
+.grid { display: grid; grid-template-columns: repeat(3, 96px); gap: 8px; }
+.grid button { width: 96px; height: 96px; font-size: 36px; font-weight: 700; border-radius: 10px; border: 2px solid #999;
+  background: #fff; }
+.grid button.target { background: #e53935; color: #fff; border-color: #b71c1c; font-size: 18px; }

@@ -1,0 +1,220 @@
+"""Benchmark task definitions: the page to open, what a user would ask, and how the run is scored.
+
+Scoring functions are pure: `score(reports) -> {"success": bool, "metrics": {...}}`, computed only from the events
+the page (and the task server) recorded, never from what the agent claims. Reports are dicts with "type", "wall"
+(epoch ms), "t" (page performance.now() ms) and "payload"; the harness adds one "request_start" report when it
+hands the request to the agent, which is the zero point for "seconds to ..." metrics.
+"""
+
+from __future__ import annotations
+
+import random
+from dataclasses import dataclass, field
+from typing import Callable
+
+Reports = list[dict]
+Score = dict
+
+
+def of_type(reports: Reports, *types: str) -> Reports:
+    return [r for r in reports if r.get("type") in types]
+
+
+def payloads(reports: Reports, *types: str) -> list[dict]:
+    return [r.get("payload") or {} for r in of_type(reports, *types)]
+
+
+def has_type(*types: str) -> Callable[[Reports], bool]:
+    return lambda reports: bool(of_type(reports, *types))
+
+
+def start_wall(reports: Reports) -> float | None:
+    for kind in ("request_start", "ready"):
+        found = of_type(reports, kind)
+        if found:
+            return float(found[0]["wall"])
+    return None
+
+
+def seconds_since_start(reports: Reports, report: dict) -> float | None:
+    t0 = start_wall(reports)
+    return None if t0 is None else round((float(report["wall"]) - t0) / 1000, 3)
+
+
+def percentile(values: list[float], p: float) -> float | None:
+    """Linear interpolation between closest ranks; matches Bench.percentile in pages/bench.js."""
+    if not values:
+        return None
+    s = sorted(values)
+    k = (len(s) - 1) * p
+    lo, hi = int(k), min(int(k) + 1, len(s) - 1)
+    return s[lo] + (s[hi] - s[lo]) * (k - lo)
+
+
+def _ms(v: float | None) -> float | None:
+    return None if v is None else round(v, 1)
+
+
+def score_tictactoe(reports: Reports) -> Score:
+    results = of_type(reports, "game_over")
+    wins = [r for r in results if (r.get("payload") or {}).get("result") == "X"]
+    count = lambda res: sum(1 for r in results if (r.get("payload") or {}).get("result") == res)
+    moves = payloads(reports, "move")
+    return {"success": bool(wins), "metrics": {
+        "games": len(results), "wins": len(wins), "losses": count("O"), "draws": count("draw"),
+        "seconds_to_first_win": seconds_since_start(reports, wins[0]) if wins else None,
+        "moves": sum(1 for m in moves if m.get("by") == "X"),
+        "invalid_clicks": len(of_type(reports, "invalid")),
+    }}
+
+
+def score_reaction(reports: Reports) -> Score:
+    ready = payloads(reports, "ready")
+    wanted = int(ready[0].get("trials", 10)) if ready else 10
+    times = [float(p["rt_ms"]) for p in payloads(reports, "trial") if "rt_ms" in p]
+    false_starts = len(of_type(reports, "false_start"))
+    return {"success": len(times) >= wanted and false_starts == 0, "metrics": {
+        "trials": len(times), "wanted": wanted, "false_starts": false_starts,
+        "median_ms": _ms(percentile(times, 0.5)), "p90_ms": _ms(percentile(times, 0.9)),
+        "best_ms": _ms(min(times)) if times else None,
+    }}
+
+
+def score_whack(reports: Reports) -> Score:
+    """Success: the game ran to the end and at least half the targets were hit. A level is cleared when every
+    target in it was hit; best_level_cleared is the highest such level (0 = none) and its window."""
+    ready = payloads(reports, "ready")
+    per_level = int(ready[0].get("per_level", 5)) if ready else 5
+    total = int(ready[0].get("targets", 0)) if ready else 0
+    hits = payloads(reports, "hit")
+    misses = payloads(reports, "miss")
+    by_level: dict[int, int] = {}
+    windows: dict[int, int] = {}
+    for h in hits:
+        by_level[h["level"]] = by_level.get(h["level"], 0) + 1
+        windows[h["level"]] = h["window_ms"]
+    cleared = [lvl for lvl, n in by_level.items() if n >= per_level]
+    best = max(cleared, default=0)
+    finished = bool(of_type(reports, "done"))
+    rts = [float(h["rt_ms"]) for h in hits]
+    return {"success": finished and total > 0 and len(hits) * 2 >= total, "metrics": {
+        "targets": total, "hits": len(hits), "misses": len(misses), "wrong_clicks": len(of_type(reports, "wrong")),
+        "finished": finished, "best_level_cleared": best, "best_window_cleared_ms": windows.get(best),
+        "fastest_window_hit_ms": min((h["window_ms"] for h in hits), default=None),
+        "median_reaction_ms": _ms(percentile(rts, 0.5)),
+    }}
+
+
+def score_catch(reports: Reports) -> Score:
+    """Success: the game ran to the end and at least half the objects were caught."""
+    done = payloads(reports, "done")
+    caught = len(of_type(reports, "catch"))
+    missed = len(of_type(reports, "miss"))
+    if done:
+        caught, missed = int(done[-1].get("caught", caught)), int(done[-1].get("missed", missed))
+    total = caught + missed
+    ratio = round(caught / total, 3) if total else 0.0
+    return {"success": bool(done) and total > 0 and ratio >= 0.5, "metrics": {
+        "caught": caught, "missed": missed, "ratio": ratio, "finished": bool(done),
+        "key_downs": done[-1].get("key_downs") if done else None,
+    }}
+
+
+FORM_FIELDS = ("name", "email", "plan", "newsletter", "message")
+_FIRST = ("Ada", "Ravi", "Lena", "Tomas", "Mia", "Noor", "Jonas", "Ines", "Kofi", "Yuki")
+_LAST = ("Park", "Mehta", "Ortiz", "Becker", "Chen", "Haddad", "Lindqvist", "Moreau", "Mensah", "Sato")
+_PLANS = ("Basic", "Standard", "Premium", "Family")
+_MESSAGES = ("Please call me back about my renewal.", "I would like a copy of my last invoice.",
+             "Can I move my start date to next month?", "My address changed, please update it.",
+             "What does the Premium plan add over Standard?")
+
+
+def form_expected(seed: int) -> dict:
+    rng = random.Random(seed)
+    first, last = rng.choice(_FIRST), rng.choice(_LAST)
+    newsletter = rng.random() < 0.5
+    return {"name": f"{first} {last}", "email": f"{first}.{last}@example.com".lower(), "plan": rng.choice(_PLANS),
+            "newsletter": newsletter, "message": rng.choice(_MESSAGES),
+            "newsletter_text": "tick" if newsletter else "leave unticked"}
+
+
+def _norm(field_name: str, value: object) -> object:
+    if field_name == "newsletter":
+        return bool(value)
+    text = " ".join(str(value or "").split())
+    return text.lower() if field_name == "email" else text
+
+
+def form_validate(expected: dict, report: dict) -> dict | None:
+    if report.get("type") != "submit":
+        return None
+    got = (report.get("payload") or {}).get("fields") or {}
+    return {f: _norm(f, got.get(f)) == _norm(f, expected[f]) for f in FORM_FIELDS}
+
+
+def score_form(reports: Reports) -> Score:
+    """Success: the last submission has every field correct, as checked by the server for this run."""
+    subs = of_type(reports, "submit")
+    check = (subs[-1].get("check") or {}) if subs else {}
+    correct = sum(1 for f in FORM_FIELDS if check.get(f) is True)
+    return {"success": bool(subs) and correct == len(FORM_FIELDS), "metrics": {
+        "submissions": len(subs), "fields_correct": correct, "fields": len(FORM_FIELDS),
+        "wrong_fields": [f for f in FORM_FIELDS if check.get(f) is not True] if subs else list(FORM_FIELDS),
+        "seconds_to_submit": seconds_since_start(reports, subs[-1]) if subs else None,
+    }}
+
+
+@dataclass(frozen=True)
+class Task:
+    id: str
+    page: str
+    request: str  # str.format template over the params and the expected values
+    timeout: float
+    score: Callable[[Reports], Score]
+    finished: Callable[[Reports], bool] = has_type("done")
+    params: dict[str, str] = field(default_factory=dict)
+    expected: Callable[[int], dict] | None = None
+    validate: Callable[[dict, dict], "dict | None"] | None = None
+    key_metrics: tuple[str, ...] = ()
+
+    def request_text(self, params: dict, expected: dict | None = None) -> str:
+        return self.request.format(**params, **(expected or {}))
+
+
+def _first_x_win(reports: Reports) -> bool:
+    return any(p.get("result") == "X" for p in payloads(reports, "game_over"))
+
+
+_TTT = ("In the Chrome window titled \"Wingman bench: Tic-tac-toe\", play tic tac toe as X against the computer "
+        "until you win a game. Press New game after a game you did not win.")
+
+TASKS: dict[str, Task] = {t.id: t for t in (
+    Task("tictactoe", "tictactoe.html", _TTT, 300, score_tictactoe, _first_x_win,
+         {"difficulty": "medium", "delay": "300"}, key_metrics=("wins", "games", "seconds_to_first_win")),
+    Task("tictactoe-random", "tictactoe.html", _TTT, 300, score_tictactoe, _first_x_win,
+         {"difficulty": "random", "delay": "300"}, key_metrics=("wins", "games", "seconds_to_first_win")),
+    Task("reaction", "reaction.html",
+         "In the Chrome window titled \"Wingman bench: Reaction\", press Start, then click the big button every time "
+         "it says GO, as fast as you can, and never while it says Wait, until all {trials} trials are done.",
+         180, score_reaction, params={"trials": "10"}, key_metrics=("median_ms", "p90_ms", "false_starts")),
+    Task("whack", "whack.html",
+         "In the Chrome window titled \"Wingman bench: Whack\", press Start, then keep clicking the square that says "
+         "TARGET before it disappears, until the game is over.",
+         180, score_whack, key_metrics=("hits", "misses", "best_level_cleared", "median_reaction_ms")),
+    Task("catch", "catch.html",
+         "In the Chrome window titled \"Wingman bench: Catch\", press Start, then hold the Left and Right arrow keys "
+         "to move the green paddle under the falling red squares and catch as many as you can until time is up.",
+         120, score_catch, params={"difficulty": "medium", "duration": "30"}, key_metrics=("caught", "missed", "ratio")),
+    Task("form", "form.html",
+         "In the Chrome window titled \"Wingman bench: Contact form\", fill in the form: full name \"{name}\", email "
+         "\"{email}\", plan \"{plan}\", {newsletter_text} the newsletter box, message \"{message}\". Then press Submit.",
+         180, score_form, has_type("submit"), expected=form_expected, validate=form_validate,
+         key_metrics=("fields_correct", "seconds_to_submit")),
+)}
+
+
+def get_task(task_id: str) -> Task:
+    try:
+        return TASKS[task_id]
+    except KeyError:
+        raise KeyError(f"unknown task {task_id!r}; known: {', '.join(TASKS)}") from None

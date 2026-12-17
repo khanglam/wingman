@@ -1,0 +1,63 @@
+<!doctype html>
+<!--
+Form benchmark page: an everyday contact form. The page does not know the expected values; the request tells the
+agent what to enter, and the task server checks the submitted values for this run.
+Params: run, task, seed.
+Reports: ready {plans}, submit {fields: {name, email, plan, newsletter, message}}. Submitting again is allowed;
+the last submission counts.
+-->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Wingman bench: Contact form</title>
+<link rel="stylesheet" href="bench.css">
+<style>
+form { display: grid; grid-template-columns: 160px 320px; gap: 12px 16px; align-items: center; }
+input[type=text], input[type=email], select, textarea { font: inherit; padding: 6px 8px; border: 1px solid #999;
+  border-radius: 6px; }
+textarea { height: 80px; }
+.full { grid-column: 2; }
+</style>
+</head>
+<body>
+<h1>Contact us</h1>
+<p class="hint">Fill in the form and press Submit.</p>
+<form id="form" novalidate>
+  <label for="name">Full name</label><input id="name" name="name" type="text" autocomplete="off">
+  <label for="email">Email</label><input id="email" name="email" type="email" autocomplete="off">
+  <label for="plan">Plan</label>
+  <select id="plan" name="plan">
+    <option value="">Choose a plan</option>
+    <option>Basic</option><option>Standard</option><option>Premium</option><option>Family</option>
+  </select>
+  <span></span>
+  <label class="full"><input id="newsletter" name="newsletter" type="checkbox"> Subscribe to the newsletter</label>
+  <label for="message">Message</label><textarea id="message" name="message"></textarea>
+  <span></span><button class="full" id="submit" type="submit">Submit</button>
+</form>
+<div id="status" role="status" aria-live="polite">Loading</div>
+<script src="bench.js"></script>
+<script>
+(function () {
+  "use strict";
+  const form = document.getElementById("form");
+  let submissions = 0;
+  form.addEventListener("submit", (e) => {
+    e.preventDefault();
+    const fields = {
+      name: document.getElementById("name").value,
+      email: document.getElementById("email").value,
+      plan: document.getElementById("plan").value,
+      newsletter: document.getElementById("newsletter").checked,
+      message: document.getElementById("message").value,
+    };
+    submissions++;
+    Bench.report("submit", { fields, submission: submissions });
+    Bench.status("Thanks, your message was sent.");
+  });
+  Bench.status("Not sent yet");
+  Bench.report("ready", { plans: ["Basic", "Standard", "Premium", "Family"] });
+})();
+</script>
+</body>
+</html>

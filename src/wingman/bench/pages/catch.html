@@ -1,0 +1,122 @@
+<!doctype html>
+<!--
+Catch benchmark page. The playfield is a <canvas> on purpose: nothing inside it is in the Accessibility tree, so
+playing it needs pixel reading and held keys. Press Start, then hold ArrowLeft / ArrowRight to move the paddle
+(key down = move, key up = stop; both held = stop). Catch the falling squares until the time runs out.
+
+Canvas geometry: element id "playfield", 480 x 360 canvas pixels, shown at 480 x 360 CSS px with
+image-rendering: pixelated and no border or padding (on a 2x display each canvas pixel is a 2 x 2 block of screen
+pixels). Origin top-left. Paddle 80 x 12, top edge at y = 332, starts at x = 200, moves 360 px/s. Objects 16 x 16,
+appear at y = 0, fall at 120 / 200 / 300 px/s (easy / medium / hard), one every 1400 / 1000 / 700 ms.
+Exact colours (flat fills, no gradients, no anti-aliasing: every shape is drawn on whole pixels):
+  background rgb(0, 0, 0)    paddle rgb(0, 255, 0)    objects rgb(255, 0, 0)
+
+Params: run, task, seed, difficulty = easy | medium | hard (default medium), duration (s, default 30).
+Reports: ready {difficulty, duration_s, geometry, colours}, start, catch {x, paddle_x, caught, missed},
+miss {...same}, done {caught, missed, key_downs}. Status text: "Score N · Missed M · S s left", then "Time up: ...".
+-->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Wingman bench: Catch</title>
+<link rel="stylesheet" href="bench.css">
+<style>
+#playfield { display: block; width: 480px; height: 360px; image-rendering: pixelated; border: 0; padding: 0;
+  margin: 12px 0; outline: none; }
+</style>
+</head>
+<body>
+<h1>Catch</h1>
+<p class="hint">Press Start, then hold the Left and Right arrow keys to move the paddle and catch the falling squares.</p>
+<div class="toolbar"><button id="start" type="button">Start</button></div>
+<canvas id="playfield" width="480" height="360" tabindex="0" aria-label="Catch playfield"></canvas>
+<div id="status" role="status" aria-live="polite">Loading</div>
+<script src="bench.js"></script>
+<script src="catch.logic.js"></script>
+<script>
+(function () {
+  "use strict";
+  const COLOURS = { background: [0, 0, 0], paddle: [0, 255, 0], object: [255, 0, 0] };
+  const difficulty = Catch.DIFFICULTY[Bench.str("difficulty")] ? Bench.str("difficulty") : "medium";
+  const durationS = Bench.num("duration", 30);
+  const state = Catch.create(difficulty, durationS * 1000, Bench.rng);
+  const canvas = document.getElementById("playfield");
+  const ctx = canvas.getContext("2d");
+  const startBtn = document.getElementById("start");
+  const keys = { ArrowLeft: false, ArrowRight: false };
+  let started = false, last = null, keyDowns = 0, interval = null;
+  const rgb = (c) => `rgb(${c[0]}, ${c[1]}, ${c[2]})`;
+
+  function draw() {
+    ctx.fillStyle = rgb(COLOURS.background);
+    ctx.fillRect(0, 0, Catch.W, Catch.H);
+    ctx.fillStyle = rgb(COLOURS.object);
+    for (const o of state.objects) ctx.fillRect(Math.round(o.x), Math.round(o.y), Catch.SIZE, Catch.SIZE);
+    ctx.fillStyle = rgb(COLOURS.paddle);
+    ctx.fillRect(Math.round(state.paddleX), Catch.PADDLE_Y, Catch.PADDLE_W, Catch.PADDLE_H);
+  }
+
+  function status() {
+    const left = Math.max(0, Math.ceil((state.durationMs - state.elapsed) / 1000));
+    Bench.status(state.over
+      ? `Time up: caught ${state.caught}, missed ${state.missed}`
+      : started ? `Score ${state.caught} · Missed ${state.missed} · ${left} s left`
+      : `Ready: ${durationS} s, ${difficulty}. Press Start.`);
+  }
+
+  // Driven by both requestAnimationFrame and a timer: rAF stops when the window is hidden, timers keep going.
+  function tick() {
+    if (!started || state.over) return;
+    const now = performance.now();
+    const dir = (keys.ArrowRight ? 1 : 0) - (keys.ArrowLeft ? 1 : 0);
+    for (const ev of Catch.advance(state, now - last, dir)) {
+      if (ev.type === "done") {
+        Bench.report("done", { caught: ev.caught, missed: ev.missed, key_downs: keyDowns });
+        clearInterval(interval);
+      } else Bench.report(ev.type, ev);
+    }
+    last = now;
+    draw();
+    status();
+  }
+
+  function frame() {
+    tick();
+    if (!state.over) requestAnimationFrame(frame);
+  }
+
+  window.addEventListener("keydown", (e) => {
+    if (!(e.key in keys)) return;
+    e.preventDefault();
+    if (!e.repeat) keyDowns++;
+    keys[e.key] = true;
+  });
+  window.addEventListener("keyup", (e) => {
+    if (!(e.key in keys)) return;
+    e.preventDefault();
+    keys[e.key] = false;
+  });
+  window.addEventListener("blur", () => { keys.ArrowLeft = keys.ArrowRight = false; });
+
+  startBtn.addEventListener("click", () => {
+    if (started) return;
+    started = true;
+    startBtn.disabled = true;
+    canvas.focus();
+    last = performance.now();
+    Bench.report("start", {});
+    interval = setInterval(tick, 50);
+    requestAnimationFrame(frame);
+  });
+
+  draw();
+  status();
+  Bench.report("ready", {
+    difficulty, duration_s: durationS, colours: COLOURS,
+    geometry: { width: Catch.W, height: Catch.H, object: Catch.SIZE, paddle_w: Catch.PADDLE_W, paddle_h: Catch.PADDLE_H,
+                paddle_y: Catch.PADDLE_Y, paddle_speed: Catch.PADDLE_SPEED, ...Catch.DIFFICULTY[difficulty] },
+  });
+})();
+</script>
+</body>
+</html>

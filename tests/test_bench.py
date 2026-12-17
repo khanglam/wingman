@@ -1,0 +1,380 @@
+import json
+import shutil
+import subprocess
+import threading
+import urllib.error
+import urllib.request
+
+import pytest
+
+from wingman.bench import TASKS, TaskServer, compare, load_results, render_table, run_suite
+from wingman.bench.harness import BenchResult, default_results_path
+from wingman.bench.server import PAGES_DIR
+from wingman.bench.tasks import (form_expected, form_validate, percentile, score_catch, score_form, score_reaction,
+                                 score_tictactoe, score_whack)
+
+
+@pytest.fixture
+def server():
+    with TaskServer() as s:
+        yield s
+
+
+def post(server, report):
+    req = urllib.request.Request(f"{server.base_url}/report", json.dumps(report).encode(),
+                                 {"Content-Type": "application/json"}, method="POST")
+    with urllib.request.urlopen(req, timeout=5) as resp:
+        return resp.status
+
+
+def get(url):
+    with urllib.request.urlopen(url, timeout=5) as resp:
+        return resp.status, resp.headers.get("Content-Type"), resp.read()
+
+
+def rep(type_, wall=0.0, seq=0, **payload):
+    return {"type": type_, "wall": wall, "seq": seq, "payload": payload}
+
+
+# --- server ---
+
+def test_server_serves_pages_and_round_trips_reports(server):
+    status, ctype, body = get(server.url("tictactoe.html", run="r1", seed=3))
+    assert status == 200 and ctype.startswith("text/html") and b"Wingman bench: Tic-tac-toe" in body
+    assert get(f"{server.base_url}/bench.js")[1].startswith("text/javascript")
+    assert post(server, {"run": "r1", "task": "tictactoe", "type": "ready", "seq": 0, "wall": 2, "payload": {}}) == 204
+    assert post(server, {"run": "r1", "type": "move", "seq": 1, "wall": 1, "payload": {"cell": 4}}) == 204
+    reports = server.reports("r1")
+    assert [r["type"] for r in reports] == ["move", "ready"]  # ordered by wall time, then seq
+    assert all("received" in r for r in reports)
+    assert [r["type"] for r in json.loads(get(f"{server.base_url}/reports?run=r1")[2])] == ["move", "ready"]
+    assert server.reports("other") == []
+
+
+@pytest.mark.parametrize("path", ["/../server.py", "/%2e%2e/server.py", "/nope.html", "/server.py"])
+def test_server_serves_only_page_files(server, path):
+    with pytest.raises(urllib.error.HTTPError) as e:
+        get(server.base_url + path)
+    assert e.value.code == 404
+
+
+@pytest.mark.parametrize("body", [b"not json", b"[1]", b'{"type": "x"}', b'{"run": "r", "type": 3}'])
+def test_server_rejects_bad_reports(server, body):
+    req = urllib.request.Request(f"{server.base_url}/report", body, method="POST")
+    with pytest.raises(urllib.error.HTTPError) as e:
+        urllib.request.urlopen(req, timeout=5)
+    assert e.value.code == 400
+
+
+def test_server_wait_predicate_timeout_and_idle(server):
+    threading.Timer(0.1, lambda: post(server, {"run": "w", "type": "done"})).start()
+    assert server.wait("w", lambda r: any(x["type"] == "done" for x in r), timeout=3)
+    assert not server.wait("w", lambda r: False, timeout=0.2)
+    assert not server.wait("w", lambda r: False, timeout=5, idle=0.2)
+
+
+def test_server_validator_checks_submissions_server_side(server):
+    expected = form_expected(7)
+    server.expect("f", lambda report: form_validate(expected, report))
+    post(server, {"run": "f", "type": "ready"})
+    fields = {k: expected[k] for k in ("name", "email", "plan", "newsletter", "message")}
+    post(server, {"run": "f", "type": "submit", "payload": {"fields": dict(fields, plan="Wrong")}})
+    ready, submit = server.reports("f")
+    assert "check" not in ready
+    assert submit["check"] == {"name": True, "email": True, "plan": False, "newsletter": True, "message": True}
+
+
+# --- scoring ---
+
+def test_tictactoe_score():
+    reports = [rep("ready", 0), rep("request_start", 1000), rep("move", 2000, by="X", cell=4),
+               rep("game_over", 3000, result="O"), rep("game_over", 4000, result="draw"),
+               rep("invalid", 4500, reason="game over"), rep("game_over", 6000, result="X")]
+    s = score_tictactoe(reports)
+    assert s["success"] is True
+    assert s["metrics"] | {} == {"games": 3, "wins": 1, "losses": 1, "draws": 1, "seconds_to_first_win": 5.0,
+                                 "moves": 1, "invalid_clicks": 1}
+    lost = score_tictactoe([rep("ready"), rep("game_over", result="O")])
+    assert lost["success"] is False and lost["metrics"]["seconds_to_first_win"] is None
+    assert score_tictactoe([])["success"] is False
+
+
+def test_reaction_score():
+    trials = [rep("trial", i, rt_ms=float(t)) for i, t in enumerate([300, 200, 400, 250, 350])]
+    ok = score_reaction([rep("ready", trials=5), *trials, rep("done")])
+    assert ok["success"] is True
+    assert (ok["metrics"]["median_ms"], ok["metrics"]["p90_ms"], ok["metrics"]["best_ms"]) == (300.0, 380.0, 200.0)
+    assert score_reaction([rep("ready", trials=5), *trials, rep("false_start", trial=2)])["success"] is False
+    short = score_reaction([rep("ready", trials=10), *trials])
+    assert short["success"] is False and short["metrics"]["trials"] == 5
+
+
+def test_whack_score():
+    ready = rep("ready", windows=[1000, 500], per_level=2, targets=4)
+    hits = [rep("hit", level=1, window_ms=1000, rt_ms=400.0), rep("hit", level=1, window_ms=1000, rt_ms=600.0),
+            rep("hit", level=2, window_ms=500, rt_ms=300.0)]
+    s = score_whack([ready, *hits, rep("miss", level=2, window_ms=500), rep("wrong", cell=1), rep("done")])
+    assert s["success"] is True
+    m = s["metrics"]
+    assert (m["hits"], m["misses"], m["wrong_clicks"], m["best_level_cleared"], m["best_window_cleared_ms"],
+            m["fastest_window_hit_ms"], m["median_reaction_ms"]) == (3, 1, 1, 1, 1000, 500, 400.0)
+    assert score_whack([ready, *hits])["success"] is False  # never finished
+    assert score_whack([ready, hits[0], rep("done")])["success"] is False  # 1 of 4 hit
+
+
+def test_catch_score():
+    ok = score_catch([rep("ready"), rep("catch"), rep("catch"), rep("miss"), rep("done", caught=2, missed=1, key_downs=9)])
+    assert ok["success"] is True and ok["metrics"]["ratio"] == 0.667 and ok["metrics"]["key_downs"] == 9
+    assert score_catch([rep("catch"), rep("catch")])["success"] is False  # not finished
+    assert score_catch([rep("catch"), rep("miss"), rep("miss"), rep("done", caught=1, missed=2)])["success"] is False
+    assert score_catch([rep("done", caught=0, missed=0)])["success"] is False
+
+
+def test_form_score_uses_last_submission_and_server_check():
+    good = {f: True for f in ("name", "email", "plan", "newsletter", "message")}
+    bad = dict(good, email=False)
+    first, last = rep("submit", 2000), rep("submit", 3000)
+    first["check"], last["check"] = bad, good
+    s = score_form([rep("request_start", 1000), first, last])
+    assert s["success"] is True and s["metrics"]["submissions"] == 2 and s["metrics"]["seconds_to_submit"] == 2.0
+    last["check"] = bad
+    s = score_form([first, last])
+    assert s["success"] is False and s["metrics"]["wrong_fields"] == ["email"]
+    unchecked = score_form([rep("submit")])
+    assert unchecked["success"] is False and unchecked["metrics"]["fields_correct"] == 0
+    assert score_form([])["success"] is False
+
+
+def test_form_expected_is_seeded_and_validation_normalises():
+    assert form_expected(3) == form_expected(3)
+    assert len({form_expected(s)["name"] for s in range(20)}) > 1
+    exp = form_expected(3)
+    fields = {"name": f"  {exp['name']} ", "email": exp["email"].upper(), "plan": exp["plan"],
+              "newsletter": exp["newsletter"], "message": exp["message"]}
+    assert all(form_validate(exp, {"type": "submit", "payload": {"fields": fields}}).values())
+    assert form_validate(exp, {"type": "ready"}) is None
+
+
+def test_every_task_has_a_page_and_a_formattable_request():
+    for task in TASKS.values():
+        assert (PAGES_DIR / task.page).is_file()
+        params = {**task.params, "seed": "1"}
+        text = task.request_text(params, task.expected(1) if task.expected else None)
+        assert "{" not in text and "Wingman bench" in text
+
+
+# --- harness ---
+
+class FakePage:
+    """Stands in for a browser: opening a URL posts 'ready' for that run, like the real page does on load."""
+
+    def __init__(self, server, ready=True):
+        self.server, self.ready, self.urls = server, ready, []
+
+    def __call__(self, url):
+        self.urls.append(url)
+        query = dict(p.split("=", 1) for p in url.split("?", 1)[1].split("&"))
+        self.run, self.task = query["run"], query["task"]
+        if self.ready:
+            post(self.server, {"run": self.run, "task": self.task, "type": "ready", "seq": 0, "wall": 1, "payload": {}})
+
+
+def test_run_suite_scores_from_page_reports_and_appends_jsonl(server, tmp_path):
+    page = FakePage(server)
+
+    def run_request(request, timeout):
+        assert "tic tac toe" in request and timeout == TASKS["tictactoe"].timeout
+        for i, result in enumerate(["O", "X"]):
+            post(server, {"run": page.run, "type": "game_over", "seq": i + 1, "wall": 9e12 + i,
+                          "payload": {"result": result}})
+        return {"passes": 4, "brain": "fake"}
+
+    path = tmp_path / "results.jsonl"
+    results = run_suite(["tictactoe"], run_request, page, "fake-model", repeats=2, results_path=path, server=server,
+                        seed=5)
+    assert [r.success for r in results] == [True, True]
+    assert [r.seed for r in results] == [5, 6] and "seed=5" in page.urls[0] and "difficulty=medium" in page.urls[0]
+    assert results[0].metrics["wins"] == 1 and results[0].metrics["losses"] == 1
+    assert results[0].info == {"passes": 4, "brain": "fake"} and results[0].label == "fake-model"
+    lines = [json.loads(line) for line in path.read_text().splitlines()]
+    assert len(lines) == 2 and lines[0]["task"] == "tictactoe" and lines[0]["success"] is True
+    assert load_results(path)[1].run_id == results[1].run_id
+
+
+def test_run_suite_form_is_checked_against_the_runs_expected_values(server, tmp_path):
+    page = FakePage(server)
+
+    def run_request(request, timeout):
+        exp = form_expected(1)
+        assert f'"{exp["name"]}"' in request and f'"{exp["email"]}"' in request
+        fields = {k: exp[k] for k in ("name", "email", "plan", "newsletter", "message")}
+        post(server, {"run": page.run, "type": "submit", "seq": 1, "wall": 9e12, "payload": {"fields": fields}})
+        return {}
+
+    [res] = run_suite(["form"], run_request, page, "x", results_path=tmp_path / "r.jsonl", server=server)
+    assert res.success is True and res.metrics["fields_correct"] == 5
+
+
+def test_run_suite_records_failures_without_crashing(server, tmp_path):
+    def boom(request, timeout):
+        raise RuntimeError("model went away")
+
+    [crashed] = run_suite(["reaction"], boom, FakePage(server), "x", results_path=tmp_path / "r.jsonl",
+                          server=server, idle_grace=0.2)
+    assert crashed.success is False and "model went away" in crashed.error
+    [unready] = run_suite(["whack"], boom, FakePage(server, ready=False), "x", results_path=tmp_path / "r.jsonl",
+                          server=server, ready_timeout=0.2)
+    assert unready.success is False and "ready" in unready.error
+
+
+def test_run_suite_starts_its_own_server_and_default_path_uses_home(tmp_path):
+    assert default_results_path(tmp_path) == tmp_path / ".wingman" / "bench" / "results.jsonl"
+    opened = []
+
+    def open_url(url):
+        opened.append(url)
+        run = url.split("run=")[1].split("&")[0]
+        req = urllib.request.Request(url.split("/catch.html")[0] + "/report",
+                                     json.dumps({"run": run, "type": "ready"}).encode(), method="POST")
+        urllib.request.urlopen(req, timeout=5)
+
+    [res] = run_suite(["catch"], lambda r, t: {}, open_url, "x", home=tmp_path, idle_grace=0.2)
+    assert opened and (tmp_path / ".wingman" / "bench" / "results.jsonl").exists() and res.success is False
+
+
+def test_render_table_and_compare():
+    def r(task, label, ok, secs, **m):
+        return BenchResult(task, label, ok, m, secs, "t")
+
+    results = [r("reaction", "a", True, 20.0, median_ms=420.0, p90_ms=600.0, false_starts=0),
+               r("reaction", "a", False, 30.0, median_ms=500.0, p90_ms=700.0, false_starts=2),
+               r("reaction", "b", True, 12.0, median_ms=180.0, p90_ms=220.0, false_starts=0),
+               r("form", "b", True, 40.0, fields_correct=5, seconds_to_submit=38.5)]
+    table = render_table(results)
+    assert "| reaction | a | 1/2 | 25 | median_ms 460, p90_ms 650, false_starts 1 |" in table
+    assert "| form | b | 1/1 | 40 |" in table
+    cmp = compare(results, "a", "b")
+    assert "| reaction | 1/2 | 1/1 | 25 | 12 | median_ms 460 -> 180" in cmp
+    assert "| form | - | 1/1 | - | 40 |" in cmp
+
+
+# --- page logic under node ---
+
+NODE = shutil.which("node")
+needs_node = pytest.mark.skipif(NODE is None, reason="node is not installed")
+
+
+def node(script: str):
+    prelude = "".join(f"const {name} = require({json.dumps(str(PAGES_DIR / f))});\n" for name, f in (
+        ("Bench", "bench.js"), ("TicTacToe", "tictactoe.logic.js"), ("Reaction", "reaction.logic.js"),
+        ("Whack", "whack.logic.js"), ("Catch", "catch.logic.js")))
+    out = subprocess.run([NODE, "-e", prelude + script], capture_output=True, text=True, timeout=60)
+    assert out.returncode == 0, out.stderr
+    return json.loads(out.stdout)
+
+
+@needs_node
+def test_seeded_prng_repeats_for_the_same_seed():
+    seqs = node("""
+        const seq = (s) => { const r = Bench.makeRng(s); return Array.from({length: 8}, () => r.next()); };
+        console.log(JSON.stringify([seq(42), seq(42), seq("42"), seq(43)]));""")
+    assert seqs[0] == seqs[1] == seqs[2] and seqs[0] != seqs[3]
+    assert all(0 <= v < 1 for v in seqs[0])
+
+
+@needs_node
+def test_js_percentile_matches_python():
+    values = [512.0, 230.0, 301.0, 288.0, 410.0, 199.0, 350.0]
+    js = node(f"const v = {json.dumps(values)}; console.log(JSON.stringify([Bench.median(v), Bench.percentile(v, 0.9)]));")
+    assert js == pytest.approx([percentile(values, 0.5), percentile(values, 0.9)])
+
+
+@needs_node
+def test_tictactoe_opponents():
+    r = node("""
+        const T = TicTacToe;
+        const play = (difficulty, seed) => {
+          const rng = Bench.makeRng(seed), xr = Bench.makeRng("x" + seed);
+          const b = Array(9).fill("");
+          let turn = "X";
+          while (!T.outcome(b)) {
+            const i = turn === "X" ? xr.pick(T.empties(b)) : T.chooseMove(b, difficulty, rng);
+            b[i] = turn; turn = turn === "X" ? "O" : "X";
+          }
+          return T.outcome(b);
+        };
+        const tally = (d) => { const c = {X: 0, O: 0, draw: 0}; for (let s = 0; s < 200; s++) c[play(d, s)]++; return c; };
+        console.log(JSON.stringify({
+          perfect: tally("perfect"), random: tally("random"),
+          win: T.chooseMove(["O","O","","X","X","","","",""], "medium", Bench.makeRng(1)),
+          block: T.chooseMove(["X","X","","O","","","","",""], "medium", Bench.makeRng(1)),
+          outcomes: [T.outcome(["X","X","X","","","","","",""]), T.outcome(["X","O","X","X","O","O","O","X","X"]),
+                     T.outcome(Array(9).fill(""))],
+        }));""")
+    assert r["perfect"]["X"] == 0 and r["random"]["X"] > 0
+    assert (r["win"], r["block"]) == (2, 2)
+    assert r["outcomes"] == ["X", "draw", None]
+
+
+@needs_node
+def test_reaction_state_machine():
+    r = node("""
+        const s = Reaction.create(2), ev = [];
+        ev.push(Reaction.press(s, 0));         // start
+        ev.push(Reaction.press(s, 500));       // false start
+        Reaction.go(s, 1000);
+        ev.push(Reaction.press(s, 1250));      // trial 1
+        Reaction.go(s, 3000);
+        ev.push(Reaction.press(s, 3200));      // trial 2, done
+        ev.push(Reaction.press(s, 4000));      // ignored
+        const rng = Bench.makeRng(9), d = Array.from({length: 200}, () => Reaction.nextDelay(rng));
+        console.log(JSON.stringify({ev, s, min: Math.min(...d), max: Math.max(...d)}));""")
+    assert [e["type"] for e in r["ev"]] == ["start", "false_start", "trial", "trial", "ignored"]
+    assert r["ev"][2]["rt_ms"] == 250 and r["ev"][3]["done"] is True
+    assert r["s"]["falseStarts"] == 1 and r["s"]["phase"] == "done"
+    assert 1000 <= r["min"] and r["max"] <= 3000
+
+
+@needs_node
+def test_whack_schedule_and_clicks():
+    r = node("""
+        const sched = Whack.makeSchedule([1000, 500], 3, Bench.makeRng(4));
+        const again = Whack.makeSchedule([1000, 500], 3, Bench.makeRng(4));
+        const s = Whack.create(sched), ev = [];
+        const t0 = Whack.show(s, 0);
+        ev.push(Whack.click(s, (t0.cell + 1) % 9, 100));   // wrong
+        ev.push(Whack.click(s, t0.cell, 300));             // hit
+        const t1 = Whack.show(s, 1000);
+        ev.push(Whack.expire(s, 2000));                    // miss
+        const t2 = Whack.show(s, 3000);
+        ev.push(Whack.click(s, t2.cell, 4500));            // too late: counts as a miss
+        console.log(JSON.stringify({sched, same: JSON.stringify(sched) === JSON.stringify(again), ev, s}));""")
+    sched = r["sched"]
+    assert r["same"] and len(sched) == 6 and [t["window_ms"] for t in sched] == [1000] * 3 + [500] * 3
+    assert all(a["cell"] != b["cell"] for a, b in zip(sched, sched[1:]))
+    assert [e["type"] for e in r["ev"]] == ["wrong", "hit", "miss", "miss"]
+    assert r["ev"][1]["rt_ms"] == 300
+    assert (r["s"]["hits"], r["s"]["misses"], r["s"]["wrong"]) == (1, 2, 1)
+
+
+@needs_node
+def test_catch_simulation_is_deterministic_and_scores():
+    r = node("""
+        // A follower that steers under the lowest object catches everything on easy; standing still misses most.
+        const run = (seed, follow) => {
+          const s = Catch.create("easy", 20000, Bench.makeRng(seed)), events = [];
+          while (!s.over) {
+            let dir = 0;
+            if (follow && s.objects.length) {
+              const o = s.objects.reduce((a, b) => (b.y > a.y ? b : a));
+              const target = o.x + Catch.SIZE / 2 - Catch.PADDLE_W / 2;
+              dir = Math.abs(target - s.paddleX) < 4 ? 0 : target > s.paddleX ? 1 : -1;
+            }
+            events.push(...Catch.advance(s, 50, dir));
+          }
+          return {caught: s.caught, missed: s.missed, last: events[events.length - 1]};
+        };
+        console.log(JSON.stringify({a: run(1, true), b: run(1, true), idle: run(1, false)}));""")
+    assert r["a"] == r["b"]
+    assert r["a"]["last"]["type"] == "done" and r["a"]["missed"] == 0 and r["a"]["caught"] >= 10
+    assert r["idle"]["missed"] > r["idle"]["caught"]

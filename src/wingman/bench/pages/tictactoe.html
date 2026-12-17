@@ -1,0 +1,104 @@
+<!doctype html>
+<!--
+Tic-tac-toe benchmark page. You are X and move first; O replies after `delay` ms.
+Params: run, task, seed, difficulty = random | medium | perfect (default medium), delay (ms, default 300).
+Reports: ready {difficulty, delay_ms}, move {game, by, cell}, invalid {game, cell, reason}, game_over {game, result,
+moves}, new_game {game}. Squares are buttons whose text is "", "X" or "O"; cells are numbered 0-8 row by row.
+-->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Wingman bench: Tic-tac-toe</title>
+<link rel="stylesheet" href="bench.css">
+</head>
+<body>
+<h1>Tic-tac-toe</h1>
+<p class="hint" id="hint">You are X and you move first.</p>
+<div class="grid" id="board" role="group" aria-label="Board"></div>
+<div id="status" role="status" aria-live="polite">Loading</div>
+<div class="toolbar"><button id="new-game" type="button">New game</button></div>
+<script src="bench.js"></script>
+<script src="tictactoe.logic.js"></script>
+<script>
+(function () {
+  "use strict";
+  const difficulty = ["random", "medium", "perfect"].includes(Bench.str("difficulty")) ? Bench.str("difficulty") : "medium";
+  const delay = Bench.num("delay", 300);
+  const rng = Bench.rng;
+  const boardEl = document.getElementById("board");
+  const cells = [];
+  let board, game = 0, turn, over, moves, pending = null;
+
+  document.getElementById("hint").textContent = `You are X and you move first. Opponent: ${difficulty}.`;
+  for (let i = 0; i < 9; i++) {
+    const b = document.createElement("button");
+    b.type = "button";
+    b.addEventListener("click", () => humanMove(i));
+    boardEl.appendChild(b);
+    cells.push(b);
+  }
+
+  function render() {
+    cells.forEach((b, i) => {
+      b.textContent = board[i];
+      b.setAttribute("aria-label", `Row ${Math.floor(i / 3) + 1} column ${i % 3 + 1}: ${board[i] || "empty"}`);
+    });
+    const o = TicTacToe.outcome(board);
+    Bench.status(o === "draw" ? "Draw" : o ? `${o} wins` : turn === "X" ? "Your turn" : "Opponent is thinking");
+  }
+
+  function finishIfOver() {
+    const o = TicTacToe.outcome(board);
+    if (!o) return false;
+    over = true;
+    Bench.report("game_over", { game, result: o, moves });
+    return true;
+  }
+
+  function humanMove(i) {
+    if (over || turn !== "X" || board[i]) {
+      Bench.report("invalid", { game, cell: i, reason: over ? "game over" : turn !== "X" ? "not your turn" : "occupied" });
+      return;
+    }
+    board[i] = "X";
+    moves++;
+    Bench.report("move", { game, by: "X", cell: i });
+    if (!finishIfOver()) {
+      turn = "O";
+      pending = setTimeout(opponentMove, delay);
+    }
+    render();
+  }
+
+  function opponentMove() {
+    pending = null;
+    const i = TicTacToe.chooseMove(board, difficulty, rng);
+    board[i] = "O";
+    moves++;
+    Bench.report("move", { game, by: "O", cell: i });
+    turn = "X";
+    finishIfOver();
+    render();
+  }
+
+  function newGame() {
+    if (pending) clearTimeout(pending);
+    pending = null;
+    board = Array(9).fill("");
+    game++;
+    turn = "X";
+    over = false;
+    moves = 0;
+    render();
+  }
+
+  document.getElementById("new-game").addEventListener("click", () => {
+    newGame();
+    Bench.report("new_game", { game });
+  });
+  newGame();
+  Bench.report("ready", { difficulty, delay_ms: delay });
+})();
+</script>
+</body>
+</html>
