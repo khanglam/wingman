@@ -132,6 +132,7 @@ class Observation:
     image_jpeg: bytes | None = None
     pid: int | None = None
     content: int | None = None  # elements inside the page (or window content): few = a canvas or custom UI
+    page: bool | None = None  # a browser: whether its page has a web area yet (False right after a load); else None
     hidden: list = field(default_factory=list)  # browser chrome left out of `elements` (trim_browser_chrome)
 
     def element(self, eid: int) -> Element | None:
@@ -195,9 +196,10 @@ class MacObserver:
                 pid = None
         if pid is None:
             app_name, pid = frontmost_app()
-        self._content, self._hidden = None, []
+        self._content, self._hidden, self._page = None, [], None
         elements = self._elements(pid) if pid else []
-        obs = Observation(app=app_name, elements=elements, pid=pid, content=self._content, hidden=self._hidden)
+        obs = Observation(app=app_name, elements=elements, pid=pid, content=self._content, hidden=self._hidden,
+                          page=self._page)
         if vision:
             from wingman.live.screen_stream import grab_main_display
 
@@ -268,6 +270,7 @@ class MacObserver:
         else:
             out = page + side + app_ui + menus
         self._content = len(page) if page else len(app_ui)
+        self._page = bool(page) if browser else None
         for i, e in enumerate(out, 1):
             e.id = i
         return out

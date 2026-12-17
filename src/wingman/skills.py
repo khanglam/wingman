@@ -459,8 +459,13 @@ def replay_macro(skill: Skill, args: dict, world: World, settle_timeout: float =
 
 
 def run_skill(skill: Skill, args: dict, world: World) -> SkillRunResult:
-    """Run a saved skill. Never raises for anything the skill does; the World's memory is the skill's."""
+    """Run a saved skill. Never raises for anything the skill does; the World's memory is the skill's. It starts
+    once the app's screen holds still (a page that has just opened has no buttons yet)."""
     world.memory = skill.memory
+    try:
+        world.settle()
+    except Halt as h:
+        return SkillRunResult(False, reason=str(h), halted=h.by_user)
     if skill.kind == "macro":
         return replay_macro(skill, args or {}, world)
     r = run_routine(skill.code, world)

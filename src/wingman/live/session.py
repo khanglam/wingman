@@ -29,7 +29,7 @@ from typing import Callable
 
 import numpy as np
 
-from wingman.actions import Action
+from wingman.actions import POINTER_KINDS, Action
 from wingman.config import Settings
 from wingman.control import Control
 from wingman.live.protocol import (EARLY_SAFE_KINDS, SCREEN_REPLACING_KINDS, Automate, Check, Heard, Invalid,
@@ -460,6 +460,11 @@ class LiveSession:
                         break
                     if executed >= self.s.live_max_batch:
                         break
+                    relabelled, why_not = _by_label(item, obs)
+                    if why_not:
+                        self.recent.append(f"{item.kind} -> not done: {why_not}")
+                        self.log(f"   (not done: {why_not})")
+                        break  # the rest of the reply may rest on the same misreading
                     if executed:  # the rest of the reply was planned on `obs`: go on only while that still holds
                         why, view = _batch_broken(item, obs, self.observer.observe(vision=False, pid=self.target_pid),
                                                   last_target)
@@ -489,7 +494,7 @@ class LiveSession:
                     last_action_at = self.clock()
                     self._acted_on_sig = getattr(self, "_current_sig", None)
                     self._retarget(item)
-                    self.recent.append(f"[{obs.app}] {said} -> {outcome}")
+                    self.recent.append(f"[{obs.app}] {said} -> {outcome}{relabelled}")
                     self.skills.record(item, obs, outcome)
                     refused = getattr(self.runner, "refused", "") if not succeeded(outcome) else ""
                     if _going_in_circles(self.recent[self._guard_from:]):
@@ -879,6 +884,32 @@ STAYS_PUT = 4.0  # points: a target found again farther than this from where it 
 INPUT_ROLES = {"AXTextField", "AXTextArea", "AXComboBox", "AXSearchField", "AXPopUpButton", "AXCheckBox",
                "AXRadioButton", "AXSlider"}
 IDEMPOTENT_KINDS = {"type", "select"}  # doing these twice with the same text changes nothing: a repeat is dropped
+
+
+def _shows_text(el: Element, label: str) -> bool:
+    want = " ".join(label.split()).lower()
+    return any(" ".join(t.split()).lower() == want for t in (el.label, el.value) if t)
+
+
+def _by_label(item: Action, obs: Observation) -> tuple[str, str]:
+    """Check the text the brain gave for its target ("label") against the element its number points to: small
+    models confuse neighbouring numbers. Returns (a note for WHAT YOU DID when it was corrected, why it was not
+    done); the action's element is set to the one that shows the label when exactly one does."""
+    if not item.label or item.kind not in POINTER_KINDS | {"type", "select", "adjust"}:
+        return "", ""
+    named = obs.element(item.element) if item.element is not None else None
+    if named is not None and _shows_text(named, item.label):
+        return "", ""
+    showing = [e for e in obs.elements if _shows_text(e, item.label)]
+    was = f'element {item.element} is "{(named.label or named.value)[:40]}"' if named is not None else ""
+    if len(showing) == 1:
+        number, item.element = item.element, showing[0].id
+        return (f' (you wrote element {number}, which is "{(named.label or named.value)[:40]}")'
+                if named is not None else ""), ""
+    if not showing:
+        return "", f'{was}, not "{item.label}"' if was else f'no element shows "{item.label}"'
+    many = f'{len(showing)} elements show "{item.label}": give the number of the one you mean'
+    return "", f'{was}, not "{item.label}"; {many}' if was else many
 
 
 def _state(obs: Observation) -> tuple:

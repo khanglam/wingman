@@ -473,6 +473,25 @@ class World:
         els = self._current()
         return "\n".join(e.describe() for e in els[:limit]) or "(no readable elements)"
 
+    def settle(self, timeout: float = 3.0, gap: float = 0.25) -> bool:
+        """Before a skill's first action: wait until the app's screen holds still (two reads `gap` apart show the
+        same elements) and, in a browser, its page is there. A saved skill otherwise acts on a page that has just
+        opened, before its buttons exist. One extra read when the app is already settled; at most `timeout`, then
+        it goes ahead and says so. True if it settled."""
+        deadline = self.clock() + timeout
+        last = self._observe()
+        while True:
+            self._sleep(gap)
+            obs = self._observe()
+            if signature(obs) == signature(last) and getattr(obs, "page", None) is not False:
+                self._obs = self._baseline = obs
+                return True
+            if self.clock() >= deadline:
+                self._obs = self._baseline = obs
+                self.trace.append(f"the screen was still changing after {fmt_duration(timeout)}: started anyway")
+                return False
+            last = obs
+
     def wait_change(self, timeout: float = 3.0, settle: float = 0.3) -> bool:
         """Wait until the screen differs from the last read (or from just before the last action), then until
         it has stopped changing for `settle` seconds, so a reply that follows an action (an opponent's move, a

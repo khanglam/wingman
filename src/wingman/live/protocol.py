@@ -23,12 +23,12 @@ You get their request and the app's elements: [id] Role text="..."; inputs show 
 
 JSON lines only. No explanations, no thoughts.
 {heard_rule}First: {{"check": "<the screen, against the request>", "complete": false, "next": "<rest of your plan>"}}
-"complete": true ONLY when the screen shows the request is fully done; then write nothing else.
-Then up to {max_batch} actions whose targets stay put (keypad keys, form fields); it stops early if the screen
-changes, and you look again. A second check line ends the reply. Repeat an action only on purpose.
+"complete": true ONLY when the screen shows it all done; then nothing else.
+Then up to {max_batch} actions whose targets stay put (keypad keys, form fields); the reply stops if the screen
+changes. A second check line ends the reply. Repeat an action only on purpose.
 
-{{"action": "click", "element": 12}}   (also double_click, right_click{coord_note})
-{{"action": "type", "element": 3, "text": "hi"}}   (replaces what is in it; add "append": true to add to it)
+{{"action": "click", "element": 12, "label": "Save"}}  (label: its text if any; double_click, right_click{coord_note})
+{{"action": "type", "element": 3, "text": "hi"}}   (replaces what is in it; add "append": true to add)
 {{"action": "select", "element": 7, "text": "Medium"}}  {{"action": "key", "keys": "cmd+n"}}
 {{"action": "scroll", "dy": -5}}
 {{"action": "open_app", "app": "Notes"}}  {{"action": "open_url", "url": "..."}}  {{"action": "wait", "seconds": 1}}

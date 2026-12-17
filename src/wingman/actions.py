@@ -36,6 +36,7 @@ class Action:
     button: str = "left"  # click_at
     count: int = 1        # click_at: 2 = double click
     append: bool = False  # type: add to the field's text instead of replacing it
+    label: str = ""       # the target's text as the model read it: checked against the element number
 
     @property
     def targets_screen(self) -> bool:
@@ -153,8 +154,10 @@ def parse_action(raw: str) -> Action:
         a.element = int(_num(element, "element"))
     if data.get("x") is not None or data.get("y") is not None:
         a.x, a.y = _num(data.get("x"), "x"), _num(data.get("y"), "y")
+    if isinstance(data.get("label"), (str, int, float)) and str(data["label"]).strip():
+        a.label = str(data["label"]).strip()
 
-    if kind in POINTER_KINDS and not a.targets_screen:
+    if kind in POINTER_KINDS and not a.targets_screen and not a.label:
         raise ActionParseError(f"{kind} needs 'element' or both 'x' and 'y'")
     if kind == "type":
         if not isinstance(data.get("text"), str) or data["text"] == "":
