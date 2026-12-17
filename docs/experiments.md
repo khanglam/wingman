@@ -852,3 +852,26 @@ The thinking coder writes the first program; the fast coder repairs. Real pages,
 
 Both failed in the previous full run with the fast coder first. The medium opponent was beaten by persistence
 this time, not by good play: the earlier thinking-coder programs won it in the first game (62 s).
+
+### Full benchmark with all of the day's fixes (ecb2944), cold: 2 of 8, and five tasks never ran
+
+| Task | Result | Whole task | Notes |
+|---|---|---|---|
+| tictactoe (medium) | **pass**: won the first game, 4 moves | 56 s | deep coder, first program |
+| tictactoe-random | **pass**: won the first game | 154 s | |
+| reaction | **fail**: 6 of 10 trials | 185 s (180 s limit) | The deep coder's first program stalled (screen still for 20 s). Repair 1 claimed success after 7 trials and was rejected. Repairs 2 and 3 gave up with "No Start button found": the test was already under way, so the button read Wait/GO. A second deep write was in progress when the limit hit. |
+| whack, catch, form, calc, textedit | **not attempted**: each ended in 5 s with nothing done | 5 s each | See below. |
+
+- **Why five tasks never ran: an engine fault, not the tasks.** When the reaction task hit its limit, the session
+  was inside a model call (the deep coder writing). Stopping the task does not interrupt a model call, so the
+  session stayed busy; the next requests were handed to it while it was still busy, and each run returned after
+  its 5 s grace without the request having been taken up. No request line appears in the log for any of the five.
+- **Repairs start on a screen that is mid-task.** A program written as if the page were fresh ("no Start button"
+  means fail) cannot recover a test that is already running.
+- The 180 s limit for reaction was set when a first program took 15–45 s; with the deep coder writing first
+  (about a minute) plus a 20 s stall, three repairs do not fit.
+
+Verdict: this run measures a harness-and-engine fault more than the agent. Stopping a task must interrupt
+whatever model call is in flight, and a new request must not be handed over, or reported as finished, before
+the session has actually taken it up. The earlier per-task results stand (reaction, whack, form, calc and
+textedit passed in the previous full run; both tic-tac-toe tasks pass here and in the rerun before).
