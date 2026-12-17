@@ -960,3 +960,24 @@ in the home; run 2 uses a new seed. Screen capture 4,613 of 4,613 frames. No run
   did not take. It recovered by itself, but took as long as learning from scratch.
 - calc run 2 shows the step brain picking a wrong element number for a digit (5 for 4) and not seeing it.
 - The plan line ("next") is carried from pass to pass as intended.
+
+### A site the engine was not built against: the owner's original request on the public page (debb975)
+
+`wingman run "In Google Chrome I already have the game opened, play tic tac toe against the bot until you can beat it"`
+on data.bangtech.com/algorithm/tic-tac-toe.htm, opened in a new Chrome window, empty test home, local models only.
+This is the request and the page from the first night, where seven runs with the earlier engine never ended in
+a recognised win.
+
+| Run | Result | Whole task | What happened |
+|---|---|---|---|
+| 1 (nothing learned) | **pass**, exit code 0 | 57 s | Triage: routine. The deep coder's first program won the first game in 3 moves (3.3 s of play). The verifier confirmed "🎉 Player (X) has won!". Saved as `play_tictactoe_until_win`. |
+| 2 (same request again, same window) | exit code 0, but **it did nothing** | 6 s | "⚡ I know this one": the saved routine looked at the board, which still showed the won game from run 1, reported success with 0 actions, and the verifier confirmed it from the same stale screen. |
+
+- Checked independently of the agent: a separate read of the page and a screenshot show X, X, X down the left
+  column, "🎉 Player (X) has won!", and the page's AI Level set to "Hard" (the page describes Hard as 90 % best
+  move). The bot failed to block; that is its 10 %.
+- Run 2 is a false success of a new kind: nothing was done, and the old result was accepted. The verifier was
+  told the program took 0 actions and still said yes.
+
+Verdict: the original request now works on the original page, cold, in under a minute. A program that takes no
+action must not count as having done the task; that needs a rule in the engine, not a sentence in a prompt.
