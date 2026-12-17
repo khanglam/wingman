@@ -902,3 +902,27 @@ One uninterrupted run; screen capture 2,369 of 2,369 frames, none slow; no task 
 Verdict: the best full run so far. The remaining failure is an engine rule: a request triaged as steps should
 go to a routine only when it stops making progress, never because of a pass count, and never without first
 checking whether it is already done.
+
+### Full benchmark after the step-escalation fix (460e9b6), real pages and apps, cold: 8 of 8
+
+Default settings, local models only (qwen4 for every role: steps with thinking off, first programs with thinking
+"low", repairs with thinking off). One uninterrupted run; screen capture 2,451 of 2,451 frames, none slow; no
+task timed out. Scores are the pages' and apps' own.
+
+| Task | Result (ground truth) | Whole task | Notes |
+|---|---|---|---|
+| tictactoe (medium) | **pass**: won the first game it played, 4 moves | 212 s | The first program raised a TypeError; three fast repairs failed (TypeError, a forbidden `getattr`, an element misuse); the deep coder then wrote a fresh program, which won. First real run in which the repair-then-rewrite schedule acted. |
+| tictactoe-random | **pass**: won the 4th game (2 losses, 1 draw) | 79 s | first program |
+| reaction | **pass**: 10 of 10, 0 false starts, median 63 ms, p90 83 ms | 59 s | first program |
+| whack | **pass**: 35 of 35, all 7 levels, median 80 ms | 57 s | first program |
+| catch | **pass**: **caught 29 of 29**, 52 key presses | 126 s | first program |
+| form | **pass**: 5 of 5, one submission | 26 s | |
+| calc (51 × 17) | **pass**: 867 | 33 s | failed in the previous run on the pass-count rule |
+| textedit | **pass**: exact | 13 s | |
+
+Two full runs in a row on consecutive commits: 7 of 8, then 8 of 8. Catch: 28 of 29, then 29 of 29. Reaction
+median 50 ms, then 63 ms. Whack 35 of 35 both times.
+
+What this does not show: these are eight tasks on pages and apps built or chosen for the benchmark, one seed
+each, run cold. A warm run (saved skills reused), other seeds, practice, watchers, and a site the engine has
+never seen are not covered by this run.
