@@ -288,12 +288,12 @@ class StreamingClient:
                                     max_tokens=300)
         self.passes, self.cut_on, self.calls, self.last_usage = list(passes), set(cut_on), [], None
 
-    def stream(self, system, text, image_jpeg=None, cancel=None, *, stable="", temperature=None):
+    def stream(self, system, text, image_jpeg=None, cancel=None, *, stable="", temperature=None, max_tokens=None):
         import json
 
         from wingman.models import Usage
 
-        self.calls.append({"temperature": temperature, "max_tokens": self.profile.max_tokens,
+        self.calls.append({"temperature": temperature, "max_tokens": max_tokens or self.profile.max_tokens,
                            "prompt": f"{stable}\n\n{text}"})
         self.last_usage = Usage(output_tokens=50, finish="length" if len(self.calls) in self.cut_on else "stop")
         for line in self.passes.pop(0) if self.passes else []:
@@ -301,13 +301,16 @@ class StreamingClient:
 
 
 class ClientBrain:
+    """Like live/brains.ClientBrain: temperature and max_tokens per call, None = the profile's."""
+
     hears_audio = False
 
     def __init__(self, client):
         self.client, self.profile = client, client.profile
 
-    def stream(self, system, prompt, image, audio, cancel, *, stable=""):
-        yield from self.client.stream(system, prompt, None, cancel, stable=stable)
+    def stream(self, system, prompt, image, audio, cancel, *, stable="", temperature=None, max_tokens=None):
+        yield from self.client.stream(system, prompt, None, cancel, stable=stable, temperature=temperature,
+                                      max_tokens=max_tokens)
 
 
 def test_the_wikipedia_sequence_gets_a_nudge_naming_the_element_and_ends_without_a_routine(tmp_path):
@@ -359,3 +362,12 @@ def test_a_reply_cut_off_at_the_cap_is_logged_and_the_retry_gets_more_room(tmp_p
     first = [json.loads(line) for line in (tmp_path / "run.jsonl").read_text().splitlines()
              if json.loads(line)["event"] == "pass"][0]
     assert first["finish"] == "length" and first["output_tokens"] == 50
+
+
+def test_a_brain_without_the_per_call_keywords_still_works(tmp_path):
+    app = wiki_page()
+    sess, brain, _ = live_session(tmp_path, WIKI_PASSES[:3] + [[{"action": "done", "summary": "x", "success": False}]],
+                                  app)  # ScriptedBrain.stream takes neither temperature nor max_tokens
+    sess.submit_text("search for Apollo 11")
+    run_until_idle(sess)
+    assert "NO ACTION LINE" in brain.calls[2]["prompt"] and ("click", "Search", None) in app.log
