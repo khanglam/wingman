@@ -110,22 +110,26 @@ def test_judgment_calls_cap_their_output_and_the_coders_keep_theirs(tmp_path):
     assert author.thinks(FakeModel([])) is False and author.thinks(thinking(FakeModel([]))) is True
 
 
-def test_practice_asks_the_deep_coder_after_three_rounds_without_a_better_fast_candidate(tmp_path):
+def test_practice_starts_with_a_deep_write_and_asks_the_deep_coder_again_after_three_unkept_rounds(tmp_path):
     store = SkillStore(tmp_path)
-    store.save(Skill(name="play", kind="routine", request="play", code='def run(w):\n    w.done("v1")\n'))
+    store.save(Skill(name="play", kind="routine", request="play",
+                     code='def run(w):\n    w.click(w.find(text="Start")[0])\n    w.done("v1")\n'))
     fast = FakeModel([f'CHANGE: fast {i}\n```python\ndef run(w):\n    w.done("fast {i}")\n```' for i in range(5)])
-    deep = FakeModel(['CHANGE: deep\n```python\ndef run(w):\n    w.done("deep")\n```'], name="deep")
+    deep = FakeModel(['```python\ndef run(w):\n    w.done("deep weak")\n```',
+                      '```python\ndef run(w):\n    w.done("deep")\n```'], name="deep")
     lines = []
 
     def run(skill):
-        return Trial(True, 9 if "deep" in skill.code else 5, "points", "done")
+        score = 4 if "weak" in skill.code else 9 if "deep" in skill.code else 5
+        return Trial(True, score, "points", "done", notes=["started the game"])
 
-    result = practice(store, "play", run, fast, rounds=4, patience=10, deep=deep, deep_after=3, log=lines.append)
-    assert [r.coder for r in result.rounds] == ["fast", "fast", "fast", "deep"]
-    assert result.rounds[3].kept and "deep" in store.get("play").code
-    assert any(line.startswith("🧪 candidate (deep): a new program from the deep coder") for line in lines)
+    result = practice(store, "play", run, fast, rounds=5, patience=10, confirm_runs=1, deep=deep, deep_after=3,
+                      log=lines.append)
+    assert [r.coder for r in result.rounds] == ["deep", "fast", "fast", "fast", "deep"]
+    assert not result.rounds[0].kept and result.rounds[4].kept and '"deep"' in store.get("play").code
     system, text = deep.prompts[0]
     assert system == author.WRITE_SYSTEM and "already works and scores 5" in text  # a fresh write, short note
+    assert 'The current program uses w.click, w.done, w.find; looks for "Start"; and noted: started the game' in text
 
 
 # ---------------------------------------------------------------- the deep coder writes first, the fast one repairs
@@ -167,3 +171,46 @@ def test_coder_first_is_a_setting_and_the_doctor_names_the_roles(tmp_path):
 
     with pytest.raises(ValueError, match="coder_first must be deep or fast"):
         load_settings(tmp_path / "bad.toml")
+
+
+def test_a_candidate_must_beat_the_current_average_by_half_the_current_versions_own_spread(tmp_path):
+    from wingman.config import Settings
+
+    store = SkillStore(tmp_path)
+    store.save(Skill(name="catch", kind="routine", request="play catch", code='def run(w):\n    w.done("v1")\n'))
+    v1_scores = iter([33, 39, 33, 39])
+    fast = FakeModel(['CHANGE: a\n```python\ndef run(w):\n    w.done("a")\n```',
+                      'CHANGE: b\n```python\ndef run(w):\n    w.done("b")\n```'])
+    lines = []
+
+    def run(skill):
+        if '"v1"' in skill.code:
+            return Trial(True, next(v1_scores), "caught", "done")
+        return Trial(True, 38 if '"a"' in skill.code else 40, "caught", "done")
+
+    result = practice(store, "catch", run, fast, rounds=2, patience=10, confirm_runs=2, log=lines.append)
+    assert ("   v1 scored 33 and 39: differences under about 6 are within its own spread; a candidate must beat its "
+            "average by more than 3") in lines
+    assert not result.rounds[0].kept  # 38 against 36: inside the spread
+    assert any("the candidate scored 38 is not above 36 + 3" in line for line in lines)
+    assert result.rounds[1].kept  # 40 against 36 (v1's four runs): more than 3 above
+    assert Settings().practice_confirm_runs == 2
+
+
+def test_a_deep_first_candidate_cut_off_hands_the_round_to_the_fast_coder(tmp_path):
+    class Deep:
+        profile = replace(FakeModel([]).profile, name="deep", think="low")
+        last_usage = None
+
+        def complete(self, system, text, image_jpeg=None):
+            self.last_usage = Usage(output_tokens=12000, finish="length")
+            return "```python\ndef run(w):\n    while True:\n"
+
+    store = SkillStore(tmp_path)
+    store.save(Skill(name="play", kind="routine", request="play", code='def run(w):\n    w.done("v1")\n'))
+    fast = FakeModel(['CHANGE: f\n```python\ndef run(w):\n    w.done("f")\n```'])
+    lines = []
+    result = practice(store, "play", lambda s: Trial(True, 5, "points", "done"), fast, rounds=1, confirm_runs=1,
+                      deep=Deep(), log=lines.append)
+    assert result.rounds[0].coder == "fast" and result.rounds[0].change == "f"
+    assert any("cut off at its token limit: the fast coder proposes instead" in line for line in lines)

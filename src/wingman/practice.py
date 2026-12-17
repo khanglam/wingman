@@ -10,6 +10,7 @@ undoes it. Practice ends after the rounds, or once two rounds in a row brought n
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass, field, replace
 from typing import Callable
 
@@ -84,14 +85,33 @@ def _fmt(value: float | None) -> str:
     return "no score" if value is None else f"{value:g}"
 
 
-def _fresh_note(score: float | None, tried: list[str]) -> str:
+def describe_program(code: str, notes: list[str]) -> str:
+    """One paragraph on what a program does, read off its code and its notes (no model): the World calls it makes,
+    the texts it looks for and what it wrote down; its first 30 lines when there is nothing to read off."""
+    calls = sorted(set(re.findall(r"\bw\.(\w+)\(", code)))
+    texts = list(dict.fromkeys(re.findall(r'(?:text=|has_text\(|wait_for\()\s*"([^"]{1,40})"', code)))[:6]
+    if not calls:
+        return "The current program:\n" + "\n".join(code.splitlines()[:30])
+    parts = [f"The current program uses {', '.join(f'w.{c}' for c in calls)}"]
+    if texts:
+        parts.append("looks for " + ", ".join(f'"{t}"' for t in texts))
+    said = [" ".join(n.split())[:80] for n in notes[:3] if n.strip()]
+    if said:
+        parts.append("and noted: " + "; ".join(said))
+    return "; ".join(parts) + "."
+
+
+def _fresh_note(score: float | None, tried: list[str], spread: float | None = None, described: str = "") -> str:
     """What a fresh write for practice is told, in a few hundred characters."""
-    note = (f"a program for this already works and scores {_fmt(score)}; write one that scores higher and calls "
+    scored = _fmt(score) + (f" (its runs differ by {spread:g})" if spread else "")
+    note = (f"a program for this already works and scores {scored}; write one that scores higher and calls "
             "w.score(number, \"what it counts\") before w.done(). Each run starts where the last one ended: press the "
             "start button yourself.")
+    if described:
+        note += f" {described}"
     if tried:
         note += " Changes that did not help: " + "; ".join(tried[-3:])
-    return note[:600]
+    return note[:1000]
 
 
 def practice(store: SkillStore, name: str, run: Callable[[Skill], Trial], coder, *, rounds: int = 5,
@@ -100,8 +120,11 @@ def practice(store: SkillStore, name: str, run: Callable[[Skill], Trial], coder,
              record: Callable[[dict], None] = lambda _: None) -> PracticeResult:
     """Up to `rounds` rounds on the routine `name`. `run` runs one version (a Skill with that code) through the
     engine and reports the Trial; `record` gets one dict per candidate, for the run log. Candidates come from
-    `coder` (a change to the current program), and from `deep` after `deep_after` rounds in a row whose candidate
-    was not kept, as a fresh write (as in develop: a deep reply cut off at its limit ends deep candidates)."""
+    `deep` first, as a fresh write from a short note (the request, the score and its spread, what the current
+    program does), then from `coder` (one change to the current program), and from `deep` again after `deep_after`
+    rounds in a row whose candidate was not kept; a deep reply cut off at its limit hands the round to `coder` and
+    ends deep candidates. With margin 0 a candidate must beat the current average by more than half the spread of
+    the current version's own runs: one version's scores vary, and a gain smaller than that may be luck."""
     skill = store.get(name)
     if skill is None:
         raise ValueError(f"no skill named {name!r}")
@@ -112,6 +135,7 @@ def practice(store: SkillStore, name: str, run: Callable[[Skill], Trial], coder,
     tried: list[str] = []
     flat = 0  # rounds in a row without a better version
     fast_fails, deep_off = 0, deep is None
+    own: dict[int, list[float]] = {}  # version -> every score its runs got in this session: its own spread
 
     def runs(version: Skill, what: str) -> list[Trial] | None:
         trials = []
@@ -136,31 +160,47 @@ def practice(store: SkillStore, name: str, run: Callable[[Skill], Trial], coder,
         for t in current:
             if t.counts:
                 store.record_score(name, t.score, t.label, skill.version)
+                own.setdefault(skill.version, []).append(t.score)
+        scores = own.get(skill.version, [])
+        spread = max(scores) - min(scores) if len(scores) > 1 else 0.0
+        need = margin if margin else spread / 2
+        if spread:
+            listed = " and ".join(f"{v:g}" for v in scores[-4:])
+            log(f"   v{skill.version} scored {listed}: differences under about {spread:g} are within its own spread; "
+                f"a candidate must beat its average by more than {need:g}")
         rnd = Round(number, skill.version, [t.score if t.counts else None for t in current])
         out.rounds.append(rnd)
         old = mean_score(current)
         last = current[-1]
-        use_deep = not deep_off and deep_after > 0 and fast_fails >= deep_after
-        client, rnd.coder = (deep, "deep") if use_deep else (coder, "fast")
-        try:
-            if use_deep:  # a fresh write: the big improve prompt is what makes a thinking coder overflow
-                code = author.write_routine(client, goal, last.screen, last.app, note=_fresh_note(old, tried))
+        use_deep = not deep_off and (number == 1 or (deep_after > 0 and fast_fails >= deep_after))
+        code, change = "", ""
+        if use_deep:  # a fresh write: the big improve prompt is what makes a thinking coder overflow
+            rnd.coder = "deep"
+            note = _fresh_note(old, tried, spread, describe_program(skill.code, last.notes))
+            try:
+                code = author.write_routine(deep, goal, last.screen, last.app, note=note)
                 change = "a new program from the deep coder"
-            else:
+            except author.AuthorError as e:
+                rnd.problem = str(e)
+            except Exception as e:  # noqa: BLE001 - the fast coder carries on
+                rnd.problem, deep_off = f"the deep coder did not answer ({e})", True
+            if was_cut_off(deep):
+                code, deep_off = "", True
+                rnd.problem = "the deep coder's reply was cut off at its token limit"
+            if deep_off and not code:
+                log(f"   ({rnd.problem}: the fast coder proposes instead)")
+                use_deep, rnd.problem = False, ""
+        if not use_deep:
+            rnd.coder = "fast"
+            try:
                 code, change = author.improve_routine(
-                    client, goal, skill.code, score_history(store.get(name) or skill, dates=False),
+                    coder, goal, skill.code, score_history(store.get(name) or skill, dates=False),
                     last.describe(), last.facts, last.trace, last.notes, last.screen, last.app, tried)
-        except author.AuthorError as e:
-            code, change, rnd.problem = "", "", str(e)
-        except Exception as e:  # noqa: BLE001 - a model failure ends practice, not the caller
-            if not use_deep:
+            except author.AuthorError as e:
+                code, change, rnd.problem = "", "", str(e)
+            except Exception as e:  # noqa: BLE001 - a model failure ends practice, not the caller
                 out.ended = f"the coder model did not answer ({e})"
                 return out
-            code, change, rnd.problem = "", "", f"the deep coder did not answer ({e})"
-            deep_off = True
-        if use_deep and was_cut_off(deep):
-            code, change, rnd.problem = "", "", "the deep coder's reply was cut off at its token limit"
-            deep_off = True
         if code and same_program(code, skill.code):
             rnd.problem = "it returned the same program"
         if rnd.problem:
@@ -175,7 +215,7 @@ def practice(store: SkillStore, name: str, run: Callable[[Skill], Trial], coder,
                 return out
             rnd.candidate = [t.score if t.counts else None for t in trials]
             new = mean_score(trials)
-            rnd.kept = beats(new, old, margin)
+            rnd.kept = beats(new, old, need)
             record({"event": "practice_candidate", "skill": name, "round": number, "version": skill.version,
                     "change": change, "code": code, "scores": rnd.candidate, "current": rnd.scores,
                     "kept": rnd.kept, "coder": rnd.coder})
@@ -190,7 +230,8 @@ def practice(store: SkillStore, name: str, run: Callable[[Skill], Trial], coder,
                 log(f"✅ kept as v{saved.version}: {_fmt(new)} against {_fmt(old)}")
             else:
                 tried.append(f"{change} (scored {_fmt(new)} against {_fmt(old)})")
-                why = trials[-1].describe() if new is None else f"{_fmt(new)} is not above {_fmt(old)}"
+                above = f"{_fmt(old)} + {need:g}" if need else _fmt(old)
+                why = trials[-1].describe() if new is None else f"{_fmt(new)} is not above {above}"
                 log(f"↩️  kept v{skill.version}: the candidate scored {why}")
         flat = 0 if rnd.kept else flat + 1
         fast_fails = 0 if rnd.kept or use_deep else fast_fails + 1

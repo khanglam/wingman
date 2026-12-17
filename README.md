@@ -191,13 +191,14 @@ Measured on a MacBook Pro M3 Max, 64 GB, macOS 27.2, Qwen4-35B-A3B (q4_K_M, Olla
 - **Two sites it was not built against.** The owner's original request on a public tic-tac-toe page ("play tic tac
   toe against the bot until you can beat it"): pass in 57 s, cold, the first program won the first game. Repeating
   it in the same window "passed" by doing nothing on the already-won board; a routine that takes no action no
-  longer counts as success. Searching Wikipedia for Apollo 11 and opening its article: pass in 127 s by the long
-  route (three replies with a plan and no action, then a routine); such a reply is now retried at once with a
-  nudge naming the element; not rerun.
-- **Practice on the live catch page:** two rounds, each playing the saved version and a candidate; the scores read
-  off the screen (29, 28, 29, 27) matched the page's; both candidates scored lower and were rejected, and the
-  skill was left as it was. There was nothing to gain at that speed, so this shows the mechanism, not an
-  improvement.
+  longer counts as success. Searching Wikipedia and opening an article: 127 s by the long route the first time
+  (three replies with a plan and no action, then a routine); on the current engine 25 s (type, click, verified)
+  with a two-step macro `search_wikipedia(search_term)` learned, which then opened a different article in 6.5 s
+  with no step-model call.
+- **Practice on the live catch page, two sessions:** every score it read off the screen matched the page's own.
+  At medium speed the saved version caught 29 of 29 twice (nothing to gain; candidates 28 and 27); at hard speed
+  it caught 33 and then 39 of 42, the candidates 26 and 31. All four candidates were rejected and the skill was
+  left as it was.
 - **Routines on the real pages** (written once, first attempt): tic-tac-toe won the first game in 2.2 s (48 s to
   write); reaction test 10 of 10, 0 false starts, median 76 ms (27 s to write); whack 35 of 35 targets down to
   the 250 ms window, median reaction 117 ms (41 s to write).
@@ -229,6 +230,11 @@ checks them):
   to three times the time of a clean pass.
 - **The benchmark is eight tasks** on pages and apps built or chosen for it; three seeds were run for the everyday
   tasks and two unseen sites were tried. That is not broad coverage.
+- **Practice has not yet produced an improvement.** It has run for real and is safe (it never made a skill worse),
+  but four candidates from the fast coder were all worse than the program the thinking coder wrote first. The same
+  program scored 33 and 39 in two games, so one run per version cannot tell a small gain from luck: practice now
+  runs each version twice and keeps a candidate only if it beats the current average by more than half that
+  version's own spread, and the thinking coder proposes the first candidate. Neither change has run for real yet.
 - **Not yet acted in a real run** (`docs/experiments.md` has no run where they did): watchers, the no-stepping
   rule for real-time tasks, the blind-run check, exact-request-only macros, the "already done" and "answered"
   outcomes, and the settle wait before a saved skill. They are tested with simulated apps and fakes only.

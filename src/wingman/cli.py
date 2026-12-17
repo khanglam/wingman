@@ -70,7 +70,8 @@ def build_parser() -> argparse.ArgumentParser:
     pr.add_argument("skill")
     pr.add_argument("--rounds", type=int, default=5, help="rounds at most (it stops after 2 without a better version)")
     pr.add_argument("--request", help="what each run is checked against (default: the request it was learned from)")
-    pr.add_argument("--confirm-runs", type=int, default=1, help="runs of each version per round, compared on average")
+    pr.add_argument("--confirm-runs", type=int, help="runs of each version per round, compared on average (default: "
+                                                    "the practice_confirm_runs setting, 2)")
     pr.add_argument("--margin", type=float, help="how much higher a new version must score (default: the "
                                                  "practice_margin setting, 0)")
     pr.add_argument("--timeout", type=float, default=900.0, help="seconds per run before it is stopped")
@@ -357,7 +358,8 @@ def cmd_practice(args, make_agent=None, log=print) -> int:
     try:
         result = practice(store, skill.name,
                           lambda version: agent.trial(version, args.request or "", args.timeout, skill.app or None),
-                          coder, rounds=args.rounds, request=args.request or "", confirm_runs=args.confirm_runs,
+                          coder, rounds=args.rounds, request=args.request or "",
+                          confirm_runs=s.practice_confirm_runs if args.confirm_runs is None else args.confirm_runs,
                           margin=s.practice_margin if args.margin is None else args.margin, log=log,
                           deep=getattr(agent.session.skills, "coder_deep", None), deep_after=s.coder_deep_after,
                           record=run_log.write)
