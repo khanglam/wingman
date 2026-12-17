@@ -2,14 +2,15 @@
 
 - OmniMLXBrain: Qwen3-Omni (or another audio+vision model) running locally on the Apple GPU through mlx-vlm.
   It hears your voice directly; no transcription step.
-- ClientBrain:  wraps any step-mode profile (Ollama, OpenAI-compatible, Anthropic). It cannot hear, so live
-  mode feeds it typed input only. Useful for comparing brains, not for voice.
+- ClientBrain:  wraps any step-mode profile (Ollama, OpenAI-compatible, Anthropic). It cannot hear audio;
+  the session gives it your speech as text, transcribed locally by Whisper (live/ears.py).
 """
 
 from __future__ import annotations
 
 import threading
 import time
+from dataclasses import replace
 from typing import Iterator, Protocol
 
 import numpy as np
@@ -74,6 +75,8 @@ class ClientBrain:
 
     def __init__(self, client):
         self.client = client
+        # Live mode wants several JSON lines per reply; a JSON-only mode (Ollama's "format": "json") allows one.
+        client.profile = replace(client.profile, json_mode=False)
         self.profile = client.profile
 
     def stream(self, system, prompt, image, audio, cancel) -> Iterator[str]:

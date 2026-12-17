@@ -118,3 +118,27 @@ def grab_main_display(exclude_window_id: int | None = None) -> tuple[Image.Image
     data = Quartz.CGDataProviderCopyData(Quartz.CGImageGetDataProvider(cg))
     img = Image.frombuffer("RGBA", (w, h), bytes(data), "raw", "BGRA", bpr, 1).convert("RGB")
     return img, bounds.size.width, bounds.size.height
+
+
+def grab_app_window(pid: int) -> tuple[Image.Image, tuple[float, float, float, float]] | None:
+    """The frontmost window of the app `pid`, even when other windows cover it. Returns the image and the
+    window's frame in screen points (x, y, w, h), or None if it has no window on screen."""
+    import Quartz
+
+    infos = Quartz.CGWindowListCopyWindowInfo(
+        Quartz.kCGWindowListOptionOnScreenOnly | Quartz.kCGWindowListExcludeDesktopElements, Quartz.kCGNullWindowID)
+    for info in infos or []:
+        if info.get("kCGWindowOwnerPID") != pid or info.get("kCGWindowLayer") != 0:
+            continue
+        b = info.get("kCGWindowBounds") or {}
+        if b.get("Width", 0) < 50 or b.get("Height", 0) < 50:
+            continue
+        cg = Quartz.CGWindowListCreateImage(Quartz.CGRectNull, Quartz.kCGWindowListOptionIncludingWindow,
+                                            info["kCGWindowNumber"], Quartz.kCGWindowImageBoundsIgnoreFraming)
+        if cg is None:
+            return None
+        w, h = Quartz.CGImageGetWidth(cg), Quartz.CGImageGetHeight(cg)
+        data = Quartz.CGDataProviderCopyData(Quartz.CGImageGetDataProvider(cg))
+        img = Image.frombuffer("RGBA", (w, h), bytes(data), "raw", "BGRA", Quartz.CGImageGetBytesPerRow(cg), 1)
+        return img.convert("RGB"), (b["X"], b["Y"], b["Width"], b["Height"])
+    return None

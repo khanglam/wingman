@@ -61,8 +61,9 @@ def main() -> None:
         obs.geometry = Geometry(small.width, small.height, pw, ph)
         frame = draw_marks(small, obs.elements, obs.geometry)
         t_obs = time.monotonic() - t0
-        ctx = LiveContext(app=obs.app, elements=[e.line() for e in obs.elements[: s.max_elements]],
-                          screen_size=(small.width, small.height), new_speech_audio=brain.hears_audio)
+        ctx = LiveContext(app=obs.app, elements=[e.line(obs.geometry) for e in obs.elements[: s.max_elements]],
+                          screen_size=(small.width, small.height), new_speech_audio=brain.hears_audio,
+                          new_speech_text=None if brain.hears_audio else args.request)
         system = live_system_prompt(True, brain.hears_audio, profile.coord_scale, s.live_max_batch)
 
         t1 = time.monotonic()

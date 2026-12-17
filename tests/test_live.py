@@ -87,8 +87,12 @@ class ScriptedBrain:
 
 
 class FakeObserver:
-    def observe(self, vision):
-        return Observation("Notes", [Element(1, "AXButton", "New Note", "", 10, 10, 20, 20)], pid=7)
+    def __init__(self):
+        self.pids = []
+
+    def observe(self, vision, pid=None):
+        self.pids.append(pid)
+        return Observation("Notes", [Element(1, "AXButton", "New Note", "", 10, 10, 20, 20)], pid=pid or 7)
 
 
 class FakeScreen:
@@ -105,7 +109,7 @@ class Recorder:
     def __init__(self):
         self.calls = []
 
-    def execute(self, action, point):
+    def execute(self, action, point, pid=None, ref=None):
         self.calls.append((action.kind, point))
 
     def press_element(self, ref):
@@ -120,6 +124,9 @@ def session(passes, *, hears_audio=True, control=None, confirm=True, host_pid=No
     runner = ActionRunner(ex, lambda d, r: confirm, "risky", host_pid, log=lambda *_: None)
     logs = []
     sess = LiveSession(s, brain, FakeScreen(), FakeObserver(), runner, control, log=logs.append)
+    sess._frontmost = lambda: ("Notes", 7)
+    sess._pid_for_app = lambda name: {"Notes": 7, "Google Chrome": 42}.get(name)
+    sess._grab_window = lambda pid: None
     return sess, brain, ex, logs
 
 
@@ -220,7 +227,23 @@ def test_new_speech_while_working_replaces_the_plan():
     assert sess.requests[-1] == "no, use Pages"
 
 
-def test_text_input_with_a_brain_that_cannot_hear():
+def test_a_brain_that_cannot_hear_gets_your_speech_as_text():
+    class FakeEars:
+        def transcribe(self, audio):
+            return "open notes"
+
+    sess, brain, ex, logs = session([[{"action": "open_app", "app": "Notes"}], [{"action": "done", "summary": "ok"}]],
+                                    hears_audio=False)
+    sess.ears = FakeEars()
+    sess.on_speech_partial(VOICE)  # no head start for brains that cannot hear
+    sess.on_speech_end(VOICE)
+    run_until_idle(sess)
+    assert brain.calls[0]["audio"] is None
+    assert "NEW FROM THE USER: open notes" in brain.calls[0]["prompt"]
+    assert ex.calls == [("open_app", None)] and "🗣  open notes" in logs
+
+
+def test_without_ears_a_deaf_brain_says_so_and_typing_still_works():
     sess, brain, ex, logs = session([[{"action": "done", "summary": "ok"}]], hears_audio=False)
     sess.on_speech_end(VOICE)
     run_until_idle(sess)
@@ -228,6 +251,18 @@ def test_text_input_with_a_brain_that_cannot_hear():
     sess.submit_text("do it")
     run_until_idle(sess)
     assert "NEW FROM THE USER: do it" in brain.calls[0]["prompt"]
+
+
+def test_silence_transcribes_to_nothing_and_asks_again():
+    class SilentEars:
+        def transcribe(self, audio):
+            return ""
+
+    sess, brain, ex, logs = session([], hears_audio=False)
+    sess.ears = SilentEars()
+    sess.on_speech_end(VOICE)
+    run_until_idle(sess)
+    assert brain.calls == [] and any("didn't catch that" in l for l in logs)
 
 
 def test_own_terminal_guard_and_safety_apply_in_live_mode():
@@ -244,7 +279,8 @@ def test_nothing_to_do_goes_idle_and_step_limit_stops_loops():
     sess.submit_text("hello")
     run_until_idle(sess)
     assert not sess.task_active and len(brain.calls) == 1
-    sess2, brain2, _, logs2 = session([[{"action": "key", "keys": "tab"}]] * 10, max_steps=3)
+    varied = [[{"action": "key", "keys": k}] for k in ("tab", "up", "down", "left", "right", "space")]
+    sess2, brain2, _, logs2 = session(varied, max_steps=3)
     sess2.submit_text("x")
     run_until_idle(sess2)
     assert len(brain2.calls) == 3 and any("without finishing" in l for l in logs2)
@@ -272,3 +308,82 @@ def test_keeps_moving_mouse_before_an_action_counts_as_takeover():
     sess.submit_text("go")
     sess.tick(0)
     assert ex.calls == [] and control.paused.is_set()
+
+
+def test_a_pass_that_only_transcribes_is_followed_by_another_pass():
+    sess, brain, ex, logs = session([[{"heard": "play the game in chrome"}],
+                                     [{"action": "open_app", "app": "Google Chrome"}],
+                                     [{"action": "done", "summary": "ok"}]])
+    sess.on_speech_end(VOICE)
+    run_until_idle(sess)
+    assert ex.calls == [("open_app", None)]
+    assert "- play the game in chrome" in brain.calls[1]["prompt"] and brain.calls[1]["audio"] is None
+
+
+def test_when_the_brain_does_nothing_you_are_told():
+    sess, brain, ex, logs = session([[{"heard": "do the thing"}], []])
+    sess.on_speech_end(VOICE)
+    run_until_idle(sess)
+    assert len(brain.calls) == 2 and any("didn't find anything to do" in l for l in logs)
+
+
+def test_repeating_the_same_action_stops_the_task():
+    sess, brain, ex, logs = session([[{"action": "click", "element": 1}]] * 6)
+    sess.submit_text("play the game")
+    run_until_idle(sess)
+    assert len(ex.calls) == 3 and not sess.task_active
+    assert any("repeating the same action" in l for l in logs)
+
+
+def test_text_brains_are_not_asked_for_heard_lines_and_echoes_are_ignored():
+    assert '"heard"' not in live_system_prompt(True, False, 0, 3)
+
+    class FakeEars:
+        def transcribe(self, audio):
+            return "play the game"
+
+    sess, brain, ex, logs = session([[{"heard": "play the game"}, {"action": "key", "keys": "tab"}],
+                                     [{"action": "done", "summary": "ok"}]], hears_audio=False)
+    sess.ears = FakeEars()
+    sess.on_speech_end(VOICE)
+    run_until_idle(sess)
+    assert sum("play the game" in l for l in logs if l.startswith("🗣")) == 1
+    assert ex.calls == [("key", None)]
+
+
+def test_client_brain_turns_off_single_object_json_mode():
+    from wingman.live.brains import ClientBrain
+
+    class Client:
+        profile = ModelProfile(name="q", provider="ollama", model="m", json_mode=True)
+
+        def complete(self, system, text, image):
+            return '{"action": "wait"}\n{"action": "done"}'
+
+    brain = ClientBrain(Client())
+    assert brain.profile.json_mode is False and brain.client.profile.json_mode is False
+
+
+def test_target_app_follows_open_app_and_is_observed_in_the_background():
+    sess, brain, ex, logs = session([[{"action": "open_app", "app": "Google Chrome"}],
+                                     [{"action": "done", "summary": "ok"}]])
+    sess.submit_text("go to chrome")
+    run_until_idle(sess)
+    assert sess.target_pid == 42
+    assert sess.observer.pids == [7, 42]  # first the app you were in, then Chrome even if not frontmost
+
+
+def test_wingmans_own_terminal_never_becomes_the_target():
+    sess, brain, ex, logs = session([[{"action": "done", "summary": "ok"}]], host_pid=7)
+    sess.submit_text("hi")
+    run_until_idle(sess)
+    assert sess.target_pid is None
+
+
+def test_background_window_geometry_maps_points_with_its_origin():
+    from wingman.perception import Geometry
+
+    g = Geometry(768, 480, 1536, 960, 100, 50)  # a window at (100, 50) captured at half size
+    assert g.to_points(0, 0) == (100, 50)
+    assert g.to_points(384, 240) == (868, 530)
+    assert g.to_image(868, 530) == (384, 240)

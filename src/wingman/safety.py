@@ -15,7 +15,7 @@ from wingman.perception import Element
 RISKY_LABEL = re.compile(
     r"\b(send|delete|remove|erase|discard|trash|pay|purchase|buy|order|checkout|check out|submit|transfer|"
     r"publish|post|tweet|reply all|sign|agree|accept|confirm|approve|unsubscribe|uninstall|format|"
-    r"empty|wipe|reset|revoke|merge|deploy|book|reserve)\b",
+    r"empty trash|wipe|factory reset|reset password|revoke|merge|deploy|book|reserve)\b",
     re.IGNORECASE,
 )
 RISKY_KEYS = {"cmd+delete", "cmd+backspace", "cmd+shift+delete", "cmd+shift+backspace", "cmd+alt+shift+delete",

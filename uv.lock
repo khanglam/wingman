@@ -3231,6 +3231,7 @@ dependencies = [
 [package.optional-dependencies]
 local-omni = [
     { name = "mlx-vlm" },
+    { name = "mlx-whisper" },
     { name = "sounddevice" },
 ]
 voice = [
@@ -3249,6 +3250,7 @@ dev = [
 requires-dist = [
     { name = "httpx", specifier = ">=0.27" },
     { name = "mlx-vlm", marker = "extra == 'local-omni'", specifier = ">=0.8.5" },
+    { name = "mlx-whisper", marker = "extra == 'local-omni'", specifier = ">=0.4" },
     { name = "mlx-whisper", marker = "extra == 'voice'", specifier = ">=0.4" },
     { name = "numpy", specifier = ">=1.26" },
     { name = "numpy", marker = "extra == 'voice'", specifier = ">=1.26" },

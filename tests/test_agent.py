@@ -39,7 +39,7 @@ class RecordingExecutor:
         self.control = control
         self.takeover_after = takeover_after
 
-    def execute(self, action, point):
+    def execute(self, action, point, pid=None, ref=None):
         self.calls.append((action.kind, point))
         if self.takeover_after and len(self.calls) == self.takeover_after:
             self.control.paused.set()

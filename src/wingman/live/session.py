@@ -14,6 +14,7 @@ minute ten as at second one.
 
 from __future__ import annotations
 
+import os
 import queue
 import threading
 import time
@@ -36,7 +37,11 @@ class LiveSession:
     def __init__(self, settings: Settings, brain, screen: ScreenStream, observer, runner: ActionRunner,
                  control: Control, log: Callable[[str], None] = print, say: Callable[[str], None] | None = None,
                  run_log=None, clock: Callable[[], float] = time.monotonic,
-                 on_status: Callable[[str, str], None] | None = None):
+                 on_status: Callable[[str, str], None] | None = None, ears=None):
+        self.ears = ears  # speech-to-text for brains that cannot hear audio themselves
+        # The app Wingman is working in. It keeps working there (reading it through Accessibility and capturing
+        # its window) even if you switch to another app meanwhile.
+        self.target_pid: int | None = None
         self.s = settings
         self.brain = brain
         self.screen = screen
@@ -61,6 +66,8 @@ class LiveSession:
         self._want_full = False
         self._want_early = False
         self._paused_announced = False
+        self._retried_after_heard = False
+        self._task_actions = 0
 
     # ------------------------------------------------------------------ inputs (any thread)
 
@@ -137,11 +144,15 @@ class LiveSession:
                     self._want_early = True
             elif kind == "speech":
                 self.partial_audio = None
-                if not self.brain.hears_audio:
-                    self.log(f"🙉 {self.brain.profile.name} can't hear; type instead, or use an audio brain")
+                if self.brain.hears_audio:
+                    self.pending_audio.append(payload)
+                    self._new_instruction()
                     continue
-                self.pending_audio.append(payload)
-                self._new_instruction()
+                text = self._transcribe(payload)
+                if text:
+                    self.typed.append(text)
+                    self.log(f"🗣  {text}")
+                    self._new_instruction()
             elif kind == "text":
                 self.typed.append(payload)
                 self.log(f"⌨️  {payload}")
@@ -157,7 +168,28 @@ class LiveSession:
                     self.log("▶️  resuming")
                     self._want_full = True
 
+    def _transcribe(self, audio) -> str:
+        if self.ears is None:
+            self.log(f"🙉 {self.brain.profile.name} can't hear and speech-to-text is off; type instead")
+            return ""
+        self._status("thinking", "transcribing")
+        try:
+            text = self.ears.transcribe(audio)
+        except Exception as e:  # noqa: BLE001 - a failed transcription should not end the session
+            self.log(f"❌ speech-to-text failed: {e}")
+            self._status("error", "speech-to-text failed")
+            return ""
+        if not text:
+            self.log("💬 I didn't catch that. Hold the talk key a little longer and try again.")
+            self._status("idle", "")
+        return text
+
     def _new_instruction(self) -> None:
+        name, pid = self._frontmost()
+        if pid is not None and pid not in (self.runner.host_pid, os.getpid()):
+            self.target_pid = pid  # the app you were looking at when you asked
+        self._task_actions = 0
+        self._retried_after_heard = False
         self.control.reset()  # a new instruction resumes from a takeover pause
         self._paused_announced = False
         self.task_active = True
@@ -174,7 +206,7 @@ class LiveSession:
         audio = self._audio_for_pass(early)
         ctx = LiveContext(
             requests=list(self.requests), recent=list(self.recent), app=obs.app,
-            elements=[e.line() for e in obs.elements[: self.s.max_elements]],
+            elements=[e.line(obs.geometry) for e in obs.elements[: self.s.max_elements]],
             new_speech_text="; ".join(self.typed) if self.typed else None,
             new_speech_audio=audio is not None,
             speech_in_progress=early,
@@ -199,6 +231,8 @@ class LiveSession:
                     break
                 item = parse_line(line)
                 if isinstance(item, Heard):
+                    if not self.brain.hears_audio:
+                        continue  # it was given your words as text; an echo adds nothing
                     heard = True
                     if not early and item.text:
                         self.requests.append(item.text)
@@ -219,11 +253,12 @@ class LiveSession:
                         break
                     if executed >= self.s.live_max_batch:
                         break
-                    if not self.control.wait_user_idle():
+                    if self.control.takeover_pauses and not self.control.wait_user_idle():
                         self.control.paused.set()  # you kept moving the mouse: treat it as taking over
                         break
                     at = self.clock() - started
-                    self._status("acting", item.describe())
+                    said = friendly(item, obs)
+                    self._status("acting", said)
                     self.control.executing.set()
                     try:
                         outcome = self.runner.run(item, obs, profile.coord_scale)
@@ -231,8 +266,13 @@ class LiveSession:
                         self.control.executing.clear()
                     executed += 1
                     last_action_at = self.clock()
+                    self._retarget(item)
                     self.recent.append(f"[{obs.app}] {item.describe()} -> {outcome}")
-                    self.log(f"  ▶ {item.describe()}  ({at:.1f}s)" + ("" if outcome == "ok" else f"  → {outcome}"))
+                    if _going_in_circles(self.recent):
+                        self._end_task("🛑 Stopped: I was repeating the same action without getting anywhere.")
+                        done = True
+                        break
+                    self.log(f"▶ {said}  ({at:.1f}s)" + ("" if outcome == "ok" else f"  → {outcome}"))
                     if item.kind in SCREEN_REPLACING_KINDS:
                         break  # the rest of the batch was planned against a screen that is now gone
         except Exception as e:  # noqa: BLE001 - a failed pass must not kill the session
@@ -251,9 +291,21 @@ class LiveSession:
             return
         self.steps += 1
         if executed == 0:
-            self.task_active = False  # the brain had nothing to do: go idle until you speak again
-            self._status("idle", "")
+            if heard and not self._retried_after_heard:
+                # It only wrote down what it heard. Look again with the request as text before giving up.
+                self._retried_after_heard = True
+                self._want_full = True
+                return
+            self._retried_after_heard = False
+            self.task_active = False
+            if self._task_actions == 0:
+                self.log("💬 I didn't find anything to do for that. Try rephrasing, or pick a stronger model.")
+                self._status("stopped", "Didn't find anything to do")
+            else:
+                self._status("idle", "")
             return
+        self._retried_after_heard = False
+        self._task_actions += executed
         if self.steps >= self.s.live_max_steps:
             self._end_task(f"🛑 stopped after {self.steps} passes without finishing")
             return
@@ -262,12 +314,50 @@ class LiveSession:
         self._want_full = self.task_active
 
     def _observe(self, frame) -> tuple[Observation, object]:
-        obs = self.observer.observe(vision=False)  # app, pid and UI elements; the frame comes from the stream
-        if frame is None or not self.brain.profile.vision:
+        # App, pid and UI elements of the target app (the frontmost one if there is no target yet).
+        obs = self.observer.observe(vision=False, pid=self.target_pid)
+        if not self.brain.profile.vision:
+            return obs, None
+        if obs.pid is not None and obs.pid != self._frontmost()[1]:
+            shot = self._grab_window(obs.pid)  # working in the background: look at just that app's window
+            if shot is not None:
+                full, (wx, wy, ww, wh) = shot
+                img = resize_to_width(full, self.s.live_screenshot_width)
+                obs.geometry = Geometry(img.width, img.height, ww, wh, wx, wy)
+                return obs, draw_marks(img, obs.elements, obs.geometry)
+        if frame is None:
             return obs, None
         img = resize_to_width(frame.image, self.s.live_screenshot_width)
         obs.geometry = Geometry(img.width, img.height, frame.points_w, frame.points_h)
         return obs, draw_marks(img, obs.elements, obs.geometry)
+
+    def _retarget(self, action: Action) -> None:
+        """After opening an app or a URL, that app becomes the one Wingman works in."""
+        if action.kind == "open_app" and action.app:
+            pid = self._pid_for_app(action.app)
+            if pid is not None:
+                self.target_pid = pid
+        elif action.kind == "open_url":
+            time.sleep(0.4)
+            name, pid = self._frontmost()
+            if pid is not None and pid not in (self.runner.host_pid, os.getpid()):
+                self.target_pid = pid
+
+    # seams for tests
+    def _frontmost(self) -> tuple[str, int | None]:
+        from wingman.perception import frontmost_app
+
+        return frontmost_app()
+
+    def _pid_for_app(self, name: str) -> int | None:
+        from wingman.perception import pid_for_app
+
+        return pid_for_app(name)
+
+    def _grab_window(self, pid: int):
+        from wingman.live.screen_stream import grab_app_window
+
+        return grab_app_window(pid)
 
     def _audio_for_pass(self, early: bool) -> np.ndarray | None:
         if not self.brain.hears_audio:
@@ -318,3 +408,43 @@ class LiveSession:
             self.run_log.write({"event": "pass", "early": early, "total_s": round(self.clock() - started, 3),
                                 "first_line_s": None if first_line_at is None else round(first_line_at, 3),
                                 "executed": executed, "heard": heard, "done": done, "raw": raw})
+
+
+def friendly(action: Action, obs: Observation) -> str:
+    """'click element [17]' -> 'Clicking “New Note”', for the panel's status line and captions."""
+    el = obs.element(action.element) if action.element is not None else None
+    if el is not None and (el.label or el.value):
+        target = f"“{(el.label or el.value)[:40]}”"
+    elif el is not None:
+        target = f"the empty {el.role.removeprefix('AX').lower()} at {_where(el, obs)}"
+    else:
+        target = f"at {action.x:.0f}, {action.y:.0f}" if action.x is not None else ""
+    k = action.kind
+    if k in ("click", "double_click", "right_click"):
+        verb = {"click": "Clicking", "double_click": "Double-clicking", "right_click": "Right-clicking"}[k]
+        return f"{verb} {target}".strip()
+    if k == "type":
+        text = action.text or ""
+        return f"Typing “{text[:40]}{'…' if len(text) > 40 else ''}”"
+    if k == "key":
+        return f"Pressing {action.keys}"
+    if k == "scroll":
+        return "Scrolling " + ("down" if (action.dy or 0) < 0 else "up")
+    if k == "open_app":
+        return f"Opening {action.app}"
+    if k == "open_url":
+        return f"Opening {action.url}"
+    if k == "wait":
+        return "Waiting"
+    return action.describe()
+
+
+def _going_in_circles(recent: list[str], n: int = 3) -> bool:
+    return len(recent) >= n and len(set(recent[-n:])) == 1
+
+
+def _where(el, obs: Observation) -> str:
+    if obs.geometry is None:
+        return "its spot"
+    x, y = obs.geometry.to_image(*el.center)
+    return f"{x:.0f},{y:.0f}"

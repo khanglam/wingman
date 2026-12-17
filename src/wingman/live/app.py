@@ -13,12 +13,15 @@ from wingman.config import Settings
 from wingman.control import Control
 from wingman.executor import DryRunExecutor, MacExecutor
 from wingman.live.brains import make_brain
+from wingman.live.ears import Ears
 from wingman.live.ptt import PushToTalk
 from wingman.live.screen_stream import ScreenStream
 from wingman.live.session import LiveSession
 from wingman.memory import RunLog
 from wingman.perception import MacObserver, host_app_pid
+from wingman.prefs import Prefs
 from wingman.runner import ActionRunner
+from wingman.talkkey import parse_talk_key
 
 
 class ClickThrough:
@@ -27,10 +30,10 @@ class ClickThrough:
     def __init__(self, executor, panel):
         self.executor, self.panel = executor, panel
 
-    def execute(self, action, point):
+    def execute(self, action, point, pid=None, ref=None):
         self.panel.set_click_through(True)
         try:
-            self.executor.execute(action, point)
+            self.executor.execute(action, point, pid=pid, ref=ref)
         finally:
             self.panel.set_click_through(False)
 
@@ -38,25 +41,35 @@ class ClickThrough:
         return self.executor.press_element(ref)
 
 
-def run_panel_app(s: Settings, model: str | None, dry_run: bool) -> int:
+def run_panel_app(s: Settings, model: str | None, dry_run: bool, confirm_flag: str | None = None) -> int:
     from wingman.live import panel as ui
 
+    prefs = Prefs.load(s.home)
+    try:
+        talk_key = parse_talk_key(prefs.talk_key)
+    except ValueError:
+        talk_key = parse_talk_key("right_option")
+    ask_mode = confirm_flag or prefs.confirm or s.confirm
+    chosen = model or (prefs.live_model if prefs.live_model in s.models else None) or s.live_model
+    profile = s.profile(chosen)
+
     ui.start_app()
-    profile = s.profile(model or s.live_model)
     models = [(name, p.provider == "mlx-omni") for name, p in sorted(s.models.items())]
-    panel = ui.Panel.alloc().initWithModels_current_askMode_(models, profile.name, s.confirm)
+    panel = ui.Panel.alloc().initWithModels_current_askMode_talkLabel_showTranscript_(
+        models, profile.name, ask_mode, talk_key.label, prefs.show_transcript)
 
     def log(line: str) -> None:
         print(line, flush=True)
         panel.append(line)
 
-    control = Control(moves_pause=False)
+    control = Control(moves_pause=False, takeover_pauses=False)
+    control.set_talk_key(talk_key)
     if not control.start():
-        log("⚠️  Input Monitoring is off: Esc Esc, takeover-pause and right-Option talk won't work.")
+        log("⚠️  Input Monitoring is off: Esc Esc, takeover-pause and the talk key won't work.")
     control.ui_owns = panel.ui_owns
 
     executor = DryRunExecutor(log) if dry_run else MacExecutor(on_acting=control.mark_acting)
-    runner = ActionRunner(ClickThrough(executor, panel), control.confirm_via(panel.ask_confirm), s.confirm,
+    runner = ActionRunner(ClickThrough(executor, panel), control.confirm_via(panel.ask_confirm), ask_mode,
                           host_app_pid(), log)
 
     screen = ScreenStream(fps=s.live_fps)
@@ -66,6 +79,8 @@ def run_panel_app(s: Settings, model: str | None, dry_run: bool) -> int:
     (s.home / "live").mkdir(parents=True, exist_ok=True)
     run_log = RunLog(s.home / "live" / f"{time.strftime('%Y%m%d-%H%M%S')}.jsonl")
 
+    ears = Ears(s.voice_model, log)
+    ears.load_in_background()  # so every brain can hear you, not only omni
     session_box: dict = {}
     stop = threading.Event()
 
@@ -76,18 +91,15 @@ def run_panel_app(s: Settings, model: str | None, dry_run: bool) -> int:
             panel.set_status("error", f"could not load {profile.name}")
             return
         session = LiveSession(s, brain, screen, MacObserver(s.live_screenshot_width, s.max_elements), runner,
-                              control, log=log, run_log=run_log, on_status=panel.set_status)
+                              control, log=log, run_log=run_log, on_status=panel.set_status, ears=ears)
         session_box["s"] = session
         panel.set_status("idle", "")
-        log(f"Ready · brain: {profile.name}" + ("" if brain.hears_audio else " (type only)"))
+        log(f"Ready · brain: {profile.name} · hold {control.talk_key.label} to talk")
         session.run_forever(stop)
 
     def on_talk_press():
         sess = session_box.get("s")
         if sess is None:
-            return
-        if not sess.brain.hears_audio:
-            log(f"🙉 {sess.brain.profile.name} can't hear; type instead, or pick an audio model (omni)")
             return
         panel.set_status("listening", "")
         ptt.press()
@@ -110,6 +122,9 @@ def run_panel_app(s: Settings, model: str | None, dry_run: bool) -> int:
     )
 
     def switch_model(name: str) -> None:
+        prefs.live_model = name
+        prefs.save(s.home)
+
         def load():
             panel.set_status("loading", "")
             brain = _load_brain(s.profile(name), log)
@@ -122,7 +137,28 @@ def run_panel_app(s: Settings, model: str | None, dry_run: bool) -> int:
 
     def set_ask_mode(mode: str) -> None:
         runner.confirm_mode = mode
-        log(f"⚙️  ask before: {dict(risky='risky actions', all='every action', never='nothing')[mode]}")
+        prefs.confirm = mode
+        prefs.save(s.home)
+        log(f"⚙️  ask before: {dict(risky='risky actions only', all='every action', never='never')[mode]}")
+
+    def use_talk_key(key) -> None:
+        control.set_talk_key(key)
+        prefs.talk_key = key.to_str()
+        prefs.save(s.home)
+        panel.set_talk_label(key.label)
+        log(f"⚙️  talk key: {key.label}")
+
+    def record_talk_key() -> None:
+        def got(key):
+            if key is None:
+                panel.set_status("idle", "")
+            else:
+                use_talk_key(key)
+        control.record_talk_key(got)
+
+    def transcript_toggled(on: bool) -> None:
+        prefs.show_transcript = on
+        prefs.save(s.home)
 
     def quit_all() -> None:
         stop.set()
@@ -138,6 +174,9 @@ def run_panel_app(s: Settings, model: str | None, dry_run: bool) -> int:
     panel.on_talk_press = on_talk_press
     panel.on_talk_release = on_talk_release
     panel.on_quit = quit_all
+    panel.on_talk_key_preset = lambda name: use_talk_key(parse_talk_key(name))
+    panel.on_record_talk_key = record_talk_key
+    panel.on_transcript_toggled = transcript_toggled
     control.on_talk_key = lambda down: on_talk_press() if down else on_talk_release()
 
     threading.Thread(target=boot, name="wingman-session", daemon=True).start()

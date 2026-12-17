@@ -175,7 +175,7 @@ def cmd_live(args) -> int:
     if not args.terminal:
         from wingman.live.app import run_panel_app
 
-        return run_panel_app(s, args.model, args.dry_run)
+        return run_panel_app(s, args.model, args.dry_run, args.confirm)
     profile = s.profile(args.model or s.live_model)
     brain = make_brain(profile)
     if hasattr(brain, "load"):

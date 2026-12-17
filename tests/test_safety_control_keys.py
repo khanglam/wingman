@@ -139,12 +139,70 @@ def test_right_option_is_push_to_talk_and_input_on_the_panel_is_not_a_takeover()
     c = Control(moves_pause=False)
     talk = []
     c.on_talk_key = talk.append
-    c.on_flags(61, True, False)
-    c.on_flags(61, True, False)   # repeat while held: ignored
-    c.on_flags(58, False, False)  # left Option: ignored
-    c.on_flags(61, False, False)
+    c.on_flags(61, 0x40, False)
+    c.on_flags(61, 0x40, False)       # repeat while held: ignored
+    c.on_flags(58, 0x40 | 0x20, False)  # left Option pressed too: ignored
+    c.on_flags(58, 0x40, False)
+    c.on_flags(61, 0x20, False)       # right released while left still held: still a release
     assert talk == [True, False]
     c.ui_owns = lambda pos=None: True
     c.on_pointer(False, (5, 5), False)
     c.on_key(0, False)
     assert not c.paused.is_set()
+
+
+def test_f13_as_talk_key_is_swallowed_and_not_a_takeover():
+    from wingman.talkkey import parse_talk_key
+
+    c = Control(moves_pause=False)
+    talk = []
+    c.on_talk_key = talk.append
+    c.set_talk_key(parse_talk_key("f13"))
+    assert c.on_key_down(105, False, False) is True
+    assert c.on_key_down(105, True, False) is True   # auto-repeat: swallowed, no second press
+    assert c.on_key_up(105, False) is True
+    assert talk == [True, False] and not c.paused.is_set()
+    assert c.on_key_down(0, False, False) is False   # other keys pass through (and count as typing)
+    assert c.paused.is_set()
+
+
+def test_mouse5_as_talk_key_and_other_buttons_still_pause():
+    from wingman.talkkey import parse_talk_key
+
+    c = Control(moves_pause=False)
+    talk = []
+    c.on_talk_key = talk.append
+    c.set_talk_key(parse_talk_key("mouse5"))
+    assert c.on_mouse_button(4, True, (0, 0), False) is True
+    assert c.on_mouse_button(4, False, (0, 0), False) is True
+    assert talk == [True, False] and not c.paused.is_set()
+    assert c.on_mouse_button(2, True, (0, 0), False) is False
+    assert c.paused.is_set()
+
+
+def test_record_a_new_talk_key():
+    from wingman.talkkey import TalkKey
+
+    c = Control()
+    got = []
+    c.record_talk_key(got.append)
+    assert c.on_mouse_button(4, True, (0, 0), False) is True
+    c.record_talk_key(got.append)
+    c.on_key_down(105, False, False)
+    c.record_talk_key(got.append)
+    c.on_flags(54, 0x10, False)
+    c.record_talk_key(got.append)
+    c.on_key_down(53, False, False)  # Esc cancels
+    assert got == [TalkKey("mouse", 4), TalkKey("key", 105), TalkKey("modifier", 54), None]
+    assert [k.label for k in got[:3]] == ["Mouse 5", "F13", "Right ⌘"]
+
+
+def test_parse_talk_key():
+    from wingman.talkkey import TalkKey, parse_talk_key
+
+    assert parse_talk_key("key:105") == TalkKey("key", 105)
+    assert parse_talk_key("Right_Option") == TalkKey("modifier", 61)
+    with pytest.raises(ValueError):
+        parse_talk_key("modifier:0")
+    with pytest.raises(ValueError):
+        parse_talk_key("banana")

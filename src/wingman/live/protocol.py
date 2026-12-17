@@ -16,10 +16,9 @@ LIVE_SYSTEM = """You are Wingman, a live assistant that operates this Mac for th
 You see the current screen{vision_note} and a numbered list of on-screen UI elements. {audio_note}
 
 Write ONE JSON object per line, no other text. Each line is executed the moment you finish it.
-First, if there is new speech from the user, write what they said:
-{{"heard": "<their words>"}}
-Then the next actions, in order. Write only actions you can do without seeing their result first
-(at most {max_batch}). You will see the screen again right after they run.
+{heard_rule}Write ALWAYS at least one action (or a "say" line if you truly cannot help). Write only actions you can do
+without seeing their result first (at most {max_batch}); you see the screen again right after they run.
+If the app you need is not in front, start with open_app.
 
 {{"action": "click", "element": 12}}
 {{"action": "click", "x": 640, "y": 300}}{coord_note}
@@ -35,14 +34,19 @@ Then the next actions, in order. Write only actions you can do without seeing th
 {{"action": "done", "summary": "what you did", "success": true}}
 
 Rules:
+- Do exactly what the user asked and nothing more. NEVER invent content: only type text the user actually said
+  (e.g. "make a groceries list" means create the list with its title, NOT make up items to put in it).
+- The moment the request is satisfied, write a done line. Do not keep going "to be helpful".
+- If finishing needs information the user did not give, do what you can, then say what you need and stop.
 - Prefer element ids, keyboard shortcuts and open_app/open_url. Check the screen confirms your last actions worked.
 - The newest thing the user said always wins. If they correct you, follow the correction.
 - Add "risky": true to anything hard to undo (send, delete, buy, submit, post).
 - Never type passwords or payment details.
-- When the user's request is complete, write a done line. If there is nothing to do, write nothing."""
+- When the user's request is complete, write a done line."""
 
 EARLY_SAFE_KINDS = {"open_app", "open_url", "wait"}  # allowed while the user is still talking (plus "say")
-SCREEN_REPLACING_KINDS = {"open_app", "open_url"}   # what comes after these must be planned on the new screen
+# What comes after these must be planned on the screen they produce, so a batch ends right after one.
+SCREEN_REPLACING_KINDS = {"open_app", "open_url", "click", "double_click", "right_click"}
 
 
 def live_system_prompt(vision: bool, hears_audio: bool, coord_scale: int, max_batch: int) -> str:
@@ -52,7 +56,10 @@ def live_system_prompt(vision: bool, hears_audio: bool, coord_scale: int, max_ba
         coord_note = f"   (x, y on a 0-{coord_scale} grid over the screenshot)"
     else:
         coord_note = "   (x, y = screenshot pixels)"
+    heard_rule = ('First, if there is new speech from the user, write what they said:\n{"heard": "<their words>"}\n'
+                  'Then:\n' if hears_audio else '')
     return LIVE_SYSTEM.format(
+        heard_rule=heard_rule,
         vision_note=", with element ids drawn on it" if vision else " as a list of elements",
         audio_note=("You also hear the user's newest speech as audio." if hears_audio
                     else "The user's newest words are given as text."),

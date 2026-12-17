@@ -12,6 +12,8 @@ from wingman.perception import Element, Observation
 from wingman.safety import needs_confirmation
 
 HOST_BLOCKED_KINDS = POINTER_KINDS | {"type", "key", "scroll"}
+PRESSABLE_ROLES = {"AXButton", "AXLink", "AXCheckBox", "AXRadioButton", "AXMenuItem", "AXMenuBarItem", "AXTab",
+                   "AXTabButton", "AXDisclosureTriangle", "AXPopUpButton", "AXMenuButton"}
 
 
 class ActionRunner:
@@ -47,10 +49,10 @@ class ActionRunner:
                 return "the user DENIED this action; do not retry it, choose another way or finish"
 
         try:
-            if action.kind in POINTER_KINDS and target is not None and point is not None and obs.geometry is not None \
-                    and not _on_screen(point, obs) and self.executor.press_element(target.ref):
-                return "ok (pressed via Accessibility)"
-            self.executor.execute(action, point)
+            if action.kind == "click" and target is not None and target.role in PRESSABLE_ROLES \
+                    and target.ref is not None and self.executor.press_element(target.ref):
+                return "ok"  # pressed through Accessibility: no pointer, no focus, works in the background
+            self.executor.execute(action, point, pid=obs.pid, ref=target.ref if target else None)
             return "ok"
         except Exception as e:  # noqa: BLE001 - report to the model, keep going
             self.log(f"    ⚠️  action failed: {e}")
@@ -70,8 +72,3 @@ def resolve(action: Action, obs: Observation) -> tuple[Element | None, tuple[flo
         return None, None, "coordinates need a screenshot; this model has no vision, use element ids"
     point = obs.geometry.to_points(action.x, action.y)
     return obs.element_at(*point), point, None
-
-
-def _on_screen(point: tuple[float, float], obs: Observation) -> bool:
-    g = obs.geometry
-    return 0 <= point[0] <= g.points_w and 0 <= point[1] <= g.points_h
