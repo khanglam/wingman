@@ -28,12 +28,18 @@ which the next pass shows as "YOUR PLAN FROM THE LAST LOOK".
 
 A task ends only when it is done, when you stop it, or when it is stuck. "Done" is checked: the brain's claim
 is verified by a second model from the screen (every part of the request needs on-screen evidence) before the
-task ends or anything is learned from it. Stuck means no progress:
+task ends or anything is learned from it. For a routine, the check is also told what the program did ("pressed
+0 keys, clicked 1 times"), so a game that merely ended does not pass for a game that was played; and a routine
+that says it finished while a colour it kept searching for never once matched is repaired instead, with what
+its searches found and what the screen really showed. Stuck means no progress:
 - A routine that changes nothing for 20 s or 8 actions in a row is stopped and repaired.
 - Stepping that goes in circles is escalated: a routine, then advice from the second model, then it stops and
   says what it is stuck on.
 - A loop or a game is never stepped through: when its routine attempts run out, it gets advice written in terms
   of the routine API and as many attempts again, then it stops and says what failed last.
+
+Routines find things on a canvas by colour name (`grid.box("red")`, any shade, in any colour space) or by an
+exact (r, g, b).
 
 Typing into a field replaces what is in it (`"append": true` adds to it), and each typing is read back. A
 control that is disabled, a read-only field and an element under an open sheet are refused before any input is
@@ -139,7 +145,7 @@ Everything is under `~/.wingman/`:
 
 | | What | Inspect |
 |---|---|---|
-| `skills/` | saved macros and routines, with their track record, scores, and the last 3 versions of a changed routine | `wingman skills`, `skills show NAME`, `skills rollback NAME`, `skills rm NAME` |
+| `skills/` | saved macros and routines, with their track record, scores, and the last 3 versions of a changed routine; a recorded run whose values cannot be changed (51 × 17) replays only for that exact request | `wingman skills`, `skills show NAME`, `skills rollback NAME`, `skills rm NAME` |
 | `lessons.json` | up to 3 short lessons per finished task, per app, shown in later runs in that app | `wingman apps` |
 | `capabilities.json` | which background input method works in which app (so it is not relearned) | `wingman apps` |
 | `scores.jsonl` | one line per task: how it was done, verified or not, seconds, passes | the file |
@@ -195,11 +201,13 @@ checks them):
   happens; later runs reuse the saved skill.
 - **Real-time canvas games are not solved.** On the real catch page the best model-written program played a
   whole game from pixels and caught 10 of 29; the latest run caught 5 of 29 and never moved the paddle, because
-  it never found the page's green in captures that were then in the display's colour space. Captures are sRGB
-  now; catch has not been rerun since.
+  it never found the page's green in captures that were then in the display's colour space, and that blind run
+  was accepted and saved. Since then captures are sRGB, colours can be searched by name, a blind run is repaired
+  instead of accepted, and the verifier is told how many keys a program pressed; catch has not been rerun.
 - **Not yet run on the real desktop** (`docs/experiments.md` has no run of them): the deep-coder schedule,
   practice and scores, watchers limited to requests that ask for one, the no-stepping rule for real-time tasks,
-  and the refusal handling in the step loop. They are tested with simulated apps and fakes only.
+  the refusal handling in the step loop, colour names and the blind-run check, the verifier's activity line, and
+  exact-request-only macros. They are tested with simulated apps and fakes only.
 - A native combo box that ignores its value cannot have its text replaced in the background; that typing is
   refused rather than sent elsewhere.
 - Hosted connectors (Anthropic, OpenAI) are built but not yet verified against the real APIs.
