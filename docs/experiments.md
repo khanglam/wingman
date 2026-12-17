@@ -614,3 +614,24 @@ as the terminal that started them, like their parent.
 
 Verdict: several Wingman processes can capture at once. The first one captures at full speed; the others cost
 +1 ms per window region, +10 ms per full display, and ~0.7 s once at start.
+
+### `wingman run` on the real catch page with fast pixel search (2a99ee3): failed, and how
+
+Same request as the bench task, through `wingman run` with watchers on and a test home.
+
+- Triage: routine. Three programs: (1) reported success without playing, rejected by the verifier; (2) gave up,
+  "no Start button on screen" (the first program had pressed Start, the 30 s game ran out while the repair was
+  being written, and the button now read "Play again"); (3) `TypeError: 'El' object is not subscriptable`.
+  Attempts exhausted at 3.
+- The ladder then asked for advice (which suggested methods that do not exist: `el.click()`,
+  `el.type_keys("Left")`) and fell back to stepping: taps of left and right every 2 s for five games, 4–6 caught
+  each, the same as an idle paddle.
+- It took the real cursor several times: clicks on the canvas "to focus it", and on "Play again"/"Start" through
+  `hid_click` although those are buttons (probably after an Accessibility press failed on a disabled button).
+- It ended by creating a watcher ("when it finishes, say done") that nobody asked for, and the task ended as a
+  success with exit code 0. No skill was saved.
+- The routine attempts were not kept anywhere: outside `wingman bench --keep`, no run log is written.
+
+Verdict: three attempts are too few for a real-time routine (the one success earlier also needed all three),
+and when they run out the engine should not fall back to stepping on a real-time task, should not accept a
+watch nobody asked for as a result, and should not take the cursor for a disabled button.
