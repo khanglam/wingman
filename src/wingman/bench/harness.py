@@ -40,6 +40,9 @@ class BenchResult:
     info: dict = field(default_factory=dict)
     error: str = ""
     kept: str = ""  # where the run's artifacts were kept (run_request's info["kept"])
+    setup: str = ""           # native tasks: what set-up did
+    teardown: str = ""        # native tasks: what tear-down did
+    teardown_error: str = ""  # native tasks: what tear-down could not remove (the result itself stands)
 
 
 def default_results_path(home: Path | None = None) -> Path:
@@ -133,12 +136,13 @@ def _run_native(task: Task, run_request: RunRequest, label: str, seed: int, time
     run_id = uuid.uuid4().hex[:12]
     result = BenchResult(task.id, label, False, {}, 0.0, stamp, run_id, seed, request)
     ctx: dict = {"seed": seed, "expected": expected}
-    log(f"{task.id} [{run_id}] setting up {task.app}")
     try:
         try:
-            task.setup(ctx)
+            result.setup = str(task.setup(ctx) or "")
+            log(f"{task.id} [{run_id}] set-up: {result.setup}")
         except Exception as e:  # noqa: BLE001 - a failed set-up is a failed run, not a crashed suite
             result.error = f"setup raised {type(e).__name__}: {e}"
+            log(f"⚠️  {task.id} [{run_id}] set-up failed: {e}")
             return result
         t0 = time.time()
         try:
@@ -156,10 +160,11 @@ def _run_native(task: Task, run_request: RunRequest, label: str, seed: int, time
         return result
     finally:
         try:
-            task.teardown(ctx)
+            result.teardown = str(task.teardown(ctx) or "")
+            log(f"{task.id} [{run_id}] tear-down: {result.teardown}")
         except Exception as e:  # noqa: BLE001 - reported; never hides the result
-            log(f"⚠️  {task.id} [{run_id}] teardown failed: {e}")
-            result.error = (result.error + "; " if result.error else "") + f"teardown raised {e}"
+            result.teardown_error = f"{type(e).__name__}: {e}"
+            log(f"⚠️  {task.id} [{run_id}] tear-down incomplete: {e}")
 
 
 def run_suite(task_ids: Iterable[str], run_request: RunRequest,

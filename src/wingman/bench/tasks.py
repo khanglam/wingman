@@ -222,12 +222,13 @@ class Task:
     validate: Callable[[dict, dict], "dict | None"] | None = None
     key_metrics: tuple[str, ...] = ()
     app: str = "Google Chrome"  # the app the agent works in
-    # Native-app tasks (no page): setup(ctx) puts the app in a known state and records in ctx what it created;
-    # check(ctx) reads the result from the app itself -> {"success", "metrics"}; teardown(ctx) closes only what
-    # setup created. ctx starts as {"seed": .., "expected": ..}.
-    setup: Callable[[dict], None] | None = None
+    # Native-app tasks (no page): setup(ctx) puts the app in a known state, records in ctx what it created and
+    # returns a line saying so; check(ctx) reads the result from the app itself -> {"success", "metrics"};
+    # teardown(ctx) closes only what setup created, verifies it, and returns a line (raises if something is left).
+    # ctx starts as {"seed": .., "expected": ..}.
+    setup: Callable[[dict], "str | None"] | None = None
     check: Callable[[dict], Score] | None = None
-    teardown: Callable[[dict], None] | None = None
+    teardown: Callable[[dict], "str | None"] | None = None
 
     @property
     def native(self) -> bool:

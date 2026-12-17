@@ -616,19 +616,48 @@ def test_server_takes_a_burst_of_reports_without_resetting_connections(server):
 # --- native-app tasks (Calculator, TextEdit) ---
 
 from wingman.bench import native  # noqa: E402
+from dataclasses import replace  # noqa: E402
+
 from wingman.bench.tasks import Task  # noqa: E402
 from wingman.perception import Element  # noqa: E402
 
 
 class FakeMac:
-    """Calculator and TextEdit as far as the native tasks see them."""
+    """Calculator and TextEdit as far as the native tasks see them, with the real apps' habits: a TextEdit script
+    sent while TextEdit is not running launches it (with its own "Untitled"); a quit with a modified document open
+    does not go through."""
 
     def __init__(self, calc_running=False, textedit_docs=None):
         self.pids = {native.CALCULATOR: 11 if calc_running else None,
                      native.TEXTEDIT: 22 if textedit_docs is not None else None}
         self.display, self.expression = "123", "41 × 3"
-        self.docs = dict(textedit_docs or {})  # name -> text
+        self.windows = {}  # window id -> [name, text, modified]
+        self.next_wid = 100
+        for name, text in (textedit_docs or {}).items():
+            self._new(name, text)
         self.events = []
+        self.refuse_quit = set()     # bundles whose quit does nothing
+        self.stuck = set()           # window ids whose close does nothing
+        self.fail_reads = 0          # WINDOW_TEXT fails this many times
+        self.launched_by_script = 0
+
+    def _new(self, name, text=""):
+        self.next_wid += 1
+        self.windows[str(self.next_wid)] = [name, text, bool(text)]
+        return str(self.next_wid)
+
+    def _free_name(self):
+        names, n = {w[0] for w in self.windows.values()}, 1
+        while (f"Untitled {n}" if n > 1 else "Untitled") in names:
+            n += 1
+        return f"Untitled {n}" if n > 1 else "Untitled"
+
+    def docs(self):
+        return {w[0]: w[1] for w in self.windows.values()}
+
+    def type_into(self, name, text):
+        w = next(w for w in self.windows.values() if w[0] == name)
+        w[1], w[2] = text, True
 
     def running_pid(self, bundle):
         return self.pids[bundle]
@@ -639,14 +668,20 @@ class FakeMac:
         if bundle == native.CALCULATOR:
             self.display, self.expression = "0", ""
         else:
-            self.docs["Untitled"] = ""  # TextEdit opens one by itself
+            self._new(self._free_name())  # TextEdit opens one by itself
 
     def activate(self, bundle):
         self.events.append(("activate", bundle))
 
     def quit(self, bundle):
         self.events.append(("quit", bundle))
+        if bundle in self.refuse_quit:
+            return
+        if bundle == native.TEXTEDIT and any(w[2] for w in self.windows.values()):
+            raise RuntimeError("osascript did not answer within 10s (a dialog may be open)")
         self.pids[bundle] = None
+        if bundle == native.TEXTEDIT:
+            self.windows.clear()
 
     def elements(self, pid):
         if pid != self.pids[native.CALCULATOR]:
@@ -665,23 +700,27 @@ class FakeMac:
             self.display, self.expression = "0", ""
         return True
 
-    def osa(self, script, *args):
+    def osa(self, script, *args, timeout=20):
+        if self.pids[native.TEXTEDIT] is None:  # what real AppleScript does: launch TextEdit to run the script
+            self.launched_by_script += 1
+            self.launch(native.TEXTEDIT)
         if script == native.NEW_DOCUMENT:
-            n, name = 1, "Untitled"
-            while name in self.docs:
-                n += 1
-                name = f"Untitled {n}"
-            self.docs[name] = ""
-            return name
-        if script == native.DOCUMENT_NAMES:
-            return "".join(f"{n}\n" for n in self.docs)
-        if script == native.DOCUMENT_TEXT:
-            if args[0] not in self.docs:
-                raise RuntimeError("osascript failed: Can't get document")
-            return self.docs[args[0]]
-        if script == native.CLOSE_DOCUMENT:
+            wid = self._new(self._free_name())
+            return f"{wid}\t{self.windows[wid][0]}"
+        if script == native.DOCUMENT_WINDOWS:
+            return "".join(f"{wid}\t{w[0]}\n" for wid, w in self.windows.items())
+        if script == native.WINDOW_TEXT:
+            if self.fail_reads:
+                self.fail_reads -= 1
+                raise RuntimeError("osascript failed: AppleEvent timed out")
+            return self.windows[args[0]][1]
+        if script == native.CLOSE_WINDOW:
             self.events.append(("close", args[0]))
-            return "1" if self.docs.pop(args[0], None) is not None else "0"
+            if args[0] not in self.windows:
+                return "0"
+            if args[0] not in self.stuck:
+                del self.windows[args[0]]
+            return "1"
         raise AssertionError(script)
 
     def sleep(self, seconds):
@@ -695,68 +734,136 @@ def test_display_numbers_are_parsed(text, value):
     assert (str(got) if got is not None else None) == value
 
 
+CALC_CTX = {"a": 47, "b": 86, "answer": 4042}
+
+
 def test_calc_from_cold_clears_reads_and_quits_only_what_it_launched():
     mac = FakeMac()
-    ctx = {"seed": 1, "expected": {"a": 47, "b": 86, "answer": 4042}}
-    native.calc_setup(ctx, mac)
+    ctx = {"seed": 1, "expected": CALC_CTX}
+    assert native.calc_setup(ctx, mac).startswith("launched Calculator")
     assert ctx["launched"] and ctx["display_before"] == "0" and ("activate", native.CALCULATOR) in mac.events
     mac.display, mac.expression = "4,042", "47 × 86"
     s = native.calc_check(ctx, mac)
     assert s["success"] and s["metrics"]["display"] == "4,042" and s["metrics"]["last_expression"] == "47 × 86"
     mac.display = "4,042.0"
     assert native.calc_check(ctx, mac)["success"]
-    native.calc_teardown(ctx, mac)
-    assert mac.events[-1] == ("quit", native.CALCULATOR)
+    assert native.calc_teardown(ctx, mac) == "quit Calculator" and mac.running_pid(native.CALCULATOR) is None
 
 
 def test_calc_already_running_is_cleared_but_never_quit_and_a_wrong_answer_fails():
     mac = FakeMac(calc_running=True)
-    ctx = {"seed": 1, "expected": {"a": 47, "b": 86, "answer": 4042}}
+    ctx = {"seed": 1, "expected": CALC_CTX}
     native.calc_setup(ctx, mac)
     assert not ctx["launched"] and ("press", "Clear") in mac.events and mac.display == "0" and mac.expression == ""
     mac.display = "4,128"
     s = native.calc_check(ctx, mac)
     assert not s["success"] and s["metrics"]["abs_error"] == 86.0
-    native.calc_teardown(ctx, mac)
+    assert native.calc_teardown(ctx, mac) == "left Calculator running (it was running before)"
     assert ("quit", native.CALCULATOR) not in mac.events
     mac.pids[native.CALCULATOR] = None  # the agent quit it
     s = native.calc_check(ctx, mac)
     assert not s["success"] and s["metrics"]["display"] is None and s["metrics"]["app_running"] is False
+    assert "was quit during the run" in native.calc_teardown(ctx, mac)
 
 
-def test_textedit_from_cold_owns_the_launch_document_and_quits_when_done():
+def test_calc_teardown_retries_a_quit_and_reports_a_calculator_that_stays():
     mac = FakeMac()
-    ctx = {"seed": 1, "expected": {"line1": "Green river", "line2": "Quiet ocean"}}
-    native.textedit_setup(ctx, mac)
-    assert ctx["launched"] and ctx["created"] == ["Untitled", "Untitled 2"] and ctx["document"] == "Untitled 2"
-    mac.docs["Untitled 2"] = "Green river  \r\nQuiet ocean\n\n"
+    ctx = {"seed": 1, "expected": CALC_CTX}
+    native.calc_setup(ctx, mac)
+    mac.refuse_quit.add(native.CALCULATOR)
+    with pytest.raises(native.TeardownIncomplete, match="still running after two quits"):
+        native.calc_teardown(ctx, mac)
+    assert mac.events.count(("quit", native.CALCULATOR)) == 2
+
+
+TE_LINES = {"line1": "Green river", "line2": "Quiet ocean"}
+
+
+def test_textedit_from_cold_owns_the_launch_document_closes_by_window_and_quits():
+    mac = FakeMac()
+    ctx = {"seed": 1, "expected": TE_LINES}
+    note = native.textedit_setup(ctx, mac)
+    assert ctx["launched"] and list(ctx["created"].values()) == ["Untitled", "Untitled 2"]
+    assert ctx["document"] == "Untitled 2" and "launched TextEdit" in note and "Untitled 2" in note
+    mac.type_into("Untitled", "Apple yellow,")  # the agent also typed into the launch document
+    mac.type_into("Untitled 2", "Green river  \r\nQuiet ocean\n\n")
     s = native.textedit_check(ctx, mac)
-    assert s["success"] and s["metrics"]["similarity"] == 1.0
-    native.textedit_teardown(ctx, mac)
-    assert mac.docs == {} and mac.events[-1] == ("quit", native.TEXTEDIT)
+    assert s["success"] and s["metrics"]["similarity"] == 1.0 and s["metrics"]["read_error"] == ""
+    assert native.textedit_teardown(ctx, mac) == "closed 2 documents, quit TextEdit"
+    assert mac.windows == {} and mac.running_pid(native.TEXTEDIT) is None
 
 
-def test_textedit_never_touches_the_users_documents_or_quits_their_textedit():
+def test_textedit_never_touches_the_users_documents_even_one_with_the_same_name_later():
     mac = FakeMac(textedit_docs={"Untitled": "my notes", "Report.rtf": "draft"})
-    ctx = {"seed": 1, "expected": {"line1": "Green river", "line2": "Quiet ocean"}}
+    ctx = {"seed": 1, "expected": TE_LINES}
     native.textedit_setup(ctx, mac)
-    assert not ctx["launched"] and ctx["created"] == ["Untitled 2"]
-    mac.docs["Untitled 2"] = "Green river\nQuiet oce"
+    assert not ctx["launched"] and list(ctx["created"].values()) == ["Untitled 2"]
+    mac.type_into("Untitled 2", "Green river\nQuiet oce")
     s = native.textedit_check(ctx, mac)
     assert not s["success"] and 0.8 < s["metrics"]["similarity"] < 1
-    native.textedit_teardown(ctx, mac)
-    assert mac.docs == {"Untitled": "my notes", "Report.rtf": "draft"}
-    assert ("close", "Untitled") not in mac.events and ("quit", native.TEXTEDIT) not in mac.events
+    note = native.textedit_teardown(ctx, mac)
+    assert note == "closed 1 document, left TextEdit running (it was running before)"
+    assert mac.docs() == {"Untitled": "my notes", "Report.rtf": "draft"} and ("quit", native.TEXTEDIT) not in mac.events
+    mac._new("Untitled 2", "someone else's new document")  # the name comes back on another window
+    native.textedit_teardown(ctx, mac)  # a second tear-down closes nothing by name
+    assert "Untitled 2" in mac.docs()
 
 
-def test_textedit_check_when_the_agent_closed_the_document():
-    mac = FakeMac(textedit_docs={})
-    ctx = {"seed": 1, "expected": {"line1": "a", "line2": "b"}}
+def test_textedit_check_and_teardown_never_launch_textedit_again():
+    mac = FakeMac()
+    ctx = {"seed": 1, "expected": TE_LINES}
     native.textedit_setup(ctx, mac)
-    del mac.docs[ctx["document"]]
+    mac.pids[native.TEXTEDIT], mac.windows = None, {}  # the agent quit TextEdit
     s = native.textedit_check(ctx, mac)
-    assert not s["success"] and s["metrics"]["document_found"] is False
-    native.textedit_teardown(ctx, mac)  # nothing left to close: no error
+    assert not s["success"] and s["metrics"]["document_found"] is False and "not running" in s["metrics"]["read_error"]
+    assert native.textedit_teardown(ctx, mac) == "TextEdit is not running; nothing to close"
+    assert mac.launched_by_script == 0 and mac.running_pid(native.TEXTEDIT) is None
+
+
+def test_textedit_check_retries_a_failed_read_and_keeps_the_error_when_it_stays():
+    mac = FakeMac(textedit_docs={})
+    ctx = {"seed": 1, "expected": TE_LINES}
+    native.textedit_setup(ctx, mac)
+    mac.type_into(ctx["document"], "Green river\nQuiet ocean")
+    mac.fail_reads = 1
+    assert native.textedit_check(ctx, mac)["success"]
+    mac.fail_reads = 2
+    s = native.textedit_check(ctx, mac)
+    assert not s["success"] and "timed out" in s["metrics"]["read_error"]
+    del mac.windows[ctx["window"]]  # the agent closed it
+    s = native.textedit_check(ctx, mac)
+    assert s["metrics"]["read_error"] == "the task's document window is gone"
+
+
+def test_textedit_teardown_retries_and_reports_what_is_left():
+    mac = FakeMac()
+    ctx = {"seed": 1, "expected": TE_LINES}
+    native.textedit_setup(ctx, mac)
+    mac.type_into(ctx["document"], "typed")
+    mac.stuck.add(ctx["window"])
+    with pytest.raises(native.TeardownIncomplete) as e:
+        native.textedit_teardown(ctx, mac)
+    assert f"still open: Untitled 2 (window {ctx['window']})" in str(e.value)
+    assert mac.events.count(("close", ctx["window"])) == 2 and ("quit", native.TEXTEDIT) not in mac.events
+    mac.stuck.clear()
+    assert native.textedit_teardown(ctx, mac).endswith("quit TextEdit")
+
+
+def test_textedit_teardown_does_not_quit_over_other_documents_or_a_refused_quit():
+    mac = FakeMac()
+    ctx = {"seed": 1, "expected": TE_LINES}
+    native.textedit_setup(ctx, mac)
+    mac._new("Notes from the agent", "x")  # a document set-up did not create
+    with pytest.raises(native.TeardownIncomplete, match="other documents are open: Notes from the agent"):
+        native.textedit_teardown(ctx, mac)
+    assert mac.docs() == {"Notes from the agent": "x"} and ("quit", native.TEXTEDIT) not in mac.events
+
+    mac = FakeMac()
+    ctx = {"seed": 1, "expected": TE_LINES}
+    native.textedit_setup(ctx, mac)
+    mac.refuse_quit.add(native.TEXTEDIT)  # the "User canceled" state seen on the real app
+    with pytest.raises(native.TeardownIncomplete, match="still running after two quits"):
+        native.textedit_teardown(ctx, mac)
 
 
 def test_native_tasks_are_seeded_and_name_their_app():
@@ -773,6 +880,7 @@ def native_task(events, setup=None, check=None):
     def default_setup(ctx):
         events.append(("setup", ctx["seed"], ctx["expected"]))
         ctx["made"] = "doc"
+        return "made doc"
 
     def default_check(ctx):
         events.append(("check", ctx.get("made")))
@@ -780,7 +888,7 @@ def native_task(events, setup=None, check=None):
 
     return Task("native-x", "", "Work out {a}.", 60, None, expected=lambda seed: {"a": seed * 10}, app="Calculator",
                 setup=setup or default_setup, check=check or default_check,
-                teardown=lambda ctx: events.append(("teardown", ctx.get("made"))))
+                teardown=lambda ctx: events.append(("teardown", ctx.get("made"))) or "closed doc")
 
 
 def test_harness_runs_native_tasks_setup_request_check_teardown(tmp_path, monkeypatch):
@@ -797,6 +905,7 @@ def test_harness_runs_native_tasks_setup_request_check_teardown(tmp_path, monkey
     assert events == [("setup", 3, {"a": 30}), ("request", "Work out 30.", 120), ("check", "doc"),
                       ("teardown", "doc")]
     assert res.success and res.metrics == {"read": "4,042"} and res.kept == "/k" and res.request == "Work out 30."
+    assert (res.setup, res.teardown, res.teardown_error) == ("made doc", "closed doc", "")
     assert json.loads((tmp_path / "r.jsonl").read_text())["task"] == "native-x"
     assert "| native-x | lbl | 1/1 |" in render_table([res])
 
@@ -827,3 +936,18 @@ def test_harness_native_failures_still_tear_down(tmp_path, monkeypatch):
     [res] = run_suite(["native-x"], crash, lambda u: None, "x", results_path=tmp_path / "r.jsonl")
     assert "run_request raised OSError" in res.error and "check raised RuntimeError" in res.error
     assert not res.success and events[-1] == ("teardown", "doc")
+
+
+def test_harness_records_an_incomplete_teardown_without_touching_the_result(tmp_path, monkeypatch):
+    events, logs = [], []
+    task = native_task(events)
+
+    def stuck(ctx):
+        raise native.TeardownIncomplete("closed 1 document; still open: Untitled 2 (window 7)")
+
+    monkeypatch.setitem(TASKS, "native-x", replace(task, teardown=stuck))
+    [res] = run_suite(["native-x"], lambda r, t: {}, lambda u: None, "x", results_path=tmp_path / "r.jsonl",
+                      log=logs.append)
+    assert res.success and res.error == "" and "still open: Untitled 2" in res.teardown_error
+    assert any("tear-down incomplete" in line for line in logs)
+    assert json.loads((tmp_path / "r.jsonl").read_text())["teardown_error"] == res.teardown_error
