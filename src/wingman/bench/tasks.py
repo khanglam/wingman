@@ -246,22 +246,22 @@ _TTT = ("In the Chrome window titled \"Wingman bench: Tic-tac-toe\", play tic ta
         "until you win a game. Press New game after a game you did not win.")
 
 TASKS: dict[str, Task] = {t.id: t for t in (
-    Task("tictactoe", "tictactoe.html", _TTT, 300, score_tictactoe, _first_x_win,
+    Task("tictactoe", "tictactoe.html", _TTT, 420, score_tictactoe, _first_x_win,
          {"difficulty": "medium", "delay": "300"}, key_metrics=("wins", "games", "seconds_to_first_win")),
-    Task("tictactoe-random", "tictactoe.html", _TTT, 300, score_tictactoe, _first_x_win,
+    Task("tictactoe-random", "tictactoe.html", _TTT, 420, score_tictactoe, _first_x_win,
          {"difficulty": "random", "delay": "300"}, key_metrics=("wins", "games", "seconds_to_first_win")),
     Task("reaction", "reaction.html",
          "In the Chrome window titled \"Wingman bench: Reaction\", press Start, then click the big button every time "
          "it says GO, as fast as you can, and never while it says Wait, until all {trials} trials are done.",
-         180, score_reaction, params={"trials": "10"}, key_metrics=("median_ms", "p90_ms", "false_starts")),
+         420, score_reaction, params={"trials": "10"}, key_metrics=("median_ms", "p90_ms", "false_starts")),
     Task("whack", "whack.html",
          "In the Chrome window titled \"Wingman bench: Whack\", press Start, then keep clicking the square that says "
          "TARGET before it disappears, until the game is over.",
-         180, score_whack, key_metrics=("hits", "misses", "best_level_cleared", "median_reaction_ms")),
+         420, score_whack, key_metrics=("hits", "misses", "best_level_cleared", "median_reaction_ms")),
     Task("catch", "catch.html",
          "In the Chrome window titled \"Wingman bench: Catch\", press Start, then hold the Left and Right arrow keys "
          "to move the green paddle under the falling red squares and catch as many as you can until time is up.",
-         300, score_catch, params={"difficulty": "medium", "duration": "30"}, key_metrics=("caught", "missed", "ratio")),
+         420, score_catch, params={"difficulty": "medium", "duration": "30"}, key_metrics=("caught", "missed", "ratio")),
     Task("form", "form.html",
          "In the Chrome window titled \"Wingman bench: Contact form\", fill in the form: full name \"{name}\", email "
          "\"{email}\", plan \"{plan}\", {newsletter_text} the newsletter box, message \"{message}\". Then press Submit.",

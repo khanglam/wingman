@@ -43,6 +43,21 @@ class BenchResult:
     setup: str = ""           # native tasks: what set-up did
     teardown: str = ""        # native tasks: what tear-down did
     teardown_error: str = ""  # native tasks: what tear-down could not remove (the result itself stands)
+    timed_out: bool = False   # the agent hit the time limit (run_request's info["timed_out"])
+
+
+NOT_ACTING = "the agent did not act on this request"
+ABORT_AFTER_NOT_ACTING = 2
+
+
+def agent_did_not_act(info: dict, page_events: int | None = None) -> bool:
+    """The agent's own counters say it never took up the request: no pass, no action, no saved skill, and (for a
+    page task) the page saw nothing either. Conservative on purpose: time alone never counts (a saved skill can
+    finish in a second), and an agent that reports no counters at all is not judged."""
+    if "passes" not in info or "actions" not in info:
+        return False
+    used_skill = info.get("used_saved_skill") or info.get("used_skills") or info.get("fast_path")
+    return info["passes"] == 0 and info["actions"] == 0 and not used_skill and not page_events
 
 
 def default_results_path(home: Path | None = None) -> Path:
@@ -107,11 +122,16 @@ def run_task(task: Task, run_request: RunRequest, open_url: Callable[[str], None
         try:
             result.info = dict(run_request(request, timeout) or {})
             result.kept = str(result.info.get("kept") or "")
+            result.timed_out = bool(result.info.get("timed_out"))
         except Exception as e:  # noqa: BLE001 - a crashing agent is a failed run, not a crashed suite
             result.error = f"run_request raised {type(e).__name__}: {e}"
         t_req = time.time()
         server.wait(run_id, task.finished, timeout=timeout - (t_req - t0), idle=idle_grace)
         reports = server.reports(run_id)
+        page_events = sum(1 for r in reports if r.get("type") not in ("ready", "request_start"))
+        if not result.error and agent_did_not_act(result.info, page_events):
+            result.error = NOT_ACTING
+            log(f"⚠️  {task.id} [{run_id}] {NOT_ACTING} (no passes, no actions, nothing on the page)")
         scored = task.score(reports)
         result.success, result.metrics = bool(scored["success"]), dict(scored["metrics"])
         done_at = _first_finished_wall(reports, task.finished)
@@ -148,6 +168,7 @@ def _run_native(task: Task, run_request: RunRequest, label: str, seed: int, time
         try:
             result.info = dict(run_request(request, timeout) or {})
             result.kept = str(result.info.get("kept") or "")
+            result.timed_out = bool(result.info.get("timed_out"))
         except Exception as e:  # noqa: BLE001
             result.error = f"run_request raised {type(e).__name__}: {e}"
         result.seconds = round(time.time() - t0, 3)
@@ -156,6 +177,9 @@ def _run_native(task: Task, run_request: RunRequest, label: str, seed: int, time
             result.success, result.metrics = bool(scored["success"]), dict(scored["metrics"])
         except Exception as e:  # noqa: BLE001
             result.error = (result.error + "; " if result.error else "") + f"check raised {type(e).__name__}: {e}"
+        if not result.error and not result.success and agent_did_not_act(result.info):  # the app's truth wins
+            result.error = NOT_ACTING
+            log(f"⚠️  {task.id} [{run_id}] {NOT_ACTING} (no passes, no actions)")
         log(f"{task.id} [{run_id}] success={result.success} seconds={result.seconds} {result.metrics}")
         return result
     finally:
@@ -174,7 +198,8 @@ def run_suite(task_ids: Iterable[str], run_request: RunRequest,
               home: Path | None = None, log: Callable[[str], None] = lambda _: None, timeout_scale: float = 1.0,
               sweep: Callable[[str], None] | None = None) -> list[BenchResult]:
     """Run each task `repeats` times (seeds seed, seed+1, ...) and append every result to results_path.
-    At the end, `sweep(origin)` closes whatever is still open under the server's own address; by default
+    Stops early, with a log line, after ABORT_AFTER_NOT_ACTING results in a row where the agent did not act. At
+    the end, `sweep(origin)` closes whatever is still open under the server's own address; by default
     sweep_chrome_tabs when pages are closed at all (a close_page is given), else nothing."""
     sweep = sweep or (sweep_chrome_tabs if close_page is not None else None)
     tasks = [get_task(t) for t in task_ids]
@@ -183,14 +208,21 @@ def run_suite(task_ids: Iterable[str], run_request: RunRequest,
     own = server is None
     srv = (server or TaskServer()).start()
     results: list[BenchResult] = []
+    planned = [(task, r) for task in tasks for r in range(repeats)]
+    idle_streak = 0
     try:
-        for task in tasks:
-            for r in range(repeats):
-                res = run_task(task, run_request, open_url, label, srv, seed + r, ready_timeout, idle_grace,
-                               close_page, log, timeout_scale)
-                results.append(res)
-                with path.open("a", encoding="utf-8") as f:
-                    f.write(json.dumps(asdict(res), default=str) + "\n")
+        for i, (task, r) in enumerate(planned):
+            res = run_task(task, run_request, open_url, label, srv, seed + r, ready_timeout, idle_grace,
+                           close_page, log, timeout_scale)
+            results.append(res)
+            with path.open("a", encoding="utf-8") as f:
+                f.write(json.dumps(asdict(res), default=str) + "\n")
+            idle_streak = idle_streak + 1 if res.error == NOT_ACTING else 0
+            if idle_streak >= ABORT_AFTER_NOT_ACTING and i + 1 < len(planned):
+                skipped = ", ".join(t.id for t, _ in planned[i + 1:])
+                log(f"⛔ aborting the suite: the agent did not act on the last {idle_streak} requests "
+                    f"({', '.join(x.task for x in results[-idle_streak:])}); not run: {skipped}")
+                break
     finally:
         if sweep is not None:
             try:
@@ -243,13 +275,15 @@ def _key_metrics(task_id: str, runs: list[BenchResult]) -> dict[str, float | Non
 
 
 def render_table(results: Iterable[BenchResult]) -> str:
-    """One row per (task, label): success count, median seconds, median of each key metric."""
-    lines = ["| task | label | success | median s | key metrics (median) |", "|---|---|---|---|---|"]
+    """One row per (task, label): success count, runs that hit the time limit, median seconds, median of each key
+    metric."""
+    lines = ["| task | label | success | timed out | median s | key metrics (median) |", "|---|---|---|---|---|---|"]
     for (task, label), runs in sorted(_groups(results).items()):
         ok = sum(r.success for r in runs)
+        late = sum(bool(r.timed_out) for r in runs)
         metrics = ", ".join(f"{k} {_fmt(v)}" for k, v in _key_metrics(task, runs).items())
-        lines.append(f"| {task} | {label or '-'} | {ok}/{len(runs)} | {_fmt(_median([r.seconds for r in runs]))} "
-                     f"| {metrics} |")
+        lines.append(f"| {task} | {label or '-'} | {ok}/{len(runs)} | {late}/{len(runs)} "
+                     f"| {_fmt(_median([r.seconds for r in runs]))} | {metrics} |")
     return "\n".join(lines)
 
 

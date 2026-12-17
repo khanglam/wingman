@@ -254,8 +254,8 @@ def test_render_table_and_compare():
                r("reaction", "b", True, 12.0, median_ms=180.0, p90_ms=220.0, false_starts=0),
                r("form", "b", True, 40.0, fields_correct=5, seconds_to_submit=38.5)]
     table = render_table(results)
-    assert "| reaction | a | 1/2 | 25 | median_ms 460, p90_ms 650, false_starts 1 |" in table
-    assert "| form | b | 1/1 | 40 |" in table
+    assert "| reaction | a | 1/2 | 0/2 | 25 | median_ms 460, p90_ms 650, false_starts 1 |" in table
+    assert "| form | b | 1/1 | 0/1 | 40 |" in table
     cmp = compare(results, "a", "b")
     assert "| reaction | 1/2 | 1/1 | 25 | 12 | median_ms 460 -> 180" in cmp
     assert "| form | - | 1/1 | - | 40 |" in cmp
@@ -583,7 +583,6 @@ def test_catch_is_judged_on_the_last_finished_game():
     assert s["success"] is True and (m["caught"], m["missed"], m["key_downs"], m["games"]) == (20, 9, 40, 2)
     assert (m["first_game_caught"], m["first_game_missed"]) == (4, 25)
     assert score_catch([rep("ready"), *second, *first])["success"] is False
-    assert TASKS["catch"].timeout == 300
 
 
 def test_reaction_is_judged_on_the_last_finished_game():
@@ -907,7 +906,7 @@ def test_harness_runs_native_tasks_setup_request_check_teardown(tmp_path, monkey
     assert res.success and res.metrics == {"read": "4,042"} and res.kept == "/k" and res.request == "Work out 30."
     assert (res.setup, res.teardown, res.teardown_error) == ("made doc", "closed doc", "")
     assert json.loads((tmp_path / "r.jsonl").read_text())["task"] == "native-x"
-    assert "| native-x | lbl | 1/1 |" in render_table([res])
+    assert "| native-x | lbl | 1/1 | 0/1 |" in render_table([res])
 
 
 def test_harness_native_failures_still_tear_down(tmp_path, monkeypatch):
@@ -951,3 +950,76 @@ def test_harness_records_an_incomplete_teardown_without_touching_the_result(tmp_
     assert res.success and res.error == "" and "still open: Untitled 2" in res.teardown_error
     assert any("tear-down incomplete" in line for line in logs)
     assert json.loads((tmp_path / "r.jsonl").read_text())["teardown_error"] == res.teardown_error
+
+
+# --- time limits and an agent that does not act ---
+
+from wingman.bench.harness import NOT_ACTING, agent_did_not_act  # noqa: E402
+
+
+def test_routine_tasks_have_room_for_repairs_and_quick_tasks_keep_their_limits():
+    for tid in ("reaction", "whack", "tictactoe", "tictactoe-random", "catch"):
+        assert TASKS[tid].timeout == 420, tid
+    assert (TASKS["form"].timeout, TASKS["calc"].timeout, TASKS["textedit"].timeout) == (180, 120, 180)
+
+
+@pytest.mark.parametrize("info, page_events, idle", [
+    ({"passes": 0, "actions": 0}, 0, True),
+    ({"passes": 0, "actions": 0, "used_saved_skill": False, "used_skills": [], "fast_path": False}, None, True),
+    ({"passes": 1, "actions": 0}, 0, False),
+    ({"passes": 0, "actions": 3}, 0, False),
+    ({"passes": 0, "actions": 0, "used_saved_skill": True}, 0, False),  # a saved skill replayed at once
+    ({"passes": 0, "actions": 0, "fast_path": True}, 0, False),
+    ({"passes": 0, "actions": 0}, 4, False),  # the page saw something happen: trust the page
+    ({}, 0, False),                            # an agent without counters is not judged
+])
+def test_agent_did_not_act_is_judged_on_its_own_counters(info, page_events, idle):
+    assert agent_did_not_act(info, page_events) is idle
+
+
+def test_timed_out_is_recorded_and_shown(server, tmp_path):
+    [res] = run_suite(["reaction"], lambda r, t: {"passes": 9, "actions": 40, "timed_out": True}, FakePage(server),
+                      "x", results_path=tmp_path / "r.jsonl", server=server, idle_grace=0.1)
+    assert res.timed_out is True and res.error == ""
+    assert json.loads((tmp_path / "r.jsonl").read_text())["timed_out"] is True
+    assert "| reaction | x | 0/1 | 1/1 |" in render_table([res])
+
+
+def test_a_dead_agent_is_flagged_and_the_suite_stops_after_two(server, tmp_path):
+    calls, logs = [], []
+
+    def dead(request, timeout):
+        calls.append(request)
+        return {"passes": 0, "actions": 0, "used_saved_skill": False, "timed_out": False}
+
+    results = run_suite(["reaction", "whack", "catch", "tictactoe"], dead, FakePage(server), "x",
+                        results_path=tmp_path / "r.jsonl", server=server, idle_grace=0.1, log=logs.append)
+    assert [r.task for r in results] == ["reaction", "whack"] and len(calls) == 2
+    assert all(r.error == NOT_ACTING and not r.success for r in results)
+    assert sum("did not act" in line and "⚠️" in line for line in logs) == 2
+    assert any(line.startswith("⛔ aborting the suite") and "not run: catch, tictactoe" in line for line in logs)
+    assert len((tmp_path / "r.jsonl").read_text().splitlines()) == 2
+
+
+def test_one_idle_result_between_real_ones_does_not_stop_the_suite(server, tmp_path):
+    infos = iter([{"passes": 0, "actions": 0}, {"passes": 5, "actions": 12}, {"passes": 0, "actions": 0}])
+    results = run_suite(["reaction", "whack", "catch"], lambda r, t: next(infos), FakePage(server), "x",
+                        results_path=tmp_path / "r.jsonl", server=server, idle_grace=0.1)
+    assert [r.error for r in results] == [NOT_ACTING, "", NOT_ACTING]
+
+
+def test_a_native_task_whose_agent_did_not_act_is_flagged(tmp_path, monkeypatch):
+    events = []
+    failing = native_task(events, check=lambda ctx: {"success": False, "metrics": {"read": "0"}})
+    monkeypatch.setitem(TASKS, "native-x", failing)
+    [res] = run_suite(["native-x"], lambda r, t: {"passes": 0, "actions": 0}, lambda u: None, "x",
+                      results_path=tmp_path / "r.jsonl")
+    assert res.error == NOT_ACTING and events[-1] == ("teardown", "doc")
+    monkeypatch.setitem(TASKS, "native-x", native_task(events))  # the app shows it done: the counters are wrong
+    [res] = run_suite(["native-x"], lambda r, t: {"passes": 0, "actions": 0}, lambda u: None, "x",
+                      results_path=tmp_path / "r.jsonl")
+    assert res.success and res.error == ""
+    monkeypatch.setitem(TASKS, "native-x", failing)
+    [res] = run_suite(["native-x"], lambda r, t: {"passes": 0, "actions": 0, "used_skills": ["calc_times"]},
+                      lambda u: None, "x", results_path=tmp_path / "r.jsonl")
+    assert res.error == ""
