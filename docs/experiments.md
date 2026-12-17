@@ -1042,3 +1042,20 @@ repeating it.
 
 Verdict: naming by text helps where numbers were being confused, but it added a failure: a caption and its
 control share a text, an unresolved action did not stop the reply, and a submit went out after a skipped step.
+
+### Three seeds after the form fixes (00b8f3d), real apps, cold: 9 of 9
+
+| Task | Seed 1 | Seed 2 | Seed 3 | With labels only (dd74dcd) | Before labels (3e2cbb2) |
+|---|---|---|---|---|---|
+| calc | pass, 32 s | pass, 61 s | pass, 16 s | 35, 39, 18 s | 42, 65, 49 s |
+| form | pass, 20 s | pass, 19 s | pass, 19 s | 31, fail, 26 s | 25, 60, 40 s |
+| textedit | pass, 17 s | pass, 13 s | pass, 14 s | 19, 41, 18 s | 12, 14, 18 s |
+
+- The form is now filled and submitted in 4–6 s after the request is taken up, one submission each, on all three
+  seeds, including the one that needs the newsletter box ticked and the one that went out with the plan unset.
+- The model named its target by text in 22 of 44 element actions (12 of 54 before).
+- New mechanisms that acted for real: 5 nudged retries after a reply with no action; 1 reply cut short because
+  an action in it was not carried out; 11 plan checks, none fired. Two routine attempts in the nine runs (calc
+  seed 2, the slowest run at 61 s).
+
+Verdict: across three seeds the everyday tasks pass, mostly by the short route, in 13–61 s.
