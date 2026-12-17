@@ -223,18 +223,19 @@ class MacObserver:
             if _enable_web_accessibility(app, pid):
                 _wait_for_web_area(app, timeout=2.5)
 
-        page: list = []   # (role, element, interactive) inside a web page: listed first
+        pages: list[tuple[float, list]] = []  # (area, elements) per top-level web area: the page, side panels
         app_ui: list = []  # the app's own windows, toolbars, sheets
         menus: list = []   # the menu bar: listed last
         deadline = time.monotonic() + self.budget_s
         counts = {"interactive": 0, "text": 0}
 
-        def visit(el, depth: int, bucket: list) -> None:
+        def visit(el, depth: int, bucket: list, in_page: bool = False) -> None:
             if depth > 40 or time.monotonic() > deadline:
                 return
             role = _ax(el, "AXRole") or ""
-            if role == "AXWebArea":
-                bucket = page
+            if role == "AXWebArea" and not in_page:  # an iframe's web area stays with its page
+                bucket, in_page = [], True
+                pages.append((_area(el), bucket))
             interactive = role in INTERACTIVE_ROLES
             is_text = role in TEXT_ROLES
             if (interactive and counts["interactive"] < self.max_elements) or (is_text and counts["text"] < self.max_text):
@@ -245,7 +246,7 @@ class MacObserver:
             if role in ("AXMenuBarItem",):
                 return  # don't expand closed menus
             for child in _ax(el, "AXChildren") or []:
-                visit(child, depth + 1, bucket)
+                visit(child, depth + 1, bucket, in_page)
 
         window = _ax(app, "AXFocusedWindow") or next(iter(_ax(app, "AXWindows") or []), None)
         if window is not None:
@@ -257,14 +258,36 @@ class MacObserver:
         if menubar is not None:
             for item in _ax(menubar, "AXChildren") or []:
                 visit(item, 0, menus)
-        if page and self.browser_trim and self._bundle(pid) in BROWSER_BUNDLES:
+        browser = self._bundle(pid) in BROWSER_BUNDLES
+        page, side = main_page(pages) if browser else ([e for _, els in pages for e in els], [])
+        if page and self.browser_trim and browser:
             out, self._hidden = trim_browser_chrome(page, app_ui, menus)
+            self._hidden += side
         else:
-            out = page + app_ui + menus
+            out = page + side + app_ui + menus
         self._content = len(page) if page else len(app_ui)
         for i, e in enumerate(out, 1):
             e.id = i
         return out
+
+
+def main_page(pages: list[tuple[float, list[Element]]]) -> tuple[list[Element], list[Element]]:
+    """(the page, the rest) among a browser window's web areas: the largest is the page; the others are panels
+    docked beside it (e.g. Chrome's "Customize Chrome" side panel), whose content is not the page's."""
+    if not pages:
+        return [], []
+    biggest = max(range(len(pages)), key=lambda i: pages[i][0])
+    return pages[biggest][1], [e for i, (_, els) in enumerate(pages) if i != biggest for e in els]
+
+
+def _area(el) -> float:
+    from ApplicationServices import AXValueGetValue, kAXValueCGSizeType
+
+    size = _ax(el, "AXSize")
+    if size is None:
+        return 0.0
+    ok, s = AXValueGetValue(size, kAXValueCGSizeType, None)
+    return float(s.width * s.height) if ok else 0.0
 
 
 def trim_browser_chrome(page: list[Element], app_ui: list[Element],

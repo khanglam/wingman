@@ -29,6 +29,7 @@ class Literal:
     match: str    # "part": a substring is enough · "equal": the whole text
     line: int
     fold: bool = True  # case-insensitive
+    role: str = ""     # a w.find filter's role ("" = any): the text must be on an element of that role
 
 
 def screen_literals(code: str) -> list[Literal]:
@@ -73,11 +74,13 @@ def _from_call(node: ast.Call) -> list[Literal]:
         return [Literal(s, "message", "text", "part", line) for s in _strings(node.args[0])]
     if name == "find":
         given = dict(zip(FIND_PARAMS, node.args)) | {k.arg: k.value for k in node.keywords if k.arg}
+        roles = _strings(given.get("role", ast.Constant(None)))
+        role = roles[0] if len(roles) == 1 else ""
         out = []
         for param in ("text", "label", "value"):
             for s in _strings(given.get(param, ast.Constant(None))):
                 out.append(Literal(s, "filter", param, "equal" if param == "value" else "part", line,
-                                   fold=param != "value"))
+                                   fold=param != "value", role=role))
         return out
     if name in ("startswith", "endswith") and node.args:
         field = _field(node.func.value)
@@ -108,7 +111,15 @@ def _texts(field: str, labels, values) -> list[str]:
     return list(labels) if field == "label" else list(values) if field == "value" else [*labels, *values]
 
 
-def found(lit: Literal, labels, values) -> bool:
+def _role(role: str) -> str:
+    return role.strip().lower().removeprefix("ax")
+
+
+def found(lit: Literal, labels, values, roles: dict | None = None) -> bool:
+    """Is the literal's text on screen (where it is looked for: its field, and its role when it has one)?
+    roles: role (lowercase, no AX) -> (labels, values) seen on elements of that role."""
+    if lit.role and roles is not None:
+        labels, values = roles.get(_role(lit.role), ((), ()))
     want = lit.text.lower() if lit.fold else lit.text
     for t in _texts(lit.field, labels, values):
         t = t.lower() if lit.fold else t
@@ -158,15 +169,18 @@ def check(code: str, labels, values) -> Grounding:
     return Grounding(missing, appeared, hints)
 
 
-def precheck(code: str, labels, values, request: str = "") -> list[str]:
+def precheck(code: str, labels, values, request: str = "", roles: dict | None = None) -> list[str]:
     """Problems found before running: w.find filters for texts that are not on the screen now and that the
-    request does not mention. Messages (has_text, wait_for) are left alone: they may appear later."""
+    request does not mention. With `roles`, a filter with a role must match an element of that role (on the catch
+    page, find(role="StaticText", text="Ready") ran because "ready" was somewhere else on screen). Messages
+    (has_text, wait_for) are left alone: they may appear later."""
     problems = []
     told = request.lower()
     for lit in screen_literals(code):
-        if lit.kind != "filter" or found(lit, labels, values) or lit.text.lower() in told:
+        if lit.kind != "filter" or found(lit, labels, values, roles) or lit.text.lower() in told:
             continue
-        problem = f'line {lit.line}: w.find({lit.field}="{lit.text}") matches nothing on the screen now'
+        on = f'role="{lit.role}", ' if lit.role else ""
+        problem = f'line {lit.line}: w.find({on}{lit.field}="{lit.text}") matches nothing on the screen now'
         if problem not in problems:
             problems.append(problem)
     return problems

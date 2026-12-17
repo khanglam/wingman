@@ -35,7 +35,7 @@ def test_parse_line_kinds():
     assert isinstance(a, Action) and a.keys == "cmd+n"
     assert parse_line("```json") is None
     assert parse_line("Sure, here you go") is None
-    assert parse_line('{"action": "fly"}') is None
+    assert parse_line('{"action": "fly"}').name == "fly"  # reported back as not an action, not silently dropped
 
 
 def test_system_prompt_variants():

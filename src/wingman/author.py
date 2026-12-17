@@ -92,8 +92,8 @@ e.g. "In Safari, cmd+l focuses the address bar". No lessons about this specific 
 
 RETHINK_SYSTEM = """An assistant operating a Mac app for a user is stuck: it keeps trying without getting closer to
 what the user asked. Look at the request, the screen and what it tried, and say what is going wrong and what to
-try instead. 1 to 3 short sentences, concrete (name the element, the key, or the order of steps). Reply with the
-advice only."""
+try instead. 1 to 3 short plain sentences, concrete (name the element, the key, or the order of steps). Reply
+with the advice only: plain text, no JSON, no lists."""
 
 
 VERIFY_SYSTEM = """You check whether an assistant operating a Mac really finished what the user asked. You get the
@@ -207,16 +207,24 @@ def generalize(client, request: str, app: str, steps: list[dict]) -> dict:
     return {"reusable": _truthy(data.get("reusable")), "name": name, "description": description, "params": params}
 
 
-def rethink(client, request: str, screen_text: str, history: list[str], check: str = "", app: str = "") -> str:
-    """Short advice for a stuck task: what is going wrong and what to try instead (at most 3 sentences)."""
+def rethink(client, request: str, screen_text: str, history: list[str], check: str = "", app: str = "",
+            failures: str = "") -> str:
+    """Short advice for a stuck task: what is going wrong and what to try instead (at most 3 sentences, plain)."""
     parts = [f"REQUEST: {request}"]
     if check:
         parts.append(f"ITS OWN LAST LOOK AT THE SCREEN: {check}")
+    if failures:
+        parts.append(f"WHY ITS PROGRAMS FAILED: {failures}")
     parts.append("WHAT IT TRIED (oldest first):\n" + ("\n".join(history[-20:]) or "(nothing yet)"))
     parts.append(screen_block(app, screen_text))
     reply = client.complete(RETHINK_SYSTEM, "\n\n".join(parts))
     text = re.sub(r"<think>.*?</think>", "", reply, flags=re.DOTALL)
     text = re.sub(r"```\w*|```", "", text)
+    if text.strip().startswith(("{", "[")):  # asked for plain text, got JSON: keep its longest piece of text
+        try:
+            text = max(_strings_in(json.loads(text.strip())), key=len, default="")
+        except ValueError:
+            pass
     text = " ".join(text.split()).strip().strip('"')
     text = re.sub(r"^(advice|answer)\s*:\s*", "", text, flags=re.IGNORECASE)
     sentences = re.split(r"(?<=[.!?])\s+", text)
@@ -237,6 +245,16 @@ def verify_completion(client, request: str, screen_text: str, history: list[str]
     if not complete and not missing:
         missing = "no on-screen evidence that the request is complete"
     return {"complete": complete, "evidence": evidence, "missing": "" if complete else missing}
+
+
+def _strings_in(data) -> list[str]:
+    if isinstance(data, str):
+        return [data]
+    if isinstance(data, dict):
+        return [s for v in data.values() for s in _strings_in(v)]
+    if isinstance(data, list):
+        return [s for v in data for s in _strings_in(v)]
+    return []
 
 
 def triage(client, request: str) -> tuple[str, str]:

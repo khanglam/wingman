@@ -235,6 +235,7 @@ class World:
         # appeared on screen. Dicts, not sets, to keep that order.
         self.seen_labels: dict[str, None] = {}
         self.seen_values: dict[str, None] = {}
+        self.seen_roles: dict[str, tuple[dict, dict]] = {}  # role (lowercase, no AX) -> (labels, values) seen on it
         self._started = clock()
         self._obs: Observation | None = None
         # What wait_change() compares against: the last read, or the screen just before the last action.
@@ -348,8 +349,9 @@ class World:
     def double_click(self, el: El) -> bool:
         return self._act(Action("double_click"), el)
 
-    def type(self, text: str, el: El | None = None) -> bool:
-        return self._act(Action("type", text=str(text)), el)
+    def type(self, text: str, el: El | None = None, append: bool = False) -> bool:
+        """Into a field: replaces what is in it (append=True adds to it)."""
+        return self._act(Action("type", text=str(text), append=bool(append)), el)
 
     def key(self, keys: str) -> bool:
         return self._act(Action("key", keys=str(keys).strip().lower()), None)
@@ -616,10 +618,15 @@ class World:
                 self._changed_at = self.clock()
             self._last_sig = sig
         for e in obs.elements:
+            if not (e.label or e.value):
+                continue
+            labels, values = self.seen_roles.setdefault(e.role.lower().removeprefix("ax"), ({}, {}))
             if e.label:
                 self.seen_labels.setdefault(e.label)
+                labels.setdefault(e.label)
             if e.value:
                 self.seen_values.setdefault(e.value)
+                values.setdefault(e.value)
         return obs
 
     def seen_texts(self) -> list[str]:

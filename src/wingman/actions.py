@@ -35,6 +35,7 @@ class Action:
     risky: bool = False
     button: str = "left"  # click_at
     count: int = 1        # click_at: 2 = double click
+    append: bool = False  # type: add to the field's text instead of replacing it
 
     @property
     def targets_screen(self) -> bool:
@@ -45,7 +46,8 @@ class Action:
             "click": lambda: f"click {self._target()}",
             "double_click": lambda: f"double-click {self._target()}",
             "right_click": lambda: f"right-click {self._target()}",
-            "type": lambda: f"type {self.text!r}" + (f" into {self._target()}" if self.targets_screen else ""),
+            "type": lambda: f"{'append' if self.append else 'type'} {self.text!r}"
+                            + (f" into {self._target()}" if self.targets_screen else ""),
             "key": lambda: f"press {self.keys}",
             "select": lambda: f"choose {self.text!r} in {self._target()}",
             "adjust": lambda: f"adjust {self._target()} by {self.dy}",
@@ -153,6 +155,7 @@ def parse_action(raw: str) -> Action:
         if not isinstance(data.get("text"), str) or data["text"] == "":
             raise ActionParseError("type needs a non-empty 'text'")
         a.text = data["text"]
+        a.append = data.get("append") is True
     elif kind == "select":
         if a.element is None or not isinstance(data.get("text"), str) or not data["text"].strip():
             raise ActionParseError('select needs "element" and the option\'s "text"')

@@ -111,7 +111,7 @@ def develop(coder, goal: str, new_world: Callable[[dict | None], World], attempt
             problem = problem if problem.startswith(SAME_PROGRAM) else f"{SAME_PROGRAM}\n{problem}"
             continue
         previous = dev.code = new
-        unfounded = grounding.precheck(new, look.seen_labels, look.seen_values, goal)
+        unfounded = grounding.precheck(new, look.seen_labels, look.seen_values, goal, look.seen_roles)
         if unfounded:
             attempt.problem = problem = ("not run, because " + "; ".join(unfounded)
                                          + ". Use only texts shown in SCREEN NOW or given in the request.")

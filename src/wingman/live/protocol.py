@@ -15,7 +15,7 @@ import json
 from dataclasses import dataclass, field
 from typing import Iterable, Iterator
 
-from wingman.actions import Action, ActionParseError, parse_action
+from wingman.actions import KINDS, SKILL_KINDS, Action, ActionParseError, parse_action
 
 LIVE_SYSTEM = """You are Wingman, a live assistant that operates this Mac for the user while they watch.
 You get a numbered list of on-screen UI elements{vision_note}. {audio_note}
@@ -28,14 +28,16 @@ Write ONE JSON object per line, no other text. Each line is executed the moment 
 Set "complete": true ONLY if the request is fully satisfied right now (then write nothing else).
 Then write ALWAYS at least one action (or a "say" line if you truly cannot help). Write only actions you can do
 without seeing their result first (at most {max_batch}); you see the screen again right after they run.
-No explanations and no thoughts: just the check line and the action lines.
+No explanations and no thoughts: just the check line and the action lines. One reply is one look at the screen:
+the check line comes first, a second check line ends the reply, and an action is never repeated in it.
 If the app you need is not in front, start with open_app.
 
 {{"action": "click", "element": 12}}
 {{"action": "click", "x": 640, "y": 300}}{coord_note}
 {{"action": "double_click", "element": 5}}
 {{"action": "right_click", "element": 5}}
-{{"action": "type", "text": "hello", "element": 3}}   ("element" optional: clicked first; "\\n" = Return)
+{{"action": "type", "text": "hello", "element": 3}}   (into a field: replaces what is in it; add "append": true to add
+to it; "element" optional; "\\n" = Return)
 {{"action": "key", "keys": "cmd+n"}}   (return, esc, tab, space, delete, arrows, cmd/shift/alt/ctrl+<key>)
 {{"action": "select", "element": 7, "text": "Medium"}}   (choose an option in a pop-up menu or drop-down)
 {{"action": "scroll", "dy": -5}}   (negative = down)
@@ -158,6 +160,13 @@ class Check:
 
 
 @dataclass
+class Unknown:
+    """An action name that is not in the vocabulary (e.g. "triple_click"): reported back, not silently dropped."""
+
+    name: str
+
+
+@dataclass
 class Look:
     """The brain wants a screenshot on the next pass; full: also the browser's own toolbar, bookmarks and menus."""
 
@@ -232,4 +241,8 @@ def parse_line(line: str) -> Action | Heard | Say | Check | SkillCall | Automate
     try:
         return parse_action(line)
     except ActionParseError:
+        kind = data.get("action") if isinstance(data, dict) else None
+        known = KINDS | SKILL_KINDS | {"say", "skill", "automate", "watch", "look"}
+        if isinstance(kind, str) and kind.strip() and kind.strip().lower() not in known:
+            return Unknown(kind.strip()[:40])
         return None

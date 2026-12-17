@@ -10,6 +10,7 @@ finishes is only a candidate until the brain's next look at the screen confirms 
 from __future__ import annotations
 
 import queue
+import re
 import threading
 import time
 from collections import Counter
@@ -28,7 +29,10 @@ NO_CHANGE_MARK = " (but NOTHING changed"  # what the session appends to an actio
 
 MACRO_MIN_STEPS, MACRO_MAX_STEPS = 2, 25
 MEMORY_SAVE_EVERY = 30.0  # seconds: a skill running for hours keeps its memory if Wingman crashes
-RECORDED_FIELDS = ("kind", "text", "keys", "dy", "app", "url", "risky")
+RECORDED_FIELDS = ("kind", "text", "keys", "dy", "app", "url", "risky", "append")
+RELOAD_KEYS = {"cmd+r", "cmd+shift+r", "f5"}
+RESET_WORDS = re.compile(r"\b(reload|refresh|reset|new game|start over|play again|try again|retry|clear form|undo)\b",
+                         re.IGNORECASE)
 
 
 class Learner:
@@ -93,6 +97,9 @@ class Task:
     verified: bool = False                # the deliberate model confirmed completion from the screen
     verdict: dict | None = None           # its latest verdict: complete, evidence, missing
     rejected: int = 0                     # completion claims rejected since the last escalation
+    claims_rejected: int = 0              # all of them, this task
+    routine_problem: str = ""             # why the last routine attempt failed, for advice when stuck
+    unclean: str = ""                     # why its steps are not a clean demonstration to save as a macro
     triaged: bool = False
     used_skills: list = field(default_factory=list)  # saved skills that ran (not one written in this task)
 
@@ -160,8 +167,10 @@ class SkillDriver:
         task.steps.extend(task.batch if success else [])
         seconds = self.session.clock() - task.started
         skill_name = self._credit(task, success)
+        no_macro = self._not_clean(task) if success and task.method == "step" else ""
         score = {
             "request": task.goal, "app": task.app, "method": task.method or "none", "skill": skill_name,
+            "no_macro": no_macro or None,
             "used_skills": list(task.used_skills), "fast_path": task.fast_path,
             "success": success, "verified": task.verified, "seconds": round(seconds, 2), "passes": task.passes,
             "actions": task.actions, "models": self._model_names(),
@@ -173,13 +182,20 @@ class SkillDriver:
         self.last_score = score
         self.finished += 1  # last: whoever waits on it also finds the learning jobs already queued
 
+    @staticmethod
+    def _not_clean(task: Task) -> str:
+        """Why this run is not a clean demonstration (no macro is saved from it; the next clean run will be)."""
+        if task.claims_rejected:
+            return "a completion claim was rejected along the way"
+        return task.unclean
+
     def _trusted(self, task: Task, success: bool) -> bool:
         """A success worth learning from: confirmed from the screen, or claimed where nothing can confirm it."""
         return success and (task.verified or self.verifier is None)
 
     def _learn(self, task: Task, success: bool, summary: str) -> None:
         if (self._trusted(task, success) and task.method == "step" and task.learnable and not task.corrected
-                and self.skills is not None
+                and not self._not_clean(task) and self.skills is not None
                 and MACRO_MIN_STEPS <= len(task.steps) <= MACRO_MAX_STEPS and task.goal):
             self.learner.submit("learning a skill", lambda: self._learn_macro(task))
         if task.actions and self.memory is not None and self.deliberate is not None and task.goal:
@@ -276,7 +292,25 @@ class SkillDriver:
             task.learnable = False  # a click on empty space cannot be found again
             return
         data = {k: v for k, v in action.to_dict().items() if k in RECORDED_FIELDS}
-        task.batch.append({"action": data, "target": locator_for(obs, target).to_dict() if target else None})
+        step = {"action": data, "target": locator_for(obs, target).to_dict() if target else None}
+        task.unclean = task.unclean or self._redo(task, action, target, step)
+        task.batch.append(step)
+
+    @staticmethod
+    def _redo(task: Task, action: Action, target, step: dict) -> str:
+        """Why this step makes the run a poor demonstration to replay, or "": starting over after earlier work, or
+        doing a step again."""
+        earlier = task.steps + task.batch
+        if not earlier:
+            return ""
+        label = f"{getattr(target, 'label', '')} {getattr(target, 'value', '')}"
+        if ((action.kind == "key" and action.keys in RELOAD_KEYS) or action.kind == "open_url"
+                or (action.kind in ("click", "double_click") and RESET_WORDS.search(label))):
+            return "it reloaded or started over after earlier steps"
+        if action.kind == "type" and not action.append and step["target"] is not None and any(
+                s["action"].get("kind") == "type" and s["target"] == step["target"] for s in earlier):
+            return "it typed into the same field twice"
+        return ""
 
     def commit_batch(self, changed: bool | None) -> None:
         """After the next read: keep the last batch's steps if the app changed, drop them if nothing did."""
@@ -362,6 +396,7 @@ class SkillDriver:
         task = self._task()
         self.advise(missing)
         task.rejected += 1
+        task.claims_rejected += 1
         if task.rejected < 2:
             return ""
         task.rejected = 0
@@ -465,6 +500,7 @@ class SkillDriver:
         task.routine_attempts += len(dev.attempts)
         task.actions += dev.actions
         if not dev.success:
+            task.routine_problem = dev.problem or task.routine_problem
             sess.recent.append(f"repaired skill {skill.name} -> did not work either: {dev.problem}")
             return max(dev.actions, 1)
         task.candidate = (dev.code, dev.world, goal, dev.result.seconds)
@@ -528,7 +564,7 @@ class SkillDriver:
             look = self.world()
             screen, app = look.describe(), look.app()
             advice = author.rethink(self.deliberate, task.goal or "; ".join(sess.requests[-1:]), screen,
-                                    sess.recent[task.recent_start:], task.last_check, app)
+                                    sess.recent[task.recent_start:], task.last_check, app, task.routine_problem)
         except Halt:
             return 0
         except Exception as e:  # noqa: BLE001 - no advice; the ladder goes on
@@ -615,6 +651,8 @@ class SkillDriver:
             line = f"automate -> failed: {dev.problem}"
         else:
             line = f"ran a routine -> failed after {task.routine_attempts} tries: {dev.problem}"
+        if not dev.success and dev.problem:
+            task.routine_problem = dev.problem
         sess.recent.append(line)
         if r is not None and (dev.success or dev.halted):
             sess.log(f"🤖 {line}  ({r.seconds:.1f}s, {r.actions} actions)")

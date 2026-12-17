@@ -30,7 +30,7 @@ from wingman.actions import Action
 from wingman.config import Settings
 from wingman.control import Control
 from wingman.live.protocol import (EARLY_SAFE_KINDS, SCREEN_REPLACING_KINDS, Automate, Check, Heard, LiveContext, Look,
-                                   Say, SkillCall, Watch, lines, live_system_prompt, parse_line)
+                                   Say, SkillCall, Unknown, Watch, lines, live_system_prompt, parse_line)
 from wingman.live.screen_stream import ScreenStream
 from wingman.live.skill_driver import SkillDriver
 from wingman.perception import Geometry, Observation, draw_marks, resize_to_width
@@ -289,7 +289,8 @@ class LiveSession:
         first_line_at = None
         executed, heard, done = 0, False, False
         pending = None  # a skill, a routine or a repair to run once the stream is closed
-        look = asked = False
+        look = asked = checked = False
+        done_here: set = set()  # actions already run in this reply: a repeat is dropped
         last_action_at = started
         raw: list[str] = []
         try:
@@ -311,6 +312,9 @@ class LiveSession:
                         self.skills.heard(item.text)
                         self.log(f"🗣  {item.text}")
                 elif isinstance(item, Check):
+                    if not early and (checked or executed):
+                        break  # re-evaluating without a new look: the rest waits for the next pass
+                    checked = True
                     if not early:
                         self.skills.checked(item.text)
                     if item.complete and not early and (self._task_actions or executed or self.steps):
@@ -322,6 +326,9 @@ class LiveSession:
                     if not early and self.skills.verifying:
                         pending = item  # a routine said it finished, the screen says otherwise: repair it
                         break
+                elif isinstance(item, Unknown):
+                    self.recent.append(f"{item.name} -> not done: that is not an action here (type into a field "
+                                       "replaces what is in it)")
                 elif isinstance(item, Look):
                     look = not early
                     self._full_next = look and item.full
@@ -353,6 +360,11 @@ class LiveSession:
                         break
                     if executed >= self.s.live_max_batch:
                         break
+                    same = (item.kind, item.element, item.x, item.y, item.text, item.keys, item.app, item.url, item.dy)
+                    if same in done_here:
+                        self.log(f"   (dropped a repeat in the same reply: {item.describe()})")
+                        continue
+                    done_here.add(same)
                     if self.control.takeover_pauses and not self.control.wait_user_idle():
                         self.control.paused.set()  # you kept moving the mouse: treat it as taking over
                         break

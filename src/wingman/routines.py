@@ -77,7 +77,8 @@ w.has_text("X wins") -> bool         True if any element's text contains it (cas
                                      seen, compare the elements themselves (no "" squares left, a line of 3 marks)
 w.texts() -> list of str             every text on screen
 w.click(el) / w.double_click(el)     -> True if it was carried out
-w.type("text", el=None)              types into el (or wherever the cursor is); "\\n" presses Return
+w.type("text", el=None)              types into el, replacing what is in it (append=True adds to it), or
+                                     wherever the cursor is; "\\n" presses Return
 w.key("return")                      also "esc", "tab", "space", "delete", arrows, "cmd+n", "cmd+shift+t"
 w.scroll(dy, el=None)                negative = down
 w.select(el, "Medium")               choose an option in a pop-up menu or drop-down
@@ -261,7 +262,7 @@ class RoutineAPI:
     def wait_for(self, text, timeout=5.0): return self._call("wait_for", text, timeout)
     def click(self, el): return self._call("click", el)
     def double_click(self, el): return self._call("double_click", el)
-    def type(self, text, el=None): return self._call("type", text, el)
+    def type(self, text, el=None, append=False): return self._call("type", text, el, append)
     def key(self, keys): return self._call("key", keys)
     def scroll(self, dy, el=None): return self._call("scroll", dy, el)
     def open_app(self, name): return self._call("open_app", name)
