@@ -94,9 +94,9 @@ def test_flags_map_onto_the_engine_and_listen_is_gone(tmp_path):
     config = tmp_path / "config.toml"
     config.write_text(f'home = "{tmp_path}"\n')
     args = build_parser().parse_args(["run", "do it", "--max-steps", "5", "--confirm", "all", "--no-learn",
-                                      "--model", "qwen3-vl", "--config", str(config)])
+                                      "--model", "qwen3-vl-fast", "--config", str(config)])
     s = _settings(args)
-    assert (s.live_max_steps, s.confirm, s.learn, s.live_model) == (5, "all", False, "qwen3-vl")
+    assert (s.live_max_steps, s.confirm, s.learn, s.live_model) == (5, "all", False, "qwen3-vl-fast")
     with pytest.raises(SystemExit):
         build_parser().parse_args(["listen"])
     with pytest.raises(SystemExit):

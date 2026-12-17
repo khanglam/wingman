@@ -8,7 +8,7 @@ def test_builtin_defaults_without_a_file(tmp_path):
     assert s.default_model == "qwen4" and s.live_model == "qwen4"
     assert s.role_profile("deliberate").name == s.role_profile("coder").name == "qwen4-think"
     assert s.role_profile("triage").name == "qwen4" and s.role_profile("verify").name == "qwen4-think"
-    assert set(s.models) == {"qwen4", "qwen4-think", "qwen3-vl-fast", "qwen3-vl", "claude"}
+    assert set(s.models) == {"qwen4", "qwen4-think", "qwen3-vl-fast", "claude"}
     assert s.profile().provider == "ollama"
     assert s.profile().base_url == "http://localhost:11434"
     assert s.profile("claude").api_key_env == "ANTHROPIC_API_KEY"
@@ -22,12 +22,12 @@ speed = "fast"
 provider = "openai"
 base_url = "http://localhost:8080/v1"
 model = "llava"
-[models.qwen3-vl]
-model = "qwen3-vl:32b-instruct-q8_0"
+[models.qwen3-vl-fast]
+model = "qwen3-vl:30b-a3b-instruct-q8_0"
 """)
     assert s.profile().model == "llava" and s.profile().base_url == "http://localhost:8080/v1"
-    assert s.profile("qwen3-vl").model == "qwen3-vl:32b-instruct-q8_0"
-    assert s.profile("qwen3-vl").coord_scale == 1000  # merged with the built-in
+    assert s.profile("qwen3-vl-fast").model == "qwen3-vl:30b-a3b-instruct-q8_0"
+    assert s.profile("qwen3-vl-fast").coord_scale == 1000  # merged with the built-in
     assert s.settle_seconds == 0.2
 
 

@@ -435,3 +435,28 @@ tree were being killed. The real-page rerun of tic-tac-toe is still to do.
 Verdict: tic-tac-toe is fixed. Catch shows the whole chain works (triage, write, reject a false success, repair,
 play, verify, save) but the program is slow per round. Next: make pixel searches fast inside Wingman, tell
 authors to keep a real-time loop light, and let a saved routine be improved by practice against its own score.
+
+## Which model for the reactive role (measured after restarting Ollama's server; quiet GPU)
+
+| Prompt, nothing reusable | qwen4 (thinking off) | qwen3-vl 30B-A3B |
+|---|---|---|
+| ~630 tokens | 0.75 s | 0.49 s |
+| ~1,240 tokens | 1.32 s | 0.93 s |
+| ~2,460 tokens | 2.60 s | 1.96 s |
+| ~4,880 tokens | 5.22 s | 4.74 s |
+| Read rate | ~950 tokens/s | ~1,300 tokens/s |
+| Output, 60 tokens | 54 tokens/s | 112 tokens/s |
+
+- qwen3-vl reuses a shared prefix by itself (2,000 shared + 300 new tokens: 0.41 s; with a new 768 px image
+  2.53 s against 4.65 s uncached). qwen4 needs the separate read of the stable part (stable=) to do the same
+  when a screenshot is attached.
+- **The two cannot stay loaded together on this machine.** Loaded sizes: qwen4 20.7 GiB, qwen3-vl 19.0 GiB.
+  Ollama's scheduler checks free system RAM, not GPU memory, and evicts one to load the other, at any context
+  size tried. Each switch costs a 5–10 s reload. OLLAMA_MAX_LOADED_MODELS is not the limit.
+- Verdict: qwen4 in every role. qwen3-vl would start a step about 0.15 s sooner and writes twice as fast, but a
+  single reload for the checker or coder costs more than 30 steps of that advantage, and its judgment was the
+  weak point all night. It would only make sense filling every role.
+
+Housekeeping that follows from this: `qwen3-vl:32b-instruct-q4_K_M` (20 GB; 2 minutes per program, 0 of 3 on
+the first coder test, lost every game as the step brain) is removed from Ollama and its built-in profile is
+gone. `qwen3-vl:30b-a3b-instruct-q4_K_M` stays installed as a fallback profile (`qwen3-vl-fast`).

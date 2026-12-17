@@ -77,7 +77,6 @@ BUILTIN_MODELS: dict[str, dict] = {
                     "max_tokens": 8000},  # thinking counts toward it: 4000 cut routines off
     "qwen3-vl-fast": {"provider": "ollama", "model": "qwen3-vl:30b-a3b-instruct-q4_K_M", "vision": True,
                       "coord_scale": 1000},
-    "qwen3-vl": {"provider": "ollama", "model": "qwen3-vl:32b-instruct-q4_K_M", "vision": True, "coord_scale": 1000},
     # Thinking cannot be turned off on Opus 5.5; low effort keeps it short for time to first action.
     "claude": {"provider": "anthropic", "model": "claude-opus-5-5", "api_key_env": "ANTHROPIC_API_KEY", "vision": True,
                "effort": "low", "fallbacks": "default", "input_usd_per_mtok": 4.0, "output_usd_per_mtok": 20.0,
