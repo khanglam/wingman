@@ -724,3 +724,30 @@ deterministic, so each cell is one sample.
 Verdict: use both. Start with fast attempts without thinking; after a few failures give one attempt to the
 thinking profile at temperature 0 with a larger limit; if that one is cut off, go back to fast attempts. Never
 raise the temperature of a thinking call.
+
+### Real run on the engine with several actions per reply and the fast coder (fd86bed), cold
+
+`wingman bench calc textedit form catch --fresh --coder qwen4-code` (thinking off, the model card's sampling).
+Screen capture: 802 of 802 frames, none slow. Nothing else was using the desktop or the GPU.
+
+| Task | Result (ground truth) | Whole task | What happened |
+|---|---|---|---|
+| calc (51 × 17) | **pass**: display 867 | 22 s (failed at 125 s before) | One reply: 5, 1, Multiply, 1, 7, Equals. Verified from the display and "Last Expression". |
+| textedit | **pass**: exact | 9.0 s | One typing action. Tear-down logged "closed 2 documents, quit TextEdit". |
+| form | **pass**: 5 of 5, one submission | 26 s | Same as the last run. |
+| catch | **fail**: caught 5 of 29, **0 key presses** | 136 s | Three programs in 14 s each: one sent back before running (it waited for "Game over", which is not on the page), one stalled, the third ran a whole game and was accepted. It never moved the paddle. |
+
+- Why the third catch program pressed no keys: it only acted when it had found both red and green, and it
+  never found green. On this display the page's pure green reads back from a capture as roughly (117, 251, 76)
+  (the display's colour space, as measured earlier for red: (234, 51, 35)), which is outside the tolerance of
+  both greens it tried, (0, 255, 0) and (34, 177, 76). Its loop itself was lean (elements every 20 rounds) and
+  ran at 9.7 rounds a second.
+- The verifier accepted the run because the game did end and the request sets no score to reach. A program that
+  was blind for a whole run was saved as a skill.
+- The macro saved from calc is `multiply_calculator()` with no parameters: it replays 5, 1, ×, 1, 7, = whatever
+  numbers a later request names.
+
+Verdict: everyday tasks on native apps and the web pass in 9–26 s, including the one that failed before. For
+pixel work two things are missing: colours that match what the page says (captures should be converted to
+sRGB, and colours should be searchable by name), and a check that a program's searches actually found
+something before its run counts.
