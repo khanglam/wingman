@@ -1246,3 +1246,25 @@ Outcome details (MacExecutor.execute raises RuntimeError "could not scroll: <det
 - `this view cannot be scrolled from here: <methods tried>`
 - scroll_to: `asked the app to scroll that element into view, but it is still not visible`,
   `that element cannot be scrolled into view`, `no element to scroll to`
+
+### Final full benchmark of the night (7b53b95), cold: 8 of 8
+
+With the window guard, the new web scrolling, `find`, and the practice changes in. One uninterrupted run on a
+desktop with nothing else running; 1,593 of 1,593 frames captured; no task timed out. Every task logged its
+target ("🎯 working in Google Chrome: Wingman bench: Catch - Google Chrome", "… Calculator: Calculator",
+"… TextEdit: Untitled 2").
+
+| Task | Result | Whole task |
+|---|---|---|
+| tictactoe (medium) | pass, won the first game | 75 s |
+| tictactoe-random | pass, won the first game | 57 s |
+| reaction | pass, 10 of 10, median 48 ms | 71 s |
+| whack | pass, 35 of 35, median 70 ms | 51 s |
+| catch | pass by the 50 % bar: caught 17 of 29 | 68 s |
+| form | pass, 5 of 5 | 18 s |
+| calc | pass, 867 | 35 s |
+| textedit | pass, exact | 12 s |
+
+Four full cold runs on consecutive states of the engine: 7, 8, 8 and 8 of 8. Catch in those: 28, 29, 28 and 17
+of 29: the first program the coder writes varies in quality from run to run, and nothing yet makes a mediocre
+but passing one better.
