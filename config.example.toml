@@ -6,14 +6,19 @@ default_model = "qwen4"           # used by run, chat and live
 # Roles: any profile name below (or a built-in one) can fill any role.
 live_model = "qwen4"              # "reactive": decides each step while it watches the screen
 deliberate_model = "qwen4-think"  # "deliberate": writes lessons, names skills, gives advice when stuck
-coder_model = "qwen4-think"       # "coder": writes routines; empty = same as deliberate_model
-triage_model = ""                 # steps or routine, one short call per request; empty = live_model
+coder_model = "qwen4-code"        # "coder": writes routines, fast (thinking off, the model card's sampling)
+coder_deep_model = "qwen4-think"  # one attempt after coder_deep_after failed fast ones in a row ("" = never)
+coder_deep_after = 3
+triage_model = ""                 # steps, routine or watch: one short call per request; empty = live_model
 verify_model = ""                 # checks "it is done" from the screen; empty = deliberate_model
 
 live_max_steps = 0        # passes per request; 0 = until done or stuck
 confirm = "risky"         # risky | all | never
 speak = false             # speak short replies aloud
 learn = true
+# verify_max_tokens = 4000    # output limits for the checker, for advice/naming/lessons, and for triage
+# deliberate_max_tokens = 4000
+# triage_max_tokens = 1000
 # routine_attempts = 6        # program attempts per round for a loop or game (a second round follows advice)
 # keep_runs = 50              # run logs kept under <home>/runs, one folder per task (0 = none)
 # live_max_batch = 6           # actions per reply (it stops early when the screen changes under it)
@@ -21,9 +26,17 @@ learn = true
 # practice_margin = 0.0       # `wingman practice` keeps a new version only if it scores more than this above the old one
 # score_from_screen = false   # practice: when a routine reports no score, the verifier may read one number off the final screen
 
-# Override a built-in profile: only the keys you change.
+# Override a built-in profile: only the keys you change. The built-in coder profiles look like this:
+# [models.qwen4-code]
+# provider = "ollama"
+# model = "qwen4:35b-a3b-q4_K_M"
+# think = false
+# temperature = 0.7
+# top_p = 0.8
+# presence_penalty = 1.5
+# max_tokens = 4000
 [models.qwen4-think]
-max_tokens = 8000
+max_tokens = 12000
 
 # Any local OpenAI-compatible server (LM Studio, llama.cpp llama-server, mlx_lm.server, vLLM).
 # Parameters a server rejects (response_format, stream_options, ...) are dropped automatically on the first call.
