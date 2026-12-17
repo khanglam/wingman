@@ -70,3 +70,22 @@ Verdict so far: the plumbing works (reads the board, presses squares through Acc
 background, resets, detects no-ops), but Qwen3-VL 30B-A3B does not reason about the game state or act on a
 visible "won" message. Qwen3-VL 32B understands the state and follows the protocol but still plays badly and is
 far too slow. Neither local brain is good enough for this task; next lever is a frontier model.
+
+## Routines: can a local model write the program? (simulated tasks, no desktop)
+
+`uv run python scripts/probe_coder.py MODEL --seeds 1 2 -v`. The model gets the request and the screen as text,
+writes `def run(w)`, and the simulation (not the program's own claim) decides whether it solved the task.
+
+| Run | Coder | Task | Result |
+|---|---|---|---|
+| 1 | qwen3-vl (32B) | tic-tac-toe, random opponent | 0 of 3 attempts; ~2 min and ~175 lines per program; read the marks from `value` while they were in `label` |
+| 2 | qwen3-vl-fast (30B-A3B) | tic-tac-toe, random opponent | 0 of 3 attempts; 4–12 s per program; filtered `label == "empty"` (the screen text printed "(empty)") and tested for messages that were never on screen ("You win") |
+| 3 | qwen3-vl-fast, after the fixes below | tic-tac-toe random, seeds 1–2 | **solved 2 of 2 on the first attempt**, ~3 s per program, 30 lines |
+| 4 | qwen3-vl-fast, after the fixes | paginated list (click Next until a row appears, open it), seeds 1–2 | **solved 2 of 2 on the first attempt**, 2–3 s per program, 13 lines |
+
+What changed between runs 2 and 3: one text field per element (`el.text`, `w.find(text=...)`), a screen
+description that prints an empty element literally as `text=""`, prompt rules against guessing the wording of
+messages, and a grounding check that tells a repair which texts the program looked for that never appeared.
+Verdict: the failures in runs 1–2 were caused by an ambiguous screen description, not by the model's ability to
+write the loop. Not yet tested: a stronger opponent (the program has to play well, not just legally), and the
+real page on the real desktop.
