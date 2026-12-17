@@ -430,3 +430,27 @@ def test_a_review_that_fails_or_says_nothing_lets_the_routine_carry_on():
     assert author.review_progress(FakeModel(["I think so"]), "x", 10, [], "", "", "") is None
     assert author.review_progress(FakeModel(['{"progressing": "false", "why": "lost"}']), "x", 10, [], "", "",
                                   "") == {"progressing": False, "why": "lost"}
+
+
+# ---------------------------------------------------------------- repairs that start mid-task
+
+
+def test_a_repair_is_told_the_previous_program_already_started_the_task():
+    from wingman.develop import develop
+    from wingman.sims import SimClock
+
+    from fakes import make_world
+
+    app, clock = game_app(), SimClock()
+    starts = '```python\ndef run(w):\n    w.click(w.find(text="Start")[0])\n    w.fail("no score yet")\n```'
+    coder = FakeModel([starts, '```python\ndef run(w):\n    w.fail("x")\n```'])
+    develop(coder, "play catch until the game is over", lambda memory: make_world(app, clock=clock, memory=memory),
+            2)
+    repair = coder.prompts[1][1]
+    assert 'THE PREVIOUS PROGRAM ALREADY STARTED THIS (1 actions); the screen now shows: "Play again", ' \
+           '"Score 0 · Missed 0 · 29 s left". Carry on from there.' in repair
+    assert "already under way or already finished: look at the screen first" in author.WRITE_SYSTEM
+    idle = FakeModel(['```python\ndef run(w):\n    w.fail("looked only")\n```', '```python\ndef run(w):\n'
+                      '    w.fail("y")\n```'])
+    develop(idle, "play catch", lambda memory: make_world(game_app(), clock=SimClock(), memory=memory), 2)
+    assert "ALREADY STARTED" not in idle.prompts[1][1]  # it did nothing: nothing is under way
