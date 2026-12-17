@@ -39,6 +39,11 @@ class ModelProfile:
     input_usd_per_mtok: float = 0.0   # price per million tokens, for comparing models (0 = local)
     output_usd_per_mtok: float = 0.0
     cached_input_usd_per_mtok: float | None = None  # prompt-cache reads; None = the input price
+    # Optional sampling settings, sent only when set (Ollama options; OpenAI-compatible servers that take them).
+    top_p: float | None = None
+    top_k: int | None = None
+    presence_penalty: float | None = None
+    repeat_penalty: float | None = None
 
     def __post_init__(self) -> None:
         if self.provider not in PROVIDERS:
@@ -69,7 +74,7 @@ BUILTIN_MODELS: dict[str, dict] = {
     # routines (48 s for a 65-line program that won on the real page at the first attempt).
     "qwen4": {"provider": "ollama", "model": "qwen4:35b-a3b-q4_K_M", "vision": True, "think": False},
     "qwen4-think": {"provider": "ollama", "model": "qwen4:35b-a3b-q4_K_M", "vision": True, "think": "low",
-                    "max_tokens": 4000},
+                    "max_tokens": 8000},  # thinking counts toward it: 4000 cut routines off
     "qwen3-vl-fast": {"provider": "ollama", "model": "qwen3-vl:30b-a3b-instruct-q4_K_M", "vision": True,
                       "coord_scale": 1000},
     "qwen3-vl": {"provider": "ollama", "model": "qwen3-vl:32b-instruct-q4_K_M", "vision": True, "coord_scale": 1000},

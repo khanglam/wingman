@@ -49,6 +49,8 @@ class Usage:
     output_tokens: int | None = None
     cache_read_tokens: int | None = None   # part of input_tokens served from the provider's prompt cache
     cache_write_tokens: int | None = None  # part of input_tokens written to it
+    thinking_tokens: int | None = None     # part of output_tokens spent thinking, where the provider says
+    finish: str | None = None  # how the reply ended: "stop", "length" (cut off at max_tokens), or the provider's word
     first_text_s: float | None = None  # seconds from sending the request to the first text
     total_s: float = 0.0
 
@@ -64,14 +66,31 @@ def cost_usd(usage: Usage, profile: ModelProfile) -> float:
             + (usage.output_tokens or 0) * profile.output_usd_per_mtok) / 1_000_000
 
 
+def was_cut_off(client) -> bool:
+    """True if the client's last reply stopped at the output-token limit (thinking counts toward it)."""
+    usage = getattr(client, "last_usage", None)
+    return usage is not None and usage.finish == "length"
+
+
+def _sampling(profile: ModelProfile, temperature: float | None) -> dict:
+    """The sampling settings to send: the call's temperature or the profile's, plus whichever optional ones are set."""
+    out = {"temperature": profile.temperature if temperature is None else temperature}
+    for key in ("top_p", "top_k", "presence_penalty", "repeat_penalty"):
+        if getattr(profile, key) is not None:
+            out[key] = getattr(profile, key)
+    return out
+
+
 class ModelClient(Protocol):
     profile: ModelProfile
     last_usage: Usage | None
 
-    def complete(self, system: str, text: str, image_jpeg: bytes | None = None, *, stable: str = "") -> str: ...
+    def complete(self, system: str, text: str, image_jpeg: bytes | None = None, *, stable: str = "",
+                 temperature: float | None = None) -> str: ...
 
     def stream(self, system: str, text: str, image_jpeg: bytes | None = None,
-               cancel: threading.Event | None = None, *, stable: str = "") -> Iterator[str]: ...
+               cancel: threading.Event | None = None, *, stable: str = "",
+               temperature: float | None = None) -> Iterator[str]: ...
 
 
 class _HttpClient:
@@ -87,13 +106,16 @@ class _HttpClient:
         self._renamed: dict[str, str] = {}    # parameters it wants under another name
         self._primed: tuple | None = None     # the (system, stable) prefix last read on its own (see _prefix_request)
 
-    def complete(self, system: str, text: str, image_jpeg: bytes | None = None, *, stable: str = "") -> str:
-        return "".join(self.stream(system, text, image_jpeg, stable=stable))
+    def complete(self, system: str, text: str, image_jpeg: bytes | None = None, *, stable: str = "",
+                 temperature: float | None = None) -> str:
+        return "".join(self.stream(system, text, image_jpeg, stable=stable, temperature=temperature))
 
     def stream(self, system: str, text: str, image_jpeg: bytes | None = None,
-               cancel: threading.Event | None = None, *, stable: str = "") -> Iterator[str]:
-        """`stable` is text that comes before `text` and rarely changes between calls (empty: none)."""
-        url, payload = self._request(system, stable, text, image_jpeg)
+               cancel: threading.Event | None = None, *, stable: str = "",
+               temperature: float | None = None) -> Iterator[str]:
+        """`stable` is text that comes before `text` and rarely changes between calls (empty: none).
+        `temperature` overrides the profile's for this call (None: the profile's), e.g. to vary a retry."""
+        url, payload = self._request(system, stable, text, image_jpeg, temperature)
         usage = self.last_usage = Usage()
         state: dict = {}
         started = time.monotonic()
@@ -122,7 +144,8 @@ class _HttpClient:
             self._primed = (system, stable)
 
     # Provider hooks.
-    def _request(self, system: str, stable: str, text: str, image_jpeg: bytes | None) -> tuple[str, dict]:
+    def _request(self, system: str, stable: str, text: str, image_jpeg: bytes | None,
+                 temperature: float | None = None) -> tuple[str, dict]:
         raise NotImplementedError
 
     def _prefix_request(self, system: str, stable: str) -> tuple[str, dict] | None:
@@ -256,7 +279,7 @@ def _error_message(body: str) -> tuple[str | None, str]:
 
 
 class OllamaClient(_HttpClient):
-    def _request(self, system, stable, text, image_jpeg):
+    def _request(self, system, stable, text, image_jpeg, temperature=None):
         p = self.profile
         user: dict = {"role": "user", "content": text}
         if image_jpeg is not None and p.vision:
@@ -269,7 +292,7 @@ class OllamaClient(_HttpClient):
             "messages": [*messages, user],
             "stream": True,
             "keep_alive": "30m",
-            "options": {"temperature": p.temperature, "num_ctx": p.num_ctx, "num_predict": p.max_tokens},
+            "options": {**_sampling(p, temperature), "num_ctx": p.num_ctx, "num_predict": p.max_tokens},
         }
         if p.json_mode:
             payload["format"] = "json"
@@ -296,16 +319,18 @@ class OllamaClient(_HttpClient):
         yield obj.get("message", {}).get("content", "")
         if obj.get("done"):
             usage.input_tokens = obj.get("prompt_eval_count")
-            usage.output_tokens = obj.get("eval_count")
+            usage.output_tokens = obj.get("eval_count")  # thinking included; Ollama does not count it apart
+            usage.finish = obj.get("done_reason") or "stop"
 
 
 class OpenAICompatClient(_HttpClient):
     # Parameters a model may reject: newer OpenAI models want max_completion_tokens and only the default
     # temperature; some local servers reject response_format, stream_options or reasoning_effort.
-    ADAPTABLE = ("max_tokens", "temperature", "response_format", "stream_options", "reasoning_effort")
+    ADAPTABLE = ("max_tokens", "temperature", "response_format", "stream_options", "reasoning_effort",
+                 "top_k", "repeat_penalty", "top_p", "presence_penalty")
     RENAMES = {"max_tokens": "max_completion_tokens"}
 
-    def _request(self, system, stable, text, image_jpeg):
+    def _request(self, system, stable, text, image_jpeg, temperature=None):
         p = self.profile
         content: list[dict] = [{"type": "text", "text": t} for t in (stable, text) if t]
         content = content or [{"type": "text", "text": ""}]
@@ -314,7 +339,7 @@ class OpenAICompatClient(_HttpClient):
         payload: dict = {
             "model": p.model,
             "messages": [{"role": "system", "content": system}, {"role": "user", "content": content}],
-            "temperature": p.temperature,
+            **_sampling(p, temperature),  # top_k and repeat_penalty are llama.cpp/LM Studio extensions
             "max_tokens": p.max_tokens,
             "stream": True,
             "stream_options": {"include_usage": True},
@@ -354,7 +379,7 @@ class OpenAICompatClient(_HttpClient):
             except (KeyError, IndexError, TypeError) as e:
                 raise ModelError(f"{self.profile.name}: unexpected response shape: {data[:300]}") from e
             self._usage(obj, usage)
-            state["finish"] = choice.get("finish_reason")
+            state["finish"] = usage.finish = choice.get("finish_reason")
             state["refusal"] = message.get("refusal")
             yield message.get("content") or ""
             return
@@ -374,7 +399,7 @@ class OpenAICompatClient(_HttpClient):
             if delta.get("refusal"):
                 state["refusal"] = (state.get("refusal") or "") + delta["refusal"]
             if choice.get("finish_reason"):
-                state["finish"] = choice["finish_reason"]
+                state["finish"] = usage.finish = choice["finish_reason"]
             yield delta.get("content") or ""
 
     def _finish(self, state, got_text):
@@ -392,10 +417,13 @@ class OpenAICompatClient(_HttpClient):
         if isinstance(u, dict):
             usage.input_tokens = u.get("prompt_tokens", usage.input_tokens)
             usage.output_tokens = u.get("completion_tokens", usage.output_tokens)
+            details = u.get("completion_tokens_details")
+            if isinstance(details, dict) and details.get("reasoning_tokens") is not None:
+                usage.thinking_tokens = details["reasoning_tokens"]
 
 
 class AnthropicClient(_HttpClient):
-    def _request(self, system, stable, text, image_jpeg):
+    def _request(self, system, stable, text, image_jpeg, temperature=None):  # no sampling settings: see below
         p = self.profile
         # One cache breakpoint at the end of what repeats (the stable text, else the system prompt), so the
         # changing screenshot and text after it are never written to the cache. Below the model's minimum
@@ -444,6 +472,7 @@ class AnthropicClient(_HttpClient):
             obj = self._json(data)
             self._message_usage(obj.get("usage"), usage)
             state["stop_reason"] = obj.get("stop_reason")
+            usage.finish = self.STOP_WORDS.get(state["stop_reason"], state["stop_reason"])
             state["stop_details"] = obj.get("stop_details")
             for block in obj.get("content") or []:
                 if block.get("type") == "text":
@@ -463,11 +492,14 @@ class AnthropicClient(_HttpClient):
         elif event == "message_delta":
             delta = obj.get("delta", {})
             state["stop_reason"] = delta.get("stop_reason") or state.get("stop_reason")
+            usage.finish = self.STOP_WORDS.get(state["stop_reason"], state["stop_reason"])
             state["stop_details"] = delta.get("stop_details") or obj.get("stop_details")
             self._message_usage(obj.get("usage"), usage)
         elif event == "error":
             err = obj.get("error", {})
             raise ModelError(f"{self.profile.name}: {err.get('type', 'error')}: {err.get('message', '')}"[:500])
+
+    STOP_WORDS = {"end_turn": "stop", "stop_sequence": "stop", "max_tokens": "length"}
 
     def _finish(self, state, got_text):
         reason = state.get("stop_reason")

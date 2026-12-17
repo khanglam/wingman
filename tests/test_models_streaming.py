@@ -6,7 +6,8 @@ import httpx
 import pytest
 
 from wingman.config import BUILTIN_MODELS, ModelProfile
-from wingman.models import ANTHROPIC_FALLBACK_BETA, ModelError, Usage, check_reachable, cost_usd, make_client
+from wingman.models import (ANTHROPIC_FALLBACK_BETA, ModelError, Usage, check_reachable, cost_usd, make_client,
+                            was_cut_off)
 
 
 class Gated(httpx.SyncByteStream):
@@ -403,3 +404,80 @@ def test_a_cancel_while_reading_the_prefix_returns_at_once_and_reads_it_again_ne
     release.set()
     assert client.complete("sys", "v", stable="stable") == "ok"
     assert len(seen[1][2]["messages"]) == 2  # not marked as read: the prefix is read again
+
+
+@pytest.mark.parametrize("provider, ending, finish", [
+    ("ollama", {"message": {"content": "def run"}, "done": True, "done_reason": "length"}, "length"),
+    ("ollama", {"message": {"content": "ok"}, "done": True, "done_reason": "stop"}, "stop"),
+    ("openai", {"choices": [{"delta": {"content": "def run"}, "finish_reason": "length"}],
+                "usage": {"prompt_tokens": 9, "completion_tokens": 4000,
+                          "completion_tokens_details": {"reasoning_tokens": 3000}}}, "length"),
+    ("openai", {"choices": [{"delta": {"content": "ok"}, "finish_reason": "stop"}]}, "stop"),
+])
+def test_how_a_reply_ended_is_recorded(provider, ending, finish):
+    profile, ctype, _ = CASES[provider]
+    chunks = ndjson(ending) if provider == "ollama" else sse(ending, done=True)
+    _, t = transport(streamed(Gated([b"".join(chunks)]), ctype))
+    client = make_client(profile, t)
+    client.complete("s", "u")
+    assert client.last_usage.finish == finish and was_cut_off(client) == (finish == "length")
+    if provider == "openai" and finish == "length":
+        assert client.last_usage.thinking_tokens == 3000
+
+
+def test_anthropic_stop_reasons_map_to_stop_and_length():
+    for stop, finish in (("end_turn", "stop"), ("max_tokens", "length"), ("pause_turn", "pause_turn")):
+        _, t = transport(streamed(Gated([b"".join(claude_events("ok", stop=stop))]), "text/event-stream"))
+        client = make_client(CLAUDE, t)
+        client.complete("s", "u")
+        assert client.last_usage.finish == finish
+
+
+def test_was_cut_off_is_false_before_any_call_and_for_fakes():
+    assert not was_cut_off(make_client(OLLAMA))
+    assert not was_cut_off(object())
+
+
+def test_optional_sampling_settings_are_sent_only_when_set():
+    seen, t = transport(ollama_ok(), ollama_ok())
+    make_client(OLLAMA, t).complete("s", "u")
+    assert set(seen[0][2]["options"]) == {"temperature", "num_ctx", "num_predict"}
+    tuned = ModelProfile(name="q", provider="ollama", model="m", top_p=0.95, top_k=20, presence_penalty=1.5,
+                         repeat_penalty=1.0)
+    make_client(tuned, t).complete("s", "u")
+    assert {k: seen[1][2]["options"][k] for k in ("top_p", "top_k", "presence_penalty", "repeat_penalty")} == \
+        {"top_p": 0.95, "top_k": 20, "presence_penalty": 1.5, "repeat_penalty": 1.0}
+
+
+def test_openai_sends_sampling_settings_and_drops_one_a_server_rejects():
+    rejected = {"error": {"message": "Unrecognized request argument supplied: top_k", "param": None}}
+    ok = lambda: httpx.Response(200, json={"choices": [{"message": {"content": "ok"}}]})  # noqa: E731
+    seen, t = transport(httpx.Response(400, json=rejected), ok())
+    p = ModelProfile(name="o", provider="openai", model="m", base_url="http://x/v1", json_mode=False, top_p=0.9,
+                     top_k=20)
+    assert make_client(p, t).complete("s", "u") == "ok"
+    assert seen[0][2]["top_k"] == 20 and "top_k" not in seen[1][2] and seen[1][2]["top_p"] == 0.9
+
+
+@pytest.mark.parametrize("provider", ["ollama", "openai"])
+def test_temperature_can_be_overridden_per_call(provider):
+    profile, _, _ = CASES[provider]
+    ok = ollama_ok if provider == "ollama" else (
+        lambda: httpx.Response(200, json={"choices": [{"message": {"content": "ok"}}]}))
+    seen, t = transport(ok(), ok(), ok())
+    client = make_client(profile, t)
+    client.complete("s", "u")
+    client.complete("s", "u", temperature=0.7)
+    list(client.stream("s", "u", temperature=0.3))
+    temps = [b["options"]["temperature"] if provider == "ollama" else b["temperature"] for _, _, b in seen]
+    assert temps == [0.0, 0.7, 0.3]
+
+
+def test_anthropic_never_sends_a_temperature_even_when_asked():
+    seen, t = transport(streamed(Gated([b"".join(claude_events("ok"))]), "text/event-stream"))
+    make_client(CLAUDE, t).complete("s", "u", temperature=0.7)
+    assert "temperature" not in seen[0][2]
+
+
+def test_builtin_qwen4_think_has_room_to_think():
+    assert BUILTIN_MODELS["qwen4-think"]["max_tokens"] == 8000
