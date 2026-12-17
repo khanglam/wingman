@@ -21,7 +21,7 @@ from wingman.actions import Action
 from wingman.develop import develop
 from wingman.perception import Observation
 from wingman.runner import resolve, succeeded
-from wingman.skills import Skill, SkillRunResult, SkillStore, parameterize, run_skill, slugify
+from wingman.skills import Skill, SkillRunResult, SkillStore, parameterize, run_skill, short_name, slugify
 from wingman.world import Budget, Halt, World, fmt_duration, locator_for
 
 NO_CHANGE_MARK = " (but NOTHING changed"  # what the session appends to an action that changed nothing
@@ -189,7 +189,7 @@ class SkillDriver:
 
     def _credit(self, task: Task, success: bool) -> str | None:
         """Save a verified routine as a skill, and record each skill run with the task's verified outcome."""
-        name = None
+        name = to_name = None
         if task.candidate_for and task.candidate is not None and self._trusted(task, success) and self.skills:
             code, world, goal, routine_seconds = task.candidate
             fixed = self.skills.rewrite(task.candidate_for, code, "repaired after a failed run")
@@ -200,12 +200,13 @@ class SkillDriver:
         if task.candidate is not None and self._trusted(task, success) and self.skills is not None and self._learning:
             code, world, goal, routine_seconds = task.candidate
             memory = world.memory
-            # Found again by what you asked (the fast path matches your words), named after the routine's goal.
-            saved = self.skills.save(Skill(name=slugify(goal), kind="routine", description=goal, app=task.app,
+            # Found again by what you asked (the fast path matches your words). A provisional name now, usable at
+            # once; the deliberate model names it properly in the background.
+            saved = self.skills.save(Skill(name=short_name(goal), kind="routine", description=goal, app=task.app,
                                            request=task.goal or goal, code=code, memory=memory))
             self.session.log(f"💾 saved skill {saved.name} (routine)")
             task.skill_runs[saved.name] = [True, routine_seconds]
-            name = saved.name
+            name = to_name = saved.name
         if self.skills is not None and self._learning:
             for skill, (ok, secs) in task.skill_runs.items():
                 worked = ok and self._trusted(task, success)
@@ -214,7 +215,19 @@ class SkillDriver:
                     self.session.log(f"⚠️  skill {skill} failed {record.fail_streak} times in a row: disabled "
                                      "until it is learned again")
                 name = name or skill
+        if to_name and self.deliberate is not None:  # after its first run is recorded under the provisional name
+            code, goal = task.candidate[0], task.candidate[2]
+            self.learner.submit(f"naming skill {to_name}", lambda: self._name_routine(to_name, goal, code))
         return name
+
+    def _name_routine(self, provisional: str, goal: str, code: str) -> None:
+        """Learner thread: a short name and a one-line description for a newly saved routine, renamed in place."""
+        info = author.name_skill(self.deliberate, goal, code)
+        if not info:
+            return
+        renamed = self.skills.rename(provisional, info["name"], info["description"])
+        if renamed is not None and renamed.name != provisional:
+            self.session.log(f"💾 skill {provisional} is now called {renamed.name}: {renamed.description}")
 
     def _model_names(self) -> dict:
         def name(x):

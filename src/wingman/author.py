@@ -15,7 +15,7 @@ from typing import Callable
 
 from wingman.actions import ActionParseError, _extract_json
 from wingman.routines import API_DOC, extract_code
-from wingman.skills import slugify
+from wingman.skills import slugify, snake
 
 ROUTINE_RULES = """Rules:
 - Define def run(w): and put everything in it (helper functions are fine). Keep it short: under 80 lines.
@@ -78,6 +78,12 @@ Reply with one JSON object and nothing else:
 - "description": one line, what the skill does.
 - "params": the parts of the request a user would change next time, each with the exact value used in the
   steps (it must appear word for word in a step). {} if there are none."""
+
+NAME_SYSTEM = """You name a saved automation so a user recognises it in a list.
+Reply with one JSON object and nothing else:
+{"name": "play_tictactoe_until_win", "description": "Plays tic-tac-toe as X and starts new games until it wins"}
+- "name": a short snake_case verb phrase (2 to 5 words) saying what it does, not where (no app or window names).
+- "description": one line, what it does."""
 
 REFLECT_SYSTEM = """You review a finished computer-use run and write lessons that will help next time.
 Reply with one JSON object: {"lessons": ["...", "..."]}  (0 to 3 lessons, each one short, concrete and reusable,
@@ -244,6 +250,22 @@ def triage(client, request: str) -> tuple[str, str]:
         kind = words[0] if len(set(words)) == 1 else "steps"
     reason = " ".join(str(data.get("reason") or "").split())[:160]
     return kind, reason
+
+
+def name_skill(client, request: str, code: str = "") -> dict:
+    """{"name", "description"} for a saved routine, or {} when the reply is unusable."""
+    head = "\n".join(code.splitlines()[:40])
+    text = f"REQUEST: {request}" + (f"\nPROGRAM (start):\n{head}" if head else "")
+    reply = client.complete(NAME_SYSTEM, text)
+    data = _loose_json(re.sub(r"<think>.*?</think>", "", reply, flags=re.DOTALL))
+    raw = str(data.get("name") or "").strip()
+    if not raw:
+        return {}
+    name = snake(raw)
+    if len(name.split("_")) > 6:
+        name = "_".join(name.split("_")[:6])
+    description = " ".join(str(data.get("description") or "").split())[:200]
+    return {"name": name, "description": description}
 
 
 def reflect_prompt(request: str, outcome: str, history: list[str]) -> str:

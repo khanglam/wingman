@@ -12,6 +12,7 @@ import json
 import os
 import re
 import tempfile
+import threading
 import time
 from dataclasses import asdict, dataclass, field, fields
 from pathlib import Path
@@ -107,6 +108,26 @@ def slugify(text: str, limit: int = 40) -> str:
     return slug if slug and slug[0].isalpha() else f"skill_{slug}".strip("_")
 
 
+# Words that describe where a request happens rather than what it does ("in the Chrome window titled ...").
+_PLACE_WORDS = {"chrome", "google", "safari", "window", "titled", "called", "named", "app", "page", "tab", "browser",
+                "wingman", "bench"}
+
+
+def snake(text: str, limit: int = 40) -> str:
+    """A name as given, in snake_case (all its words kept, unlike slugify)."""
+    name = "_".join(_WORD.findall(text.lower()))[:limit].strip("_")
+    return name if name and name[0].isalpha() else f"skill_{name}".strip("_")
+
+
+def short_name(text: str, words: int = 5) -> str:
+    """A provisional skill name: the first few words of a request that say what it does."""
+    what = re.sub(r"\b(titled|called|named)\s+[\"“'][^\"”']*[\"”']", " ", text, flags=re.IGNORECASE)
+    if re.match(r"\s*in\b", what, flags=re.IGNORECASE) and "," in what:
+        what = what.split(",", 1)[1]  # "In the Chrome window ..., play tic tac toe": where, then what
+    found = [w for w in _WORD.findall(what.lower()) if w not in _STOPWORDS and w not in _PLACE_WORDS]
+    return slugify(" ".join(found[:words]) or text)
+
+
 def _tokens(text: str) -> set[str]:
     return {w for w in _WORD.findall(text.lower()) if w not in _STOPWORDS}
 
@@ -130,9 +151,18 @@ def request_pattern(skill: Skill) -> re.Pattern | None:
     return re.compile(f"^{pattern}$")
 
 
+def _locked(method):
+    def wrapper(self, *args, **kwargs):
+        with self._lock:
+            return method(self, *args, **kwargs)
+    wrapper.__doc__, wrapper.__name__ = method.__doc__, method.__name__
+    return wrapper
+
+
 class SkillStore:
     def __init__(self, home: Path):
         self.dir = Path(home) / "skills"
+        self._lock = threading.RLock()  # renames (learner thread) against saves and runs (session thread)
 
     def _path(self, name: str) -> Path:
         return self.dir / f"{name}.json"
@@ -168,6 +198,7 @@ class SkillStore:
             Path(tmp).unlink(missing_ok=True)
             raise
 
+    @_locked
     def save(self, skill: Skill) -> Skill:
         """Store a newly learned or rewritten skill. Re-learning the same thing (same request, or the same
         name, app and parameters) replaces the old version and clears its failure streak; anything else that
@@ -201,6 +232,7 @@ class SkillStore:
         return (old.kind == new.kind and old.app.lower() == new.app.lower() and bool(new.params)
                 and set(old.params) == set(new.params))
 
+    @_locked
     def delete(self, name: str) -> bool:
         path = self._path(name)
         if not path.exists():
@@ -208,6 +240,7 @@ class SkillStore:
         path.unlink()
         return True
 
+    @_locked
     def record_run(self, name: str, success: bool, seconds: float) -> Skill | None:
         skill = self.get(name)
         if skill is None:
@@ -220,6 +253,7 @@ class SkillStore:
         self._write(skill)
         return skill
 
+    @_locked
     def rewrite(self, name: str, code: str, note: str = "") -> Skill | None:
         """A repaired routine replaces the skill's code as a new version; the old code goes into its history (the
         last HISTORY_KEEP versions), so `wingman skills rollback NAME` can bring it back."""
@@ -235,6 +269,7 @@ class SkillStore:
         self._write(skill)
         return skill
 
+    @_locked
     def rollback(self, name: str) -> Skill | None:
         """Back to the code before the last rewrite (as a new version). None if there is nothing to go back to."""
         skill = self.get(name)
@@ -248,6 +283,30 @@ class SkillStore:
         self._write(skill)
         return skill
 
+    @_locked
+    def rename(self, name: str, new_name: str, description: str = "") -> Skill | None:
+        """Give a skill a better name (and description) in place: request, stats, memory and history stay. The new
+        file is written before the old one goes, so the skill is never missing. None if it was deleted meanwhile;
+        a name taken by another skill gets a numbered suffix."""
+        skill = self.get(name)
+        if skill is None:
+            return None
+        wanted = new_name if re.fullmatch(r"[a-z][a-z0-9_]*", new_name or "") else snake(new_name or "")
+        if description:
+            skill.description = " ".join(description.split())[:200]
+        if wanted and wanted != name:
+            base, n = wanted, 1
+            while self._path(wanted).exists():
+                n += 1
+                wanted = f"{base}_{n}"
+            skill.name = wanted
+        skill.updated = time.time()
+        self._write(skill)
+        if skill.name != name:
+            self._path(name).unlink(missing_ok=True)
+        return skill
+
+    @_locked
     def save_memory(self, name: str, memory: dict) -> None:
         skill = self.get(name)
         if skill is not None and memory != skill.memory:
