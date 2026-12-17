@@ -12,8 +12,8 @@ from collections import Counter
 from dataclasses import dataclass
 from typing import Callable
 
-from wingman import prompts
-from wingman.actions import Action, ActionParseError, _extract_json, parse_action
+from wingman import author, prompts
+from wingman.actions import Action, ActionParseError, parse_action
 from wingman.config import Settings
 from wingman.control import Control
 from wingman.memory import Memory
@@ -217,12 +217,9 @@ class Agent:
     def _reflect(self, goal: str, result: RunResult, history: list[str], apps: Counter[str]) -> None:
         try:
             outcome = ("SUCCESS: " if result.success else "FAILED: ") + result.summary
-            raw = self.client.complete(prompts.REFLECT_SYSTEM, prompts.reflect_prompt(goal, outcome, history), None)
-            lessons = _extract_json(raw).get("lessons", [])
-            if not isinstance(lessons, list):
-                return
+            lessons = author.reflect(self.client, goal, outcome, history)
             app = next((a for a, _ in apps.most_common() if a), "*")
-            added = self.memory.add_lessons(app, [str(l) for l in lessons[:3]], result.success)
+            added = self.memory.add_lessons(app, lessons, result.success)
             if added:
                 self.log(f"📝 learned {added} lesson(s) for {app}")
         except Exception as e:  # noqa: BLE001 - learning is best-effort

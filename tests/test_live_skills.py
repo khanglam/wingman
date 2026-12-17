@@ -1,0 +1,319 @@
+"""The live session with skills: fast path, skill and automate lines, routines verified before they are saved,
+escalation to a routine, macros learned from runs that worked, lessons, scores, and interruptions."""
+
+import json
+
+from fakes import TIC_TAC_TOE_ROUTINE, FakeApp, FakeModel, TicTacToe, live_session, run_until_idle
+from wingman.memory import Memory
+from wingman.skills import Skill, SkillStore
+
+COMPLETE = {"check": "the request is done", "complete": True}
+NOT_YET = {"check": "not done yet", "complete": False}
+
+
+def counter_app():
+    app = FakeApp(name="Counter")
+    count = {"n": 0}
+
+    def bump(a, action):
+        count["n"] += 1
+        a.elements[1].label = f"Count {count['n']}"
+
+    app.add("AXButton", "Add", handler=bump)
+    app.add("AXStaticText", "Count 0")
+    return app, count
+
+
+def note_app():
+    app = FakeApp(name="Notes")
+
+    def new_note(a, action):
+        a.elements[1:] = []
+        a.add("AXTextField", "Title")
+
+    app.add("AXButton", "New Note", handler=new_note)
+    return app
+
+
+def count_to(n):
+    return f'''```python
+def run(w):
+    while not w.has_text("Count {n}"):
+        w.click(w.find(role="Button", label="Add")[0])
+        w.wait_change()
+    w.done("the screen shows Count {n}")
+```'''
+
+
+NOTE_MACRO = Skill(name="make_note", kind="macro", description="Create a note with a title", app="Notes",
+                   request="make a note titled groceries", params={"title": "groceries"},
+                   steps=[{"action": {"kind": "click"},
+                           "target": {"role": "AXButton", "label": "New Note", "index": 0}},
+                          {"action": {"kind": "type", "text": "{title}"},
+                           "target": {"role": "AXTextField", "label": "Title", "index": 0}}])
+
+
+def scores(tmp_path):
+    return Memory(tmp_path).scores()
+
+
+def test_without_skills_or_models_the_prompt_is_unchanged(tmp_path):
+    app, _ = counter_app()
+    sess, brain, _ = live_session(tmp_path, [[{"action": "done", "summary": "ok"}]], app, store=False, memory=False)
+    sess.submit_text("hi")
+    run_until_idle(sess)
+    assert "More actions" not in brain.calls[0]["system"] and "SKILLS YOU KNOW" not in brain.calls[0]["prompt"]
+    assert not (tmp_path / "scores.jsonl").exists()
+
+
+def test_fast_path_runs_a_known_skill_without_asking_the_brain_for_the_actions(tmp_path):
+    app = note_app()
+    SkillStore(tmp_path).save(NOTE_MACRO)
+    sess, brain, logs = live_session(tmp_path, [[COMPLETE]], app)
+    sess.submit_text("make a note titled Weekend")
+    run_until_idle(sess)
+    assert app.log == [("click", "New Note", None), ("type", "Title", "Weekend")]
+    assert len(brain.calls) == 1  # only to verify
+    assert "ran skill make_note -> finished" in brain.calls[0]["prompt"]
+    assert any(l.startswith("✅") for l in logs) and not sess.task_active
+    s = SkillStore(tmp_path).get("make_note")
+    assert (s.runs, s.successes) == (1, 1)
+    [score] = scores(tmp_path)
+    assert score["method"] == "macro" and score["skill"] == "make_note" and score["success"] is True
+    assert score["models"]["reactive"] == "reactive" and score["passes"] == 1
+
+
+def test_a_fast_path_skill_that_did_not_finish_the_job_lets_the_brain_carry_on(tmp_path):
+    app = note_app()
+    SkillStore(tmp_path).save(NOTE_MACRO)
+    sess, brain, logs = live_session(tmp_path, [[NOT_YET, {"action": "key", "keys": "cmd+s"}], [COMPLETE]], app)
+    sess.submit_text("make a note titled groceries")
+    run_until_idle(sess)
+    assert app.log[-1] == ("key", None, "cmd+s") and len(brain.calls) == 2
+    [score] = scores(tmp_path)
+    assert score["method"] == "step" and score["success"] is True and score["skill"] == "make_note"
+
+
+def test_the_brain_can_call_a_skill(tmp_path):
+    app = note_app()
+    SkillStore(tmp_path).save(NOTE_MACRO)
+    sess, brain, logs = live_session(tmp_path, [
+        [NOT_YET, {"action": "skill", "name": "make_note", "args": {"title": "Ideas"}}, {"action": "key", "keys": "tab"}],
+        [COMPLETE]], app)
+    sess.submit_text("jot down a note called Ideas")
+    run_until_idle(sess)
+    assert "SKILLS YOU KNOW:\n- make_note(title): Create a note with a title [macro, new]" in brain.calls[0]["prompt"]
+    assert '"action": "skill"' in brain.calls[0]["system"]
+    assert app.log == [("click", "New Note", None), ("type", "Title", "Ideas")]  # the skill ended the batch
+    assert "ran skill make_note -> finished" in brain.calls[1]["prompt"]
+    assert SkillStore(tmp_path).get("make_note").successes == 1
+
+
+def test_an_unknown_skill_is_reported_to_the_brain(tmp_path):
+    app, _ = counter_app()
+    sess, brain, _ = live_session(tmp_path, [[{"action": "skill", "name": "nope"}],
+                                             [{"action": "done", "summary": "x", "success": False}]], app)
+    sess.submit_text("do it")
+    run_until_idle(sess)
+    assert "skill nope -> not done: there is no skill with that name" in brain.calls[1]["prompt"]
+
+
+def test_automate_success_is_verified_then_saved(tmp_path):
+    app, count = counter_app()
+    coder = FakeModel([count_to(3)], name="coder")
+    sess, brain, logs = live_session(tmp_path, [[NOT_YET, {"action": "automate", "goal": "click Add until Count 3"}],
+                                                [COMPLETE]], app, coder=coder)
+    sess.submit_text("count to three")
+    run_until_idle(sess)
+    assert count["n"] == 3 and '"action": "automate"' in brain.calls[0]["system"]
+    assert "REQUEST: click Add until Count 3" in coder.prompts[0][1]
+    assert "ran a routine -> finished: the screen shows Count 3" in brain.calls[1]["prompt"]
+    [skill] = SkillStore(tmp_path).all()
+    assert skill.kind == "routine" and skill.name == "click_add_until_count_3" and "Count 3" in skill.code
+    assert (skill.runs, skill.successes) == (1, 1)
+    [score] = scores(tmp_path)
+    assert score["method"] == "routine" and score["success"] and score["models"]["coder"] == "coder"
+
+
+def test_a_routine_that_raises_is_repaired_and_the_fixed_one_saved(tmp_path):
+    app, count = counter_app()
+    broken = "```python\ndef run(w):\n    buttons = w.find(role='Button', label='Plus')\n    w.click(buttons[0])\n```"
+    coder = FakeModel([broken, count_to(2)])
+    sess, brain, logs = live_session(tmp_path, [[{"action": "automate", "goal": "count to 2"}], [COMPLETE]], app,
+                                     coder=coder)
+    sess.submit_text("count to 2")
+    run_until_idle(sess)
+    assert len(coder.prompts) == 2
+    repair = coder.prompts[1][1]
+    assert "PROBLEM: IndexError: list index out of range (line 3 of the routine)" in repair
+    assert "  2|     buttons = w.find(role='Button', label='Plus')" in repair and "Count 0" in repair
+    assert SkillStore(tmp_path).all()[0].code.count("Count 2") == 2
+
+
+def test_a_routine_that_claims_success_falsely_gets_one_more_repair(tmp_path):
+    app, count = counter_app()
+    liar = "```python\ndef run(w):\n    w.done('all done')\n```"
+    coder = FakeModel([liar, count_to(2)])
+    sess, brain, logs = live_session(tmp_path, [[{"action": "automate", "goal": "count to 2"}],
+                                                [{"check": "the count is still 0", "complete": False},
+                                                 {"action": "click", "element": 1}],
+                                                [COMPLETE]], app, coder=coder)
+    sess.submit_text("count to 2")
+    run_until_idle(sess)
+    assert "reported success but the request is not complete: the count is still 0" in coder.prompts[1][1]
+    assert count["n"] == 2  # the brain's click after its check was not run; the repaired routine did the work
+    assert "Count 2" in SkillStore(tmp_path).all()[0].code
+
+
+def test_escalates_to_a_routine_after_automate_after_passes(tmp_path):
+    app, count = counter_app()
+    coder = FakeModel([count_to(4)])
+    sess, brain, logs = live_session(tmp_path, [[{"action": "click", "element": 1}], [{"action": "key", "keys": "tab"}],
+                                                [COMPLETE]], app, coder=coder, automate_after=2)
+    sess.submit_text("count to four")
+    run_until_idle(sess)
+    assert len(brain.calls) == 3 and count["n"] == 4
+    assert "ALREADY TRIED" in coder.prompts[0][1] and "Clicking “Add”" in coder.prompts[0][1]
+    assert any("asking for a routine" in l for l in logs)
+    assert SkillStore(tmp_path).all()[0].kind == "routine"
+
+
+def test_escalates_to_a_routine_when_going_in_circles(tmp_path):
+    app, count = counter_app()
+    coder = FakeModel([count_to(5)])
+    sess, brain, logs = live_session(tmp_path, [[{"action": "click", "element": 1}]] * 3 + [[COMPLETE]], app,
+                                     coder=coder)
+    sess.submit_text("count to five")
+    run_until_idle(sess)
+    assert count["n"] == 5 and any("repeating myself" in l for l in logs)
+    assert sess.skills.task is None and scores(tmp_path)[0]["success"]
+
+
+def test_without_a_coder_going_in_circles_still_stops(tmp_path):
+    app, count = counter_app()
+    sess, brain, logs = live_session(tmp_path, [[{"action": "click", "element": 1}]] * 5, app)
+    sess.submit_text("count")
+    run_until_idle(sess)
+    assert count["n"] == 3 and any("repeating the same action" in l for l in logs)
+    assert scores(tmp_path)[0]["success"] is False and scores(tmp_path)[0]["method"] == "step"
+
+
+def test_a_run_that_worked_is_saved_as_a_macro_and_replayed_next_time(tmp_path):
+    app = note_app()
+
+    def deliberate_reply(system, text):
+        if "reusable skill" in system:
+            return '{"reusable": true, "name": "make_note", "description": "Create a note", "params": {"title": "groceries"}}'
+        return '{"lessons": ["In Notes, New Note opens an empty title field"]}'
+
+    deliberate = FakeModel(deliberate_reply, name="deliberate")
+    sess, brain, logs = live_session(tmp_path, [
+        [{"action": "click", "element": 1}],
+        [{"action": "key", "keys": "left"}, {"action": "type", "text": "groceries", "element": 2}],
+        [COMPLETE],
+        [COMPLETE]], app, deliberate=deliberate)
+    app.handlers["Title"] = None
+    sess.submit_text("make a note titled groceries")
+    run_until_idle(sess)
+    skill = SkillStore(tmp_path).get("make_note")
+    assert skill is not None and skill.kind == "macro" and skill.params == {"title": "groceries"}
+    assert [s["action"] for s in skill.steps] == [{"kind": "click"}, {"kind": "key", "keys": "left"},
+                                                  {"kind": "type", "text": "{title}"}]
+    assert skill.steps[2]["target"] == {"role": "AXTextField", "label": "Title", "index": 0}
+    assert Memory(tmp_path).lessons_for(["Notes"]) == ["(Notes) In Notes, New Note opens an empty title field"], logs
+    assert any("saved skill make_note(title)" in l for l in logs) and any("learned 1 lesson" in l for l in logs)
+
+    app.log.clear()
+    sess.submit_text("make a note titled todo")
+    run_until_idle(sess)
+    assert len(brain.calls) == 4  # the second time: one pass, only to verify
+    assert app.log == [("click", "New Note", None), ("key", None, "left"), ("type", "Title", "todo")]
+    assert "LESSONS FROM EARLIER:\n- (Notes) In Notes, New Note opens" in brain.calls[3]["prompt"]
+
+
+def test_steps_that_changed_nothing_are_not_recorded(tmp_path):
+    app = note_app()
+    sess, brain, logs = live_session(tmp_path, [
+        [{"action": "key", "keys": "tab"}],            # changes nothing: dropped
+        [{"action": "click", "element": 1}],
+        [{"action": "type", "text": "x", "element": 2}],
+        [COMPLETE]], app)
+    sess.submit_text("make a note called x")
+    run_until_idle(sess)
+    skill = SkillStore(tmp_path).all()[0]
+    assert skill.name == "make_note_called_x" and [s["action"]["kind"] for s in skill.steps] == ["click", "type"]
+
+
+def test_a_corrected_or_single_step_task_is_not_learned(tmp_path):
+    app = note_app()
+    sess, brain, logs = live_session(tmp_path, [[{"action": "click", "element": 1}], [COMPLETE]], app)
+    sess.submit_text("new note")
+    run_until_idle(sess)
+    assert SkillStore(tmp_path).all() == []
+
+
+def test_a_skill_is_disabled_after_three_verified_failures(tmp_path):
+    app = FakeApp(name="Notes")
+    app.add("AXButton", "Something else")
+    SkillStore(tmp_path).save(NOTE_MACRO)
+    give_up = [{"action": "done", "summary": "could not", "success": False}]
+    sess, brain, logs = live_session(tmp_path, [give_up] * 4, app)
+    for _ in range(3):
+        sess.submit_text("make a note titled groceries")
+        run_until_idle(sess)
+    s = SkillStore(tmp_path).get("make_note")
+    assert (s.runs, s.fail_streak, s.enabled) == (3, 3, False)
+    assert any("disabled" in l for l in logs)
+    sess.submit_text("make a note titled groceries")
+    run_until_idle(sess)
+    assert sum(r.startswith("ran skill") for r in sess.recent) == 3  # not run a fourth time
+    assert "SKILLS YOU KNOW" not in brain.calls[3]["prompt"]
+
+
+def test_speaking_halts_a_running_routine_without_a_repair(tmp_path):
+    app, count = counter_app()
+    forever = "```python\ndef run(w):\n    while True:\n        w.click(w.find(label='Add')[0])\n        w.wait(0.2)\n```"
+    coder = FakeModel([forever, count_to(1)])
+    sess, brain, logs = live_session(tmp_path, [[{"action": "automate", "goal": "count forever"}]], app, coder=coder)
+
+    def barge_in(a):
+        if count["n"] == 5:
+            sess.on_speech_start()
+
+    app.on_observe = barge_in
+    sess.submit_text("keep counting")
+    sess.tick(0)
+    assert count["n"] == 5 and len(coder.prompts) == 1
+    assert sess.recent[-1] == "ran a routine -> stopped: interrupted"
+
+
+def test_the_stop_button_ends_a_running_skill_and_the_task(tmp_path):
+    app, count = counter_app()
+    forever = "```python\ndef run(w):\n    while True:\n        w.click(w.find(label='Add')[0])\n```"
+    sess, brain, logs = live_session(tmp_path, [[{"action": "automate", "goal": "count"}]], app,
+                                     coder=FakeModel([forever]))
+    app.on_observe = lambda a: count["n"] == 3 and sess.stop_task()
+    sess.submit_text("count")
+    run_until_idle(sess)
+    sess.tick(0)  # the session loop sees Esc Esc / stop on its next turn
+    assert count["n"] == 3 and not sess.task_active and any("Esc" in l for l in logs)
+    assert scores(tmp_path)[0]["success"] is False
+
+
+def test_tic_tac_toe_end_to_end(tmp_path):
+    game = TicTacToe(seed=7)
+    request = "In Google Chrome I already have the game opened, play tic tac toe against the bot until you can beat it"
+    coder = FakeModel([f"Here is the program:\n```python\n{TIC_TAC_TOE_ROUTINE}\n```"], name="coder")
+    sess, brain, logs = live_session(tmp_path, [
+        [{"check": "an empty board, my turn", "complete": False}, {"action": "automate", "goal": request}],
+        [{"check": "the page says Player (X) has won!", "complete": True}],
+    ], game, coder=coder)
+    sess.submit_text(request)
+    run_until_idle(sess)
+    assert game.x_wins == 1 and game.status == "Player (X) has won!"
+    assert any(l.startswith("✅") and "has won" in l for l in logs) and not sess.task_active
+    [skill] = SkillStore(tmp_path).all()
+    assert skill.kind == "routine" and skill.app == "Google Chrome" and skill.successes == 1
+    [score] = scores(tmp_path)
+    assert score["method"] == "routine" and score["success"] and score["skill"] == skill.name
+    assert json.loads((tmp_path / "scores.jsonl").read_text())["request"] == request

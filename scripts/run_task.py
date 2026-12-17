@@ -13,15 +13,17 @@ import threading
 import time
 from pathlib import Path
 
+from wingman.author import role_clients
 from wingman.config import load_settings
 from wingman.control import Control
 from wingman.executor import MacExecutor
 from wingman.live.brains import make_brain
 from wingman.live.screen_stream import ScreenStream, grab_main_display
 from wingman.live.session import LiveSession
-from wingman.memory import RunLog
+from wingman.memory import Memory, RunLog
 from wingman.perception import MacObserver, host_app_pid
 from wingman.runner import ActionRunner
+from wingman.skills import SkillStore
 
 
 def main() -> None:
@@ -59,8 +61,10 @@ def main() -> None:
             img, _, _ = grab_main_display()
             img.resize((img.width // 2, img.height // 2)).save(args.out / f"{shots['n']:03d}-{state}.jpg", quality=70)
 
+    deliberate, coder = role_clients(s, log)
     session = LiveSession(s, brain, screen, MacObserver(s.live_screenshot_width, s.max_elements), runner, control,
-                          log=log, run_log=run_log, on_status=on_status)
+                          log=log, run_log=run_log, on_status=on_status, skills=SkillStore(s.home),
+                          memory=Memory(s.home), deliberate=deliberate, coder=coder)
     log(f"brain: {profile.name} ({profile.model})")
     session.submit_text(args.request)
     stop = threading.Event()
@@ -71,6 +75,7 @@ def main() -> None:
         if not session.task_active and session.events.empty() and not session._want_full:
             break
     stop.set()
+    session.wait_for_learning(timeout=120)  # let it name a new skill and write lessons before exiting
     log(f"finished in {time.monotonic() - t0:.0f}s · screenshots in {args.out}")
 
 

@@ -1,0 +1,210 @@
+"""What the slow models are asked, and how their answers are read.
+
+The reactive brain decides one step at a time while you watch. The models here run off that path: the coder
+writes and repairs routines (routines.py), the deliberate model turns a run that worked into a reusable skill
+and writes lessons. They are often mid-size local models, so every prompt is short, explicit and ends with
+the exact reply format; every parser accepts the usual sloppiness (fences, <think> blocks, prose around JSON).
+"""
+
+from __future__ import annotations
+
+import json
+import re
+from dataclasses import replace
+from typing import Callable
+
+from wingman.actions import ActionParseError, _extract_json
+from wingman.routines import API_DOC, extract_code
+from wingman.skills import slugify
+
+ROUTINE_RULES = """Rules:
+- Define def run(w): and put everything in it (helper functions are fine).
+- Re-read the screen (w.find / w.look / w.has_text) after EVERY action. Never assume an action worked.
+- Decide every move from what the screen shows now. Element ids change between reads: find elements by role,
+  label, value or position each time.
+- Loop until the goal is visibly reached. Call w.done("...") only when the screen shows it, saying what it shows.
+- Where someone else acts (an opponent, a page loading), call w.wait_change() or w.wait(0.5), then read again.
+- If the screen shows something unexpected, or nothing changes after a few tries, call w.fail("why").
+  Never loop forever.
+- Do the request and nothing more. Never type text the user did not give.
+- Reply with ONE ```python block and nothing else."""
+
+ROUTINE_EXAMPLE = '''Example for a different task ("click Next until the wizard says Finished"):
+```python
+def run(w):
+    for _ in range(50):
+        if w.has_text("Finished"):
+            w.done("the wizard says Finished")
+        buttons = w.find(role="Button", label="Next")
+        if not buttons:
+            w.fail("no Next button and no Finished text")
+        w.click(buttons[0])
+        w.wait_change()
+    w.fail("still not Finished after 50 clicks")
+```'''
+
+WRITE_SYSTEM = f"""You write a small Python program that operates a Mac app. It runs on its own at machine speed
+with no one watching, so it must read the screen itself and decide each move from what it sees.
+
+The program gets `w`, the screen. Use only this API:
+
+{API_DOC}
+
+{ROUTINE_RULES}
+
+{ROUTINE_EXAMPLE}"""
+
+REPAIR_SYSTEM = WRITE_SYSTEM + """
+
+You are fixing a program that did not reach the goal. Find the cause in the problem, the trace and the screen.
+Keep what worked, change what failed, and reply with the whole corrected program."""
+
+GENERALIZE_SYSTEM = """You turn a recorded computer task into a reusable skill, or decide it is not reusable.
+Reply with one JSON object and nothing else:
+{"reusable": true, "name": "make_note", "description": "Create a note in Notes with a title", "params": {"title": "groceries"}}
+
+- "reusable": false when the steps only worked because of what happened to be on screen: a game, a specific
+  search result, a list position that changes, a one-off. true when replaying the same steps, with new values
+  for the params, would do the same job again.
+- "name": a short snake_case verb phrase.
+- "description": one line, what the skill does.
+- "params": the parts of the request a user would change next time, each with the exact value used in the
+  steps (it must appear word for word in a step). {} if there are none."""
+
+REFLECT_SYSTEM = """You review a finished computer-use run and write lessons that will help next time.
+Reply with one JSON object: {"lessons": ["...", "..."]}  (0 to 3 lessons, each one short, concrete and reusable,
+e.g. "In Safari, cmd+l focuses the address bar". No lessons about this specific goal's content.)"""
+
+
+class AuthorError(RuntimeError):
+    """A slow model's reply could not be used."""
+
+
+def screen_block(app: str, screen_text: str) -> str:
+    return f"APP: {app or 'unknown'}\nSCREEN NOW (one element per line: [id] role label value x y):\n{screen_text}"
+
+
+def write_routine_prompt(request: str, screen_text: str, app: str, tried: list[str], lessons: list[str]) -> str:
+    parts = [f"REQUEST: {request}", screen_block(app, screen_text)]
+    if lessons:
+        parts.append("LESSONS FROM EARLIER:\n" + "\n".join(f"- {l}" for l in lessons))
+    if tried:
+        parts.append("ALREADY TRIED, step by step (it did not finish the request):\n" + "\n".join(tried[-15:]))
+    parts.append("Write the program.")
+    return "\n\n".join(parts)
+
+
+def repair_routine_prompt(request: str, code: str, problem: str, trace: list[str], screen_text: str,
+                          app: str = "") -> str:
+    numbered = "\n".join(f"{i:>3}| {line}" for i, line in enumerate(code.rstrip("\n").split("\n"), start=1))
+    parts = [f"REQUEST: {request}", f"YOUR PROGRAM:\n{numbered}", f"PROBLEM: {problem}"]
+    if trace:
+        parts.append("WHAT IT DID (last steps):\n" + "\n".join(trace[-20:]))
+    parts.append(screen_block(app, screen_text))
+    parts.append("Reply with the whole corrected program.")
+    return "\n\n".join(parts)
+
+
+def _code_from(reply: str) -> str:
+    code = extract_code(reply)
+    if "def run" not in code:
+        raise AuthorError("the reply contained no `def run(w):` program")
+    return code
+
+
+def write_routine(client, request: str, screen_text: str, app: str = "", tried: list[str] | None = None,
+                  lessons: list[str] | None = None) -> str:
+    reply = client.complete(WRITE_SYSTEM, write_routine_prompt(request, screen_text, app, tried or [], lessons or []))
+    return _code_from(reply)
+
+
+def repair_routine(client, request: str, code: str, problem: str, trace: list[str], screen_text: str,
+                   app: str = "") -> str:
+    reply = client.complete(REPAIR_SYSTEM, repair_routine_prompt(request, code, problem, trace, screen_text, app))
+    return _code_from(reply)
+
+
+def _loose_json(reply: str) -> dict:
+    try:
+        data = _extract_json(reply)
+    except ActionParseError:
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def _truthy(value) -> bool:
+    if isinstance(value, str):
+        return value.strip().lower() in ("true", "yes", "1")
+    return value is True or value == 1
+
+
+def describe_step(step: dict) -> str:
+    a = step["action"]
+    what = {k: v for k, v in a.items() if k not in ("kind", "risky")}
+    target = step.get("target")
+    on = f' on {target["role"].removeprefix("AX")} "{target["label"]}"' if target else ""
+    return f"{a['kind']} {json.dumps(what) if what else ''}{on}".replace("  ", " ").strip()
+
+
+def generalize(client, request: str, app: str, steps: list[dict]) -> dict:
+    """{"reusable", "name", "description", "params"} for a recorded run. Anything unclear reads as not reusable;
+    parameters whose value does not appear in a step are dropped."""
+    listing = "\n".join(f"{i}. {describe_step(s)}" for i, s in enumerate(steps, start=1))
+    reply = client.complete(GENERALIZE_SYSTEM, f"REQUEST: {request}\nAPP: {app or 'unknown'}\nSTEPS:\n{listing}")
+    data = _loose_json(reply)
+    if not data:
+        m = re.search(r'"?reusable"?\s*[:=]\s*"?(true|false)', reply, flags=re.IGNORECASE)
+        data = {"reusable": bool(m and m.group(1).lower() == "true")}
+    texts = [str(s["action"].get(k, "")) for s in steps for k in ("text", "url", "app")]
+    params = data.get("params") if isinstance(data.get("params"), dict) else {}
+    params = {slugify(str(k)): str(v) for k, v in params.items()
+              if str(v).strip() and any(str(v) in t for t in texts)}
+    name = slugify(str(data.get("name") or request))
+    description = " ".join(str(data.get("description") or request).split())[:200]
+    return {"reusable": _truthy(data.get("reusable")), "name": name, "description": description, "params": params}
+
+
+def reflect_prompt(request: str, outcome: str, history: list[str]) -> str:
+    return f"GOAL: {request}\nOUTCOME: {outcome}\nSTEPS:\n" + "\n".join(history[-30:])
+
+
+def reflect(client, request: str, outcome: str, history: list[str]) -> list[str]:
+    """Up to 3 short lessons. Accepts {"lessons": [...]}, a bare JSON list, or a bulleted list."""
+    reply = client.complete(REFLECT_SYSTEM, reflect_prompt(request, outcome, history))
+    reply = re.sub(r"<think>.*?</think>", "", reply, flags=re.DOTALL)
+    lessons = _loose_json(reply).get("lessons")
+    if not isinstance(lessons, list):
+        m = re.search(r"\[.*\]", reply, flags=re.DOTALL)
+        try:
+            lessons = json.loads(m.group(0)) if m else None
+        except json.JSONDecodeError:
+            lessons = None
+    if not isinstance(lessons, list):
+        lessons = [re.sub(r"^\s*(?:[-*•]|\d+[.)])\s*", "", line) for line in reply.splitlines()
+                   if re.match(r"^\s*(?:[-*•]|\d+[.)])\s+\S", line)]
+    out = []
+    for lesson in lessons:
+        text = " ".join(str(lesson).split()).strip('"')
+        if text and len(text) <= 300 and text not in out:
+            out.append(text)
+    return out[:3]
+
+
+def role_clients(settings, log: Callable[[str], None] = print, factory: Callable | None = None):
+    """(deliberate, coder) clients for the live session, or None for a role that cannot be filled (e.g. a
+    live-only profile). The coder writes code, not JSON, and needs room for a whole program."""
+    from wingman.models import ModelError, make_client
+
+    factory = factory or make_client
+    clients = []
+    for role in ("deliberate", "coder"):
+        try:
+            profile = settings.role_profile(role)
+            if role == "coder":
+                profile = replace(profile, json_mode=False, max_tokens=max(profile.max_tokens, 2048))
+            clients.append(factory(profile))
+        except (ModelError, KeyError, RuntimeError) as e:
+            loses = "skills will not be named or lessons written" if role == "deliberate" else "routines are off"
+            log(f"⚠️  no {role} model ({e}); {loses}")
+            clients.append(None)
+    return clients[0], clients[1]

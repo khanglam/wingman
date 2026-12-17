@@ -1,0 +1,338 @@
+"""Skills: what Wingman has learned to do without asking a model at every step.
+
+A macro is a recorded run that worked, replayed step by step at machine speed (targets are found again by role
+and label, `{param}` placeholders are filled in). A routine is a small program a model wrote (routines.py).
+Both run against a World. Each skill is one JSON file under ~/.wingman/skills/, with its track record: a skill
+that failed three verified runs in a row is disabled until it is rewritten.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import re
+import tempfile
+import time
+from dataclasses import asdict, dataclass, field, fields
+from pathlib import Path
+
+from wingman.actions import Action
+from wingman.routines import run_routine
+from wingman.world import Halt, Locator, World
+
+KINDS = ("macro", "routine")
+DISABLE_AFTER = 3
+_PARAM = re.compile(r"\{(\w+)\}")
+_WORD = re.compile(r"[a-z0-9]+")
+_STOPWORDS = {"a", "an", "the", "to", "in", "on", "of", "for", "and", "with", "my", "me", "it", "please", "then",
+              "into", "at", "is", "that", "this", "i", "you", "can"}
+
+
+@dataclass
+class Skill:
+    name: str
+    kind: str
+    description: str = ""
+    app: str = ""
+    request: str = ""
+    params: dict = field(default_factory=dict)   # name -> example value
+    code: str = ""                                # routine
+    steps: list = field(default_factory=list)    # macro: {"action": {...}, "target": Locator dict or None}
+    memory: dict = field(default_factory=dict)   # kept between runs (World.memory)
+    runs: int = 0
+    successes: int = 0
+    fail_streak: int = 0
+    total_seconds: float = 0.0
+    version: int = 1
+    created: float = 0.0
+    updated: float = 0.0
+
+    @property
+    def enabled(self) -> bool:
+        return self.fail_streak < DISABLE_AFTER
+
+    @property
+    def starts_anywhere(self) -> bool:
+        """Its first step opens the app or page it needs, so it does not matter which app is in front."""
+        first = self.steps[0]["action"] if self.kind == "macro" and self.steps else {}
+        return first.get("kind") in ("open_app", "open_url")
+
+    def signature(self) -> str:
+        return f"{self.name}({', '.join(self.params)})"
+
+    def record(self) -> str:
+        if not self.runs:
+            return "new"
+        return f"worked {self.successes}/{self.runs}, ~{self.total_seconds / self.runs:.0f}s"
+
+    @classmethod
+    def from_dict(cls, d: dict) -> "Skill":
+        known = {f.name for f in fields(cls)}
+        skill = cls(**{k: v for k, v in d.items() if k in known})
+        if skill.kind not in KINDS or not skill.name:
+            raise ValueError(f"not a skill: kind={skill.kind!r} name={skill.name!r}")
+        return skill
+
+
+@dataclass
+class SkillRunResult:
+    success: bool
+    summary: str = ""
+    failed_step: int | None = None  # macro: index of the step that failed
+    reason: str = ""                # why it did not succeed
+    halted: bool = False            # stopped from outside: you, or a budget
+    actions: int = 0
+    seconds: float = 0.0
+
+    def describe(self) -> str:
+        if self.success:
+            return f"finished: {self.summary or 'done'}"
+        if self.halted:
+            return f"stopped: {self.reason}"
+        where = f" at step {self.failed_step + 1}" if self.failed_step is not None else ""
+        return f"failed{where}: {self.reason or self.summary}"
+
+
+def normalize(text: str) -> str:
+    return " ".join(_WORD.findall(text.lower()))
+
+
+def slugify(text: str, limit: int = 40) -> str:
+    words = [w for w in _WORD.findall(text.lower()) if w not in _STOPWORDS] or _WORD.findall(text.lower())
+    slug = "_".join(words)[:limit].strip("_")
+    return slug if slug and slug[0].isalpha() else f"skill_{slug}".strip("_")
+
+
+def _tokens(text: str) -> set[str]:
+    return {w for w in _WORD.findall(text.lower()) if w not in _STOPWORDS}
+
+
+def request_pattern(skill: Skill) -> re.Pattern | None:
+    """The skill's request with its parameter values as wildcards: "make a note titled {title}"."""
+    if not skill.params:
+        return None
+    text = normalize(skill.request)
+    names = {}
+    for name, value in sorted(skill.params.items(), key=lambda kv: -len(str(kv[1]))):
+        v = normalize(str(value))
+        if not v or v not in text:
+            return None
+        token = f"\x00{len(names)}\x00"
+        names[token] = name
+        text = text.replace(v, token, 1)
+    pattern = re.escape(text)
+    for token, name in names.items():
+        pattern = pattern.replace(re.escape(token), f"(?P<{name}>.+?)")
+    return re.compile(f"^{pattern}$")
+
+
+class SkillStore:
+    def __init__(self, home: Path):
+        self.dir = Path(home) / "skills"
+
+    def _path(self, name: str) -> Path:
+        return self.dir / f"{name}.json"
+
+    def all(self) -> list[Skill]:
+        if not self.dir.exists():
+            return []
+        out = []
+        for path in sorted(self.dir.glob("*.json")):
+            try:
+                out.append(Skill.from_dict(json.loads(path.read_text())))
+            except (OSError, ValueError, TypeError):
+                continue  # a corrupt or foreign file must not take the other skills down
+        return out
+
+    def get(self, name: str) -> Skill | None:
+        path = self._path(name)
+        try:
+            return Skill.from_dict(json.loads(path.read_text()))
+        except (OSError, ValueError, TypeError):
+            return None
+
+    def _write(self, skill: Skill) -> None:
+        self.dir.mkdir(parents=True, exist_ok=True)
+        data = asdict(skill)
+        data["memory"] = json.loads(json.dumps(skill.memory, default=str))  # routines may store anything
+        fd, tmp = tempfile.mkstemp(dir=self.dir, prefix=f".{skill.name}.", suffix=".tmp")
+        try:
+            with os.fdopen(fd, "w") as f:
+                json.dump(data, f, indent=1)
+            os.replace(tmp, self._path(skill.name))
+        except BaseException:
+            Path(tmp).unlink(missing_ok=True)
+            raise
+
+    def save(self, skill: Skill) -> Skill:
+        """Store a newly learned or rewritten skill. Re-learning the same thing (same request, or the same
+        name, app and parameters) replaces the old version and clears its failure streak; anything else that
+        collides on the name gets a numbered suffix."""
+        skill.name = slugify(skill.name) if not re.fullmatch(r"[a-z][a-z0-9_]*", skill.name) else skill.name
+        base, n = skill.name, 1
+        now = time.time()
+        while (old := self.get(skill.name)) is not None:
+            if self._same(old, skill):
+                skill.version = old.version + 1
+                skill.created = old.created
+                skill.runs, skill.successes, skill.total_seconds = old.runs, old.successes, old.total_seconds
+                skill.memory = skill.memory or old.memory
+                break
+            n += 1
+            skill.name = f"{base}_{n}"
+        skill.fail_streak = 0
+        skill.created = skill.created or now
+        skill.updated = now
+        self._write(skill)
+        return skill
+
+    @staticmethod
+    def _same(old: Skill, new: Skill) -> bool:
+        if normalize(old.request) == normalize(new.request):
+            return True
+        return (old.kind == new.kind and old.app.lower() == new.app.lower() and bool(new.params)
+                and set(old.params) == set(new.params))
+
+    def delete(self, name: str) -> bool:
+        path = self._path(name)
+        if not path.exists():
+            return False
+        path.unlink()
+        return True
+
+    def record_run(self, name: str, success: bool, seconds: float) -> Skill | None:
+        skill = self.get(name)
+        if skill is None:
+            return None
+        skill.runs += 1
+        skill.successes += bool(success)
+        skill.fail_streak = 0 if success else skill.fail_streak + 1
+        skill.total_seconds += max(0.0, seconds)
+        skill.updated = time.time()
+        self._write(skill)
+        return skill
+
+    def save_memory(self, name: str, memory: dict) -> None:
+        skill = self.get(name)
+        if skill is not None and memory != skill.memory:
+            skill.memory = memory
+            self._write(skill)
+
+    def exact(self, request: str, app: str = "") -> tuple[Skill, dict] | None:
+        """An enabled skill learned from this very request (or from the same request with other parameter
+        values), with the arguments to run it with. Only skills for this app, or that open their own app."""
+        wanted = normalize(request)
+        if not wanted:
+            return None
+        usable = [s for s in self.all() if s.enabled and (not app or not s.app or s.app.lower() == app.lower()
+                                                           or s.starts_anywhere)]
+        for skill in usable:
+            if normalize(skill.request) == wanted:
+                return skill, dict(skill.params)
+        for skill in usable:
+            pattern = request_pattern(skill)
+            m = pattern.match(wanted) if pattern else None
+            if m:
+                return skill, _original_case(request, m.groupdict())
+        return None
+
+    def candidates(self, request: str, app: str = "", limit: int = 6) -> list[Skill]:
+        """Enabled skills that look relevant to the request: words shared with the skill's request,
+        description and name, with a bonus for the same app."""
+        words = _tokens(request)
+        scored = []
+        for skill in self.all():
+            if not skill.enabled:
+                continue
+            theirs = _tokens(f"{skill.request} {skill.description} {skill.name.replace('_', ' ')}")
+            overlap = len(words & theirs)
+            if not overlap:
+                continue
+            score = overlap / (len(words) or 1) + (0.5 if app and skill.app.lower() == app.lower() else 0)
+            scored.append((score, skill.successes - skill.runs, skill.name, skill))
+        scored.sort(key=lambda t: (-t[0], -t[1], t[2]))
+        return [t[3] for t in scored[:limit]]
+
+    def for_prompt(self, request: str, app: str = "", limit: int = 6) -> list[str]:
+        return [f"{s.signature()}: {s.description or s.request} [{s.kind}, {s.record()}]"
+                for s in self.candidates(request, app, limit)]
+
+
+def _original_case(request: str, args: dict) -> dict:
+    """Arguments matched on the normalized request, given back as the user wrote them where possible."""
+    out = {}
+    for name, value in args.items():
+        words = value.split()
+        m = re.search(r"\W+".join(re.escape(w) for w in words), request, flags=re.IGNORECASE) if words else None
+        out[name] = m.group(0) if m else value
+    return out
+
+
+def parameterize(steps: list[dict], params: dict) -> tuple[list[dict], dict]:
+    """Replace each parameter's example value in the steps' text/url/app with `{name}`. Returns the new steps
+    and the parameters that were actually found (a value the steps never used is not a parameter)."""
+    out = [{"action": dict(s["action"]), "target": s.get("target")} for s in steps]
+    used = {}
+    for name, value in sorted(params.items(), key=lambda kv: -len(str(kv[1]))):
+        value = str(value)
+        if not value or not re.fullmatch(r"[a-z][a-z0-9_]*", name):
+            continue
+        for step in out:
+            for key in ("text", "url", "app"):
+                v = step["action"].get(key)
+                if isinstance(v, str) and value in v:
+                    step["action"][key] = v.replace(value, "{" + name + "}")
+                    used[name] = value
+    return out, used
+
+
+# ---------------------------------------------------------------- running
+
+
+def fill(step_action: dict, args: dict, params: dict) -> Action:
+    """A recorded step with `{param}` placeholders in text/url/app filled in. Unknown {words} stay literal."""
+    data = dict(step_action)
+    for key in ("text", "url", "app"):
+        if isinstance(data.get(key), str):
+            def sub(m: re.Match) -> str:
+                name = m.group(1)
+                if name not in params:
+                    return m.group(0)
+                if name not in args:
+                    raise KeyError(name)
+                return str(args[name])
+            data[key] = _PARAM.sub(sub, data[key])
+    known = {f.name for f in fields(Action)}
+    return Action(**{k: v for k, v in data.items() if k in known})
+
+
+def replay_macro(skill: Skill, args: dict, world: World, settle_timeout: float = 1.5) -> SkillRunResult:
+    started = world.clock()
+
+    def result(success: bool, summary: str = "", step: int | None = None, reason: str = "", halted=False):
+        return SkillRunResult(success, summary, step, reason, halted, world.actions, world.clock() - started)
+
+    for i, step in enumerate(skill.steps):
+        try:
+            action = fill(step["action"], args, skill.params)
+        except KeyError as e:
+            return result(False, step=i, reason=f"missing argument {e.args[0]!r}")
+        target = Locator.from_dict(step["target"]) if step.get("target") else None
+        try:
+            outcome = world.run_action(action, target)
+            if outcome != "ok":
+                return result(False, step=i, reason=outcome)
+            world.wait_change(timeout=settle_timeout, settle=0.25)
+        except Halt as h:
+            return result(False, step=i, reason=str(h), halted=not str(h).startswith("budget"))
+    return result(True, f"replayed {len(skill.steps)} steps")
+
+
+def run_skill(skill: Skill, args: dict, world: World) -> SkillRunResult:
+    """Run a saved skill. Never raises for anything the skill does; the World's memory is the skill's."""
+    world.memory = skill.memory
+    if skill.kind == "macro":
+        return replay_macro(skill, args or {}, world)
+    r = run_routine(skill.code, world)
+    return SkillRunResult(r.success, r.summary, None, r.error or ("" if r.success else r.summary), r.halted,
+                          r.actions, r.seconds)

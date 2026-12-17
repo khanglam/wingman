@@ -1,4 +1,4 @@
-"""wingman run "goal" | wingman chat | wingman listen | wingman doctor | wingman models"""
+"""wingman run "goal" | wingman chat | wingman listen | wingman live | wingman skills | wingman doctor | wingman models"""
 
 from __future__ import annotations
 
@@ -40,6 +40,10 @@ def build_parser() -> argparse.ArgumentParser:
     doc.add_argument("--config", type=Path)
     mod = sub.add_parser("models", help="list model profiles and whether each is reachable")
     mod.add_argument("--config", type=Path)
+    sk = sub.add_parser("skills", help="list learned skills; `skills show NAME` prints one, `skills rm NAME` deletes it")
+    sk.add_argument("op", nargs="?", choices=["list", "show", "rm"], default="list")
+    sk.add_argument("name", nargs="?")
+    sk.add_argument("--config", type=Path)
     return ap
 
 
@@ -160,16 +164,18 @@ def cmd_live(args) -> int:
     import threading
     import time
 
+    from wingman.author import role_clients
     from wingman.control import Control
     from wingman.executor import DryRunExecutor, MacExecutor
     from wingman.live.brains import make_brain
     from wingman.live.ptt import PushToTalk
     from wingman.live.screen_stream import ScreenStream
     from wingman.live.session import LiveSession
-    from wingman.memory import RunLog
+    from wingman.memory import Memory, RunLog
     from wingman.perception import MacObserver, host_app_pid
     from wingman.runner import ActionRunner
     from wingman.safety import ask_dialog
+    from wingman.skills import SkillStore
 
     s = _settings(args)
     if not args.terminal:
@@ -196,8 +202,10 @@ def cmd_live(args) -> int:
     if args.say:
         from wingman.voice import say
 
+    deliberate, coder = role_clients(s)
     session = LiveSession(s, brain, screen, MacObserver(s.screenshot_width, s.max_elements), runner, control,
-                          say=say, run_log=run_log)
+                          say=say, run_log=run_log, skills=SkillStore(s.home), memory=Memory(s.home),
+                          deliberate=deliberate, coder=coder)
     if brain.hears_audio:
         ptt = PushToTalk(session.on_speech_start, session.on_speech_partial, session.on_speech_end)
         control.on_talk_key = lambda down: ptt.press() if down else ptt.release()
@@ -269,11 +277,52 @@ def cmd_models(args) -> int:
     return 0
 
 
+def cmd_skills(args) -> int:
+    from wingman.author import describe_step
+    from wingman.skills import SkillStore
+
+    store = SkillStore(load_settings(args.config).home)
+    if args.op in ("show", "rm") and not args.name:
+        print(f"wingman: skills {args.op} needs a skill name", file=sys.stderr)
+        return 2
+    if args.op == "rm":
+        if not store.delete(args.name):
+            print(f"wingman: no skill named {args.name!r}", file=sys.stderr)
+            return 1
+        print(f"deleted {args.name}")
+        return 0
+    if args.op == "show":
+        skill = store.get(args.name)
+        if skill is None:
+            print(f"wingman: no skill named {args.name!r}", file=sys.stderr)
+            return 1
+        print(f"{skill.signature()}  [{skill.kind}, {skill.app or 'any app'}, v{skill.version}, {skill.record()}"
+              f"{'' if skill.enabled else ', disabled'}]")
+        print(f"learned from: {skill.request}")
+        if skill.description and skill.description != skill.request:
+            print(f"does: {skill.description}")
+        if skill.kind == "routine":
+            print(skill.code.rstrip())
+        for i, step in enumerate(skill.steps, start=1):
+            print(f"{i:>3}. {describe_step(step)}")
+        if skill.memory:
+            print(f"memory: {skill.memory}")
+        return 0
+    skills = store.all()
+    if not skills:
+        print("no skills yet: they are learned in `wingman live` from tasks that worked")
+    for skill in skills:
+        params = ", ".join(f"{k}={v!r}" for k, v in skill.params.items())
+        state = "" if skill.enabled else "  DISABLED"
+        print(f"{skill.name:<28} {skill.kind:<8} {skill.app or 'any app':<16} {skill.record():<20} {params}{state}")
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
     try:
         return {"run": cmd_run, "chat": cmd_chat, "listen": cmd_listen, "live": cmd_live, "doctor": cmd_doctor,
-                "models": cmd_models}[args.cmd](args)
+                "models": cmd_models, "skills": cmd_skills}[args.cmd](args)
     except (KeyError, ValueError, FileNotFoundError, RuntimeError) as e:
         print(f"wingman: {e}", file=sys.stderr)
         return 2

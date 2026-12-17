@@ -10,6 +10,10 @@
 
 Each pass sends the brain only the newest frame and a short text state, so a pass costs about the same at
 minute ten as at second one.
+
+With a skill store and slower models attached (live/skill_driver.py) it also gets faster with use: a request it
+has done before replays a saved skill with no model call, the brain can call skills itself, a loop or a game
+is handed to a routine a coder model writes, and runs that worked are saved as skills.
 """
 
 from __future__ import annotations
@@ -25,8 +29,10 @@ import numpy as np
 from wingman.actions import Action
 from wingman.config import Settings
 from wingman.control import Control
-from wingman.live.protocol import EARLY_SAFE_KINDS, SCREEN_REPLACING_KINDS, Check, Heard, LiveContext, Say, lines, live_system_prompt, parse_line
+from wingman.live.protocol import (EARLY_SAFE_KINDS, SCREEN_REPLACING_KINDS, Automate, Check, Heard, LiveContext, Say,
+                                   SkillCall, lines, live_system_prompt, parse_line)
 from wingman.live.screen_stream import ScreenStream
+from wingman.live.skill_driver import SkillDriver
 from wingman.perception import Geometry, Observation, draw_marks, resize_to_width
 from wingman.runner import ActionRunner
 
@@ -37,7 +43,8 @@ class LiveSession:
     def __init__(self, settings: Settings, brain, screen: ScreenStream, observer, runner: ActionRunner,
                  control: Control, log: Callable[[str], None] = print, say: Callable[[str], None] | None = None,
                  run_log=None, clock: Callable[[], float] = time.monotonic,
-                 on_status: Callable[[str, str], None] | None = None, ears=None):
+                 on_status: Callable[[str, str], None] | None = None, ears=None, skills=None, memory=None,
+                 deliberate=None, coder=None):
         self.ears = ears  # speech-to-text for brains that cannot hear audio themselves
         # The app Wingman is working in. It keeps working there (reading it through Accessibility and capturing
         # its window) even if you switch to another app meanwhile.
@@ -52,6 +59,7 @@ class LiveSession:
         self.say = say or (lambda text: None)
         self.run_log = run_log
         self.clock = clock
+        self.sleep: Callable[[float], None] = time.sleep  # skills wait with this (a seam for tests)
         self.on_status = on_status or (lambda state, detail: None)
 
         self.events: queue.Queue = queue.Queue()
@@ -68,6 +76,7 @@ class LiveSession:
         self._paused_announced = False
         self._retried_after_heard = False
         self._task_actions = 0
+        self.skills = SkillDriver(self, skills, memory, deliberate, coder)
 
     # ------------------------------------------------------------------ inputs (any thread)
 
@@ -95,6 +104,10 @@ class LiveSession:
         self.cancel.set()
         self.control.killed.set()
 
+    def wait_for_learning(self, timeout: float = 10.0) -> bool:
+        """Block until skills and lessons from finished tasks are written (they are learned in the background)."""
+        return self.skills.learner.drain(timeout)
+
     def resume(self) -> None:
         """Carry on with the current request after a takeover pause."""
         self.events.put(("resume", None))
@@ -119,6 +132,11 @@ class LiveSession:
             return
         if self._want_full:
             self._want_full = self._want_early = False
+            if self.skills.fast is not None:
+                self.skills.run_fast()  # a request it has done before: no model call for the actions
+                self._task_actions += 1
+                if self._interrupted():
+                    return
             self._pass(early=False)
         elif self._want_early:
             self._want_early = False
@@ -152,11 +170,11 @@ class LiveSession:
                 if text:
                     self.typed.append(text)
                     self.log(f"🗣  {text}")
-                    self._new_instruction()
+                    self._new_instruction(text)
             elif kind == "text":
                 self.typed.append(payload)
                 self.log(f"⌨️  {payload}")
-                self._new_instruction()
+                self._new_instruction(payload)
             elif kind == "brain":
                 self.brain = payload
                 self.log(f"🔁 brain: {payload.profile.name}")
@@ -184,7 +202,8 @@ class LiveSession:
             self._status("idle", "")
         return text
 
-    def _new_instruction(self) -> None:
+    def _new_instruction(self, text: str | None = None) -> None:
+        was_active = self.task_active
         name, pid = self._frontmost()
         if pid is not None and pid not in (self.runner.host_pid, os.getpid()):
             self.target_pid = pid  # the app you were looking at when you asked
@@ -195,6 +214,7 @@ class LiveSession:
         self.task_active = True
         self.steps = 0
         self._want_full = True
+        self.skills.begin(text, was_active)
 
     # ------------------------------------------------------------------ one pass
 
@@ -203,8 +223,9 @@ class LiveSession:
         self._status("thinking", "getting a head start while you talk" if early else "")
         frame = self.screen.latest()
         obs, image = self._observe(frame)
-        self._note_if_nothing_changed(obs)
+        self.skills.commit_batch(self._note_if_nothing_changed(obs))
         audio = self._audio_for_pass(early)
+        lessons, skills = self.skills.context(obs.app)
         ctx = LiveContext(
             requests=list(self.requests), recent=list(self.recent), app=obs.app,
             elements=[e.line(obs.geometry) for e in obs.elements[: self.s.max_elements]],
@@ -212,14 +233,16 @@ class LiveSession:
             new_speech_audio=audio is not None,
             speech_in_progress=early,
             screen_size=(obs.geometry.image_w, obs.geometry.image_h) if obs.geometry else None,
+            lessons=lessons, skills=skills,
         )
         profile = self.brain.profile
         system = live_system_prompt(image is not None, self.brain.hears_audio, profile.coord_scale,
-                                    self.s.live_max_batch)
+                                    self.s.live_max_batch, self.skills.has_skills, self.skills.can_automate)
 
         started = self.clock()
         first_line_at = None
         executed, heard, done = 0, False, False
+        pending = None  # a skill, a routine or a repair to run once the stream is closed
         last_action_at = started
         raw: list[str] = []
         try:
@@ -238,12 +261,20 @@ class LiveSession:
                     heard = True
                     if not early and item.text:
                         self.requests.append(item.text)
+                        self.skills.heard(item.text)
                         self.log(f"🗣  {item.text}")
                 elif isinstance(item, Check):
                     if item.complete and not early and (self._task_actions or executed or self.steps):
                         done = True
                         self._end_task(f"✅ {item.text}")
                         break
+                    if not early and self.skills.verifying:
+                        pending = item  # a routine said it finished, the screen says otherwise: repair it
+                        break
+                elif isinstance(item, (SkillCall, Automate)):
+                    if not early:
+                        pending = item
+                    break
                 elif isinstance(item, Say):
                     self.log(f"💬 {item.text}")
                     self.say(item.text)
@@ -276,7 +307,12 @@ class LiveSession:
                     self._acted_on_sig = getattr(self, "_current_sig", None)
                     self._retarget(item)
                     self.recent.append(f"[{obs.app}] {said} -> {outcome}")
+                    self.skills.record(item, obs, outcome)
                     if _going_in_circles(self.recent):
+                        if self.skills.can_escalate():
+                            self.log("🤖 I keep repeating myself: this looks like a job for a routine")
+                            pending = Automate("")
+                            break
                         self._end_task("🛑 Stopped: I was repeating the same action without getting anywhere.")
                         done = True
                         break
@@ -287,6 +323,7 @@ class LiveSession:
             self.log(f"❌ brain error: {e}")
             self._status("error", str(e))
             self.task_active = False
+            self.skills.finish(False, f"brain error: {e}")
             return
         finally:
             self._record(early, started, first_line_at, executed, heard, done, raw, locals().get("prompt"))
@@ -297,6 +334,10 @@ class LiveSession:
             return
         if done or self._interrupted():
             return
+        if pending is not None:
+            executed += self._run_pending(pending)
+            if self._interrupted():
+                return
         self.steps += 1
         if executed == 0:
             if heard and not self._retried_after_heard:
@@ -306,6 +347,7 @@ class LiveSession:
                 return
             self._retried_after_heard = False
             self.task_active = False
+            self.skills.finish(False, "nothing more to do")
             if self._task_actions == 0:
                 self.log("💬 I didn't find anything to do for that. Try rephrasing, or pick a stronger model.")
                 self._status("stopped", "Didn't find anything to do")
@@ -314,12 +356,25 @@ class LiveSession:
             return
         self._retried_after_heard = False
         self._task_actions += executed
+        if self.skills.should_escalate(self.steps):
+            self.log(f"🤖 {self.steps} passes and not done yet: asking for a routine")
+            self._task_actions += self.skills.automate()
+            if self._interrupted():
+                return
         if self.steps >= self.s.live_max_steps:
             self._end_task(f"🛑 stopped after {self.steps} passes without finishing")
             return
         self._status("watching", "checking the result")
         self.screen.wait_settled(after=last_action_at, timeout=1.5)
         self._want_full = self.task_active
+
+    def _run_pending(self, item) -> int:
+        """Run what the brain's line asked for after its stream closed. Returns the actions taken."""
+        if isinstance(item, SkillCall):
+            return self.skills.run_skill(item.name, item.args)
+        if isinstance(item, Automate):
+            return self.skills.automate(item.goal)
+        return self.skills.unverified(item.text)
 
     def _observe(self, frame) -> tuple[Observation, object]:
         # App, pid and UI elements of the target app (the frontmost one if there is no target yet).
@@ -339,15 +394,17 @@ class LiveSession:
         obs.geometry = Geometry(img.width, img.height, frame.points_w, frame.points_h)
         return obs, draw_marks(img, obs.elements, obs.geometry)
 
-    def _note_if_nothing_changed(self, obs: Observation) -> None:
+    def _note_if_nothing_changed(self, obs: Observation) -> bool | None:
         """Compare the app's state (every element's role, label and value) with the one the last actions ran
-        against. If nothing changed, tell the brain, or it assumes the actions worked."""
+        against. If nothing changed, tell the brain, or it assumes the actions worked. Returns whether it
+        changed (None when no actions ran since the last look)."""
         sig = tuple((e.role, e.label, e.value) for e in obs.elements)
         acted_on = getattr(self, "_acted_on_sig", None)
         if acted_on is not None and sig == acted_on and self.recent and "NOTHING changed" not in self.recent[-1]:
             self.recent[-1] += NO_CHANGE + " in the app: disabled, already done, or the wrong target)"
         self._acted_on_sig = None
         self._current_sig = sig
+        return None if acted_on is None else sig != acted_on
 
     def _retarget(self, action: Action) -> None:
         """After opening an app or a URL, that app becomes the one Wingman works in."""
@@ -413,6 +470,7 @@ class LiveSession:
         self.task_active = False
         self._want_full = self._want_early = False
         self.pending_audio, self.partial_audio, self.typed = [], None, []
+        self.skills.finish(message.startswith("✅"), message)
 
     def _interrupt_reason(self) -> str:
         if self.control.killed.is_set():

@@ -47,20 +47,29 @@ Rules:
 - The newest thing the user said always wins. If they correct you, follow the correction.
 - Add "risky": true to anything hard to undo (send, delete, buy, submit, post).
 - Never type passwords or payment details.
-- When the user's request is complete, write a done line."""
+- When the user's request is complete, write a done line.{extra_actions}"""
+
+SKILL_ACTION = """
+{"action": "skill", "name": "make_note", "args": {"title": "groceries"}}   runs one of SKILLS YOU KNOW at
+  machine speed. Use it whenever one fits the request: it is much faster than single steps."""
+AUTOMATE_ACTION = """
+{"action": "automate", "goal": "<the request>"}   has a program written that plays it out at machine speed.
+  Use it when the request is a loop or a game: many similar steps whose details depend on what the screen shows."""
 
 EARLY_SAFE_KINDS = {"open_app", "open_url", "wait"}  # allowed while the user is still talking (plus "say")
 # What comes after these must be planned on the screen they produce, so a batch ends right after one.
 SCREEN_REPLACING_KINDS = {"open_app", "open_url", "click", "double_click", "right_click"}
 
 
-def live_system_prompt(vision: bool, hears_audio: bool, coord_scale: int, max_batch: int) -> str:
+def live_system_prompt(vision: bool, hears_audio: bool, coord_scale: int, max_batch: int, skills: bool = False,
+                       automate: bool = False) -> str:
     if not vision:
         coord_note = "   (needs a screenshot: you have none, use element ids)"
     elif coord_scale:
         coord_note = f"   (x, y on a 0-{coord_scale} grid over the screenshot)"
     else:
         coord_note = "   (x, y = screenshot pixels)"
+    extra = (SKILL_ACTION if skills else "") + (AUTOMATE_ACTION if automate else "")
     heard_rule = ('First, if there is new speech from the user, write what they said:\n{"heard": "<their words>"}\n'
                   'Then:\n' if hears_audio else '')
     return LIVE_SYSTEM.format(
@@ -70,6 +79,7 @@ def live_system_prompt(vision: bool, hears_audio: bool, coord_scale: int, max_ba
                     else "The user's newest words are given as text."),
         coord_note=coord_note,
         max_batch=max_batch,
+        extra_actions=("\n\nMore actions:" + extra) if extra else "",
     )
 
 
@@ -83,6 +93,8 @@ class LiveContext:
     new_speech_audio: bool = False      # the user's newest speech is attached as audio
     speech_in_progress: bool = False
     screen_size: tuple[int, int] | None = None
+    lessons: list[str] = field(default_factory=list)  # learned in earlier runs in this app
+    skills: list[str] = field(default_factory=list)   # saved skills that may fit, one line each
 
     def render(self) -> str:
         parts = []
@@ -94,6 +106,10 @@ class LiveContext:
             parts.append('NEW SPEECH FROM THE USER IS ATTACHED AS AUDIO. Your first line must be {"heard": "<their exact words>"}.')
         if self.speech_in_progress:
             parts.append("The user is STILL SPEAKING. Only open_app / open_url / wait / say for now, if clearly useful.")
+        if self.lessons:
+            parts.append("LESSONS FROM EARLIER:\n" + "\n".join(f"- {l}" for l in self.lessons))
+        if self.skills:
+            parts.append("SKILLS YOU KNOW:\n" + "\n".join(f"- {s}" for s in self.skills))
         parts.append(f"FRONTMOST APP: {self.app or 'unknown'}")
         parts.append("UI ELEMENTS:\n" + ("\n".join(self.elements) if self.elements else "(none readable)"))
         if self.screen_size:
@@ -118,6 +134,17 @@ class Check:
     complete: bool
 
 
+@dataclass
+class SkillCall:
+    name: str
+    args: dict
+
+
+@dataclass
+class Automate:
+    goal: str
+
+
 def lines(chunks: Iterable[str]) -> Iterator[str]:
     """Reassemble streamed text chunks into complete lines, yielding each as soon as its newline arrives."""
     buf = ""
@@ -131,7 +158,7 @@ def lines(chunks: Iterable[str]) -> Iterator[str]:
         yield buf.strip()
 
 
-def parse_line(line: str) -> Action | Heard | Say | Check | None:
+def parse_line(line: str) -> Action | Heard | Say | Check | SkillCall | Automate | None:
     """One streamed line -> an action, a transcript, a reply to the user, or None (noise, fences, prose)."""
     line = line.strip().strip(",")
     if not line.startswith("{"):
@@ -146,6 +173,11 @@ def parse_line(line: str) -> Action | Heard | Say | Check | None:
         return Check(str(data["check"]).strip(), data.get("complete") is True)
     if isinstance(data, dict) and data.get("action") == "say":
         return Say(str(data.get("text", "")).strip())
+    if isinstance(data, dict) and data.get("action") == "skill" and data.get("name"):
+        args = data.get("args") if isinstance(data.get("args"), dict) else {}
+        return SkillCall(str(data["name"]).strip(), {str(k): v for k, v in args.items()})
+    if isinstance(data, dict) and data.get("action") == "automate":
+        return Automate(" ".join(str(data.get("goal") or "").split()))
     try:
         return parse_action(line)
     except ActionParseError:

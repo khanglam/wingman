@@ -2,7 +2,8 @@
 that are fed back into later runs in the same app.
 
 Runs are JSONL under ~/.wingman/runs/ (also the training data if you later fine-tune a model on its best runs).
-Lessons live in ~/.wingman/lessons.json.
+Lessons live in ~/.wingman/lessons.json. Live mode appends one line per finished task to ~/.wingman/scores.jsonl
+(how it was done, whether it worked, how long it took), which is how improvement is measured.
 """
 
 from __future__ import annotations
@@ -28,6 +29,7 @@ class Memory:
         self.home = home
         self.runs_dir = home / "runs"
         self.lessons_path = home / "lessons.json"
+        self.scores_path = home / "scores.jsonl"
 
     def start_run(self, goal: str, model: str) -> "RunLog":
         self.runs_dir.mkdir(parents=True, exist_ok=True)
@@ -75,6 +77,22 @@ class Memory:
         self.home.mkdir(parents=True, exist_ok=True)
         self.lessons_path.write_text(json.dumps([l.__dict__ for l in trimmed], indent=1))
         return added
+
+
+    def add_score(self, record: dict) -> None:
+        self.home.mkdir(parents=True, exist_ok=True)
+        RunLog(self.scores_path).write(record)
+
+    def scores(self) -> list[dict]:
+        if not self.scores_path.exists():
+            return []
+        out = []
+        for line in self.scores_path.read_text().splitlines():
+            try:
+                out.append(json.loads(line))
+            except json.JSONDecodeError:
+                continue
+        return out
 
 
 class RunLog:

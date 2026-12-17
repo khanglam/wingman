@@ -57,12 +57,3 @@ def user_prompt(goal: str, obs: Observation, history: list[str], lessons: list[s
     parts.append("YOUR RECENT STEPS:\n" + ("\n".join(history) if history else "(none yet - this is the first step)"))
     parts.append("Reply with one JSON object.")
     return "\n\n".join(parts)
-
-
-REFLECT_SYSTEM = """You review a finished computer-use run and write lessons that will help next time.
-Reply with one JSON object: {"lessons": ["...", "..."]}  (0 to 3 lessons, each one short, concrete and reusable,
-e.g. "In Safari, cmd+l focuses the address bar". No lessons about this specific goal's content.)"""
-
-
-def reflect_prompt(goal: str, outcome: str, history: list[str]) -> str:
-    return f"GOAL: {goal}\nOUTCOME: {outcome}\nSTEPS:\n" + "\n".join(history[-30:])
