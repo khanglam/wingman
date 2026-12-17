@@ -840,3 +840,15 @@ from scratch, the fast coder does the repairs. Also: texts the prompt suggests m
 pre-run check; an `import` of an allowed module should be dropped, not refused; waiting for a text while the
 screen stays still must count as a stall; and a program that keeps acting without getting anywhere needs a
 periodic review.
+
+### Tic-tac-toe with the corrected coder order (d885f67): both pass again
+
+The thinking coder writes the first program; the fast coder repairs. Real pages, cold.
+
+| Task | Result | Whole task | Notes |
+|---|---|---|---|
+| tictactoe-random | **pass**: won the first game, 4 moves | 54 s | one program, first attempt |
+| tictactoe (medium) | **pass**: 1 win after 12 losses and 10 draws | 150 s | one program, first attempt; it kept starting new games for 94 s until it won, and reported its own score ("1 wins") |
+
+Both failed in the previous full run with the fast coder first. The medium opponent was beaten by persistence
+this time, not by good play: the earlier thinking-coder programs won it in the first game (62 s).
