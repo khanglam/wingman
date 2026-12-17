@@ -378,3 +378,176 @@ def test_catch_simulation_is_deterministic_and_scores():
     assert r["a"] == r["b"]
     assert r["a"]["last"]["type"] == "done" and r["a"]["missed"] == 0 and r["a"]["caught"] >= 10
     assert r["idle"]["missed"] > r["idle"]["caught"]
+
+
+# --- opening and closing pages in Chrome ---
+
+from wingman.bench import chrome, harness  # noqa: E402
+from wingman.bench.chrome import ChromePages  # noqa: E402
+
+
+class FakeChrome:
+    """Plays the AppleScript side: windows of tabs, each tab (id, url). `stuck` URLs refuse to close."""
+
+    def __init__(self, running=True, windows=None):
+        self.running = running
+        self.windows = windows if windows is not None else {}  # window id -> [[tab id, url], ...]
+        self.next_id = 1000
+        self.calls, self.commands, self.stuck = [], [], set()
+
+    def _new_id(self):
+        self.next_id += 1
+        return self.next_id
+
+    def osa(self, script, *args):
+        self.calls.append((script, args))
+        if script == chrome.IS_RUNNING:
+            return "true" if self.running else "false"
+        if script == chrome.OPEN_WINDOW:
+            wid, tid = self._new_id(), self._new_id()
+            self.windows[wid] = [[tid, args[0]]]
+            return f"{wid} {tid}"
+        if script == chrome.CLOSE_TAB_ID:
+            tabs = self.windows.get(int(args[0]), [])
+            tab = next((t for t in tabs if t[0] == int(args[1])), None)
+            if tab is None:
+                return "0"
+            self._close(int(args[0]), tab)
+            return "1"
+        if script == chrome.TABS_MATCHING:
+            mode, needle, action = args
+            n = 0
+            for wid in list(self.windows):
+                for tab in list(self.windows.get(wid, [])):
+                    if (needle in tab[1]) if mode == "contains" else tab[1].startswith(needle):
+                        n += 1
+                        if action == "close":
+                            self._close(wid, tab)
+            return str(n)
+        raise AssertionError("unknown script")
+
+    def _close(self, wid, tab):
+        if tab[1] in self.stuck:
+            return
+        self.windows[wid].remove(tab)
+        if not self.windows[wid]:
+            del self.windows[wid]
+
+    def run(self, argv):
+        self.commands.append(argv)
+
+    def urls(self):
+        return sorted(url for tabs in self.windows.values() for _, url in tabs)
+
+
+def chrome_with(fake, logs=None):
+    return ChromePages(fake.osa, fake.run, (logs if logs is not None else []).append)
+
+
+def test_applescript_takes_values_as_arguments_and_checks_every_tab():
+    for script in (chrome.IS_RUNNING, chrome.OPEN_WINDOW, chrome.TABS_MATCHING, chrome.CLOSE_TAB_ID):
+        assert script.startswith("on run argv") and 'application id "com.google.Chrome"' in script
+        assert "127.0.0.1" not in script and "run=" not in script
+    t = chrome.TABS_MATCHING
+    assert "every tab of w" in t and "active tab" not in t  # all tabs, not only the active one
+    assert "(count of tabs of w) is 1" in t and "close w" in t and "close tab id" in t
+    # Chrome's own terms ("mode" is a window property) must not be used as variable names inside the tell block
+    assert "set mode " not in t and "matchMode" in t
+    assert "make new window" in chrome.OPEN_WINDOW and "set URL of active tab of w to item 1 of argv" in chrome.OPEN_WINDOW
+
+
+def test_open_uses_the_running_chrome_and_falls_back_to_open_a():
+    fake = FakeChrome()
+    pages = chrome_with(fake)
+    assert pages.open("http://127.0.0.1:5/a.html?run=r1") == ("1001", "1002")
+    assert fake.commands == [] and pages.opened == {"http://127.0.0.1:5/a.html?run=r1": ("1001", "1002")}
+    off = FakeChrome(running=False)
+    assert chrome_with(off).open("http://127.0.0.1:5/a.html?run=r2") is None
+    assert off.commands == [["open", "-a", "Google Chrome", "http://127.0.0.1:5/a.html?run=r2"]]  # never -n
+
+
+def test_close_closes_only_that_runs_tabs_in_every_window():
+    mine = "http://127.0.0.1:5/whack.html?run=r1&task=whack"
+    fake = FakeChrome(windows={1: [[11, "https://mail.example/inbox"], [12, mine]],  # not the active tab
+                               2: [[21, "https://news.example"]]})
+    pages = chrome_with(fake)
+    assert pages.close("run=r1") == 1
+    assert fake.urls() == ["https://mail.example/inbox", "https://news.example"] and set(fake.windows) == {1, 2}
+
+
+def test_close_finds_the_opened_tab_by_id_even_after_it_navigated_and_closes_a_lone_window():
+    fake = FakeChrome(windows={1: [[11, "https://mail.example"]]})
+    pages = chrome_with(fake)
+    wid, tid = pages.open("http://127.0.0.1:5/form.html?run=r9")
+    fake.windows[int(wid)][0][1] = "https://somewhere.else/"  # the agent navigated the page away
+    assert pages.close("run=r9") == 1
+    assert fake.urls() == ["https://mail.example"] and pages.opened == {}
+
+
+def test_close_warns_when_a_tab_survives_and_does_nothing_when_chrome_is_not_running():
+    url = "http://127.0.0.1:5/catch.html?run=r3"
+    fake = FakeChrome(windows={1: [[11, url], [12, "https://x.example"]]})
+    fake.stuck.add(url)
+    logs = []
+    chrome_with(fake, logs).close("run=r3")
+    assert any("still open" in line and "run=r3" in line for line in logs)
+    off = FakeChrome(running=False, windows={1: [[11, url]]})
+    assert chrome_with(off).close("run=r3") == 0 and [c[0] for c in off.calls] == [chrome.IS_RUNNING]
+
+
+def test_sweep_closes_only_tabs_under_the_servers_own_origin():
+    fake = FakeChrome(windows={1: [[11, "http://127.0.0.1:5/a.html?run=x"], [12, "http://127.0.0.1:55/other"]],
+                               2: [[21, "http://127.0.0.1:5/b.html?run=y"]], 3: [[31, "https://keep.example"]]})
+    pages = chrome_with(fake)
+    assert pages.sweep("http://127.0.0.1:5/") == 2
+    assert fake.urls() == ["http://127.0.0.1:55/other", "https://keep.example"]
+    assert pages.sweep("https://keep.example/") == 0 and "https://keep.example" in fake.urls()
+
+
+def test_harness_chrome_hooks_close_by_run_marker(monkeypatch):
+    fake = FakeChrome()
+    monkeypatch.setattr(harness, "CHROME", chrome_with(fake))
+    harness.open_in_new_chrome_window("http://127.0.0.1:5/a.html?run=abc123&task=t")
+    harness.open_in_new_chrome_window("http://127.0.0.1:5/a.html?run=abc1234&task=t")
+    harness.close_chrome_windows_with("abc123")
+    assert fake.urls() == ["http://127.0.0.1:5/a.html?run=abc1234&task=t"]  # a longer run id is another run
+    harness.sweep_chrome_tabs("http://127.0.0.1:5/")
+    assert fake.urls() == []
+
+
+def test_run_task_records_open_url_errors_scales_timeouts_keeps_artifacts_and_sweeps(server, tmp_path):
+    def broken_open(url):
+        raise OSError("Chrome is not installed")
+
+    closed, swept = [], []
+    [res] = run_suite(["reaction"], lambda r, t: {}, broken_open, "x", results_path=tmp_path / "r.jsonl",
+                      server=server, close_page=closed.append, sweep=swept.append)
+    assert res.success is False and "open_url raised OSError: Chrome is not installed" in res.error
+    assert closed == [res.run_id] and swept == [server.base_url + "/"]
+
+    page, timeouts = FakePage(server), []
+
+    def run_request(request, timeout):
+        timeouts.append(timeout)
+        return {"kept": "/tmp/runs/01-reaction-seed1"}
+
+    [res] = run_suite(["reaction"], run_request, page, "x", results_path=tmp_path / "r.jsonl", server=server,
+                      idle_grace=0.1, timeout_scale=2.5)
+    assert timeouts == [TASKS["reaction"].timeout * 2.5] and res.kept == "/tmp/runs/01-reaction-seed1"
+    assert json.loads((tmp_path / "r.jsonl").read_text().splitlines()[-1])["kept"] == res.kept
+
+
+def test_close_errors_are_logged_and_the_sweep_is_on_only_when_pages_are_closed(server, tmp_path, monkeypatch):
+    swept = []
+    monkeypatch.setattr(harness, "sweep_chrome_tabs", swept.append)
+    logs = []
+
+    def bad_close(run_id):
+        raise RuntimeError("osascript failed")
+
+    run_suite(["reaction"], lambda r, t: {}, FakePage(server), "x", results_path=tmp_path / "r.jsonl",
+              server=server, idle_grace=0.1, close_page=bad_close, log=logs.append)
+    assert swept == [server.base_url + "/"] and any("could not close its page" in line for line in logs)
+    run_suite(["reaction"], lambda r, t: {}, FakePage(server), "x", results_path=tmp_path / "r.jsonl",
+              server=server, idle_grace=0.1)
+    assert len(swept) == 1

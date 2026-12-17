@@ -4,14 +4,14 @@ The harness does not know how the agent is built: `run_request(request, timeout)
 through it (returning timings, passes, model names...) and `open_url(url)` shows a page. Per task it starts a
 fresh run id, opens the page, waits for the page's "ready" report, hands over the request, waits for the task's
 final report (or the timeout, or a quiet page once the agent has returned), scores from the reports and appends
-one JSON line to the results file.
+one JSON line to the results file. Pages open in the user's Chrome through chrome.py, which closes exactly the
+tabs it opened; at the end of a suite every tab left under the task server's own address is swept.
 """
 
 from __future__ import annotations
 
 import json
 import statistics
-import subprocess
 import time
 import uuid
 from dataclasses import asdict, dataclass, field
@@ -19,6 +19,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Callable, Iterable
 
+from wingman.bench.chrome import ChromePages, run_marker
 from wingman.bench.server import TaskServer
 from wingman.bench.tasks import TASKS, Reports, Task, get_task, of_type
 
@@ -38,20 +39,30 @@ class BenchResult:
     request: str = ""
     info: dict = field(default_factory=dict)
     error: str = ""
+    kept: str = ""  # where the run's artifacts were kept (run_request's info["kept"])
 
 
 def default_results_path(home: Path | None = None) -> Path:
     return (home or Path.home()) / ".wingman" / "bench" / "results.jsonl"
 
 
+CHROME = ChromePages()
+
+
 def open_in_new_chrome_window(url: str) -> None:
-    subprocess.run(["open", "-na", "Google Chrome", "--args", "--new-window", url], check=True)
+    """A new window in the running Chrome (no second Chrome process, so no "Restore pages?"), else `open -a`."""
+    CHROME.open(url)
 
 
-def close_chrome_windows_with(text: str) -> None:
-    """Close the Chrome windows whose active tab URL contains `text` (e.g. a run id). Optional `close_page` hook."""
-    script = f'tell application "Google Chrome" to close (every window whose URL of active tab contains "{text}")'
-    subprocess.run(["osascript", "-e", script], check=False, capture_output=True)
+def close_chrome_windows_with(run_id: str) -> None:
+    """Close the Chrome tab(s) of one run: the tab opened for it, and any tab whose URL has `run=<run_id>`, in
+    every window; a window only when that was its only tab. The `close_page` hook."""
+    CHROME.close(run_id if "=" in run_id else run_marker(run_id))
+
+
+def sweep_chrome_tabs(origin: str) -> None:
+    """Close every Chrome tab whose URL starts with `origin` (the task server's http://127.0.0.1:<port>/)."""
+    CHROME.sweep(origin)
 
 
 def _first_finished_wall(reports: Reports, finished: Callable[[Reports], bool]) -> float | None:
@@ -64,7 +75,9 @@ def _first_finished_wall(reports: Reports, finished: Callable[[Reports], bool]) 
 def run_task(task: Task, run_request: RunRequest, open_url: Callable[[str], None], label: str, server: TaskServer,
              seed: int = 1, ready_timeout: float = 20.0, idle_grace: float = 5.0,
              close_page: Callable[[str], None] | None = None, log: Callable[[str], None] = lambda _: None,
-             ) -> BenchResult:
+             timeout_scale: float = 1.0) -> BenchResult:
+    """`timeout_scale` multiplies the task's time limit, for both the agent and the harness's own wait."""
+    timeout = task.timeout * timeout_scale
     run_id = uuid.uuid4().hex[:12]
     params = {**task.params, "seed": str(seed)}
     expected = task.expected(seed) if task.expected else None
@@ -76,18 +89,23 @@ def run_task(task: Task, run_request: RunRequest, open_url: Callable[[str], None
     url = server.url(task.page, run=run_id, task=task.id, **params)
     log(f"{task.id} [{run_id}] opening {url}")
     try:
-        open_url(url)
+        try:
+            open_url(url)
+        except Exception as e:  # noqa: BLE001 - a page that cannot be shown is a failed run, not a crashed suite
+            result.error = f"open_url raised {type(e).__name__}: {e}"
+            return result
         if not server.wait(run_id, lambda r: bool(of_type(r, "ready")), ready_timeout):
             result.error = f"page did not report ready within {ready_timeout:.0f}s"
             return result
         t0 = time.time()
         server.add(run_id, {"type": "request_start", "wall": t0 * 1000, "payload": {"request": request}})
         try:
-            result.info = dict(run_request(request, task.timeout) or {})
+            result.info = dict(run_request(request, timeout) or {})
+            result.kept = str(result.info.get("kept") or "")
         except Exception as e:  # noqa: BLE001 - a crashing agent is a failed run, not a crashed suite
             result.error = f"run_request raised {type(e).__name__}: {e}"
         t_req = time.time()
-        server.wait(run_id, task.finished, timeout=task.timeout - (t_req - t0), idle=idle_grace)
+        server.wait(run_id, task.finished, timeout=timeout - (t_req - t0), idle=idle_grace)
         reports = server.reports(run_id)
         scored = task.score(reports)
         result.success, result.metrics = bool(scored["success"]), dict(scored["metrics"])
@@ -97,15 +115,22 @@ def run_task(task: Task, run_request: RunRequest, open_url: Callable[[str], None
         return result
     finally:
         if close_page is not None:
-            close_page(run_id)
+            try:
+                close_page(run_id)
+            except Exception as e:  # noqa: BLE001 - the end-of-suite sweep tries again
+                log(f"⚠️  {task.id} [{run_id}] could not close its page: {e}")
 
 
 def run_suite(task_ids: Iterable[str], run_request: RunRequest,
               open_url: Callable[[str], None] = open_in_new_chrome_window, label: str = "", repeats: int = 1,
               results_path: Path | None = None, *, server: TaskServer | None = None, seed: int = 1,
               ready_timeout: float = 20.0, idle_grace: float = 5.0, close_page: Callable[[str], None] | None = None,
-              home: Path | None = None, log: Callable[[str], None] = lambda _: None) -> list[BenchResult]:
-    """Run each task `repeats` times (seeds seed, seed+1, ...) and append every result to results_path."""
+              home: Path | None = None, log: Callable[[str], None] = lambda _: None, timeout_scale: float = 1.0,
+              sweep: Callable[[str], None] | None = None) -> list[BenchResult]:
+    """Run each task `repeats` times (seeds seed, seed+1, ...) and append every result to results_path.
+    At the end, `sweep(origin)` closes whatever is still open under the server's own address; by default
+    sweep_chrome_tabs when pages are closed at all (a close_page is given), else nothing."""
+    sweep = sweep or (sweep_chrome_tabs if close_page is not None else None)
     tasks = [get_task(t) for t in task_ids]
     path = results_path or default_results_path(home)
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -116,11 +141,16 @@ def run_suite(task_ids: Iterable[str], run_request: RunRequest,
         for task in tasks:
             for r in range(repeats):
                 res = run_task(task, run_request, open_url, label, srv, seed + r, ready_timeout, idle_grace,
-                               close_page, log)
+                               close_page, log, timeout_scale)
                 results.append(res)
                 with path.open("a", encoding="utf-8") as f:
                     f.write(json.dumps(asdict(res), default=str) + "\n")
     finally:
+        if sweep is not None:
+            try:
+                sweep(srv.base_url + "/")
+            except Exception as e:  # noqa: BLE001 - reported, never hides the results
+                log(f"⚠️  could not sweep the benchmark pages: {e}")
         if own:
             srv.stop()
     return results
