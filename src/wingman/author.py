@@ -153,6 +153,18 @@ def changing_texts(screen_text: str, limit: int = 8) -> list[str]:
     return out[:limit]
 
 
+LASTS = re.compile(r"\b(game|play|playing|until|timer|countdown|keep|as many|as long as|rounds?|levels?)\b",
+                   re.IGNORECASE)
+RUNS_A_WHILE = ('THIS RUNS FOR A WHILE: stay in your loop until the screen shows it has ended (a final score, "Game '
+                'over", a finished state), never earlier. A start button may read "Start" before the first round and '
+                '"Play again", "Restart" or "New game" after one: use whichever is on screen.')
+
+
+def runs_a_while(request: str) -> bool:
+    """The request describes something that goes on for a while: a game, a timer, "until ..."."""
+    return bool(LASTS.search(request))
+
+
 def write_routine_prompt(request: str, screen_text: str, app: str, tried: list[str], lessons: list[str],
                          note: str = "") -> str:
     parts = [f"REQUEST: {request}", screen_block(app, screen_text)]
@@ -166,6 +178,8 @@ def write_routine_prompt(request: str, screen_text: str, app: str, tried: list[s
         parts.append("ALREADY TRIED, step by step (it did not finish the request):\n" + "\n".join(tried[-15:]))
     if note:
         parts.append(f"ABOUT YOUR LAST REPLY: {note}")
+    if runs_a_while(request):
+        parts.append(RUNS_A_WHILE)
     parts.append("Write the program.")
     return "\n\n".join(parts)
 
@@ -182,6 +196,8 @@ def repair_routine_prompt(request: str, code: str, problem: str, trace: list[str
     if notes:
         parts.append("ITS NOTES (last):\n" + "\n".join(f"- {n[:200]}" for n in notes[-10:]))
     parts.append(screen_block(app, screen_text))
+    if runs_a_while(request):
+        parts.append(RUNS_A_WHILE)
     parts.append("Reply with the whole corrected program.")
     return "\n\n".join(parts)
 
@@ -317,9 +333,13 @@ def generalize(client, request: str, app: str, steps: list[dict]) -> dict:
 
 
 def rethink(client, request: str, screen_text: str, history: list[str], check: str = "", app: str = "",
-            failures: str = "") -> str:
-    """Short advice for a stuck task: what is going wrong and what to try instead (at most 3 sentences, plain)."""
+            failures: str = "", api: str = "") -> str:
+    """Short advice for a stuck task: what is going wrong and what to try instead (at most 3 sentences, plain).
+    api: the routine API, when the advice is for the next program (it may name only what the API has)."""
     parts = [f"REQUEST: {request}"]
+    if api:
+        parts.append("THE NEXT TRY IS A PROGRAM. Advise how to change it, using only this API (elements have no "
+                     f"methods; act through w):\n{api}")
     if check:
         parts.append(f"ITS OWN LAST LOOK AT THE SCREEN: {check}")
     if failures:

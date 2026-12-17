@@ -22,6 +22,7 @@ from wingman.actions import Action
 from wingman.develop import develop, loop_rate
 from wingman.perception import Observation
 from wingman.practice import Trial
+from wingman.routines import API_DOC
 from wingman.runner import resolve, succeeded
 from wingman.skills import Skill, SkillRunResult, SkillStore, parameterize, run_skill, short_name, slugify
 from wingman.world import Budget, Halt, World, fmt_duration, locator_for
@@ -104,6 +105,8 @@ class Task:
     unclean: str = ""                     # why its steps are not a clean demonstration to save as a macro
     triaged: bool = False
     kinds: dict = field(default_factory=dict)  # request text -> its triage: steps, routine or watch
+    realtime: bool = False                # triaged "routine": a loop or a game, never stepped
+    extra_attempts: int = 0               # routine attempts granted after advice (real-time tasks)
     prompt_cache: dict = field(default_factory=dict)  # app -> (lessons, skills) shown in its step prompts
     used_skills: list = field(default_factory=list)  # saved skills that ran (not one written in this task)
 
@@ -429,6 +432,7 @@ class SkillDriver:
         task = self._task()
         task.triaged = True
         task.kinds[task.goal] = kind = self._classify(task.goal)
+        task.realtime = kind == "routine"
         return kind
 
     def _classify(self, request: str) -> str:
@@ -555,7 +559,7 @@ class SkillDriver:
                 self.learner.submit(f"repairing skill {skill.name}",  # the repair resets the streak
                                     lambda: self._repair_offline(skill, goal, evidence, screen, app))
                 return 0
-        left = self._s.routine_attempts - task.routine_attempts
+        left = self._s.routine_attempts + task.extra_attempts - task.routine_attempts
         if left <= 0:
             return 0
         sess.log(f"🔧 the skill {skill.name} failed ({result.ended}): repairing it")
@@ -625,9 +629,10 @@ class SkillDriver:
     def can_rethink(self) -> bool:
         return self.deliberate is not None and self._task().rethinks < self._s.rethinks
 
-    def rethink(self) -> int:
+    def rethink(self, for_routine: bool = False) -> int:
         """Ask the deliberate model what is going wrong; its advice goes into every later pass, and the loop guard
-        starts over so the brain gets a real second chance."""
+        starts over so the brain gets a real second chance. for_routine: the advice is for the next program, so it
+        is given the routine API and must speak in its terms."""
         sess, task = self.session, self._task()
         task.rethinks += 1
         sess._status("thinking", "rethinking")
@@ -636,7 +641,8 @@ class SkillDriver:
             look = self.world()
             screen, app = look.describe(), look.app()
             advice = author.rethink(self.deliberate, task.goal or "; ".join(sess.requests[-1:]), screen,
-                                    sess.recent[task.recent_start:], task.last_check, app, task.routine_problem)
+                                    sess.recent[task.recent_start:], task.last_check, app, task.routine_problem,
+                                    api=API_DOC if for_routine else "")
         except Halt:
             return 0
         except Exception as e:  # noqa: BLE001 - no advice; the ladder goes on
@@ -677,7 +683,10 @@ class SkillDriver:
         task = self._task()
         code, world, goal, _ = task.candidate
         task.candidate = None
-        if task.routine_attempts >= self._s.routine_attempts:
+        if task.routine_attempts >= self._s.routine_attempts + task.extra_attempts:
+            if task.realtime:  # a loop or a game is never stepped through
+                self.session._end_task(f"🛑 the program said it finished, but: {check}")
+                return 0
             self.session.recent.append(f"ran a routine -> it said it finished, but: {check}")
             return 1  # out of repairs: carry on step by step
         problem = f"the routine reported success but the request is not complete: {check}"
@@ -687,7 +696,7 @@ class SkillDriver:
     def _routine_loop(self, goal: str, code: str | None = None, problem: str = "", trace: list[str] | None = None,
                       notes: list[str] | None = None, facts: str = "") -> int:
         sess, task = self.session, self._task()
-        left = self._s.routine_attempts - task.routine_attempts
+        left = self._s.routine_attempts + task.extra_attempts - task.routine_attempts
         if left <= 0:
             sess.recent.append(f"automate -> not done: no routine attempts left for this request ({problem})")
             return 1
@@ -729,9 +738,29 @@ class SkillDriver:
         sess.recent.append(line)
         if r is not None and (dev.success or dev.halted):
             sess.log(f"🤖 {line}  ({r.seconds:.1f}s, {r.actions} actions)")
-        if not dev.success and not dev.halted and dev.attempts and self.can_rethink() and not sess._interrupted():
-            self.rethink()  # the routine is out of tries and the request is still not done: next rung
+        if not dev.success and not dev.halted and dev.attempts and not sess._interrupted():
+            if task.realtime:  # a loop or a game: stepping through it is never the fallback
+                return max(dev.actions, 1) + self._routine_again(goal, dev)
+            if self.can_rethink():
+                self.rethink()  # the routine is out of tries and the request is still not done: next rung
         return max(dev.actions, 1)
+
+    def _routine_again(self, goal: str, dev) -> int:
+        """A real-time task's routines are out of tries: once, advice in the routine API's terms and as many attempts
+        again, repairing the last program with it; after that, stop and say what failed last."""
+        sess, task = self.session, self._task()
+        if task.extra_attempts == 0 and self.can_rethink():
+            task.extra_attempts = self._s.routine_attempts
+            self.rethink(for_routine=True)
+            world = dev.world
+            advice = f"\nADVICE FROM A SECOND LOOK: {task.advice[0]}" if task.advice else ""
+            facts = grounding.check(dev.code, world.seen_labels, world.seen_values).report() if world and dev.code \
+                else ""
+            return self._routine_loop(goal, dev.code, f"{dev.problem}{advice}", world.trace if world else None,
+                                      world.notes if world else None, facts)
+        sess._end_task(f"🛑 no program for this worked after {task.routine_attempts} tries; the last one: "
+                       f"{task.routine_problem or dev.problem}")
+        return 0
 
     # ------------------------------------------------------------------ learning (learner thread)
 

@@ -94,7 +94,8 @@ class Settings:
     triage_model: str = ""              # steps or routine? one short call per request; empty = the reactive model
     verify_model: str = ""              # is it really done? empty = the deliberate model
     automate_after: int = 8             # passes on one request before the coder is asked to write a routine
-    routine_attempts: int = 3           # write + repair tries per routine
+    routine_attempts: int = 6           # write + repair tries per routine (each failure so far was a different
+                                        # shallow bug that the next repair fixed)
     retry_temperature: float = 0.7      # the coder returned the same program: it is asked once more at this
     rethinks: int = 2                   # times per request the deliberate model is asked for advice when stuck
     # A task runs until it is done or you stop it; what ends it early is lack of progress, not a count.

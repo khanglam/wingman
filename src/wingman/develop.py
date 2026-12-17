@@ -20,6 +20,8 @@ from wingman.routines import RoutineResult, run_routine
 from wingman.world import Halt, World
 
 SAME_PROGRAM = "You returned exactly the same program as before. It fails for the reason below. Change it."
+EARLY_SECONDS = 3.0  # a run that claims success this soon and is not confirmed stopped while things were going on
+TOO_EARLY = "the task is still in progress on screen; your program stopped too early"
 CUT_OFF = ("your reply was cut off at the token limit before the program was complete; write a shorter program "
            "(under 60 lines)")
 
@@ -205,6 +207,8 @@ def develop(coder, goal: str, new_world: Callable[[dict | None], World], attempt
                 note(attempt, "done", world)
                 return dev
             problem = f"the routine reported success but the request is not complete: {still}"
+            if r.seconds <= EARLY_SECONDS:  # the cheapest failure to repair: the repair sees the screen as it is now
+                problem += f". {TOO_EARLY} ({r.seconds:.1f} s after it started)"
         else:
             problem = r.problem()
         attempt.problem = problem
