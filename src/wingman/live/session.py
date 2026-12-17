@@ -54,7 +54,7 @@ class LiveSession:
                  run_log=None, clock: Callable[[], float] = time.monotonic,
                  on_status: Callable[[str, str], None] | None = None, ears=None, skills=None, memory=None,
                  deliberate=None, coder=None, foreground=None, uncover=None, pixels=None, triager=None,
-                 verifier=None, watchers=None, coder_deep=None):
+                 verifier=None, watchers=None, coder_deep=None, windows=None):
         """foreground / uncover: etiquette.ForegroundPolicy / UncoverPolicy (how it shares the cursor with you, and
         what it does about a covered Chrome window); pixels: a world.WindowPixelSource for skills that read
         pixels."""
@@ -113,6 +113,14 @@ class LiveSession:
         for policy in (foreground, uncover):
             if policy is not None:
                 policy.attach(self.log, self._status)
+        # Which window a task works in: windows (perception.MacWindows) lists app processes, their window titles,
+        # and raises one; without it nothing can be checked and the app in front is used, as before.
+        self.windows = windows
+        self.foreground = foreground
+        self.target_title = ""  # the target's focused window, as last announced
+        self._refusal = ""  # the request named a window that is not there: say so instead of acting
+        if foreground is not None:
+            foreground.where = lambda: self.target_title
         self.skills = SkillDriver(self, skills, memory, deliberate, coder, triager, verifier, coder_deep)
         if hasattr(runner, "check_typing_with"):
             runner.check_typing_with(lambda pid: self.observer.observe(vision=False, pid=pid))
@@ -252,6 +260,12 @@ class LiveSession:
                 self._status("paused", "you took over")
                 self._paused_announced = True
             return
+        if self._want_full and self._refusal:  # the request named a window that is not open: never act elsewhere
+            said, self._refusal = self._refusal, ""
+            self.log(f"💬 {said}")
+            self.say(said)
+            self._end_task(f"🛑 {said}", speak=False)
+            return
         if self._want_full:
             self._want_full = self._want_early = False
             self.cancel.clear()  # set by the input that asked for this pass; anything newer is still queued
@@ -353,6 +367,8 @@ class LiveSession:
         self._want_full = True
         if not was_active:
             self._open_run(text or "speech")
+            self._resolve_target(text or "")
+            self._announce_target()
         if self.uncover is not None and not was_active:
             self.uncover.new_task()
         self.skills.begin(text, was_active)
@@ -404,6 +420,7 @@ class LiveSession:
         done_here: dict = {}  # actions already run in this reply -> the app's state before they ran
         plan_said = ""  # the plan this reply's check line wrote, for the bare-number safety net
         failed, dropped = "", 0  # why an action of this reply was not carried out; the later ones not run
+        gave_up = ""  # a question that keeps needing your cursor stops and says what it sees
         said = ""  # what it said to you (a say line), as opposed to asking with ask_user
         last_check = None  # this reply's check line
         found_now = False  # it asked to find a text: the next pass shows what matched
@@ -541,6 +558,11 @@ class LiveSession:
                     last_action_at = self.clock()
                     self._acted_on_sig = getattr(self, "_current_sig", None)
                     self._retarget(item)
+                    took = getattr((getattr(self.runner, "last", None) or (None, None, None))[2], "took_over", False)
+                    if took and self.skills.task is not None:
+                        self.skills.task.foreground_actions += 1
+                        if self.skills.is_question() and self.skills.task.foreground_actions >= QUESTION_FOREGROUND:
+                            gave_up = self._what_it_sees(obs)  # reading should not need your cursor
                     if item.kind == "scroll" and not succeeded(outcome):  # the executor's reason goes to the log
                         self._dead_scrolls.add(_scroll_key(item))
                         self.log(f"   (scroll failed: {outcome})")
@@ -564,6 +586,8 @@ class LiveSession:
                         wait_enabled = refused == "disabled"
                         failed = outcome
                         continue
+                    if gave_up:
+                        break
                     if item.kind in SCREEN_REPLACING_KINDS:
                         break  # the rest of the batch was planned against a screen that is now gone
         except Exception as e:  # noqa: BLE001 - a failed pass must not kill the session
@@ -576,6 +600,11 @@ class LiveSession:
             self._record(early, started, first_line_at, executed, heard, done, raw, locals().get("prompt"),
                          ctx.token_estimate(system), stable_changed)
 
+        if gave_up and not early:
+            self.log(f"💬 {gave_up}")
+            self.say(gave_up)
+            self._end_task(f"🛑 {gave_up}", speak=False)
+            return
         if dropped:
             note = f"dropped {dropped} later action{'s' if dropped > 1 else ''}: they were planned on that one working"
             self.log(f"   ({note})")
@@ -817,7 +846,8 @@ class LiveSession:
         return None if acted_on is None else sig != acted_on
 
     def _retarget(self, action: Action) -> None:
-        """After opening an app or a URL, that app becomes the one Wingman works in."""
+        """After opening an app or a URL, that app becomes the one Wingman works in (and it says so)."""
+        before = self.target_pid
         if action.kind == "open_app" and action.app:
             pid = self._pid_for_app(action.app)
             if pid is not None:
@@ -827,6 +857,63 @@ class LiveSession:
             name, pid = self._frontmost()
             if pid is not None and pid not in (self.runner.host_pid, os.getpid()):
                 self.target_pid = pid
+        if action.kind in ("open_app", "open_url") and (self.target_pid != before or action.kind == "open_url"):
+            self._announce_target()
+
+    def _resolve_target(self, request: str) -> None:
+        """Hold a task to the window its request names: a quoted window or page title is looked for among that
+        app's windows in every process of that name (a second Chrome is common in tests), raised if it is not in
+        front, and refused if it is nowhere. A named app is used even when another one is in front."""
+        if self.windows is None:
+            return
+        running = [(n, p) for n, p in self.windows.running() if p not in (self.runner.host_pid, os.getpid())]
+        app = _named_app(request, [n for n, _ in running])
+        title = _quoted_title(request)
+        same = [p for n, p in running if app and n.lower() == app.lower()]
+        if not title:
+            if same and self.target_pid not in same:
+                self.target_pid = same[0]
+            return
+        candidates = [(n, p) for n, p in running if not app or n.lower() == app.lower()]
+        seen, matches = 0, []
+        for name, pid in candidates:
+            titles = self.windows.titles(pid)
+            seen += len(titles)
+            hit = next((t for t in titles if title.lower() in t.lower()), None)
+            if hit is not None:
+                matches.append((pid, hit))
+        if len(same) > 1:
+            self.log(f"   ({len(same)} {app} processes are running; using the one with a window titled \"{title}\")")
+        if not matches:
+            if not seen:  # no window could be read at all: nothing to check against
+                self.log(f'   (could not read any window titles; working in the app in front)')
+                return
+            front = self.windows.titles(self.target_pid)[:1] if self.target_pid else []
+            self._refusal = (f'I cannot find a window titled "{title}"'
+                             + (f'; the one in front is "{front[0]}"' if front else ""))
+            return
+        pid, hit = next((m for m in matches if m[0] == self.target_pid), matches[0])
+        front_pid = self._frontmost()[1]
+        self.target_pid = pid
+        if front_pid != pid or self.windows.titles(pid)[:1] != [hit]:
+            self.target_title = hit
+            if self.foreground is not None:
+                self.foreground.before_foreground("raise", "window")
+            self.windows.raise_window(pid, title)
+
+    def _announce_target(self) -> None:
+        """Say which app and window the task works in: the log, the status, the run log and the score."""
+        name = ""
+        if self.windows is not None:
+            name = next((n for n, p in self.windows.running() if p == self.target_pid), "")
+            titles = self.windows.titles(self.target_pid) if self.target_pid else []
+            self.target_title = titles[0] if titles else ""
+        name = name or self._frontmost()[0]
+        where = f"{name}: {self.target_title}" if self.target_title else name
+        self.log(f"🎯 working in {where}")
+        self._status("watching", f"working in {where}")
+        self.record_event({"event": "target", "app": name, "title": self.target_title, "pid": self.target_pid})
+        self.skills.set_target(where)
 
     # seams for tests
     def _frontmost(self) -> tuple[str, int | None]:
@@ -898,6 +985,14 @@ class LiveSession:
             return "you clicked or typed (taking over)"
         return "you started speaking"
 
+    def _what_it_sees(self, obs: Observation) -> str:
+        """For a question it could not answer by reading: what the page is, in its own words."""
+        texts = [" ".join(t.split())[:60] for e in obs.elements for t in (e.label, e.value) if t and t.strip()][:4]
+        where = f' "{self.target_title}"' if self.target_title else ""
+        shows = "; ".join(f'"{t}"' for t in texts) or "nothing readable"
+        return (f"I could not find that by reading this page{where} and would have to keep using your cursor; "
+                f"it shows: {shows}")
+
     def _find_on_page(self, text: str) -> str:
         """Every element on the page whose text contains `text`, from one read of the whole page (not the lines the
         element list shows), with the texts just before and after (a label and its value are often neighbours)."""
@@ -907,7 +1002,8 @@ class LiveSession:
         els, want = obs.elements, text.lower()
         hits = [i for i, e in enumerate(els) if want in e.label.lower() or want in e.value.lower()]
         if not hits:
-            return f'FOUND ON THE PAGE for "{text}": nothing on the page contains it'
+            return (f'FOUND ON THE PAGE for "{text}": nothing on the page contains it: if the page is not about '
+                    "this, say so")
 
         def shown(e: Element, n: int) -> str:
             return _short_text(" ".join(t for t in (e.label, e.value) if t), n)
@@ -1125,12 +1221,35 @@ def _claims_done(said: str, request: str) -> bool:
 
 
 SCROLL_INSTEAD = 'use find, or page down with the key "pagedown"'
+QUESTION_FOREGROUND = 2  # actions with your cursor or keyboard after which a question stops and says what it sees
 FIND_LIMIT = 12  # matches a find shows
 ANSWER_READ_TEXT = 300  # static-text lines read for a question (the prompt shows answer_max_text of them)
 
 
 def _scroll_key(item: Action) -> tuple:
     return item.element, item.dy, item.x, item.y
+
+
+TITLED = re.compile(r"(?:window|page|tab)\s+(?:titled|called|named)\s+[\"“']([^\"”']+)[\"”']"
+                    r"|[\"“]([^\"”]+)[\"”]\s+(?:window|page|tab)\b", re.IGNORECASE)
+APP_ALIASES = {"chrome": "Google Chrome"}
+
+
+def _quoted_title(request: str) -> str:
+    """The window or page title a request quotes ("the Chrome window titled \"Wingman bench: Catch\""), or ""."""
+    m = TITLED.search(request)
+    return (m.group(1) or m.group(2)).strip() if m else ""
+
+
+def _named_app(request: str, names: list[str]) -> str:
+    """The running app a request names ("In Calculator, ...", "the Chrome window"), longest name first, or ""."""
+    for name in sorted(set(names), key=len, reverse=True):
+        if name and re.search(rf"\b{re.escape(name)}\b", request, re.IGNORECASE):
+            return name
+    for alias, name in APP_ALIASES.items():
+        if name in names and re.search(rf"\b{alias}\b", request, re.IGNORECASE):
+            return name
+    return ""
 
 
 def _plan_element(obs: Observation, plan: str) -> Element | None:

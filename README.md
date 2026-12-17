@@ -130,14 +130,24 @@ region, +10 ms per full display, about 0.7 s once at start).
 
 ## Your input and its input
 
+**Which window it works in.** Every task starts with a line naming its target, "🎯 working in Google Chrome:
+<window title>" (also in the run log and the score), and says so again when the target changes. When the request
+quotes a window or page title ("the Chrome window titled \"Wingman bench: Catch\"") the task works only in a
+window whose title contains it: it looks in every process of that app (a second Chrome, for example), brings that
+window forward if needed, and if there is no such window it does nothing and says which window is in front. A
+request that names an app ("In Calculator, ...") works in that app even when another is in front. Otherwise it
+works in the app you were looking at when you asked. A question stops and says what it sees rather than keep
+using your cursor to search.
+
 Wingman works through two lanes (measured in `docs/experiments.md`, "Background input lane"):
 
 - **Background lane** (almost everything): Accessibility presses, field values, menu items and keystrokes posted
   to the target app. Your cursor does not move and the app you are in stays in front; you can keep working.
 - **Foreground lane** (only when nothing else can do it): a click at a precise point inside one element (a
   canvas, a map, a game board), double-click, drag, and a few shortcuts. It waits for a quiet moment if you are
-  typing or moving the mouse, says it is using your cursor, puts the cursor and the front app back afterwards,
-  and for a few seconds treats your input as taking over (you move the mouse, it pauses instead of fighting you).
+  typing or moving the mouse, says it is using your cursor and in which window, puts the cursor and the front app
+  back afterwards, and for a few seconds treats your input as taking over (you move the mouse, it pauses instead
+  of fighting you).
   What worked in the foreground is never remembered per app, so one canvas click does not make it take your
   cursor for buttons.
 - **Covered Chrome:** Chrome stops painting a fully covered window and builds no page tree for pages loaded

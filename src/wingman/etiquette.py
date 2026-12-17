@@ -31,6 +31,7 @@ class ForegroundPolicy:
         self.clock, self.sleep = clock, sleep
         self.log: Callable[[str], None] = lambda line: None
         self.status: Callable[[str, str], None] = lambda state, detail: None
+        self.where: Callable[[], str] = lambda: ""  # the window it is about to act in (set by the session)
         self._last_used = float("-inf")
 
     def attach(self, log: Callable[[str], None], status: Callable[[str, str], None]) -> None:
@@ -51,10 +52,12 @@ class ForegroundPolicy:
         """The executor's on_foreground hook: called just before the real cursor or keyboard is used."""
         stretch = self.clock() - self._last_used < self.guard  # already announced in this stretch
         if not stretch:
+            where = self.where()
+            place = f' in "{where}"' if where else ""
             if self.wait_for_quiet():
-                self.log(f"✋ using your cursor/keyboard for a moment ({kind}: {method})")
+                self.log(f"✋ using your cursor/keyboard for a moment{place} ({kind}: {method})")
             else:
-                self.log(f"✋ you kept working; using your cursor/keyboard anyway for one {kind} ({method})")
+                self.log(f"✋ you kept working; using your cursor/keyboard anyway for one {kind}{place} ({method})")
             self.status("acting", "using your cursor for a moment")
         self.control.mark_acting(0.1)  # the activation itself is not you taking over
         self.control.guard_foreground(self.guard)
@@ -133,6 +136,25 @@ def covered_chromium_window(pid: int) -> bool:
     wp = WindowPixels(pid)
     found = wp.window()
     return found is not None and wp.fully_covered(*found)
+
+
+def raise_window(pid: int, title: str) -> bool:
+    """Raise the window of `pid` whose title contains `title`, and make the app active. False if there is none."""
+    from AppKit import NSRunningApplication
+    from ApplicationServices import (AXUIElementCopyAttributeValue, AXUIElementCreateApplication,
+                                     AXUIElementPerformAction)
+
+    err, windows = AXUIElementCopyAttributeValue(AXUIElementCreateApplication(pid), "AXWindows", None)
+    for window in (windows or []) if err == 0 else []:
+        err, name = AXUIElementCopyAttributeValue(window, "AXTitle", None)
+        if err == 0 and title.lower() in str(name or "").lower():
+            AXUIElementPerformAction(window, "AXRaise")
+            app = NSRunningApplication.runningApplicationWithProcessIdentifier_(pid)
+            if app is not None and not app.isTerminated():
+                app.activateWithOptions_(0)
+                time.sleep(0.3)  # Chrome builds the page tree ~0.26 s after the window becomes visible
+            return True
+    return False
 
 
 def bring_window_forward(pid: int) -> bool:

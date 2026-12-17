@@ -37,7 +37,7 @@ class HeadlessAgent:
                  shots_dir: Path | None = None, learn_timeout: float = 120.0, *, brain=None, observer=None,
                  executor=None, screen=None, control=None, clients: tuple | None = None, checkers: tuple | None = None,
                  frontmost: Callable[[], tuple[str, int | None]] | None = None, uncover=None, pixels=None,
-                 speak: bool = False, watch: bool = True, deep=None,
+                 speak: bool = False, watch: bool = True, deep=None, windows=None,
                  clock: Callable[[], float] = time.monotonic, poll: float = 0.1):
         """confirm: answers "may I do this risky action?"; default: deny (nobody is watching). speak: short
         replies aloud. watch: run your watchers (watchers.py) while it is up. The other keyword-only arguments
@@ -78,8 +78,10 @@ class HeadlessAgent:
         if self._owns_desktop:
             confirm = control.confirm_via(confirm)  # answering its dialog is not you taking over
         if executor is None:
-            from wingman.perception import host_app_pid
+            from wingman.perception import MacWindows, host_app_pid
             from wingman.world import WindowPixelSource
+
+            windows = windows or MacWindows()
 
             executor, host_pid = mac_executor(control, foreground), host_app_pid()
             uncover = uncover or UncoverPolicy(settings.uncover_target, ask=confirm, foreground=foreground)
@@ -110,6 +112,7 @@ class HeadlessAgent:
         self.session = LiveSession(settings, brain, screen, observer, runner, control, log=self.log, run_log=run_log,
                                    clock=clock, on_status=self._on_status, skills=SkillStore(settings.home),
                                    memory=Memory(settings.home), deliberate=deliberate, coder=coder, coder_deep=deep,
+                                   windows=windows,
                                    foreground=foreground, uncover=uncover, pixels=pixels, triager=checkers[0],
                                    verifier=checkers[1], say=Speaker(speak or settings.speak),
                                    watchers=WatcherStore(settings.home) if watch else None)

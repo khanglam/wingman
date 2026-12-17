@@ -22,7 +22,7 @@ from wingman.live.ptt import PushToTalk
 from wingman.live.screen_stream import ScreenStream
 from wingman.live.session import LiveSession
 from wingman.memory import CapabilityStore, Memory
-from wingman.perception import MacObserver, host_app_pid
+from wingman.perception import MacObserver, MacWindows, host_app_pid
 from wingman.prefs import Prefs
 from wingman.runner import ActionRunner
 from wingman.skills import SkillStore
@@ -109,7 +109,7 @@ def run_panel_app(s: Settings, model: str | None, dry_run: bool, confirm_flag: s
                               skills=SkillStore(s.home), memory=Memory(s.home), deliberate=deliberate, coder=coder,
                               coder_deep=deep_coder_client(s, log),
                               foreground=foreground, uncover=uncover, pixels=WindowPixelSource(), triager=triager,
-                              verifier=verifier, say=speaker, watchers=watch_store)
+                              verifier=verifier, say=speaker, watchers=watch_store, windows=MacWindows())
         session_box["s"] = session
         session_box["watching"] = start_watching(session, watch_store, speak=speaker)
         panel.set_status("idle", "")

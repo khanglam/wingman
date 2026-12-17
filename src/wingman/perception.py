@@ -411,6 +411,44 @@ def pid_for_app(name: str, timeout: float = 3.0) -> int | None:
     return None
 
 
+def running_apps() -> list[tuple[str, int]]:
+    """Every regular app process: (name, pid). Two processes may share a name (a second Chrome, for a test)."""
+    from AppKit import NSDate, NSRunLoop, NSWorkspace
+
+    NSRunLoop.currentRunLoop().runUntilDate_(NSDate.dateWithTimeIntervalSinceNow_(0.01))
+    return [(str(a.localizedName() or ""), int(a.processIdentifier()))
+            for a in NSWorkspace.sharedWorkspace().runningApplications() if a.activationPolicy() == 0]
+
+
+def window_titles(pid: int) -> list[str]:
+    """The titles of a process's windows, its focused window first (read through Accessibility)."""
+    from ApplicationServices import AXUIElementCreateApplication
+
+    app = AXUIElementCreateApplication(pid)
+    focused = _ax(app, "AXFocusedWindow")
+    windows = list(_ax(app, "AXWindows") or [])
+    if focused is not None:
+        windows = [focused] + [w for w in windows if w != focused]
+    titles = [str(_ax(w, "AXTitle") or "") for w in windows]
+    return list(dict.fromkeys(t for t in titles if t))
+
+
+class MacWindows:
+    """The session's view of apps and their windows: which processes run under which name, their window titles,
+    and raising one window by its title."""
+
+    def running(self) -> list[tuple[str, int]]:
+        return running_apps()
+
+    def titles(self, pid: int) -> list[str]:
+        return window_titles(pid)
+
+    def raise_window(self, pid: int, title: str) -> bool:
+        from wingman.etiquette import raise_window
+
+        return raise_window(pid, title)
+
+
 def host_app_pid() -> int | None:
     """The GUI app (Terminal, iTerm, VS Code, ...) this process runs inside, found by walking up parent pids."""
     from AppKit import NSRunningApplication

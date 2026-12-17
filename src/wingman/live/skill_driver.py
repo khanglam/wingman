@@ -107,6 +107,8 @@ class Task:
     already_done: bool = False            # confirmed complete with nothing done in the task: not work, nothing learned
     answered: bool = False                # the request was a question, and it ended with the answer
     repair_reason: str = ""               # why the saved routine being repaired failed (kept with the new version)
+    target: str = ""                      # the app and window it worked in, as announced
+    foreground_actions: int = 0           # actions that used your cursor or keyboard
     rejected: int = 0                     # completion claims rejected since the last escalation
     claims_rejected: int = 0              # all of them, this task
     routine_problem: str = ""             # why the last routine attempt failed, for advice when stuck
@@ -195,7 +197,8 @@ class SkillDriver:
         skill_name = None if task.already_done or task.answered else self._credit(task, success)  # nothing credited
         no_macro = self._not_clean(task) if success and task.method == "step" else ""
         score = {
-            "request": task.goal, "app": task.app, "method": task.method or "none", "skill": skill_name,
+            "request": task.goal, "app": task.app, "target": task.target, "method": task.method or "none",
+            "skill": skill_name,
             "outcome": "already done" if task.already_done else "answered" if task.answered else
             ("done" if success else "not done"),
             "no_macro": no_macro or None,
@@ -446,6 +449,9 @@ class SkillDriver:
         said = f"confirmed: {verdict['evidence']}" if verdict["complete"] else f"not done yet: {verdict['missing']}"
         sess.log(f"🔎 {said}")
         return verdict
+
+    def set_target(self, where: str) -> None:
+        self._task().target = where
 
     def is_question(self) -> bool:
         """The request only asks to be told something: triage said "answer", or it is phrased as a question."""

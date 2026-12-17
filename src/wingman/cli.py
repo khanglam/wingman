@@ -156,7 +156,7 @@ def cmd_live(args) -> int:
     from wingman.live.screen_stream import ScreenStream
     from wingman.live.session import LiveSession
     from wingman.memory import CapabilityStore, Memory
-    from wingman.perception import MacObserver, host_app_pid
+    from wingman.perception import MacObserver, MacWindows, host_app_pid
     from wingman.runner import ActionRunner
     from wingman.safety import ask_dialog
     from wingman.skills import SkillStore
@@ -194,7 +194,7 @@ def cmd_live(args) -> int:
                           say=speaker, skills=SkillStore(s.home), memory=Memory(s.home),
                           deliberate=deliberate, coder=coder, coder_deep=deep_coder_client(s), foreground=foreground,
                           uncover=uncover, pixels=WindowPixelSource(), triager=triager, verifier=verifier,
-                          watchers=watch_store)
+                          watchers=watch_store, windows=MacWindows())
     watching = start_watching(session, watch_store, speak=speaker)
     if not brain.hears_audio:  # speech to text, as in the panel, so every brain can be talked to
         from wingman.live.ears import Ears
