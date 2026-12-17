@@ -3,19 +3,17 @@
 from __future__ import annotations
 
 import argparse
-import queue
 import sys
 import time
 from pathlib import Path
 
-from wingman.config import CONFIRM_MODES, SPEEDS, Settings, load_settings
+from wingman.config import CONFIRM_MODES, Settings, load_settings
 
 
 def _common(p: argparse.ArgumentParser) -> None:
     p.add_argument("-m", "--model", help="model profile to use (see: wingman models)")
     p.add_argument("--config", type=Path, help="TOML config file (default ~/.config/wingman/config.toml)")
-    p.add_argument("--max-steps", type=int)
-    p.add_argument("--speed", choices=list(SPEEDS), help="pause after each action: deliberate 1s, balanced 0.5s, fast 0.2s")
+    p.add_argument("--max-steps", type=int, help="passes per request (default: unlimited, it stops when stuck)")
     p.add_argument("--confirm", choices=CONFIRM_MODES, help="which actions need your OK (default: risky)")
     p.add_argument("--dry-run", action="store_true", help="decide but don't act: print what it would do")
     p.add_argument("--no-learn", action="store_true", help="don't read or write lessons")
@@ -24,18 +22,15 @@ def _common(p: argparse.ArgumentParser) -> None:
 def build_parser() -> argparse.ArgumentParser:
     ap = argparse.ArgumentParser(prog="wingman", description="A local, model-agnostic computer-use agent for macOS.")
     sub = ap.add_subparsers(dest="cmd", required=True)
-    run = sub.add_parser("run", help="do one task and exit")
+    run = sub.add_parser("run", help="do one request and exit (type to correct it while it works)")
     run.add_argument("goal", nargs="+")
     _common(run)
-    run.add_argument("--voice", action="store_true", help="steer the run by voice")
-    chat = sub.add_parser("chat", help="type goals one after another; /model to switch models")
+    chat = sub.add_parser("chat", help="type requests one after another; /model to switch the brain")
     _common(chat)
-    chat.add_argument("--voice", action="store_true", help="steer runs by voice")
-    listen = sub.add_parser("listen", help="hands-free: speak goals and steer by voice")
-    _common(listen)
     live = sub.add_parser("live", help="Skydive-style live session: talk (or type) and it works while you watch")
     _common(live)
-    live.add_argument("--terminal", action="store_true", help="no panel: type in this terminal, hold right ⌥ to talk")
+    live.add_argument("--terminal", action="store_true", help="no panel: type in this terminal, hold the talk key "
+                                                              "(right ⌥) to speak")
     live.add_argument("--say", action="store_true", help="speak replies aloud (terminal mode)")
     doc = sub.add_parser("doctor", help="check macOS permissions and model availability")
     doc.add_argument("--config", type=Path)
@@ -69,118 +64,57 @@ def build_parser() -> argparse.ArgumentParser:
 
 def _settings(args) -> Settings:
     s = load_settings(args.config)
-    for attr in ("max_steps", "speed", "confirm"):
-        if getattr(args, attr, None) is not None:
-            setattr(s, attr, getattr(args, attr))
+    if getattr(args, "confirm", None) is not None:
+        s.confirm = args.confirm
+    if getattr(args, "max_steps", None) is not None:
+        s.live_max_steps = args.max_steps
     if getattr(args, "no_learn", False) or getattr(args, "dry_run", False):
         s.learn = False  # a dry run never changes the screen, so its "lessons" would be wrong
     if getattr(args, "model", None):
         s.profile(args.model)
-        s.default_model = args.model
+        s.default_model = s.live_model = args.model
     s.validate()
     return s
 
 
-def _build_agent(s: Settings, args, updates: queue.Queue, ask):
-    from wingman.agent import Agent
-    from wingman.control import Control
-    from wingman.etiquette import ForegroundPolicy, mac_executor
+def _engine(s: Settings, args):
+    """The live engine without the panel, for typed requests in this terminal."""
     from wingman.executor import DryRunExecutor
-    from wingman.memory import Memory
-    from wingman.perception import MacObserver, host_app_pid
+    from wingman.live.headless import HeadlessAgent
     from wingman.safety import ask_dialog
 
-    control = Control()
-    if not control.start():
-        print("⚠️  Input watcher is off (grant Input Monitoring to your terminal): double-Esc and mouse takeover "
-              "won't work. Ctrl+C in this terminal still stops a run.")
-    foreground = ForegroundPolicy(control)
-    foreground.attach(print, lambda state, detail: None)
-    executor = DryRunExecutor() if args.dry_run else mac_executor(control, foreground)
-    agent = Agent(
-        settings=s,
-        observer=MacObserver(s.screenshot_width, s.max_elements),
-        executor=executor,
-        control=control,
-        memory=Memory(s.home),
-        confirm=control.confirm_via(ask_dialog),
-        ask=ask,
-        updates=updates,
-        host_pid=host_app_pid(),
-    )
-    return agent, control
-
-
-def _start_voice(s: Settings, control, heard: queue.Queue):
-    from wingman.voice import VoiceListener
-
-    v = VoiceListener(on_text=heard.put, on_stop=control.killed.set, on_pause=control.paused.set, model=s.voice_model)
-    v.start()
-    return v
+    return HeadlessAgent(s, model=getattr(args, "model", None), confirm=ask_dialog, log=print,
+                         executor=DryRunExecutor(print) if args.dry_run else None)
 
 
 def cmd_run(args) -> int:
+    """One request; the exit code says whether it was done (confirmed from the screen when a verifier is set)."""
+    from wingman.live.console import Console, read_lines
+
     s = _settings(args)
-    heard: queue.Queue = queue.Queue()
-    agent, control = _build_agent(s, args, heard, ask=input)
-    if args.voice:
-        _start_voice(s, control, heard)
-    return 0 if agent.run(" ".join(args.goal)).success else 1
+    agent = _engine(s, args)
+    try:
+        result = Console(agent, read_lines(lambda: input())).run_one(" ".join(args.goal))
+    except KeyboardInterrupt:
+        agent.session.stop_task()
+        return 130
+    finally:
+        agent.close()
+    return 0 if result.get("success") else 1
 
 
 def cmd_chat(args) -> int:
-    s = _settings(args)
-    heard: queue.Queue = queue.Queue()
-    agent, control = _build_agent(s, args, heard, ask=input)
-    if args.voice:
-        _start_voice(s, control, heard)
-    print(f"Wingman chat · model: {agent.model_name} · /model NAME, /models, /quit · double-Esc stops a run")
-    while True:
-        try:
-            line = input("\nwingman> ").strip()
-        except (EOFError, KeyboardInterrupt):
-            print()
-            return 0
-        if not line:
-            continue
-        if line in ("/quit", "/q", "/exit"):
-            return 0
-        if line == "/models":
-            print(", ".join(sorted(s.models)) + f"   (current: {agent.model_name})")
-            continue
-        if line.startswith("/model"):
-            try:
-                agent.switch_model(line.removeprefix("/model").strip())
-            except KeyError as e:
-                print(e)
-            continue
-        agent.run(line)
-
-
-def cmd_listen(args) -> int:
-    from wingman.voice import say
+    from wingman.live.console import Console, read_lines
 
     s = _settings(args)
-    heard: queue.Queue = queue.Queue()
-
-    def ask(prompt: str) -> str:
-        say(prompt.strip("❓> \n").split("\n")[0])
-        try:
-            return heard.get(timeout=45)
-        except queue.Empty:
-            return input(prompt)
-
-    agent, control = _build_agent(s, args, heard, ask=ask)
-    _start_voice(s, control, heard)
-    print(f"Wingman listening · model: {agent.model_name} · say a task · Ctrl+C to quit")
+    agent = _engine(s, args)
     try:
-        while True:
-            goal = heard.get()
-            result = agent.run(goal)
-            say(result.summary)
+        return Console(agent, read_lines(lambda: input("\nwingman> "))).chat()
     except KeyboardInterrupt:
         print()
         return 0
+    finally:
+        agent.close()
 
 
 def cmd_live(args) -> int:
@@ -239,9 +173,13 @@ def cmd_live(args) -> int:
                           say=say, run_log=run_log, skills=SkillStore(s.home), memory=Memory(s.home),
                           deliberate=deliberate, coder=coder, foreground=foreground, uncover=uncover,
                           pixels=WindowPixelSource(), triager=triager, verifier=verifier)
-    if brain.hears_audio:
-        ptt = PushToTalk(session.on_speech_start, session.on_speech_partial, session.on_speech_end)
-        control.on_talk_key = lambda down: ptt.press() if down else ptt.release()
+    if not brain.hears_audio:  # speech to text, as in the panel, so every brain can be talked to
+        from wingman.live.ears import Ears
+
+        session.ears = Ears(s.voice_model, print)
+        session.ears.load_in_background()
+    ptt = PushToTalk(session.on_speech_start, session.on_speech_partial, session.on_speech_end)
+    control.on_talk_key = lambda down: ptt.press() if down else ptt.release()
 
     stop = threading.Event()
 
@@ -259,7 +197,7 @@ def cmd_live(args) -> int:
                 session.resume()
 
     threading.Thread(target=read_keyboard, name="wingman-keyboard", daemon=True).start()
-    hearing = "hold right ⌥ to talk, or type" if brain.hears_audio else "type"
+    hearing = "hold right ⌥ to talk, or type"
     print(f"Wingman live · brain: {profile.name} ({profile.model}) · {hearing} · Esc Esc stops a task · "
           f"move the mouse to take over, Enter to resume · /quit")
     try:
@@ -475,7 +413,7 @@ def _bench_runs(task_ids: list[str], repeats: int, first_seed: int = 1) -> dict[
 def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
     try:
-        return {"run": cmd_run, "chat": cmd_chat, "listen": cmd_listen, "live": cmd_live, "doctor": cmd_doctor,
+        return {"run": cmd_run, "chat": cmd_chat, "live": cmd_live, "doctor": cmd_doctor,
                 "models": cmd_models, "skills": cmd_skills, "apps": cmd_apps, "bench": cmd_bench}[args.cmd](args)
     except (KeyError, ValueError, FileNotFoundError, RuntimeError) as e:
         print(f"wingman: {e}", file=sys.stderr)

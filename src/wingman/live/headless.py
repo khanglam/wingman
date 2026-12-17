@@ -68,6 +68,8 @@ class HeadlessAgent:
         host_pid = None
         foreground = ForegroundPolicy(control)
         confirm = confirm or (lambda description, reason: False)
+        if self._owns_desktop:
+            confirm = control.confirm_via(confirm)  # answering its dialog is not you taking over
         if executor is None:
             from wingman.perception import host_app_pid
             from wingman.world import WindowPixelSource
@@ -108,6 +110,17 @@ class HeadlessAgent:
                                         daemon=True)
         self._thread.start()
         log(f"brain: {brain.profile.name} · deliberate: {_name(deliberate)} · coder: {_name(coder)}")
+
+    @property
+    def model_name(self) -> str:
+        return self.session.brain.profile.name
+
+    def set_model(self, name: str) -> None:
+        """Another reactive brain from the next pass on (raises KeyError for an unknown profile)."""
+        profile = self.s.profile(name)
+        brain = _load_brain(reactive_profile(profile, self.s.live_max_tokens), self.log)
+        self.s.live_model = name
+        self.session.brain = brain  # between tasks: no pass is running
 
     def runs_done(self) -> int:
         return self._runs

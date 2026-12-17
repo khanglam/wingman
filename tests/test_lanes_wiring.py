@@ -15,7 +15,6 @@ from wingman.live.protocol import live_system_prompt
 from wingman.memory import CapabilityStore
 from wingman.perception import Element, Observation
 from wingman.pixels import WindowFrame
-from wingman.prompts import system_prompt
 from wingman.routines import API_DOC, RoutineError, run_routine, validate
 from wingman.runner import ActionRunner
 from wingman.sims import SimClock
@@ -499,7 +498,7 @@ def test_select_action_is_parsed_and_documented():
         parse_action('{"action": "select", "text": "Medium"}')
     with pytest.raises(ActionParseError):
         parse_action('{"action": "key_down", "keys": "left"}')  # skill-only kinds are not offered to models
-    assert '"action": "select"' in live_system_prompt(True, False, 0, 3) and '"action": "select"' in system_prompt(True)
+    assert '"action": "select"' in live_system_prompt(True, False, 0, 3)
 
 
 def test_a_select_step_is_recorded_as_a_macro_and_replayed(tmp_path):

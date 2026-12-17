@@ -106,10 +106,11 @@ class Settings:
     live_max_tokens: int = 300          # output cap for the reactive brain (not for thinking profiles)
     uncover_target: str = "auto"        # a fully covered Chrome window stops updating: "auto" brings it forward
                                         # once per task, "ask" asks first, "never" only warns
+    confirm: str = "risky"
+    screenshot_width: int = 1280        # screenshots in the terminal live mode
+    # Read by nothing since run/chat moved onto the live engine; accepted so older config files still load.
     max_steps: int = 40
     speed: str = "balanced"
-    confirm: str = "risky"
-    screenshot_width: int = 1280
     history_steps: int = 8
     max_elements: int = 150
     learn: bool = True
