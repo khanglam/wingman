@@ -22,9 +22,11 @@ Methods without a leading underscore are safe to call from any thread.
 
 from __future__ import annotations
 
+import re
 import subprocess
 import threading
 import time
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable
 
@@ -45,7 +47,45 @@ ROW_H = 24
 MAX_ROWS = 10             # log lines shown before it scrolls (the newest stays in view)
 CARD_KEEP_S = 120.0       # a finished task stays on the card this long
 DETAIL_LINES = 12         # lines of a model's thinking shown when its row is opened (all of it is in run.jsonl)
-TOP = 96.0                # where the card starts, under the header and the ask box
+ASK_Y = 46.0              # the ask box's top; the card starts under it
+ASK_LINES = 4             # lines the ask box grows to (typed or spoken); past that its newest lines stay in view
+ASK_ANIM_S = 0.16         # how long the ask box takes to grow or shrink
+
+
+@dataclass(frozen=True)
+class RowFit:
+    """How one log line is laid out."""
+
+    text_h: float    # its words' label
+    lines: int       # the label's line cap (0: every line)
+    clipped: bool    # its words need more lines than its cap: a click shows them all
+    height: float    # the whole row, with its opened detail
+
+
+def fit_row(cap: int, opened: bool, measure: Callable[[int], float], detail_h: float = 0.0) -> RowFit:
+    """measure(lines): the height of the row's label at that line cap (0: as many lines as it takes). An opened row
+    shows all its words and its detail (detail_h, 0 if it has none)."""
+    full, capped = measure(0), measure(cap)
+    text_h = full if opened else capped
+    height = max(ROW_H, text_h + 7) + (detail_h + 6 if opened and detail_h else 0)
+    return RowFit(text_h, 0 if opened else cap, full > capped, height)
+
+
+def newest_lines(text: str, settled: int, fits: Callable[[str], bool]) -> tuple[str, int]:
+    """`text` as the ask box shows it, and how much of that is settled: all of it if it fits, else its end from a
+    word on, after "…", as much as fits."""
+    if fits(text):
+        return text, settled
+    starts = [m.start() for m in re.finditer(r"(?<=\s)\S", text)]
+    lo, hi = 0, len(starts) - 1  # the earliest word start whose end of the text fits
+    while lo < hi:
+        mid = (lo + hi) // 2
+        if fits("…" + text[starts[mid]:]):
+            hi = mid
+        else:
+            lo = mid + 1
+    cut = starts[lo] if starts else 0
+    return "…" + text[cut:], 1 + max(0, settled - cut)
 
 
 def symbol_image(name: str, size: float, colour, weight: float = 0.0):
@@ -112,7 +152,19 @@ class Popover(NSObject):
         self.dark: bool | None = None  # None: follow the system's appearance
         self.clock: Callable[[], float] = time.time
         self.phase = 0.0  # drives the pulsing glyph (offscreen renders set it)
-        self._open_rows: set = set()  # rows opened to show the model's thinking
+        self._open_rows: set = set()  # rows opened to show all their words and the model's thinking
+        self._keep_in_view = None  # the row just opened or closed: the log scrolls to it, not to the newest
+        self._open_title = None  # the card whose title shows every line (a click on it), not two
+        self._dictation_lock = threading.Lock()
+        self._dictation_queue: list[tuple[str, str]] = []  # from the push-to-talk and recogniser threads
+        self._dictation_key = None  # what the ask box shows of the words you are saying (None: not showing them)
+        self._typed_before = ""  # what you had typed when you started talking, put back afterwards
+        self._typing_before = False  # ... and whether you were typing there
+        self._field_w = 200.0
+        self._ask_h = self._ask_from = 40.0  # the ask box's height now, and where its animation started
+        self._ask_goal = 0.0  # where it is going (0: not placed yet)
+        self._ask_at = 0.0
+        self._ask_timer = None
         self._confirm_event: threading.Event | None = None
         self._confirm_answer = False
         self._recording_key = False
@@ -146,7 +198,7 @@ class Popover(NSObject):
         self.root = canvas(NSMakeRect(0, 0, W, 200), self._paint_root)
         self.window.setContentView_(self.root)
         self._build_fixed()
-        self.dynamic = Flipped.alloc().initWithFrame_(NSMakeRect(0, TOP, W, 10))
+        self.dynamic = Flipped.alloc().initWithFrame_(NSMakeRect(0, self._top(), W, 10))
         self.root.addSubview_(self.dynamic)
         self.render()
         if not live:
@@ -208,7 +260,7 @@ class Popover(NSObject):
         self.gear = canvas(NSMakeRect(W - PAD - 24, 11, 24, 24), self._paint_gear, Tap)
         self.gear.on_click = lambda: self.on_settings()
         self.gear.setToolTip_("Settings")
-        self.askbox = canvas(NSMakeRect(PAD, 46, W - 2 * PAD, 40), self._paint_askbox)
+        self.askbox = canvas(NSMakeRect(PAD, ASK_Y, W - 2 * PAD, 40), self._paint_askbox)
         self.mic = canvas(NSMakeRect(PAD + 6, 52, 28, 28), self._paint_mic, Tap)
         self.mic.on_press = lambda: self.on_talk_press()
         self.mic.on_release = lambda: self.on_talk_release()
@@ -221,8 +273,11 @@ class Popover(NSObject):
         self.input.setTarget_(self)
         self.input.setAction_("submitted:")
         self.input.setDelegate_(self)
-        self.input.cell().setUsesSingleLineMode_(True)
-        self.input.cell().setLineBreakMode_(4)
+        self.input.cell().setUsesSingleLineMode_(False)
+        self.input.cell().setWraps_(True)
+        self.input.cell().setScrollable_(False)
+        self.input.cell().setLineBreakMode_(0)
+        self.input.setMaximumNumberOfLines_(0)
         self.keycap = canvas(NSMakeRect(0, 56, 60, 22), self._paint_keycap)
         for v in (self.mark, self.title, self.state_dot, self.state_label, self.gear, self.askbox, self.mic,
                   self.input, self.keycap):
@@ -241,9 +296,10 @@ class Popover(NSObject):
         kw = d.text_width(hint, font(11.5, 0, mono=True)) + 14
         self.keycap.setFrame_(NSMakeRect(W - PAD - 8 - kw, 55, kw, 22))
         self.keycap.setToolTip_(f"Hold {self._talk_label} to talk")
-        self.input.setFrame_(NSMakeRect(PAD + 44, 56, W - 2 * PAD - 44 - kw - 16, 20))
+        self._field_w = W - 2 * PAD - 44 - kw - 16
         self.input.setTextColor_(d.ns(p.ink))
-        placeholder = "Waiting for your OK…" if self.tl.confirm else "Ask Wingman to do something"
+        placeholder = "Waiting for your OK…" if self.tl.confirm else \
+            "Listening…" if self.tl.dictation.state == "listening" else "Ask Wingman to do something"
         self.input.setPlaceholderAttributedString_(d.styled([(placeholder, font(14), p.ink3)]))
         for v in (self.mark, self.state_dot, self.gear, self.askbox, self.mic, self.keycap):
             v.setNeedsDisplay_(True)
@@ -298,13 +354,91 @@ class Popover(NSObject):
         p = self._palette()
         state, word = self.tl.header(now)
         self._style_fixed(p, state, word)
-        key = (self.tl.version, frozenset(self._open_rows), p.dark, self._mode, state,
-               self._card_shown(now) is not None)
+        self._show_dictation(p, now)
+        self._layout_ask(p)
+        key = (self.tl.version, frozenset(self._open_rows), self._open_title is self.tl.card, p.dark, self._mode,
+               state, self._card_shown(now) is not None)
         if force or key != self._rendered:
             self._rendered = key
             self._rebuild(p, now)
         else:
             self._update_live(now)
+
+    @objc.python_method
+    def _show_dictation(self, p, now):
+        """The words you are saying, in the ask box: the settled ones firm, the ones still changing lighter. The box
+        grows with them up to ASK_LINES lines; past that, their newest lines stay in view."""
+        dic = self.tl.dictation
+        key = (dic.state, dic.text, dic.settled, p.dark) if dic.visible(now) else None
+        if key == self._dictation_key:
+            return
+        if key is None:
+            self.input.setEditable_(True)
+            self.input.setStringValue_(self._typed_before)
+            if self._typing_before:
+                self.window.makeFirstResponder_(self.input)
+            self._typed_before, self._typing_before = "", False
+        else:
+            if self._dictation_key is None:  # not editable meanwhile: drawn as a label, so its start can be cut
+                self._typed_before = str(self.input.stringValue())
+                self._typing_before = self.input.currentEditor() is not None
+                if self._typing_before:
+                    self.window.makeFirstResponder_(None)
+                self.input.setEditable_(False)
+            f, most = font(14), self._line_h() * ASK_LINES
+            text, settled = newest_lines(dic.text, dic.settled,
+                                         lambda t: d.text_height([(t, f, p.ink)], self._field_w) <= most + 0.5)
+            self.input.setAttributedStringValue_(d.styled(
+                [(text[:settled], f, p.ink), (text[settled:], f, p.ink2)], truncate=False))
+        self._dictation_key = key
+
+    @objc.python_method
+    def _line_h(self) -> float:
+        return d.text_height([("Ag", font(14), (0, 0, 0, 1))], self._field_w, 1)
+
+    @objc.python_method
+    def _top(self) -> float:
+        """Where the card starts: under the ask box, whatever its height now."""
+        return ASK_Y + self._ask_h + 10
+
+    @objc.python_method
+    def _layout_ask(self, p=None) -> None:
+        """The ask box's height for what the field holds (typed, spoken or empty): one line up to ASK_LINES."""
+        p = p or self._palette()
+        one = self._line_h()
+        text = str(self.input.stringValue())
+        need = d.text_height([(text, font(14), p.ink)], self._field_w) if text else one
+        goal = min(max(one, need), one * ASK_LINES) + 20
+        if abs(goal - self._ask_goal) < 0.5:
+            if self._ask_timer is None and self.input.frame().size.width != self._field_w:
+                self._place_ask()  # another talk key's width
+            return
+        self._ask_goal, self._ask_from, self._ask_at = goal, self._ask_h, time.monotonic()
+        if not (self._live and self.window.isVisible()):
+            self._ask_h = goal
+            self._place_ask()
+        elif self._ask_timer is None:
+            self._ask_timer = NSTimer.scheduledTimerWithTimeInterval_target_selector_userInfo_repeats_(
+                1 / 60, self, "askStep:", None, True)
+
+    def askStep_(self, timer):
+        t = min(1.0, (time.monotonic() - self._ask_at) / ASK_ANIM_S)
+        self._ask_h = self._ask_from + (self._ask_goal - self._ask_from) * (1 - (1 - t) ** 3)  # ease out
+        self._place_ask()
+        if t >= 1.0:
+            timer.invalidate()
+            self._ask_timer = None
+
+    @objc.python_method
+    def _place_ask(self) -> None:
+        """The ask box, its field and everything under it at the box's current height; the mic and the key stay
+        on the first line, and the card moves with the box's bottom edge, as it is."""
+        h = self._ask_h
+        self.askbox.setFrame_(NSMakeRect(PAD, ASK_Y, W - 2 * PAD, h))
+        self.input.setFrame_(NSMakeRect(PAD + 44, ASK_Y + 10, self._field_w, h - 20))
+        dyn = self.dynamic.frame().size.height
+        self.dynamic.setFrame_(NSMakeRect(0, self._top(), W, dyn))
+        self._resize(self._top() + dyn)
 
     @objc.python_method
     def _card_shown(self, now):
@@ -335,8 +469,8 @@ class Popover(NSObject):
                                              font(12), p.ink3)]))
             y += 20
         y += PAD - 2
-        self.dynamic.setFrame_(NSMakeRect(0, TOP, W, y))
-        self._resize(TOP + y)
+        self.dynamic.setFrame_(NSMakeRect(0, self._top(), W, y))
+        self._resize(self._top() + y)
 
     @objc.python_method
     def _build_card(self, p, now, card, y0) -> float:
@@ -354,7 +488,7 @@ class Popover(NSObject):
                 stop.on_click = lambda: self.on_stop()
                 box.addSubview_(stop)
                 right -= stop_w + 8
-                if self.tl.header(now)[0] == "paused":
+                if self.tl.header(now)[0] in ("paused", "observing"):  # watching you: Resume ends it
                     res_w = d.text_width("Resume", font(12.5, SEMIBOLD)) + 30
                     resume = canvas(NSMakeRect(right - res_w, y, res_w, 24), self._paint_resume, Tap)
                     resume.on_click = lambda: self.on_resume()
@@ -374,16 +508,25 @@ class Popover(NSObject):
                                       [(card.clock(now), font(13, 0, mono=True), p.ink2)], align=2)
             box.addSubview_(self._clock_label)
             self._live_labels.append(("clock", self._clock_label, card))
-            box.addSubview_(label(NSMakeRect(inner_x, y + 2, right - cw - 8 - inner_x, 20),
-                                  [(card.title, font(14, BOLD), p.ink)]))
-            y += 28
+            title_w = right - cw - 8 - inner_x
+            tparts = [(card.title, font(14, BOLD), p.ink)]
+            tfit = fit_row(2, self._open_title is card, lambda lines: d.text_height(tparts, title_w, lines))
+            th = max(20.0, tfit.text_h)
+            box.addSubview_(label(NSMakeRect(inner_x, y + 2, title_w, th), tparts, lines=tfit.lines))
+            if tfit.clipped:
+                tap = canvas(NSMakeRect(inner_x, y, title_w, th + 4), lambda v, b: None, Tap)
+                tap.on_click = lambda c=card: self._toggle_title(c)
+                tap.setToolTip_(card.title)
+                box.addSubview_(tap)
+            y += max(28.0, th + 8)
             if card.where:
                 box.addSubview_(label(NSMakeRect(inner_x, y - 2, inner_w, 15), [(card.where, font(11.5), p.ink3)]))
                 y += 16
             y += 4
             rows = card.shown_rows()
             if rows:
-                heights = [self._row_height(r, inner_w) for r in rows]
+                fits = [self._fit(p, r, inner_w, now) for r in rows]
+                heights = [f.height for f in fits]
                 total = sum(heights)
                 newest = sum(heights[-MAX_ROWS:])
                 view_h = min(total, max(newest, MAX_ROWS * ROW_H))
@@ -394,10 +537,14 @@ class Popover(NSObject):
                 scroll.setAutohidesScrollers_(True)
                 scroll.setScrollerStyle_(1)  # overlay
                 doc = Flipped.alloc().initWithFrame_(NSMakeRect(0, 0, inner_w, total))
-                self._build_rows(p, now, doc, rows, heights, inner_w)
+                self._build_rows(p, now, doc, rows, fits, inner_w)
                 scroll.setDocumentView_(doc)
                 box.addSubview_(scroll)
-                if total > view_h:  # the newest line stays in view
+                kept = next((i for i, r in enumerate(rows) if id(r) == self._keep_in_view), None)
+                self._keep_in_view = None
+                if kept is not None:  # the row you just opened, from its top
+                    doc.scrollPoint_((0, min(sum(heights[:kept]), total - view_h)))
+                elif total > view_h:  # the newest line stays in view
                     doc.scrollPoint_((0, total - view_h))
                 y += view_h
             if card.log_path:
@@ -422,10 +569,6 @@ class Popover(NSObject):
         return width - 24 - (50 if timed else 0)
 
     @objc.python_method
-    def _lines(self, row) -> int:
-        return 1 if row.state == UPCOMING else max(2, row.lines)
-
-    @objc.python_method
     def _row_parts(self, p, row):
         quiet = row.kind in ("reason", "noted", "advisor")
         emphasis = row.state in (ACTIVE, WAITING)
@@ -439,43 +582,42 @@ class Popover(NSObject):
         return parts
 
     @objc.python_method
-    def _row_height(self, row, width) -> float:
-        h = float(ROW_H)
-        if self._lines(row) > 1:
-            parts = self._row_parts(d.palette(True), row)
-            h = max(h, d.text_height(parts, self._text_w(width, row), self._lines(row)) + 7)
-        if row.detail and id(row) in self._open_rows:
-            h += d.text_height([(row.detail, font(11.5), (0, 0, 0, 1))], width - 24, DETAIL_LINES) + 6
-        return h
+    def _fit(self, p, row, width, now) -> RowFit:
+        parts, text_w, opened = self._row_parts(p, row), self._text_w(width, row, now), id(row) in self._open_rows
+        detail_h = d.text_height([(row.detail, font(11.5), p.ink2)], width - 24, DETAIL_LINES) \
+            if row.detail and opened else 0.0
+        return fit_row(1 if row.state == UPCOMING else row.lines, opened,
+                       lambda lines: d.text_height(parts, text_w, lines), detail_h)
 
     @objc.python_method
-    def _build_rows(self, p, now, doc, rows, heights, width) -> None:
-        """The log lines into `doc` (flipped). A line whose model call left its thinking has a ▸ and opens on a
-        click; a line about a rejected key opens Settings."""
+    def _build_rows(self, p, now, doc, rows, fits, width) -> None:
+        """The log lines into `doc` (flipped). A line wraps up to its cap; one with more words than that, or whose
+        model call left its thinking (▸), opens on a click; a line about a rejected key opens Settings."""
         tops, y = [], 0.0
-        for h in heights:
+        for fit in fits:
             tops.append(y)
-            y += h
+            y += fit.height
         if len(rows) > 1:
             doc.addSubview_(canvas(NSMakeRect(7.5, ROW_H / 2, 1, tops[-1]),
                                    lambda v, b: (d.ns(p.hairline_strong).set(),
                                                  d.rounded(0, 0, 1, b.size.height, 0).fill())))
-        for row, top in zip(rows, tops):
+        for row, top, fit in zip(rows, tops, fits):
             glyph = canvas(NSMakeRect(0, top + 4, 16, 16), lambda v, b, s=row.state: self._paint_glyph(v, b, s))
             doc.addSubview_(glyph)
-            parts = self._row_parts(p, row)
-            text_w, lines = self._text_w(width, row, now), self._lines(row)
-            text_h = max(ROW_H - 6, d.text_height(parts, text_w, lines)) if lines > 1 else ROW_H - 6
-            text_label = label(NSMakeRect(24, top + 3.5, text_w, text_h), parts, lines=lines)
+            text_w = self._text_w(width, row, now)
+            text_h = max(ROW_H - 6, fit.text_h)
+            text_label = label(NSMakeRect(24, top + 3.5, text_w, text_h), self._row_parts(p, row), lines=fit.lines)
             text_label.setToolTip_(row.text + (f" — {row.note}" if row.note else ""))
             doc.addSubview_(text_label)
-            if row.detail or row.opens:
-                tap = canvas(NSMakeRect(24, top, text_w, ROW_H), lambda v, b: None, Tap)
-                tap.on_click = (lambda r=row: self._toggle_row(r)) if row.detail else (lambda: self.on_settings())
+            if row.detail or row.opens or fit.clipped:
+                tap = canvas(NSMakeRect(24, top, text_w, text_h + 7), lambda v, b: None, Tap)
+                tap.on_click = (lambda r=row: self._toggle_row(r)) if row.detail or fit.clipped else \
+                    (lambda: self.on_settings())
+                tap.setToolTip_(text_label.toolTip())
                 doc.addSubview_(tap)
             if row.detail and id(row) in self._open_rows:
-                dh = d.text_height([(row.detail, font(11.5), (0, 0, 0, 1))], width - 24, DETAIL_LINES)
-                doc.addSubview_(label(NSMakeRect(24, top + max(ROW_H, text_h + 7), width - 24, dh),
+                dh = d.text_height([(row.detail, font(11.5), p.ink2)], width - 24, DETAIL_LINES)
+                doc.addSubview_(label(NSMakeRect(24, top + max(ROW_H, fit.text_h + 7), width - 24, dh),
                                       [(row.detail, font(11.5), p.ink2)], lines=DETAIL_LINES))
             right = row.right(now)
             right_colour = p.hold if row.state == WAITING else (p.accent if row.state == ACTIVE else p.ink3)
@@ -488,8 +630,14 @@ class Popover(NSObject):
                 self._live_labels.append(("glyph", glyph, row))
 
     @objc.python_method
+    def _toggle_title(self, card):
+        self._open_title = None if self._open_title is card else card
+        self.render(force=True)
+
+    @objc.python_method
     def _toggle_row(self, row):
         self._open_rows ^= {id(row)}
+        self._keep_in_view = id(row)
         self.render(force=True)
 
     @objc.python_method
@@ -660,12 +808,18 @@ class Popover(NSObject):
     # ------------------------------------------------------------------ actions (main thread)
 
     def submitted_(self, sender):
+        if self._dictation_key is not None:  # the words you are saying are sent when you let go of the talk key
+            return
         text = str(self.input.stringValue()).strip()
         if not text and self._confirm_event is not None:  # Return answers the question: Allow
             self._answer(True)
         elif text:
             self.input.setStringValue_("")
+            self._layout_ask()
             self.on_submit(text)
+
+    def controlTextDidChange_(self, note):
+        self._layout_ask()
 
     def control_textView_doCommandBySelector_(self, control, view, selector):
         if selector == "cancelOperation:":  # Esc
@@ -686,7 +840,7 @@ class Popover(NSObject):
 
     def tick_(self, timer):
         self.phase = time.monotonic()
-        if self.window.isVisible() and (self.tl.is_busy() or self._live_labels):
+        if self.window.isVisible() and (self.tl.is_busy() or self._live_labels or self._dictation_key is not None):
             self.render()
         elif self.tl.is_busy():
             self.tl.header(self.clock())  # lets a finished result fade
@@ -734,6 +888,34 @@ class Popover(NSObject):
             self.tl.event(record, self.clock())
             self.render()
         AppHelper.callAfter(apply)
+
+    @objc.python_method
+    def dictate(self, kind: str, text: str = "") -> None:
+        """dictation.LiveWords' on_change: "listen", "words" (everything heard so far) or "release". Words that
+        arrive faster than the main thread draws them are coalesced: only the newest is drawn."""
+        with self._dictation_lock:
+            queue = self._dictation_queue
+            pending = bool(queue)
+            if kind == "words" and queue and queue[-1][0] == "words":
+                queue[-1] = (kind, text)
+            else:
+                queue.append((kind, text))
+        if not pending:
+            AppHelper.callAfter(self._apply_dictation)
+
+    @objc.python_method
+    def _apply_dictation(self) -> None:
+        with self._dictation_lock:
+            queue, self._dictation_queue = self._dictation_queue, []
+        now, dic = self.clock(), self.tl.dictation
+        for kind, text in queue:
+            if kind == "listen":
+                dic.listen(now)
+            elif kind == "words":
+                dic.words(text, now)
+            else:
+                dic.release(now)
+        self.render()
 
     @objc.python_method
     def set_level(self, level: float) -> None:

@@ -4,6 +4,7 @@ only states that tell you something, and is hidden while Wingman is idle:
      ◆ ● Listening          listening: beside your cursor, rings that follow your voice
      ◆ ● Working  ■         working (thinking included): glides to the spot it acts on
      ◆ ● Waiting for you ■  waiting for you / paused: amber
+     ◆ ● Watching you       you are showing it how: beside your cursor, no stop button to click by accident
      ◆ ● Can't find Search  error: one shake, red, in plain words
      ◆ ● Done               done: green, with a tick; then it hides
 

@@ -95,8 +95,10 @@ def build_parser() -> argparse.ArgumentParser:
     return ap
 
 
-def _settings(args) -> Settings:
-    s = load_settings(args.config)
+def _settings(args, notes: list[str] | None = None) -> Settings:
+    """The config file with Settings' models and roles applied (prefs.user_settings), then this run's flags. What
+    loading said goes into `notes`, or to stderr."""
+    s = _user_settings(args, notes)
     if getattr(args, "confirm", None) is not None:
         s.confirm = args.confirm
     if getattr(args, "max_steps", None) is not None:
@@ -107,6 +109,18 @@ def _settings(args) -> Settings:
         s.profile(args.model)
         s.default_model = s.live_model = args.model
     s.validate()
+    return s
+
+
+def _user_settings(args, notes: list[str] | None = None) -> Settings:
+    from wingman.prefs import user_settings
+
+    s, _, said = user_settings(args.config)
+    if notes is not None:
+        notes += said
+    else:
+        for note in said:
+            print(f"wingman: {note}", file=sys.stderr)
     return s
 
 
@@ -177,11 +191,13 @@ def cmd_live(args) -> int:
     from wingman.skills import SkillStore
     from wingman.world import WindowPixelSource
 
-    s = _settings(args)
+    notes: list[str] = []
+    s = _settings(args, notes if not args.terminal else None)
     if not args.terminal:
         from wingman.live.app import run_panel_app
 
-        return run_panel_app(s, args.model, args.dry_run, args.confirm, say=args.say, ui_choice=args.ui)
+        return run_panel_app(s, args.model, args.dry_run, args.confirm, say=args.say, ui_choice=args.ui,
+                             notes=notes)
     profile = s.profile(args.model or s.live_model)
     brain = make_brain(reactive_profile(profile, s.live_max_tokens))
     if hasattr(brain, "load"):
@@ -257,7 +273,7 @@ def cmd_doctor(args, probes=None) -> int:
     from wingman.doctor import as_json, report, run_checks
 
     path = args.config or DEFAULT_CONFIG_PATH
-    checks = run_checks(load_settings(args.config), path, probes)
+    checks = run_checks(_user_settings(args), path, probes)
     print(json.dumps(as_json(checks), indent=1) if args.json else report(checks))
     return 0 if all(c.ok is not False for c in checks) else 1
 
@@ -265,7 +281,7 @@ def cmd_doctor(args, probes=None) -> int:
 def cmd_models(args) -> int:
     from wingman.models import check_reachable
 
-    s = load_settings(args.config)
+    s = _user_settings(args)
     for name, p in sorted(s.models.items()):
         mark = "*" if name == s.default_model else " "
         kind = "vision" if p.vision else "text-only"
@@ -342,7 +358,7 @@ def cmd_practice(args, make_agent=None, log=print) -> int:
     from wingman.runs import run_dir
     from wingman.skills import SkillStore, score_history
 
-    s = load_settings(args.config)
+    s = _user_settings(args)
     if args.coder:
         s.profile(args.coder)
         s.coder_model = args.coder
@@ -514,6 +530,8 @@ def cmd_bench(args, make_agent=None, suite=None, log=print) -> int:
                                        render_table, run_suite)
     from wingman.bench.tasks import TASKS, get_task
 
+    # The config file alone, on purpose: a benchmark measures the configured models (and --model / --deliberate /
+    # --coder), not whatever is chosen in Settings at the time, so results stay comparable between runs.
     s = load_settings(args.config)
     results_path = args.results or s.home / "bench" / "results.jsonl"
     if args.table or args.compare:

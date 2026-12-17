@@ -315,8 +315,15 @@ class Advisor:
             if key not in self._clients:
                 from wingman.models import make_client
 
-                self._clients[key] = (self._factory or make_client)(profile)
+                self._clients[key] = LocalKept((self._factory or make_client)(profile), self._cloud_forms)
             return self._clients[key]
+
+    def _cloud_forms(self) -> list[tuple[str, str | None]]:
+        if self.s.home is None:
+            return []
+        from wingman.lessons import LessonStore
+
+        return LessonStore(self.s.home).cloud_forms()
 
     # ------------------------------------------------------------------ the screenshot
 
@@ -332,6 +339,57 @@ class Advisor:
         if marks and obs is not None:
             small = draw_marks(small, obs.elements, geo)
         return small, geo, what, masked
+
+
+def keep_out(text: str, forms: list[tuple[str, str | None]]) -> str:
+    """`text` as a cloud model may see it: a line carrying a lesson kept local is left out, and a lesson with a cloud
+    form (its addresses cut to their host) is replaced by that form (lessons.LessonStore.cloud_forms)."""
+    if not forms or not text:
+        return text
+    from wingman.lessons import plain_words
+
+    out = []
+    for line in text.split("\n"):
+        flat = plain_words(line)
+        for lesson, form in forms:
+            if lesson and plain_words(lesson) in flat:
+                if form is None:
+                    break
+                line = line.replace(lesson, form)
+                flat = plain_words(line)
+        else:
+            out.append(line)
+    return "\n".join(out)
+
+
+class LocalKept:
+    """A cloud model client that never sends a lesson kept local (lessons.Lesson.local: it comes from what you typed),
+    nor more of an address in a lesson than its host (Lesson.cloud), whichever prompt carries it (advice, a step it
+    drives, a program it writes): keep_out on every request. Advisor.client hands out only these."""
+
+    def __init__(self, client, forms: Callable[[], list[tuple[str, str | None]]]):
+        self.inner, self._local = client, forms
+        if hasattr(client, "complete"):
+            self.complete = self._complete
+        if hasattr(client, "stream"):
+            self.stream = self._stream
+
+    def __getattr__(self, name):  # profile, last_usage, ...: the client's
+        return getattr(self.inner, name)
+
+    def _clean(self, system: str, text: str, kwargs: dict) -> tuple[str, str, dict]:
+        local = self._local()
+        if kwargs.get("stable"):
+            kwargs = {**kwargs, "stable": keep_out(kwargs["stable"], local)}
+        return keep_out(system, local), keep_out(text, local), kwargs
+
+    def _complete(self, system: str, text: str, image_jpeg: bytes | None = None, **kwargs) -> str:
+        system, text, kwargs = self._clean(system, text, kwargs)
+        return self.inner.complete(system, text, image_jpeg, **kwargs)
+
+    def _stream(self, system: str, text: str, image_jpeg: bytes | None = None, cancel=None, **kwargs) -> Iterator[str]:
+        system, text, kwargs = self._clean(system, text, kwargs)
+        yield from self.inner.stream(system, text, image_jpeg, cancel, **kwargs)
 
 
 def advice_prompt(request: str, goal: str, app: str, title: str, tried: list[str], check: str, failures: str,

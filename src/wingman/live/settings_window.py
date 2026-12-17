@@ -1,6 +1,7 @@
 """The Settings window: a normal titled window with standard controls, in tabs.
 
-    Models     one menu per role (Everyday brain, Careful brain, Coder, Advisor) + Test
+    Models     one menu per role (Everyday brain, Careful brain, Coder, Deciding, Checking, Advisor) + Test, and
+               the model list: Add model… (add_model_sheet.py), Edit…, Remove, Hide / Show
     API keys   Anthropic, OpenAI, OpenRouter, Ollama Cloud: a secure field, Save, Remove, where the key is
     Advisor    on/off, when to ask it, what it sees, and what leaves the Mac when it is used
     Behaviour  ask before, cursor use, dry run, talk key, speak replies, marker, interface
@@ -23,12 +24,12 @@ from AppKit import (NSBackingStoreBuffered, NSButton, NSColor, NSFont, NSMakeRec
                     NSScrollView, NSSecureTextField, NSTabView, NSTabViewItem, NSTextField, NSWindow)
 from PyObjCTools import AppHelper
 
-from wingman import secrets
+from wingman import model_list, secrets
 from wingman import settings_model as sm
 from wingman.live.drawing import Flipped
 from wingman.live.timeline import ago, duration, recent_runs
 
-WIN_W, WIN_H = 720, 560
+WIN_W, WIN_H = 720, 760
 LABEL_W = 200
 X0 = 20
 CTRL_X = X0 + LABEL_W + 10
@@ -123,7 +124,8 @@ class SettingsWindow(NSObject):
             return None
         self.actions = actions
         self.window = None
-        self.local_models: list[sm.LocalModel] | None = None  # None: not read yet
+        self.local_models: list[model_list.Available] | None = None  # None: not read yet
+        self.sheet = None  # the Add model sheet while it is open
         self.key_source = secrets.source
         self.clock = time.time
         self._fields: dict[str, object] = {}
@@ -162,23 +164,64 @@ class SettingsWindow(NSObject):
     def _models(self, f: Form):
         a = self.actions
         local = self.local_models or []
-        f.section("Models", "Each role can use a different model. Local models run on this Mac; cloud models "
-                  "need an API key (API keys tab)." + ("" if self.local_models is not None else
-                                                        " Looking for local Ollama models…"))
+        f.section("Models", "Local models run on this Mac. Cloud models run at their provider, which then gets what "
+                  "the role sends; they need its API key (API keys tab), except Ollama “-cloud” models, which go "
+                  "through the Ollama app." + ("" if self.local_models is not None else
+                                                " Looking for local Ollama models…"))
         for role, title, what in sm.ROLES:
             if role == "advisor":
                 current = a.prefs.advisor_model
                 options = sm.advisor_options(current)
             else:
                 current = sm.current_role(a.settings, role)
-                options = sm.role_options(a.settings, role, local)
+                options = sm.role_options(a.settings, a.prefs, role, local)
             f.popup(title, [(o.value, o.label) for o in options], current, f"role:{role}", width=CTRL_W - 70)
             f.y -= 30
             f.button("Test", f"test:{role}", "test:", CTRL_X + CTRL_W - 62, 62)
             f.y += 30
             chosen = next((o for o in options if o.value == current), options[0] if options else None)
-            note = what + (" " + sm.key_note(chosen, self.key_source) if chosen is not None else "")
+            note = " ".join(w for w in (what, sm.role_note(role, chosen, self.key_source)) if w)
             self._labels[f"test:{role}"] = f.note(note, lines=2)
+        f.section("Model list", "What the menus above offer. Hidden models stay in the config file.")
+        f.y -= 30
+        f.button("Add model…", "add_model", "addModel:", WIN_W - 2 * X0 - 20 - 110, 110)
+        f.y += 30
+        self._model_list(f, sm.list_rows(a.settings, a.prefs, local))
+
+    @objc.python_method
+    def _model_list(self, f: Form, rows: list):
+        h = WIN_H - 60 - f.y - 46
+        scroll = NSScrollView.alloc().initWithFrame_(NSMakeRect(X0, f.y, WIN_W - 2 * X0 - 20, h))
+        scroll.setHasVerticalScroller_(True)
+        scroll.setBorderType_(2)
+        scroll.setDrawsBackground_(False)
+        width = WIN_W - 2 * X0 - 40
+        doc = Flipped.alloc().initWithFrame_(NSMakeRect(0, 0, width, 10))
+        y = 6.0
+        for row in rows:
+            t = text(row.label, 12.5, grey=row.hidden, width=width - 250)
+            t.setFrame_(NSMakeRect(10, y + 3, width - 250, 18))
+            doc.addSubview_(t)
+            tag = text(row.source + (", hidden" if row.hidden else ""), 11, grey=True)
+            tag.setFrame_(NSMakeRect(width - 238, y + 4, 90, 16))
+            doc.addSubview_(tag)
+            buttons = [("Edit…", "editModel:"), ("Remove", "removeModel:")] if row.source == "added" else \
+                [("Show", "showModel:")] if row.hidden else [("Hide", "removeModel:")]
+            x = width - 8
+            for title, action in reversed(buttons):
+                b = NSButton.buttonWithTitle_target_action_(title, self, action)
+                b.setIdentifier_(f"model:{row.name}")
+                b.setControlSize_(1)
+                b.setFont_(NSFont.systemFontOfSize_(11))
+                x -= 70
+                b.setFrame_(NSMakeRect(x, y, 68, 24))
+                doc.addSubview_(b)
+            y += 26
+        doc.setFrame_(NSMakeRect(0, 0, width, max(y + 4, h - 4)))
+        scroll.setDocumentView_(doc)
+        f.view.addSubview_(scroll)
+        f.y += h + 6
+        self._labels["model_list"] = f.note("", X0, lines=2)
 
     @objc.python_method
     def _keys(self, f: Form):
@@ -209,7 +252,8 @@ class SettingsWindow(NSObject):
         options = sm.advisor_options(pr.advisor_model)
         chosen = next((o for o in options if o.value == pr.advisor_model), None)
         f.section("What leaves this Mac")
-        f.note(sm.leaves_the_mac(pr.advisor_enabled, pr.advisor_when, pr.advisor_view, chosen), X0, lines=4)
+        f.note(sm.leaves_the_mac(pr.advisor_enabled, pr.advisor_when, pr.advisor_view, chosen,
+                                 sm.cloud_roles(self.actions.settings)), X0, lines=6)
 
     @objc.python_method
     def _behaviour(self, f: Form):
@@ -253,7 +297,8 @@ class SettingsWindow(NSObject):
             places = [("place", f"{p['app']}\t{p['site']}", p["words"]) for p in mem.places]
             self._list(f, places, "", "Reset", "resetPlace:", height=150)
             f.y += 160
-        rows = [("lesson", l["id"], f"{l['where']}: {l['text']}" + ("  (you said this)" if l["told"] else ""))
+        rows = [("lesson", l["id"], f"{l['where']}: {l['text']}"
+                 + ("  (you showed this)" if l.get("shown") else "  (you said this)" if l["told"] else ""))
                 for l in mem.lessons]
         rows += [("skill", k["name"], f"Skill “{k['name']}”" + (f": {k['description']}" if k["description"] else ""))
                  for k in mem.skills]
@@ -315,10 +360,10 @@ class SettingsWindow(NSObject):
     @objc.python_method
     def _read_local_models(self):
         base = next((p.base_url for p in self.actions.settings.models.values()
-                     if p.provider == "ollama" and "localhost" in p.base_url), "http://localhost:11434")
+                     if p.provider == "ollama" and "localhost" in p.base_url), "")
 
         def work():
-            found = sm.local_ollama_models(base)
+            found, _ = model_list.available("ollama", base)
             AppHelper.callAfter(self._got_local_models, found)
 
         threading.Thread(target=work, name="wingman-ollama-list", daemon=True).start()
@@ -389,6 +434,38 @@ class SettingsWindow(NSObject):
         except Exception:  # noqa: BLE001
             pass
         self.actions.keys_changed(provider)
+        self.build()
+
+    def addModel_(self, sender):
+        self._open_sheet(None)
+
+    def editModel_(self, sender):
+        self._open_sheet(str(sender.identifier()).partition(":")[2])
+
+    @objc.python_method
+    def _open_sheet(self, name: str | None):
+        from wingman.live.add_model_sheet import AddModelSheet
+
+        self.sheet = AddModelSheet.alloc().initWithActions_name_local_done_(
+            self.actions, name, self.local_models, self._sheet_closed)
+        self.window.beginSheet_completionHandler_(self.sheet.window, None)
+
+    @objc.python_method
+    def _sheet_closed(self, message: str):
+        self.window.endSheet_(self.sheet.window)
+        self.sheet = None
+        self.build()
+        if message and "model_list" in self._labels:
+            self._labels["model_list"].setStringValue_(message)
+
+    def removeModel_(self, sender):
+        name = str(sender.identifier()).partition(":")[2]
+        problem = self.actions.remove_model(name)
+        self.build()
+        self._labels["model_list"].setStringValue_(problem)
+
+    def showModel_(self, sender):
+        self.actions.unhide_model(str(sender.identifier()).partition(":")[2])
         self.build()
 
     def recordTalkKey_(self, sender):

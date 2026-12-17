@@ -74,10 +74,13 @@ EXPLICIT = re.compile(r"^\s*(?:please\s+|ok(?:ay)?,?\s+|and\s+)?(?:remember(?:\s
                       r"next\s+time|from\s+now\s+on|in\s+future|in\s+the\s+future)\b[\s,:;-]*(?P<rest>.+)$",
                       re.IGNORECASE | re.DOTALL)
 TOLD = "told"               # source of a lesson you said or typed: ranked first, retired only by you
+SHOWN = "shown"             # source of a lesson from what you showed it (live/demonstration.py): ranked as TOLD
 SUPERSEDE_SIMILARITY = 0.5  # a later instruction from you this close to an earlier one in the same scope replaces it
 ASK_SUPERSEDE = 0.25        # ... between this and SUPERSEDE_SIMILARITY the model is asked whether it is the same point
 _LOCKS: dict[str, threading.Lock] = {}
 QUOTED = re.compile(r"[“\"']([^“”\"']{3,80})[”\"']")
+# A label in quotes: curly, double, or single where the quote is not an apostrophe ("doesn't" is not a quote)
+QUOTED_LABEL = re.compile(r"“[^”]*”|\"[^\"]*\"|‘[^’]*’|(?<![\w'])'[^']{1,80}'(?!\w)")
 
 
 @dataclass
@@ -88,7 +91,7 @@ class Lesson:
     site: str = ""                       # host in a browser, "*.ext" for a document, "" for the whole app
     kind: str = ""                       # task kind, "" for any
     status: str = ACTIVE                 # active | unverified (legacy, unchecked) | retired
-    source: str = "run"                  # run | told (you said or typed it) | legacy | manual
+    source: str = "run"                  # run | told (you said or typed it) | shown (you showed it) | legacy | manual
     fact: dict | None = None             # {"type", "target", "value", "polarity"}: what it was derived from
     evidence: list = field(default_factory=list)  # [{"run", "at", "events": [...]}], newest last
     created: float = 0.0
@@ -100,6 +103,8 @@ class Lesson:
     tier: str = LESSON                   # lesson (the short block every prompt gets) | note (retrieved only)
     tags: list = field(default_factory=list)  # a few words it is about ("cave", "shop"), ranked with its text
     topic: str = ""                      # what part of the task it is about ("where to fight", "money")
+    local: bool = False                  # comes from what you typed: never sent to a cloud model (advisor.py)
+    cloud: str = ""                      # what a cloud model is told instead of `text` (addresses cut to their host)
 
     @property
     def success(self) -> bool:  # older callers
@@ -115,7 +120,8 @@ class Lesson:
 
     @property
     def told(self) -> bool:
-        return self.source == TOLD
+        """It came from you, said, typed or shown: ranked first, and retired only by you."""
+        return self.source in (TOLD, SHOWN)
 
     def touched(self) -> float:
         return max(self.created, self.last_confirmed or 0.0, self.last_used or 0.0)
@@ -153,14 +159,19 @@ def host_of(value: str) -> str:
     return host if "." in host and re.fullmatch(r"[a-z0-9.-]+", host) else ""
 
 
+def address_of(obs) -> str:
+    """The text of a browser window's address field, "" when it is not a browser or has none."""
+    if obs is None or getattr(obs, "page", None) is None:
+        return ""
+    return next((e.value for e in getattr(obs, "elements", [])
+                 if e.role in TEXT_ROLES and ADDRESS_LABEL.search(e.label or "")), "")
+
+
 def site_of(obs, window_title: str = "") -> str:
     """Where in the app an observation is: the page's host in a browser (read from its address field), "*.ext" for a
     window showing a document with an extension, else "" (the whole app)."""
     if obs is not None and getattr(obs, "page", None) is not None:
-        for e in getattr(obs, "elements", []):
-            if e.role in TEXT_ROLES and ADDRESS_LABEL.search(e.label or ""):
-                return host_of(e.value)
-        return ""
+        return host_of(address_of(obs))
     m = DOC_EXT.search(window_title or "")
     return f"*.{m.group(1).lower()}" if m and not m.group(1).isdigit() else ""
 
@@ -195,7 +206,7 @@ def rejection(text: str, anchors: list[str] | None = None) -> str:
     t = " ".join((text or "").split())
     if not (MIN_CHARS <= len(t) <= MAX_CHARS):
         return "empty or too long"
-    bare = re.sub(r"“[^”]*”|\"[^\"]*\"|‘[^’]*’", "", t)  # a quoted label ("Confirm", "Retry") is not advice
+    bare = QUOTED_LABEL.sub("", t)  # a quoted label ("Confirm", 'Retry', the key 'Escape') is not advice
     if m := ROUTINE_TALK.search(bare):
         return f"about scripts or routines ({m.group(0)!r}); the agent steps through the screen"
     if m := ENGINE_ADVICE.search(bare):
@@ -480,10 +491,11 @@ class LessonStore:
         return added
 
     def tell(self, app: str, site: str, text: str, utterance: str, run: str = "", events: list[str] | None = None,
-             same_point: Callable[[str, str], bool] | None = None) -> tuple[Lesson, list[Lesson]]:
-        """A lesson you said or typed. It needs nothing observed behind it and is never retired by a run: only a later
-        instruction from you on the same point (same scope; word overlap, the model breaking ties) replaces it, or
-        `wingman lessons --forget`. Returns (the lesson, the ones it replaced)."""
+             same_point: Callable[[str, str], bool] | None = None, source: str = TOLD,
+             local: bool = False, cloud: str = "") -> tuple[Lesson, list[Lesson]]:
+        """A lesson you said or typed (source TOLD), or one worded from what you showed it (SHOWN). It is never retired
+        by a run: only a later one from you on the same point (same scope; word overlap, the model breaking ties)
+        replaces it, or `wingman lessons --forget`. Returns (the lesson, the ones it replaced)."""
         with self.lock:
             lessons, now = self.all(), self.clock()
             text = " ".join(text.split())[:300]
@@ -501,8 +513,8 @@ class LessonStore:
                 if hit:
                     l.status, l.retired_why = RETIRED, f"replaced by what you said later: {text[:80]}"
                     replaced.append(l)
-            lesson = Lesson(id=lesson_id(app, site, f"{text}|{now}"), app=app, site=site, text=text, source=TOLD,
-                            created=now, last_confirmed=now,
+            lesson = Lesson(id=lesson_id(app, site, f"{text}|{now}"), app=app, site=site, text=text, source=source,
+                            created=now, last_confirmed=now, local=local, cloud=cloud if cloud != text else "",
                             evidence=[{"run": run, "at": round(now, 3), "said": utterance,
                                        "events": list(events or [])}])
             lessons.append(lesson)
@@ -519,6 +531,12 @@ class LessonStore:
             if hit is not None and hit.evidence:
                 hit.evidence[-1]["then"] = list(events)
                 self.save(lessons)
+
+    def cloud_forms(self) -> list[tuple[str, str | None]]:
+        """(text, what a cloud model may be told instead: None for nothing) of every lesson that may not be sent as it
+        is: one kept local (Lesson.local), or one with an address in it (Lesson.cloud, the address cut to its host)."""
+        return [(l.text, None if l.local else l.cloud) for l in self.all()
+                if (l.local or l.cloud) and l.status != RETIRED]
 
     def forget(self, lesson_id_: str) -> Lesson | None:
         with self.lock:
@@ -807,7 +825,8 @@ def format_summary(groups: list[dict], path: Path, include_all: bool = False, hi
                         f": {d['retired_why']}" if d["retired_why"] else "") + "]"
                     if d["status"] == UNVERIFIED and not d["in_prompts"]:
                         tag = tag[:-1] + ", not shown to the model]"
-                    who = "told by you" if d["told"] else f"confirmed {d['confirmed']}×"
+                    who = ("shown by you" if d["source"] == SHOWN else "told by you") if d["told"] else \
+                        f"confirmed {d['confirmed']}×"
                     who += " · note" if d.get("tier") == NOTE else ""
                     lines.append(f"    {d['id']}  {who}, used {ago(d['last_used'], now)}  {d['text']}{tag}")
     lines.append("")

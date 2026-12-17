@@ -2158,6 +2158,29 @@ wheels = [
 ]
 
 [[package]]
+name = "pyobjc-framework-avfoundation"
+version = "13.1"
+source = { registry = "https://pypi.org/simple" }
+dependencies = [
+    { name = "pyobjc-core" },
+    { name = "pyobjc-framework-cocoa" },
+    { name = "pyobjc-framework-coreaudio" },
+    { name = "pyobjc-framework-coremedia" },
+    { name = "pyobjc-framework-quartz" },
+]
+sdist = { url = "https://files.pythonhosted.org/packages/65/86/ec6e443c174f0e11ce5fe60fe43ced8c84af75cb21057dcbd5ff185e16ff/pyobjc_framework_avfoundation-13.1.tar.gz", hash = "sha256:1a6b24d10864da5b80d1a4daccae7152c8de9eb8cb0f09c4ba327ad03a61cfcf", size = 424512, upload-time = "2026-11-24T20:24:53.744Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/ba/aa/f1c2cdb80b0d7c73e010b815cab66ee4538120003eba9364e579322aebdb/pyobjc_framework_avfoundation-13.1-cp311-cp311-macosx_10_9_universal2.whl", hash = "sha256:61e6ef4db8f063885d20a40209bf1670f966f4a241fbc901a819df4fe6ebad11", size = 87566, upload-time = "2026-11-24T20:14:15.391Z" },
+    { url = "https://files.pythonhosted.org/packages/82/cb/590a0696a66dd009b3c8ac7098e49959185b523990f60aff2ca4323c142a/pyobjc_framework_avfoundation-13.1-cp312-cp312-macosx_10_13_universal2.whl", hash = "sha256:788402cd9b263f119d696466c9776530447c709b4e682eecc64fbbafa6b78874", size = 87602, upload-time = "2026-11-24T20:14:16.394Z" },
+    { url = "https://files.pythonhosted.org/packages/16/59/9bc08ff2923d8c5be80781cc9ed0e7d63dcc2d37c311be70953ad751335c/pyobjc_framework_avfoundation-13.1-cp313-cp313-macosx_10_13_universal2.whl", hash = "sha256:a44163f124ce9f8e1d28ff80c6bfe6d7a1def253378272a4863bf3cf2b538ffd", size = 87634, upload-time = "2026-11-24T20:14:17.304Z" },
+    { url = "https://files.pythonhosted.org/packages/c3/37/b223e9de749ae2de10668e6d05b56006ecf19c56df93be9c4d6bdcd2b68a/pyobjc_framework_avfoundation-13.1-cp313-cp313t-macosx_10_13_universal2.whl", hash = "sha256:743f779b2e37c6d65d5e828c3d2ab093fb96e5f65bbe965835646ab7177d7d3c", size = 88183, upload-time = "2026-11-24T20:14:18.124Z" },
+    { url = "https://files.pythonhosted.org/packages/71/47/3d598e5a9f32ce45d914d0f103598bce56be689d4b57358abf021ceffc28/pyobjc_framework_avfoundation-13.1-cp314-cp314-macosx_10_15_universal2.whl", hash = "sha256:75ff37fdbd8ca79c259752f84fcccf4c0a3b2d1009d86f9c91cc8092c675d827", size = 87782, upload-time = "2026-11-24T20:14:19.038Z" },
+    { url = "https://files.pythonhosted.org/packages/b4/ba/7ed8e80204bf83e0c467d660597e3fb42d629fc0bb10cb1ba75f09d2186a/pyobjc_framework_avfoundation-13.1-cp314-cp314t-macosx_10_15_universal2.whl", hash = "sha256:3807a896eb0e4b9618e4412793554f050f7f60aaf7c117f590b3394133afc416", size = 88302, upload-time = "2026-11-24T20:14:20.099Z" },
+    { url = "https://files.pythonhosted.org/packages/ff/cd/4fecb4e1f30ffce7e3520566c5bc0268989e39c33e33d8cee6a05848b040/pyobjc_framework_avfoundation-13.1-cp315-cp315-macosx_10_15_universal2.whl", hash = "sha256:c8437a852863d3d38704cba008f6c4cf103636c1ede90d4eef0e7fe6fc6b300a", size = 87859, upload-time = "2026-11-24T20:14:21.19Z" },
+    { url = "https://files.pythonhosted.org/packages/50/7f/238e4896e92d91f26429d2350a3c23f5035107cc86214e30444de3145170/pyobjc_framework_avfoundation-13.1-cp315-cp315t-macosx_10_15_universal2.whl", hash = "sha256:94813f8efa0174668993e5cee364fb656cb4f5f51d58645bb4dac3d296fed154", size = 88358, upload-time = "2026-11-24T20:14:22.077Z" },
+]
+
+[[package]]
 name = "pyobjc-framework-cocoa"
 version = "13.1"
 source = { registry = "https://pypi.org/simple" }
@@ -2174,6 +2197,26 @@ wheels = [
     { url = "https://files.pythonhosted.org/packages/21/56/3cd66be8dc3b207dae7ac61c2889f1160c80aec688a1df4a24bdc310e64c/pyobjc_framework_cocoa-13.1-cp314-cp314t-macosx_10_15_universal2.whl", hash = "sha256:18d3e550dcffd708169edc127d781e62957d5f02f6d3dde7759e9fd4ad5c7812", size = 395945, upload-time = "2026-11-24T20:15:18.08Z" },
     { url = "https://files.pythonhosted.org/packages/e1/f8/11406cb3d91847ea9fd878dadba5a55c0e0e51bc33ab9ba9445512b36d2c/pyobjc_framework_cocoa-13.1-cp315-cp315-macosx_10_15_universal2.whl", hash = "sha256:62094842ff8c139d9468b7278c8e49659beffd8b24f7743c542913b5222d45d0", size = 392239, upload-time = "2026-11-24T20:15:19.208Z" },
     { url = "https://files.pythonhosted.org/packages/8b/a7/e01d915514fbfd78c8b0a6ad20e01484cf344965667fd5f911a29445bc15/pyobjc_framework_cocoa-13.1-cp315-cp315t-macosx_10_15_universal2.whl", hash = "sha256:4c30986901fa658a1160343993520a010dfbc44e35ab53ebb7852379d8c14ff1", size = 396175, upload-time = "2026-11-24T20:15:20.37Z" },
+]
+
+[[package]]
+name = "pyobjc-framework-coreaudio"
+version = "13.1"
+source = { registry = "https://pypi.org/simple" }
+dependencies = [
+    { name = "pyobjc-core" },
+    { name = "pyobjc-framework-cocoa" },
+]
+sdist = { url = "https://files.pythonhosted.org/packages/d1/ca/97fb0bfe7a193ea66a198fe4b84f862dce05b09112fd2f812d566bb32d53/pyobjc_framework_coreaudio-13.1.tar.gz", hash = "sha256:60ed313619f2edcb9d0d5ba2223fd0361a9e8db136578fe3963b02822c118e81", size = 81122, upload-time = "2026-11-24T20:25:09.243Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/9b/31/d5967a749bd641ef4f5ffa06b3266c1f80df4db24144fdebe24f1d72ea10/pyobjc_framework_coreaudio-13.1-cp311-cp311-macosx_10_9_universal2.whl", hash = "sha256:1bae82d469c8b72c07370a33d9e2cb1407ba6def812b60f26f7bb47ccdac79bb", size = 34916, upload-time = "2026-11-24T20:15:36.316Z" },
+    { url = "https://files.pythonhosted.org/packages/23/00/1b03bb1f8bbcf8dac907a3d4d0ab0f989fcc5b4cdd451a98eea21af495a8/pyobjc_framework_coreaudio-13.1-cp312-cp312-macosx_10_13_universal2.whl", hash = "sha256:ba7738d35e484d95713e4ade20730a72db8855fe246a84f192d4942643723053", size = 35109, upload-time = "2026-11-24T20:15:37.283Z" },
+    { url = "https://files.pythonhosted.org/packages/77/12/bb6752845848d156a149fffce28704811b425d4ff207f067141006256ce0/pyobjc_framework_coreaudio-13.1-cp313-cp313-macosx_10_13_universal2.whl", hash = "sha256:a4bf9b4a66b3ca88a5e6324c924605999e6907136110675a149dd5b8257f6a8c", size = 35124, upload-time = "2026-11-24T20:15:38.085Z" },
+    { url = "https://files.pythonhosted.org/packages/e8/fe/ab685d9324f3b123074c83bc32065b793bfd4a975aec4936d961fda22acd/pyobjc_framework_coreaudio-13.1-cp313-cp313t-macosx_10_13_universal2.whl", hash = "sha256:3023dcdc903d2d1ec7052221088e9aba35dac504bf5b2905773c99534611f54c", size = 37924, upload-time = "2026-11-24T20:15:39.02Z" },
+    { url = "https://files.pythonhosted.org/packages/f4/b3/142b46b5bda13757d855a1053510958049eb4d38d528561f64acb2da424e/pyobjc_framework_coreaudio-13.1-cp314-cp314-macosx_10_15_universal2.whl", hash = "sha256:1eede28b5c88db81e1d526763dee7f697a5244c0ae76faa76d99456137d827aa", size = 36408, upload-time = "2026-11-24T20:15:39.863Z" },
+    { url = "https://files.pythonhosted.org/packages/f6/af/f93baab9fb2392ea6a3491fade58ec8f5c5ebfc88ba67ad89b32f1e9cdb8/pyobjc_framework_coreaudio-13.1-cp314-cp314t-macosx_10_15_universal2.whl", hash = "sha256:509356ec5884743e9363a85fca0263ae7dc3cdc6a4e330d3ab040716ca5800db", size = 38001, upload-time = "2026-11-24T20:15:40.629Z" },
+    { url = "https://files.pythonhosted.org/packages/f7/81/4e9c8d6a505e0836af205f3f6da654a3ff11f006e760fe9e6811b0dcefed/pyobjc_framework_coreaudio-13.1-cp315-cp315-macosx_10_15_universal2.whl", hash = "sha256:fd0cb198a0aab7770b8a3a36555492fdcc5f5ef3b08f2c1a9bc96e6b31645402", size = 36445, upload-time = "2026-11-24T20:15:41.409Z" },
+    { url = "https://files.pythonhosted.org/packages/ab/29/4ccce26b5e00079d7d22f9374d4a0167fe826ce63858babf188faa549301/pyobjc_framework_coreaudio-13.1-cp315-cp315t-macosx_10_15_universal2.whl", hash = "sha256:6d574e94a304391cb7756edc2eb8b915e0aef33d3b9cded18b05ba82bcb52d56", size = 38070, upload-time = "2026-11-24T20:15:42.192Z" },
 ]
 
 [[package]]
@@ -2256,6 +2299,26 @@ wheels = [
     { url = "https://files.pythonhosted.org/packages/8b/b8/3d56d8bdb6e5eb4e7583c9d037455f5dc8ca0de0c7227825b5d67d57bcff/pyobjc_framework_screencapturekit-13.1-cp314-cp314t-macosx_10_15_universal2.whl", hash = "sha256:9923e08863fcfae4a860a47285250b55dbfc7b2efd584fd92766a7ed7ca9d852", size = 12939, upload-time = "2026-11-24T20:22:28.7Z" },
     { url = "https://files.pythonhosted.org/packages/52/8a/8d83b70cf4ada41ce8dcd9c0a74e3ab88963863bd5859428f46de272dbeb/pyobjc_framework_screencapturekit-13.1-cp315-cp315-macosx_10_15_universal2.whl", hash = "sha256:29064ed8b913763429f0f028379335c824d48ea657e89a4225b639c14aa7d2ac", size = 12727, upload-time = "2026-11-24T20:22:29.45Z" },
     { url = "https://files.pythonhosted.org/packages/8d/37/27927834aeb7389cdc8be80bb0fd1e359523dd0f6c1bd3d394826e249e95/pyobjc_framework_screencapturekit-13.1-cp315-cp315t-macosx_10_15_universal2.whl", hash = "sha256:99ab8684a9c54e4b7891d96714e1a4bf357a0bae841b3397bd965d07f4dfaeec", size = 12927, upload-time = "2026-11-24T20:22:30.303Z" },
+]
+
+[[package]]
+name = "pyobjc-framework-speech"
+version = "13.1"
+source = { registry = "https://pypi.org/simple" }
+dependencies = [
+    { name = "pyobjc-core" },
+    { name = "pyobjc-framework-cocoa" },
+]
+sdist = { url = "https://files.pythonhosted.org/packages/fa/60/fb532336d88ca8372a526ff902a0ed91757707cb72342a5dc3a2484b8b51/pyobjc_framework_speech-13.1.tar.gz", hash = "sha256:8e89151118f8b7412650a373d0dde1c5205ce61eb7c3a732af98ecf12ea41e85", size = 28156, upload-time = "2026-11-24T20:26:38.52Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/72/0e/d8fe15a389c9d0cef36b9f41a6eb230d5f71a1ccc914dbd04fe610c7eefd/pyobjc_framework_speech-13.1-cp311-cp311-macosx_10_9_universal2.whl", hash = "sha256:2cd77f5a5e97cb154f870a8acf52b48c599a65c87d3048d6c7da71dc1cc84c6e", size = 9275, upload-time = "2026-11-24T20:23:22.127Z" },
+    { url = "https://files.pythonhosted.org/packages/67/5c/bae47c743b01b8735f778fb4b8c1668580d539b00937c0093070cf8ad493/pyobjc_framework_speech-13.1-cp312-cp312-macosx_10_13_universal2.whl", hash = "sha256:35e3855011918a6a7aa2d0733aa9e7d99ca69cb4f99d17eb8a4399eafcb8479d", size = 9284, upload-time = "2026-11-24T20:23:22.936Z" },
+    { url = "https://files.pythonhosted.org/packages/21/df/2313e23bb2f5a60322a6f4061b4753d3309813e829f7f65263d645b37d5a/pyobjc_framework_speech-13.1-cp313-cp313-macosx_10_13_universal2.whl", hash = "sha256:90c2c8ddfa40f0981a379fe02d23d4937a2c1225a598437d77fb4ebafe46b928", size = 9306, upload-time = "2026-11-24T20:23:23.644Z" },
+    { url = "https://files.pythonhosted.org/packages/88/f3/9d7261c05ba515921e90b33aca5b9b574058573833613958f6b1ebaa066e/pyobjc_framework_speech-13.1-cp313-cp313t-macosx_10_13_universal2.whl", hash = "sha256:5c935b75700ef926d1432faf3b161ea07b37ca66a37d306726e666961aa358f1", size = 9470, upload-time = "2026-11-24T20:23:24.361Z" },
+    { url = "https://files.pythonhosted.org/packages/5f/14/433ad03706ef7beaa79b809eb8b26d23068323e170535fe8a2983519645d/pyobjc_framework_speech-13.1-cp314-cp314-macosx_10_15_universal2.whl", hash = "sha256:d47ead362189abc31b4a79eb1e0b660c9a4b9bcfa5b10380115066d3a861477c", size = 9374, upload-time = "2026-11-24T20:23:25.046Z" },
+    { url = "https://files.pythonhosted.org/packages/20/54/34b263e73a7bc1c615e33a105ae4bc8449890c0d6bd9408c0f482ad41cc9/pyobjc_framework_speech-13.1-cp314-cp314t-macosx_10_15_universal2.whl", hash = "sha256:04d43eb4e235ab753329a4db49c0f57dcffc581ab5cfd4e729344286facf4114", size = 9526, upload-time = "2026-11-24T20:23:25.949Z" },
+    { url = "https://files.pythonhosted.org/packages/9d/87/f255a689cad1099267d2f56d13501d590c65d5f83c45e117d04226502037/pyobjc_framework_speech-13.1-cp315-cp315-macosx_10_15_universal2.whl", hash = "sha256:0b1300dbb3ffd68a40a480d00b27db492a0e80d4f5f01e1480636c4aaa7d82e0", size = 9359, upload-time = "2026-11-24T20:23:26.678Z" },
+    { url = "https://files.pythonhosted.org/packages/45/d1/b233c27d6675426ee8f7612dff25a4bf166c580eb79aa7deb0ac23bcb769/pyobjc_framework_speech-13.1-cp315-cp315t-macosx_10_15_universal2.whl", hash = "sha256:d001507fc968eeed7a916a2a2015f51341c06c19e1a5635f52991270f247bcf2", size = 9523, upload-time = "2026-11-24T20:23:27.383Z" },
 ]
 
 [[package]]
@@ -3265,9 +3328,12 @@ dependencies = [
     { name = "numpy", version = "2.5.5", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.12'" },
     { name = "pillow" },
     { name = "pyobjc-framework-applicationservices" },
+    { name = "pyobjc-framework-avfoundation" },
     { name = "pyobjc-framework-cocoa" },
     { name = "pyobjc-framework-quartz" },
     { name = "pyobjc-framework-screencapturekit" },
+    { name = "pyobjc-framework-speech" },
+    { name = "truststore" },
 ]
 
 [package.optional-dependencies]
@@ -3298,11 +3364,14 @@ requires-dist = [
     { name = "numpy", marker = "extra == 'voice'", specifier = ">=1.26" },
     { name = "pillow", specifier = ">=10.1" },
     { name = "pyobjc-framework-applicationservices", specifier = ">=10.3" },
+    { name = "pyobjc-framework-avfoundation", specifier = ">=13.1" },
     { name = "pyobjc-framework-cocoa", specifier = ">=10.3" },
     { name = "pyobjc-framework-quartz", specifier = ">=10.3" },
     { name = "pyobjc-framework-screencapturekit", specifier = ">=13.1" },
+    { name = "pyobjc-framework-speech", specifier = ">=13.1" },
     { name = "sounddevice", marker = "extra == 'local-omni'", specifier = ">=0.4.6" },
     { name = "sounddevice", marker = "extra == 'voice'", specifier = ">=0.4.6" },
+    { name = "truststore", specifier = ">=0.10.5" },
 ]
 provides-extras = ["voice", "local-omni"]
 

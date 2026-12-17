@@ -63,7 +63,7 @@ def state_colour(p: Palette, state: str) -> Colour:
     """The header dot and the marker, per state."""
     return {"idle": p.ink3, "loading": p.accent, "listening": p.cutaway, "thinking": p.accent,
             "working": p.accent, "waiting": p.hold, "paused": p.hold, "error": p.cutaway,
-            "done": p.landed}.get(state, p.ink3)
+            "done": p.landed, "observing": p.accent}.get(state, p.ink3)
 
 
 # ---------------------------------------------------------------- views
@@ -247,7 +247,8 @@ def styled(parts: list[tuple[str, object, Colour]], align: int = 0, truncate: bo
 
 
 def label(frame, parts, align: int = 0, lines: int = 1):
-    """A non-editable text field showing `parts` (see styled); lines > 1 wraps up to that many lines."""
+    """A non-editable text field showing `parts` (see styled); lines > 1 wraps up to that many lines, 0 as many as
+    it takes."""
     field = NSTextField.labelWithString_("")
     field.setFrame_(frame)
     field.setAttributedStringValue_(styled(parts, align, truncate=lines == 1))
@@ -264,10 +265,9 @@ def text_width(text: str, f) -> float:
     return float(NSAttributedString.alloc().initWithString_attributes_(text, {NSFontAttributeName: f}).size().width)
 
 
-def text_height(parts, width: float, lines: int) -> float:
-    """The height `parts` need when wrapped to `width`, at most `lines` lines."""
-    s = styled(parts, truncate=False)
-    rect = s.boundingRectWithSize_options_((width, 10000), 1 << 0)  # NSStringDrawingUsesLineFragmentOrigin
-    one = s.boundingRectWithSize_options_((10000, 10000), 1 << 0).size.height
-    return min(float(rect.size.height), one * lines) + 1
+def text_height(parts, width: float, lines: int = 0) -> float:
+    """The height label(…, lines=lines) needs to show `parts` at `width` (lines 0: as many as it takes). Measured
+    by the label's own cell, so its padding is counted the way it is drawn."""
+    field = label(((0, 0), (width, 0)), parts, lines=lines)
+    return float(math.ceil(field.cell().cellSizeForBounds_(((0, 0), (width, 10000))).height))
 

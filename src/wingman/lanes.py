@@ -158,7 +158,7 @@ class Backend(Protocol):
     def perform(self, ref, action: str) -> bool: ...
     def value(self, ref) -> str | None: ...
     def set_attr(self, ref, attr: str, value) -> bool: ...
-    def make_key_target(self, target: Target) -> bool: ...
+    def key_target(self, target: Target): ...  # context manager -> bool: keys go to target; main window put back
     def type_chars(self, pid: int | None, text: str) -> None: ...
     def key_event(self, pid: int | None, code: int, down: bool, flags: int) -> None: ...
     def menu_item(self, pid: int, char: str, mods: list[str]): ...
@@ -414,14 +414,15 @@ class Driver:
         done: Outcome | None = None
         for m in methods:
             lane = lane_of(m)
-            if lane == FOREGROUND and not self.b.make_key_target(t):
-                tried.append(f"{m}: the field cannot be focused")  # don't take the screen for nothing
-                continue
             try:
                 if lane == FOREGROUND:
-                    self.on_foreground("type", m)
-                    with self.b.foreground(t):
-                        ok = self._replace(m, t, body, enter)
+                    with self.b.key_target(t) as focusable:
+                        if not focusable:
+                            tried.append(f"{m}: the field cannot be focused")  # don't take the screen for nothing
+                            continue
+                        self.on_foreground("type", m)
+                        with self.b.foreground(t):
+                            ok = self._replace(m, t, body, enter)
                 else:
                     ok = self._replace(m, t, body, enter)
             except Exception as e:  # noqa: BLE001 - try the next method
@@ -454,8 +455,16 @@ class Driver:
         if m == "ax_value":
             if not b.set_attr(t.ref, "AXValue", body):
                 return False
-        else:
-            if not b.make_key_target(t):
+            if enter and t.pid is not None:
+                with b.key_target(t):
+                    b.key_event(t.pid, KEYCODES["return"], True, 0)
+                    b.key_event(t.pid, KEYCODES["return"], False, 0)
+            elif enter:
+                b.key_event(None, KEYCODES["return"], True, 0)
+                b.key_event(None, KEYCODES["return"], False, 0)
+            return True
+        with b.key_target(t) as focused:
+            if not focused:
                 return False  # the keys would land in whatever else has focus, even in the foreground
             cmd, shift = MODIFIER_FLAGS["Command"], MODIFIER_FLAGS["Shift"]
             if m == "select_all_keys":
@@ -473,12 +482,9 @@ class Driver:
             else:
                 b.key_event(pid, KEYCODES["delete"], True, 0)
                 b.key_event(pid, KEYCODES["delete"], False, 0)
-        if enter:
-            if m == "ax_value" and t.pid is not None:
-                b.make_key_target(t)
-                pid = t.pid
-            b.key_event(pid, KEYCODES["return"], True, 0)
-            b.key_event(pid, KEYCODES["return"], False, 0)
+            if enter:
+                b.key_event(pid, KEYCODES["return"], True, 0)
+                b.key_event(pid, KEYCODES["return"], False, 0)
         return True
 
     def _verify(self, t: Target, body: str) -> bool | None:
@@ -600,13 +606,16 @@ class Driver:
             return all(b.perform(arrow, "AXPress") for _ in range(min(abs(dy), MAX_SCROLL_STEPS)))
         if m == "pid_scroll_keys":
             el = b.scroll_focus(t)
-            if el is None or not b.make_key_target(Target(pid=t.pid, ref=el, web=True)):
+            if el is None:
                 return False
-            pages, lines = divmod(min(abs(dy), MAX_SCROLL_STEPS), LINES_PER_PAGE)
-            page_key, line_key = ("pageup", "up") if dy > 0 else ("pagedown", "down")
-            for code in [KEYCODES[page_key]] * pages + [KEYCODES[line_key]] * lines:
-                b.key_event(t.pid, code, True, 0)
-                b.key_event(t.pid, code, False, 0)
+            with b.key_target(Target(pid=t.pid, ref=el, web=True)) as focused:
+                if not focused:
+                    return False
+                pages, lines = divmod(min(abs(dy), MAX_SCROLL_STEPS), LINES_PER_PAGE)
+                page_key, line_key = ("pageup", "up") if dy > 0 else ("pagedown", "down")
+                for code in [KEYCODES[page_key]] * pages + [KEYCODES[line_key]] * lines:
+                    b.key_event(t.pid, code, True, 0)
+                    b.key_event(t.pid, code, False, 0)
             return True
         if m == "hid_wheel":
             for _ in range(min(abs(dy), MAX_SCROLL_STEPS)):
@@ -627,7 +636,8 @@ class Driver:
         if m == "ax_press":
             return b.perform(t.ref, "AXPress")
         if m == "ax_focus":
-            return b.make_key_target(t)
+            with b.key_target(t) as focused:
+                return focused
         if m == "ax_show_menu":
             return b.perform(t.ref, "AXShowMenu")
         if m == "hid_click":
@@ -642,18 +652,27 @@ class Driver:
             return item is not None and b.perform(item, "AXPress")
         if m in ("pid_keys", "hid_keys"):
             pid = t.pid if m == "pid_keys" else None
-            if kind == "type":
-                if t.ref is not None:
-                    if not b.make_key_target(t) and m == "pid_keys":
+            if kind == "type" and t.ref is not None:
+                with b.key_target(t) as focused:
+                    if not focused and m == "pid_keys":
                         return False  # the keys would land in whatever window is main instead
-                elif m == "hid_keys" and t.point is not None:
+                    b.type_chars(pid, text)
+                return True
+            if kind == "type":
+                if m == "hid_keys" and t.point is not None:
                     b.hid_click(t.point, "left", 1)
                     time.sleep(0.15)
                 b.type_chars(pid, text)
                 return True
-            if kind == "key" and t.ref is not None and not b.make_key_target(t) and m == "pid_keys":
-                return False
             flags = _flags(mods)
+            if kind == "key" and t.ref is not None:
+                with b.key_target(t) as focused:
+                    if not focused and m == "pid_keys":
+                        return False  # the key would land in whatever window is main instead
+                    b.key_event(pid, code, True, flags)
+                    time.sleep(0.02)
+                    b.key_event(pid, code, False, flags)
+                return True
             if kind in ("key", "key_down"):
                 b.key_event(pid, code, True, flags)
                 if kind == "key_down":
@@ -687,14 +706,15 @@ class Driver:
         if (refused := refusal("select", t)) is not None:
             return refused
         if t.web:
-            if not self.b.make_key_target(t):
-                return Outcome(False, "select", detail="could not focus the <select> without activating the app",
-                               bundle=t.bundle)
-            # Typing selects by prefix within a ~1 s type-ahead window: a second selection typed sooner would be
-            # read as one long name.
-            time.sleep(max(0.0, self._last_typeahead.get(t.pid, 0.0) + TYPEAHEAD_S - time.monotonic()))
-            self.b.type_chars(t.pid, option)
-            self._last_typeahead[t.pid] = time.monotonic()
+            with self.b.key_target(t) as focused:
+                if not focused:
+                    return Outcome(False, "select", detail="could not focus the <select> without activating the app",
+                                   bundle=t.bundle)
+                # Typing selects by prefix within a ~1 s type-ahead window: a second selection typed sooner would be
+                # read as one long name.
+                time.sleep(max(0.0, self._last_typeahead.get(t.pid, 0.0) + TYPEAHEAD_S - time.monotonic()))
+                self.b.type_chars(t.pid, option)
+                self._last_typeahead[t.pid] = time.monotonic()
             return Outcome(True, "select", "type_select", BACKGROUND, bundle=t.bundle)
         # AXPress opens a real menu on screen (above your windows, at the button) and an item press closes it with
         # a ~0.3 s fade. Pressing the button again during the fade leaves a menu stuck open, so wait it out.

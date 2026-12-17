@@ -213,7 +213,7 @@ def test_every_task_gets_its_own_run_folder_with_passes_verdicts_attempts_and_lo
 
     coder = FakeModel(failing(2), name="coder")
     sess, brain, logs = live_session(tmp_path, [[{"action": "automate", "goal": "count"}], FAIL], counter_app(),
-                                     coder=coder, routine_attempts=2)
+                                     coder=coder, routine_attempts=2, triage="routine")
     sess.submit_text("count to nine")
     run_until_idle(sess)
     [folder] = list((tmp_path / "runs").iterdir())
@@ -393,7 +393,7 @@ def test_a_routine_that_keeps_losing_is_reviewed_halted_and_replaced(tmp_path):
     # "X wins" is a later-state text (the board is on screen): the hopeless program runs until the reviews stop it
     coder = FakeModel([HOPELESS, '```python\ndef run(w):\n    w.fail("second program")\n```'], name="coder")
     sess, _, logs = live_session(tmp_path, [], game, coder=coder, deliberate=FakeModel(judge), routine_attempts=3,
-                                 review_seconds=5, skill_max_actions=5000, rethinks=0)
+                                 review_seconds=5, skill_max_actions=5000, rethinks=0, triage_always=True)
     game.clock = sess.clock
     sess.run_log = RunLog(tmp_path / "run.jsonl")
     sess.submit_text("play tic tac toe as X until you win a game")

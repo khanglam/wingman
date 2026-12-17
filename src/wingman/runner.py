@@ -60,6 +60,7 @@ class ActionRunner:
         self.guard: Callable[[Action, Element | None, Observation], str] | None = None
         self._mode = "drive"
         self.detail: Callable[[str], None] = log  # how an action was done (the session sends it to agent.log only)
+        self._typed: tuple[int | None, Element] | None = None  # (pid, field) when the last action typed into a field
         if capabilities is not None and hasattr(executor, "load_capabilities"):
             executor.load_capabilities(capabilities.load())
             self._saved = self._snapshot()
@@ -94,6 +95,8 @@ class ActionRunner:
             target, problem = obs.element_at(*point), None
         else:
             target, point, problem = resolve(action, obs)
+        if action.kind == "key" and "+" not in (action.keys or "") and target is None and not problem:
+            target = self._typed_field(obs)  # a plain key (Return, Tab, down), not an app's shortcut
         if not problem and action.element is None and point is not None:
             problem = _browser_chrome_at(obs, point, target)
         if not problem and self.guard is not None:
@@ -114,6 +117,9 @@ class ActionRunner:
                 self.log("    🚫 denied")
                 return "the user DENIED this action; do not retry it, choose another way or finish"
 
+        if action.kind != "wait":
+            typed = action.kind == "type" and target is not None and target.role in TEXT_INPUT_ROLES
+            self._typed = (obs.pid, target) if typed else None
         try:
             result = self._execute(action, target, point, obs.pid)
         except Refused as e:  # nothing was tried: wait or do something else, not an input method that failed
@@ -205,6 +211,16 @@ class ActionRunner:
             up = ex.key_up(action.keys or "", pid=pid, ref=ref)
         return down if isinstance(down, Outcome) else up
 
+    def _typed_field(self, obs: Observation) -> Element | None:
+        """The field the previous action typed into, as `obs` shows it: a key pressed right after typing is meant for
+        that field (Return in an address bar), wherever the keyboard focus is. Setting a field's AXValue does not
+        focus it, and keys posted to the app go to its focused element: in Chrome, Return after typing a URL into
+        the address bar while the page had focus navigated 0 times in 6, and 6 in 6 aimed at the bar
+        (docs/experiments.md, "Return after typing into the address bar")."""
+        if self._typed is None or self._typed[0] != obs.pid:
+            return None
+        return _same_field(obs.elements, self._typed[1])
+
     @property
     def refused(self) -> str:
         """Why the last action was not attempted ("disabled", "read-only", "dialog"), or ""."""
@@ -232,10 +248,7 @@ class ActionRunner:
                 after = self._observe(obs.pid)
             except Exception:  # noqa: BLE001 - cannot read it: go by the executor's verdict
                 after = None
-            twins = [e for e in after.elements if e.role == target.role and e.label == target.label] if after else []
-            if twins:
-                cx, cy = target.center
-                field = min(twins, key=lambda e: (e.center[0] - cx) ** 2 + (e.center[1] - cy) ** 2)
+            field = _same_field(after.elements, target) if after else None
         if verified is None:
             if field is None or " ".join(action.text.split()).lower() in " ".join(field.value.split()).lower():
                 return None  # nothing to compare (e.g. a new page), or it is there
@@ -301,6 +314,13 @@ class ActionRunner:
             self._saved = now
         except OSError as e:
             self.log(f"⚠️  could not save what works in {obs.app}: {e}")
+
+
+def _same_field(elements: list[Element], field: Element) -> Element | None:
+    """`field` in a later read: the element with its role and label nearest to where it was."""
+    twins = [e for e in elements if e.role == field.role and e.label == field.label]
+    cx, cy = field.center
+    return min(twins, key=lambda e: (e.center[0] - cx) ** 2 + (e.center[1] - cy) ** 2, default=None)
 
 
 def _browser_chrome_at(obs: Observation, point: tuple[float, float], target: Element | None) -> str | None:

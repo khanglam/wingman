@@ -14,7 +14,7 @@ from wingman.pixels import WindowFrame, close, to_rgb
 class FakeBackend:
     def __init__(self, target=None, results=None, menu=None, items=()):
         self.target = target or Target()
-        self.results = results or {}  # method name -> bool returned by perform/set_attr/make_key_target
+        self.results = results or {}  # method name -> bool returned by perform/set_attr/key_target
         self.menu = menu
         self.items = list(items)
         self.calls = []
@@ -61,9 +61,13 @@ class FakeBackend:
             return "stale"
         return self.values.get(ref, self.target.value)
 
-    def make_key_target(self, t):
+    @contextmanager
+    def key_target(self, t):
         self.calls.append(("key_target", t.ref))
-        return self.results.get("key_target", True)
+        try:
+            yield self.results.get("key_target", True)
+        finally:
+            self.calls.append(("main_back", t.pid))
 
     def type_chars(self, pid, text):
         self.calls.append(("type", pid, text, self.in_foreground))
@@ -240,6 +244,78 @@ def test_plain_key_goes_to_the_pid_and_shortcut_to_its_menu_item():
     o = d.run("key", fb.inspect(7, None, None), keys="cmd+shift+n")
     assert o.method == "ax_menu" and ("menu_item", "N", ("Shift",)) in fb.calls
     assert ("perform", "New item", "AXPress") in fb.calls
+
+
+def _inside_key_target(fb) -> bool:
+    """Every key and character posted for an element came while its window was main (inside key_target), and the
+    main window was put back each time."""
+    depth, posted = 0, 0
+    for c in fb.calls:
+        depth += {"key_target": 1, "main_back": -1}.get(c[0], 0)
+        if c[0] in ("key", "type"):
+            posted += 1
+            if depth <= 0:
+                return False
+    return depth == 0 and posted > 0
+
+
+def _key(fb):
+    return Driver(fb).run("key", fb.inspect(7, "field", None), keys="return")
+
+
+def _type_by_keys(fb):
+    fb.target.web = True  # no AXSelectedText in a web page: appending goes by keys
+    return Driver(fb).run("type", fb.inspect(7, "field", None), text=" world", append=True)
+
+
+def _select_all_keys(fb):
+    fb.ignore_value_set = True
+    return Driver(fb).run("type", fb.inspect(7, "field", None), text="world")
+
+
+def _value_then_return(fb):
+    return Driver(fb).run("type", fb.inspect(7, "field", None), text="example.com\n")
+
+
+def _scroll_keys(fb):
+    fb.target.web = True
+    return Driver(fb).run("scroll", fb.inspect(7, None, (1, 1)), dy=-7)
+
+
+def _select_by_typing(fb):
+    fb.target.web, fb.target.role = True, "AXPopUpButton"
+    return Driver(fb).select_option(fb.inspect(7, "sel", None), "Medium")
+
+
+def _foreground_typing(fb):
+    d = Driver(fb)
+    d.avoid[("com.example", "type")] = {"ax_value", "select_all_keys"}  # learned: only the real keyboard works here
+    return d.run("type", fb.inspect(7, "field", None), text="world")
+
+
+@pytest.mark.parametrize("act, method", [
+    (_key, "pid_keys"), (_type_by_keys, "pid_keys"), (_select_all_keys, "select_all_keys"),
+    (_value_then_return, "ax_value"), (_scroll_keys, "pid_scroll_keys"), (_select_by_typing, "type_select"),
+    (_foreground_typing, "hid_select_all")])
+def test_every_key_path_puts_the_main_window_back(act, method, quick_scroll):
+    """Keys posted to an app go to its main window, so the element's window is made main for them; the window that
+    was main (yours, in the same Chrome) is put back afterwards, on every path (docs/experiments.md)."""
+    fb = FakeBackend(button(role="AXTextField", value="hello"))
+    o = act(fb)
+    assert (o.ok, o.method) == (True, method)
+    assert _inside_key_target(fb)
+
+
+def test_a_field_click_by_focus_puts_the_main_window_back():
+    fb = FakeBackend(button(role="AXTextField", value="", actions=()))
+    o = Driver(fb).run("click", fb.inspect(7, "field", (1, 1)))
+    assert o.method == "ax_focus" and [c[0] for c in fb.calls] == ["key_target", "main_back"]
+
+
+def test_a_key_is_not_posted_when_its_window_cannot_be_made_main():
+    fb = FakeBackend(button(role="AXTextField", value="example.com"), results={"key_target": False})
+    Driver(fb).run("key", fb.inspect(7, "field", None), keys="return")
+    assert ("main_back", 7) in fb.calls and not any(c[0] == "key" and c[1] == 7 for c in fb.calls)
 
 
 def test_shortcut_without_an_enabled_menu_item_uses_the_foreground():

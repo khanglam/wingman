@@ -150,7 +150,7 @@ def test_a_routine_written_in_a_task_is_verified_with_its_activity(tmp_path):
     app.add("AXStaticText", "Count 0")
     coder = FakeModel(['```python\ndef run(w):\n    w.click(w.find(text="Add")[0])\n    w.done("Count 1")\n```'])
     sess, _, _ = live_session(tmp_path, [[{"action": "automate", "goal": "add one"}]], app, coder=coder,
-                              deliberate=FakeModel(judge))
+                              deliberate=FakeModel(judge), triage="routine")
     sess.submit_text("add one")
     run_until_idle(sess)
     assert any("WHAT THE PROGRAM DID: the program pressed 0 keys, clicked 1 times and typed 0 characters" in t

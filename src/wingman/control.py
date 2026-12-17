@@ -4,6 +4,8 @@
 - Move the mouse, click, scroll or type yourself -> pause the run, so you can take over or redirect it.
 - Hold the talk key (right Option by default; any key, modifier or extra mouse button) -> push to talk.
   Its presses are swallowed so they don't also reach the app underneath.
+- While you show Wingman how to do something (live/demonstration.py), your clicks, keys and scrolls outside its own
+  panel are handed to `observe`; at any other time nothing you do is recorded.
 
 Input the agent posts carries WINGMAN_TAG and is ignored. Needs Input Monitoring (or Accessibility) permission
 for the terminal app; without it the watcher is off and Ctrl+C in the terminal is the only stop.
@@ -13,6 +15,7 @@ from __future__ import annotations
 
 import threading
 import time
+from typing import Callable
 
 from wingman.executor import WINGMAN_TAG
 from wingman.talkkey import MODIFIER_MASKS, PRESETS, TalkKey
@@ -20,6 +23,24 @@ from wingman.talkkey import MODIFIER_MASKS, PRESETS, TalkKey
 ESC_KEYCODE = 53
 DOUBLE_ESC_WINDOW = 1.0
 TAKEOVER_PIXELS = 25
+
+
+_SECURE_INPUT = None
+
+
+def secure_input() -> bool:
+    """macOS's secure event input is on: a password field (native or web) has the keyboard focus."""
+    global _SECURE_INPUT
+    if _SECURE_INPUT is None:
+        import ctypes
+
+        try:
+            fn = ctypes.cdll.LoadLibrary("/System/Library/Frameworks/Carbon.framework/Carbon").IsSecureEventInputEnabled
+            fn.restype = ctypes.c_bool
+            _SECURE_INPUT = fn
+        except (OSError, AttributeError):
+            _SECURE_INPUT = lambda: False  # noqa: E731
+    return bool(_SECURE_INPUT())
 
 
 class Control:
@@ -36,6 +57,7 @@ class Control:
         self.ui_owns = lambda pos=None: False
         self.talk_key: TalkKey = PRESETS["right_option"]
         self.on_talk_key = lambda down: None  # talk key pressed (True) / released (False)
+        self.observe: Callable[[dict], None] | None = None  # set only while you show it how: your input, as dicts
         self._talk_key_down = False
         self._capture = None  # set by record_talk_key(): the next key / modifier / extra button becomes the talk key
         self.moves_pause = moves_pause
@@ -168,8 +190,12 @@ class Control:
                 swallow = self.on_flags(field(event, Quartz.kCGKeyboardEventKeycode), Quartz.CGEventGetFlags(event),
                                         tagged)
             elif etype == Quartz.kCGEventKeyDown:
-                swallow = self.on_key_down(field(event, Quartz.kCGKeyboardEventKeycode),
-                                           bool(field(event, Quartz.kCGKeyboardEventAutorepeat)), tagged)
+                keycode = field(event, Quartz.kCGKeyboardEventKeycode)
+                swallow = self.on_key_down(keycode, bool(field(event, Quartz.kCGKeyboardEventAutorepeat)), tagged)
+                if self.observe is not None and not swallow:
+                    secure = secure_input()  # a password field has the focus: its characters are never read
+                    chars = "" if secure else Quartz.CGEventKeyboardGetUnicodeString(event, 8, None, None)[1]
+                    self.observed_key(keycode, chars or "", Quartz.CGEventGetFlags(event), tagged, secure)
             elif etype == Quartz.kCGEventKeyUp:
                 swallow = self.on_key_up(field(event, Quartz.kCGKeyboardEventKeycode), tagged)
             elif etype in (Quartz.kCGEventOtherMouseDown, Quartz.kCGEventOtherMouseUp):
@@ -179,6 +205,13 @@ class Control:
             else:
                 loc = Quartz.CGEventGetLocation(event)
                 self.on_pointer(etype == Quartz.kCGEventMouseMoved, (loc.x, loc.y), tagged)
+                right = etype == Quartz.kCGEventRightMouseDown
+                if self.observe is not None and etype == Quartz.kCGEventScrollWheel:
+                    dy = field(event, Quartz.kCGScrollWheelEventDeltaAxis1)
+                    self.observed_pointer({"kind": "scroll", "dy": dy}, (loc.x, loc.y), tagged)
+                elif self.observe is not None and (right or etype == Quartz.kCGEventLeftMouseDown):
+                    clicks = field(event, Quartz.kCGMouseEventClickState)
+                    self.observed_pointer({"kind": "click", "right": right, "clicks": clicks}, (loc.x, loc.y), tagged)
         except Exception:  # noqa: BLE001 - never let an exception kill the tap thread
             pass
         return None if swallow else event
@@ -245,6 +278,22 @@ class Control:
             return
         if (self.takeover_pauses or self.guarding()) and now > self._acting_until and not self.ui_owns(None):
             self.paused.set()
+
+    def observed_key(self, keycode: int, chars: str, flags: int, tagged: bool, secure: bool = False) -> None:
+        """A key you pressed while it watches you: handed on unless it went to Wingman's own panel. secure: macOS's
+        secure input was on when it was pressed (a password field), and its character is not passed on."""
+        observe = self.observe
+        if observe is None or tagged or self.dialog_open.is_set() or self.ui_owns(None):
+            return
+        event = {"kind": "key", "keycode": keycode, "chars": "" if secure else chars, "flags": flags}
+        observe({**event, "secure_input": True} if secure else event)
+
+    def observed_pointer(self, event: dict, pos: tuple[float, float], tagged: bool) -> None:
+        """A click or scroll of yours while it watches you: handed on unless it was on Wingman's own panel or marker."""
+        observe = self.observe
+        if observe is None or tagged or self.dialog_open.is_set() or self.ui_owns(pos):
+            return
+        observe({**event, "x": pos[0], "y": pos[1]})
 
     def on_pointer(self, is_move: bool, pos: tuple[float, float], tagged: bool) -> None:
         now = time.monotonic()

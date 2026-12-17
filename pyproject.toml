@@ -12,6 +12,9 @@ dependencies = [
     "pyobjc-framework-ApplicationServices>=10.3",
     "pyobjc-framework-Cocoa>=10.3",
     "pyobjc-framework-screencapturekit>=13.1",
+    "pyobjc-framework-speech>=13.1",
+    "pyobjc-framework-avfoundation>=13.1",
+    "truststore>=0.10.5",
 ]
 
 [project.optional-dependencies]

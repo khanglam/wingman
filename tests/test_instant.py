@@ -289,7 +289,7 @@ def test_the_brain_asking_for_a_routine_gets_triage_then_with_the_setup_first_wh
     assert "SET UP FIRST, only this: open the game in a new tab" in brain.calls[1]["prompt"]
 
 
-def test_the_brain_asking_for_a_routine_that_triage_calls_steps_goes_on_as_before(tmp_path):
+def test_the_brain_asking_for_a_routine_that_triage_calls_steps_is_told_to_carry_on_step_by_step(tmp_path):
     app = FakeApp()
     app.add("AXButton", "Add")
     deliberate = triager(kind="steps")
@@ -299,7 +299,9 @@ def test_the_brain_asking_for_a_routine_that_triage_calls_steps_goes_on_as_befor
                                      app, deliberate=deliberate, coder=coder)
     sess.submit_text("count up with Add")
     run_until_idle(sess)
-    assert [s for s, _ in deliberate.prompts].count(author.TRIAGE_SYSTEM) == 1 and coder.prompts
+    assert [s for s, _ in deliberate.prompts].count(author.TRIAGE_SYSTEM) == 1 and coder.prompts == []
+    assert "automate -> not done: this task is done step by step (a routine is only for a timed task" \
+        in brain.calls[1]["prompt"]
 
 
 def test_a_follow_up_with_no_hint_of_its_own_is_triaged_to_restate_it(tmp_path):

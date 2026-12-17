@@ -19,7 +19,7 @@ Every request ends one of four ways, fastest first:
 | **instant** | A small table turns the request into actions with no model call at all ("⚡ scroll down: no model needed"). | "scroll up/down", "scroll to the top/bottom", "go back", "go forward", "reload", "new tab", "close tab" (only a tab it opened), "find <text>", "open <app>", "open <domain>", and "click <label>" (or just the label) when exactly one control on the window shows it. |
 | **saved skill** | A recorded run or a program it wrote earlier is replayed, with no model call for the actions ("⚡ I know this one"). | You ask for something it has done before. |
 | **step** | The live brain looks at the screen (the app's elements as text, a screenshot only when that is not enough) and decides the next actions, pass after pass. | The default: forms, pages, apps, turn-based games, repetition over a list. |
-| **routine** | A model writes a small Python program (`def run(w): ...`) that reads the screen and acts at machine speed; Wingman runs it, repairs it when it fails, and saves it as a skill. | Rare: only a task that must react within a second or two (a reaction test, an arcade game), or when you ask for a script. |
+| **routine** | A model writes a small Python program (`def run(w): ...`) that reads the screen and acts at machine speed; Wingman runs it, repairs it when it fails, and saves it as a skill. | Rare: only a task that must react within a second or two (a reaction test, an arcade game), or when you ask for a script. Never for a task being stepped, however stuck: that gets advice, then stops. |
 
 **Instant requests.** Speech punctuation and politeness are ignored ("Open amazon.com.", "please scroll down"). Their
 actions go through the same runner as the brain's (the safety gate, the guard on your own page, the input lanes) and
@@ -34,8 +34,12 @@ Wingman's own tab showed, never one of the pages that were open before it opened
 request hints at something else: a timed task or a script, something to watch for, a question, or a follow-up to the
 previous request (which triage restates). Otherwise the task is stepped with no call first. If the brain then asks
 for a routine (`automate`) or a watcher, triage is called at that point and decides as it would have at the start (a
-routine whose subject is not on screen still gets its setup first). `triage_always = true` brings back the call for
-every request.
+routine whose subject is not on screen still gets its setup first); if it says "steps", no routine is written and the
+brain is told to carry on step by step. `triage_always = true` brings back the call for every request.
+
+**Routines only where they are needed.** A routine is written or repaired only in a task that needs one: triaged
+"routine" (it must react within a second or two, or you asked for a program), or a saved routine replayed for the
+very request it was written for. Every other task is stepped to the end, however long it takes.
 
 A step's reply can carry several actions (up to 6) as long as their targets stay where they are: the digits and
 operators of a calculation, the fields of a form. Each action runs as soon as its line has streamed, while the model
@@ -63,9 +67,12 @@ its searches found and what the screen really showed. Stuck means no progress:
 - A routine that keeps busy without getting anywhere (it plays game after game and loses) is reviewed by the
   verifier after a minute, then at doubling intervals up to 10 minutes; two "not getting closer" verdicts in a
   row stop it and the next attempt is told why.
-- Stepping that stops making progress (going in circles, passes that change nothing, empty passes, claims of
-  "done" that the check rejects) is escalated: a routine, then advice from the second model, then it stops and
-  says what it is stuck on. The number of passes alone never escalates a task triaged as steps, and before any
+- Stepping that stops making progress (going in circles, empty passes, claims of "done" that the check rejects) is
+  escalated: advice (the cloud advisor when one is set up, which may then drive a few passes itself; else the local
+  deliberate model), then it stops and says what it is stuck on, why it stopped, its last tries and the help it got
+  ("I'm stuck: the count is not 9 yet. I was repeating the same action without getting anywhere. Last tries: ...
+  Also tried: the advisor's advice."). A stepped task never goes to a routine. A task that needs a routine and is
+  being stepped (its saved skill did not finish the job) goes to one after `automate_after` passes, and before any
   routine is written the verifier is asked whether the request is already done.
 - A loop or a game is never stepped through: when its routine attempts run out, it gets advice written in terms
   of the routine API and as many attempts again, then it stops and says what failed last.
@@ -84,6 +91,23 @@ it needed, if any. If that window is in front, or something it looks for is on t
 no model call. If none of it is there, its setup runs first (triage writes one if none was kept), and the skill
 replays in the window the setup left. If the setup fails, the skill is not run. A skill with nothing to look for
 asks triage. Skill files from before this read what they look for off their program.
+
+**A skill is for where it was learned.** It keeps its app and its site (the page's host in a browser, "*.ext" for a
+document window, nothing for the rest of an app: the same scope as lessons), and it is offered to the brain
+("SKILLS YOU KNOW"), replayed on the fast path and run only there: a tic-tac-toe routine learned on one site reads
+another site's board wrong. Asked for on another site, it is not run ("not done here; do it step by step") and nothing
+about it changes: no failure counted, no repair. The request it was learned for, made on another site, runs its kept
+setup first (which takes it back to its own site), else it is stepped. A skill that opens its own page fits anywhere.
+Skill files from before sites were recorded get their site when a session starts, from the run logs: the step
+prompts there show the browser's selected tab and its address together, and a title seen with one host at least twice
+(and 80 % of its sightings; "New Tab" and the like never count) is that host's. Until then such a skill keeps to the
+window title it was learned in wherever a site can be told, else to its app, and gets its site recorded after its
+next verified run. Titles are compared as the page names itself: no browser name, no unread count ("(3) "), no
+Chrome "High memory usage" note.
+
+A saved routine that fails in a task being stepped (the brain called it) is not repaired there: the failure is
+counted and the brain carries on step by step. It is repaired at once only in a task that needs a routine (above);
+when the task got done anyway, the repair is written in the background.
 
 **Trying before writing.** A routine's first program is not written from one read of the screen alone. Before
 it, the step brain does the first actions of the task itself, one at a time (`scout_actions`, 2), and Wingman (not
@@ -114,7 +138,9 @@ the follow-up's own words.
 Routines find things on a canvas by colour name (`grid.box("red")`, any shade, in any colour space) or by an
 exact (r, g, b).
 
-Typing into a field replaces what is in it (`"append": true` adds to it), and each typing is read back. A
+Typing into a field replaces what is in it (`"append": true` adds to it), and each typing is read back. A plain
+key pressed right after typing (Return, Tab, an arrow) goes to the field typed into, wherever the keyboard focus is:
+setting a field's text does not focus it, so Return after a URL in Chrome's address bar used to reach the page. A
 control that is disabled, a read-only field and an element under an open sheet are refused before any input is
 tried (pressing a disabled button through Accessibility reports success and does nothing), and the brain hears
 "that button is disabled right now; wait until it is enabled, or do something else".
@@ -146,14 +172,47 @@ on 2026-12-17 ran 174 s and 190 s and returned nothing). Ollama streams thinking
 tokens are counted as they stream; a provider that does not is bounded by time. The judgment calls cap their own output (`verify_max_tokens`, `deliberate_max_tokens`,
 `triage_max_tokens`).
 
-To try another model, add a profile to `~/.config/wingman/config.toml` (see `config.example.toml`; a file only
+**Any role can use a cloud model**, not just the advisor: Ollama Cloud, Anthropic, OpenAI or OpenRouter, with the
+key saved in Settings ▸ API keys (or the provider's environment variable). The easy way is Settings ▸ Models ▸
+**Add model…**: pick the provider, then a model from its own list (read with the saved key: the local Ollama's
+`/api/tags`, `https://ollama.com/api/tags`, Anthropic's, OpenAI's and OpenRouter's `/models`) or type an id. Where
+the provider says whether a model reads images (Ollama's capabilities, OpenRouter's input modalities, every Claude
+model) "Sees images" is ticked for you; OpenAI's list does not say, so you tick it. Thinking starts off for a model
+that can think (a step needs a quick answer); it can be set to on, low, medium or high (Ollama), or a reasoning
+effort (the others). The Everyday brain is offered only models that see images.
+
+Where a model runs decides what leaves the Mac, and Settings says so under each role:
+
+| Model | Runs | Label |
+|---|---|---|
+| pulled into the local Ollama (`qwen4:35b-a3b-q4_K_M`) | on this Mac; nothing leaves it | `(local, 37.0 GB, sees images)` |
+| a `-cloud` tag in the local Ollama (`kimi-k3:cloud`, `gpt-oss:120b-cloud`) | on ollama.com: the Ollama app relays it, signed in with `ollama signin` (no key of ours) | `(cloud · Ollama, …)`; `(retired by Ollama, …)` once ollama.com has retired it (looked up with the free `/api/show`), and then left out of the menus |
+| Ollama Cloud (`provider = "ollama-cloud"`) | on ollama.com, with your Ollama API key, through `https://ollama.com/api/chat` | `(cloud · Ollama, …)` |
+| Anthropic, OpenAI, OpenRouter | at that provider, with its key | `(cloud · Anthropic, …)` |
+
+A cloud model as the Everyday brain gets a screenshot and the screen's text at every step (password fields
+blacked out); in the other roles, your request and the screen's text whenever the role is used. A cloud call is
+retried once on a transient failure, its errors name the provider (a rejected key, no credits, a retired model, an
+Ollama app that is not signed in), and it skips the extra prompt-prefix call a local Ollama model gets (that cache
+is on this Mac only).
+
+**Where the list lives.** Built-in profiles (below) and the config file's `[models.*]` tables are changed by hand;
+Settings can hide one from its menus (`hidden_models` in `~/.wingman/prefs.json`), never delete it. Models added in
+Settings are kept in `prefs.json` under `"models"` (the profile fields they set) and can be edited and removed
+there. A model that fills a role (or is the advisor) cannot be removed or hidden until another takes its place; a
+name is unique across the three, and an older choice of a pulled model (`"ollama:<model>"`) became a list entry.
+Every entry point loads settings the same way (`prefs.user_settings`: the config file, then the models and roles
+chosen in Settings, then that command's flags): `live`, `run`, `chat`, `resume`, `doctor`, `models` and `practice`.
+Only `bench` reads the config file alone, on purpose, so its results compare the configured models run to run.
+
+To try another model by hand, add a profile to `~/.config/wingman/config.toml` (see `config.example.toml`; a file only
 needs the keys it changes) and put it in a role, then compare it on the benchmark:
 
 ```toml
 coder_model = "mine"
 
 [models.mine]
-provider = "openai"                     # ollama | openai (any OpenAI-compatible server) | anthropic
+provider = "openai"                     # ollama | ollama-cloud | openai (any OpenAI-compatible server) | anthropic | openrouter
 base_url = "http://localhost:8080/v1"
 model = "some-model"
 vision = true
@@ -234,12 +293,16 @@ While it works, a line you type (or something you say) is a correction, and `--d
 click in another app closes it unless a task is running or it is asking you something). Right-click the diamond for
 Settings… and Quit.
 
-- **Header:** the state (Idle, Listening, Thinking, Working, Waiting for you, Paused, Error, Done) and a gear that
+- **Header:** the state (Idle, Listening, Thinking, Working, Watching you, Waiting for you, Paused, Error, Done) and a gear that
   opens the Settings window.
 - **Ask box:** type a request and press Return, or hold the mic button (or the talk key shown on the right). The
-  panel never activates Wingman, so the app you are in stays in front while you type.
-- **The task card:** the request as the title, a running clock and Stop (Resume when paused), then the live log,
-  and "Open log ↗", which shows the task's detailed log in Finder. When it asks before a risky action the card shows
+  panel never activates Wingman, so the app you are in stays in front while you type. While you hold the key your
+  words appear in the box as you say them (Apple's on-device recogniser; the words it is still unsure of are
+  lighter); when you let go, Whisper's more accurate transcript replaces them and is sent. The box grows with what
+  it holds, typed or spoken, up to four lines (then its newest lines stay in view), and shrinks back once it is sent.
+- **The task card:** the request as the title (two lines; click it for all of it), a running clock and Stop (Resume
+  when paused), then the live log, where a line wraps to two lines (what it said to you and how the task ended: four)
+  and a click on a cut-off line shows the rest, and "Open log ↗", which shows the task's detailed log in Finder. When it asks before a risky action the card shows
   the question with Deny and Allow (Return allows; no answer in a minute is Deny). A line "Dry run is on" sits above
   the card while dry run is on.
 
@@ -273,23 +336,28 @@ details, element ids and lanes) and `run.jsonl` (every record, including each th
 
 A normal window (the panel's gear, or right-click the menu-bar diamond ▸ Settings…), in tabs:
 
-- **Models:** one menu per role: Everyday brain (the reactive role), Careful brain (deciding how to approach a task
-  when needed, checking it is done, a second opinion), Coder, and Advisor (cloud only). The lists hold the profiles
-  in your config file, the models pulled into the local Ollama (with their size, and "sees images" when the name
-  hints at it), and for the Advisor each cloud provider. The line under each menu says where it runs and whether
-  its key is saved. **Test** makes one tiny text-only call and says "Works: answered in 1.2 s" or what went wrong in
-  plain words. Changes apply from the next model call; a local model no profile names is stored as `ollama:<model>`.
+- **Models:** one menu per role: Everyday brain (the reactive role), Careful brain (lessons, skill names, a second
+  opinion), Coder, Deciding (triage; "Same as the Everyday brain" by default), Checking (verify; "Same as the Careful
+  brain") and Advisor (cloud only). Each menu lists the model list's models that can do the role, labelled with where
+  they run and whether they see images: "(local, 19.6 GB, sees images)", "(cloud · Ollama, text only)". The line under
+  each menu says where it runs, what is sent there if that is not this Mac, and whether its key is saved. **Test**
+  makes one tiny real call and reports the time to its first words and to the end; a model said to see images is
+  shown a red square and asked its colour, so a wrong "sees images" shows. Below the roles, the **model list**: Add
+  model… (above), Edit… and Remove for models added in Settings, Hide / Show for the others. Changes apply from the
+  next model call (a changed Everyday brain is reloaded).
 - **API keys:** Anthropic, OpenAI, OpenRouter and Ollama Cloud, each with a secure field, Save, Remove and where the
   key comes from ("Saved in Keychain", "From the … environment variable", "Not set").
 - **Advisor:** on/off; when to ask it (Automatically when stuck / Ask me first / Never); what it sees (Whole screen /
-  Only the window being worked in); and a plain statement of what leaves the Mac when it is used.
+  Only the window being worked in); and a plain statement of what leaves the Mac when it is used, and which roles
+  run in the cloud besides it.
 - **Behaviour:** ask before risky actions; **Use my cursor and keyboard: When nothing else works** (the default) or
   **Never**; **Dry run: show what it would do, do nothing**; the talk key (presets or Record…); speak replies; show
   the marker; the interface (panel or pill, from the next launch); Quit.
 - **Memory:** where it is stored (Reveal in Finder), how many lessons, notes and saved skills; per place (app and
   site) how many lessons and notes it holds and its current strategy page, with **Reset** (forgets that place's
   lessons, notes and strategy pages); the numbers an unfinished long task tracks, with their last value and rate;
-  each lesson ("you said this" for the ones you told it) and each skill, with Forget.
+  each lesson ("you said this" for the ones you told it, "you showed this" for the ones you showed it) and each
+  skill, with Forget.
 - **History:** the last 25 tasks, how they ended and how long they took, each with "Log" for its `agent.log`.
 
 Choices are kept in `~/.wingman/prefs.json`. Prefs written before cursor use was a setting had a `"mode"`; a saved
@@ -301,6 +369,12 @@ Choices are kept in `~/.wingman/prefs.json`. Prefs written before cursor use was
 | Use my cursor and keyboard: When nothing else works | As described under "Your input and its input": the background lane first, your cursor only when nothing else can do it, after a quiet moment, and given back. |
 | Use my cursor and keyboard: Never | The foreground lane is off and no window is brought forward. What only your cursor could do (a click on a canvas, a double-click, a covered page's scroll) is not done; the log says "it needs your cursor, and cursor use is set to Never in Settings" and the brain is told why. Apps and pages open behind your window. |
 | Dry run | Decides and shows the steps, carries out none ("Would click “Send”"). Every guard still runs, nothing is asked, the task ends at its first decision, no routine is written, no saved skill or watcher runs, and nothing is scored or learned. `--dry-run` keeps it on for the run. |
+
+**HTTPS trusts what the Mac trusts.** Every outbound HTTPS call (the advisor, cloud model profiles, `wingman doctor`,
+Settings) checks certificates against the macOS trust store (`truststore`), not Python's own list, so a work network
+that inspects HTTPS with its own root certificate works as it does in Safari and Chrome. A certificate that the Mac
+does not trust either is reported as such ("ollama.com's security certificate is not trusted by this Mac ... install
+and trust its root certificate in Keychain Access"), not as "no network", and is not retried.
 
 **API keys are kept in the macOS login Keychain**, as generic passwords with service `wingman` and the provider as
 the account (`anthropic`, `openai`, `openrouter`, `ollama-cloud`). They are handed to Security.framework in memory,
@@ -360,7 +434,8 @@ window whose title contains it: it looks in every process of that app (a second 
 window forward if needed, and if there is no such window it does nothing and says which window is in front. A
 request that names an app ("In Calculator, ...") works in that app even when another is in front. Otherwise it
 works in the app you were looking at when you asked. A question stops and says what it sees rather than keep
-using your cursor to search.
+using your cursor to search. Whether a request is a question is triage's verdict when triage ran; otherwise how it
+reads: "what is ..." or "can you tell me ..." is, "can you try X?" is a request, question mark or not.
 
 Wingman works through two lanes (measured in `docs/experiments.md`, "Background input lane"):
 
@@ -377,6 +452,69 @@ Wingman works through two lanes (measured in `docs/experiments.md`, "Background 
   while covered. Wingman brings such a window forward once per task (`uncover_target = "auto" | "ask" | "never"`).
 - In a browser the brain sees the page and the basic controls (address bar, back, forward, reload, tabs), not
   your bookmarks, extensions or menus. Screenshots and pixels are in sRGB, so colours match what the page sets.
+
+## Watch how I do it
+
+When it is struggling (or before it starts), say or type "watch me", "let me show you" or "watch how I do it", and do
+the thing yourself. It stops acting at once: no model passes, no actions. The panel and the marker (beside your
+cursor) say **Watching you** for the whole time, and the log has a line at the start and the end. Say or type
+"done", "that's it" or "your turn", press Resume, or press Esc twice (Esc is common in apps, so this keeps what you
+showed) when you are finished; "cancel", "discard", "never mind" or the Stop button throw it away ("stop" also ends a
+running task); after 5 minutes with no input from you it ends by itself and keeps what you showed. The phrases are
+matched on the whole utterance (no model call; "watch me play and tell me who wins" is a request). With a brain that
+hears audio itself, a short utterance (under 3 s) is transcribed first so "watch me", "done" and "stop" said aloud
+work the same. Anything else you say or type meanwhile is kept with the steps as narration and starts no task.
+
+**What it records,** from the same input watcher that notices you taking over, only while it watches and never what
+you do in Wingman's own panel. Each event is read as it arrives, on a thread of its own: for a click the element hit
+(role and label, read through Accessibility at that point), for a key the focused field, and the app, window title
+and page address at that moment. Then shortcuts and keys (⌘L, Return, Tab), scrolls (merged), and typing as one
+step per field. When you pause, the window is read once to say what your steps since the last pause changed ("after
+steps 2-3: now at x.com/y; shows 'Start'"). No screenshots; at most 200 steps; input that comes faster than it can be
+kept is counted, said in the read-back, and no skill is saved from it.
+
+**What you type is not kept.** A typing step says what kind of thing went into which field ("typed an email address
+into 'Email'", "a card number", "a date", "some text"); the text itself lives only in memory while you type in that
+field. An address (text with no spaces and a scheme, or a host ending in a real top-level domain, typed anywhere, and
+every address read off the screen) is kept as its host and the readable start of its path: no query string or
+fragment, and at the first path segment that looks like an id or a token (16 characters or more, mostly digits, a run
+of hex, letters mixed with several digits) the rest becomes "…" (`docs.google.com/document/d/…`,
+`humanbenchmark.com/tests/reactiontime` whole). Anything else typed into the address bar is "typed a search into"
+it. A new text on screen that holds
+something you typed (a message you just sent) is left out of "what changed". **Password fields keep nothing**: while
+macOS's secure input is on the input watcher passes on no characters at all, a field whose role or subrole is
+`AXSecureTextField` is a password field, and typing whose field could not be told for sure (read after a later click
+or focus-moving key was already waiting, the focus moving with no key or click between, an unreadable field after a
+click on a password field or on something that was not read) keeps nothing either.
+
+**When it ends** it says in a sentence or two what it understood, in the log and aloud when speech is on: "You pressed
+'cmd+L', typed 'humanbenchmark.com/tests/reactiontime' into 'Address and search bar' and pressed 'Return'. Next time
+I'll go straight to that address." The model that words it is given the steps as above, never what you typed. Then it
+keeps:
+- **Lessons** (source "shown", ranked and kept like the ones you told it) for the app and site where you began, through
+  the lessons pipeline's rules: the deliberate model words them from the recorded steps, and a wording that names
+  nothing you clicked, pressed, or typed or reached as an address is dropped; the steps' own wording stands in when
+  none is left. When you typed anything other than an address, its lessons are kept **local**: every request to the
+  cloud advisor (advice, a step it drives, a program it writes) leaves out each line that carries one. Any other
+  shown lesson reaches the advisor with its addresses cut to their host, and so do your steps while it drives.
+- **A macro** (the usual recorded-macro format) when the steps replay cleanly: 2 to 25 steps in one app, every click
+  and field with a name to find it by and backed by a read of the same page (a click right after the page moved on,
+  with no pause, is not), no password, nothing typed that could not be told, no field typed into twice, nothing lost.
+  What you typed becomes a parameter: filled from the request when the request names the value, else left for the
+  brain to supply when it calls the skill (such a skill is never replayed straight from a request). An address stays
+  in it as kept (host and path); one cut at an id is a parameter too, filled from the request. It is filed under the running task's request when the task had done nothing yet,
+  else under what the model says the steps do.
+- If a task was running, it carries on from the screen as you left it, with your steps and the lessons in its prompt
+  ("THE USER JUST SHOWED YOU HOW"), and its own run is no longer taken as a clean macro.
+
+Reply to correct what it understood: while the task runs this is the usual "told by you" path; with no task, a reply
+in the next 2 minutes that starts like a correction is kept as a lesson only if the model reads it as being about the
+demonstration ("no, I used the search box"); anything else ("actually, open my calendar") is a request as usual.
+Everything stays in `~/.wingman` (the lessons, the macro, the run folder whose `run.jsonl` holds every step as above),
+except that lessons not kept local may reach the cloud advisor when you have set one up (addresses as their host only). The
+wording and correction prompts were checked on the real local model, text only (2026-12-17, Qwen4 thinking, four
+demonstrations with typed values redacted and six replies: 2-5 s, all six replies judged right); recording on the
+real desktop has not run yet.
 
 ## What it learns, and where
 
@@ -397,7 +535,8 @@ Everything is under `~/.wingman/`:
 With a verifier (the default), only verified successes teach it skills. `--no-learn` turns learning off for a run.
 
 **Lessons.** `wingman lessons` prints what it has learned, grouped by app and then site, one line per lesson with how
-many times it was confirmed and when it was last used; lessons you told it are marked "told by you". They live in
+many times it was confirmed and when it was last used; lessons you told it are marked "told by you", those from
+what you showed it "shown by you" (see "Watch how I do it"). They live in
 `~/.wingman/lessons.json` (`wingman lessons --path`).
 - *Where they come from.* After each task, facts are read off what happened: an action that was refused or failed
   followed by one that worked, an action that changed nothing twice, a popup choice that worked, a click at a point
@@ -572,7 +711,7 @@ checks them):
   saved skill, trying before writing, the bounds on a deep write, follow-ups restated by triage, refusing a
   repair that repeats an empty search, instant requests, triage only when hinted, the target re-check before
   acting, the pixel print for "nothing changed", the same-actions refusal, the per-pass timings, dry run and cursor
-  use "Never", and the panel, marker and Settings window (shown on screen and captured, but not yet used for a real
+  use "Never", watching how you do it (recording from the real input watcher and Accessibility), and the panel, marker and Settings window (shown on screen and captured, but not yet used for a real
   task). They are tested
   with simulated apps and fakes only (the prompt changes and the triage gate were also checked against the real
   model, text only).

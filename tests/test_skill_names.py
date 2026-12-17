@@ -45,7 +45,7 @@ def test_a_saved_routine_is_named_in_the_background_and_keeps_working(tmp_path):
     app, count = counter_app()
     deliberate = judge('{"name": "Count To Three", "description": "Clicks Add until the counter shows 3"}')
     sess, brain, logs = live_session(tmp_path, [[{"action": "automate", "goal": REQUEST}]], app,
-                                     coder=FakeModel([COUNT_TO_3]), deliberate=deliberate)
+                                     coder=FakeModel([COUNT_TO_3]), deliberate=deliberate, triage="routine")
     sess.submit_text(REQUEST)
     run_until_idle(sess)
     assert "💾 saved skill click_add_until_says_count (routine)" in logs, logs
@@ -67,7 +67,7 @@ def test_without_a_usable_name_the_provisional_one_stays(tmp_path):
         home = tmp_path / ("a" if deliberate else "b")
         sess, brain, logs = live_session(home, [[{"action": "automate", "goal": REQUEST}],
                                                 [{"check": "it says Count 3", "complete": True}]], app,
-                                         coder=FakeModel([COUNT_TO_3]), deliberate=deliberate)
+                                         coder=FakeModel([COUNT_TO_3]), deliberate=deliberate, triage="routine")
         sess.submit_text(REQUEST)
         run_until_idle(sess)
         assert [s.name for s in SkillStore(home).all()] == ["click_add_until_says_count"]

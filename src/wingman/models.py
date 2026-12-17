@@ -5,7 +5,9 @@
 - openai:    any OpenAI-compatible /chat/completions server: LM Studio, llama.cpp, MLX, vLLM, OpenAI.
 - anthropic: the Anthropic Messages API.
 - openrouter:   OpenRouter's OpenAI-compatible /chat/completions (https://openrouter.ai/api/v1).
-- ollama-cloud: Ollama's cloud models through ollama.com's own /api/chat, with an API key.
+- ollama-cloud: Ollama's cloud models through ollama.com's own /api/chat, with an API key. (A cloud model pulled
+                into the local Ollama, "gpt-oss:120b-cloud", is an `ollama` profile on localhost that
+                ModelProfile.local still calls cloud: the app relays it to ollama.com.)
 
 Cloud calls (any server that is not on this Mac) are retried once on a transient failure (no connection, a timeout
 before the reply starts, HTTP 408/409/429/5xx/529), and their errors say in plain words what went wrong and who to
@@ -14,7 +16,8 @@ is passed through secrets.redact.
 
 Every client streams, so live mode can run the first action line while the model is still writing the rest, and
 stops reading (closing the connection, which makes a local server stop generating) when `cancel` is set.
-Plain HTTP via httpx for every provider keeps this provider-neutral with one small dependency.
+Plain HTTP via httpx for every provider keeps this provider-neutral with one small dependency; HTTPS certificates
+are checked against the macOS trust store (net.py), so a network that inspects HTTPS works as it does in a browser.
 
 Models differ in which request parameters they accept. Rather than a table of model names, a client that gets a
 400 naming a parameter it knows how to do without adapts the request, retries, and remembers that for its
@@ -40,7 +43,8 @@ from urllib.parse import urlsplit
 
 import httpx
 
-from wingman.config import ModelProfile
+from wingman.config import LOCAL_HOSTS, ModelProfile
+from wingman.net import http_client, tls_problem
 
 ANTHROPIC_VERSION = "2026-10-21"
 ANTHROPIC_FALLBACK_BETA = "server-side-fallback-2026-07-01"
@@ -68,18 +72,24 @@ RETRY_MAX = 10.0
 
 
 def provider_label(profile: ModelProfile) -> str:
-    """The provider's name as Settings shows it ("Anthropic", "OpenRouter"), else the profile's name."""
+    """The provider's name as Settings shows it ("Anthropic", "OpenRouter", "Ollama" for a cloud model the local
+    Ollama relays), else the profile's name."""
     from wingman.secrets import PROVIDERS
 
     p = PROVIDERS.get(profile.key_provider or "")
-    return p.label if p is not None else profile.name
+    if p is not None:
+        return p.label
+    return "Ollama" if profile.provider == "ollama" and not profile.local else profile.name
 
 
 def plain_http_error(profile: ModelProfile, status: int, body: str, url: str) -> str:
     """A cloud error in plain words, with the provider's own message after it."""
     label, (_, message) = provider_label(profile), _error_message(body)
     detail = " ".join(str(message).split())[:300]
-    if status in (401, 403) and not ("moderation" in detail.lower() or "guardrail" in detail.lower()):
+    if status in (401, 403) and profile.provider == "ollama" and profile.key_provider is None:
+        said = (f"the Ollama app on this Mac is not signed in to ollama.com (HTTP {status}); run `ollama signin`, "
+                "or add the model as an Ollama Cloud model with an API key")
+    elif status in (401, 403) and not ("moderation" in detail.lower() or "guardrail" in detail.lower()):
         said = f"{label} rejected the API key (HTTP {status}); check or replace it in Settings"
     elif status == 402:
         said = f"{label} says the account is out of credits (HTTP {status}); add credits on its website"
@@ -87,6 +97,8 @@ def plain_http_error(profile: ModelProfile, status: int, body: str, url: str) ->
         said = f"{label} is limiting requests right now (HTTP 429: rate limit or spend cap); try again later"
     elif status == 404:
         said = f"{label} does not know the model {profile.model!r} (HTTP 404); pick another in Settings"
+    elif status == 410:
+        said = f"{label} has retired the model {profile.model!r} (HTTP 410); pick another in Settings"
     elif status in TRANSIENT:
         said = f"{label} is having trouble (HTTP {status}); try again in a moment"
     else:
@@ -148,11 +160,13 @@ class ModelClient(Protocol):
 class _HttpClient:
     def __init__(self, profile: ModelProfile, transport: httpx.BaseTransport | None = None):
         self.profile = profile
-        # A local server gets a fresh connection per call (it costs nothing there), so a cancel can shut that
-        # socket down even before the response starts and the server stops reading the prompt.
-        self._local = urlsplit(profile.base_url).hostname in ("localhost", "127.0.0.1", "::1")
+        # A server on this Mac gets a fresh connection per call (it costs nothing there), so a cancel can shut that
+        # socket down even before the response starts and the server stops reading the prompt. Whether the model
+        # itself runs here is profile.local: a cloud model the local Ollama relays is reached on localhost but gets a
+        # cloud call's retry and errors.
+        self._local = urlsplit(profile.base_url).hostname in LOCAL_HOSTS
         limits = httpx.Limits(max_keepalive_connections=0) if self._local else httpx.Limits()
-        self._http = httpx.Client(timeout=profile.timeout, transport=transport, limits=limits)
+        self._http = http_client(timeout=profile.timeout, transport=transport, limits=limits)
         self.last_usage: Usage | None = None
         self._dropped: set[str] = set()       # parameters this model rejected
         self._renamed: dict[str, str] = {}    # parameters it wants under another name
@@ -234,7 +248,7 @@ class _HttpClient:
             if event == "connection.connect_tcp.complete" and sockets is not None:
                 sockets.append(info["return_value"].get_extra_info("socket"))
 
-        retried = self._local  # a cloud call gets one retry on a transient failure; a local server none
+        retried = self.profile.local  # a cloud call gets one retry on a transient failure; a local model none
         tries = 0
         while tries < 4:
             tries += 1
@@ -244,11 +258,13 @@ class _HttpClient:
             try:
                 r = self._http.send(request, stream=True)
             except httpx.HTTPError as e:
+                if tls := tls_problem(e, urlsplit(url).hostname or url):  # retrying cannot change the certificate
+                    raise ModelError(f"{self.profile.name}: {tls}") from e
                 if not retried:
                     retried = True
                     time.sleep(RETRY_WAIT)
                     continue
-                if self._local:
+                if self.profile.local:
                     raise ModelError(f"{self.profile.name}: cannot reach {url}: {e}") from e
                 raise ModelError(f"{self.profile.name}: cannot reach {urlsplit(url).hostname} (no network, or "
                                  f"{provider_label(self.profile)} is down): {e}") from e
@@ -261,7 +277,7 @@ class _HttpClient:
                 time.sleep(self._retry_after(r))
                 continue
             if not self._heal(r.status_code, body, payload):
-                if self._local:
+                if self.profile.local:
                     raise ModelError(f"{self.profile.name}: HTTP {r.status_code} from {url}: {body[:500]}")
                 raise ModelError(plain_http_error(self.profile, r.status_code, body, url))
         raise ModelError(f"{self.profile.name}: {url} kept rejecting the request's parameters")
@@ -379,6 +395,8 @@ class OllamaClient(_HttpClient):
         return f"{p.base_url.rstrip('/')}/api/chat", payload
 
     def _prefix_request(self, system, stable):
+        if not self.profile.local:
+            return None  # a cloud model: a whole extra round trip, for a cache this Mac does not hold
         # Hybrid models (recurrent layers, e.g. Qwen4) cannot rewind their state to an arbitrary shared prefix:
         # llama.cpp restores only checkpoints, which it saves a few tokens before the end of each prompt. Reading
         # the stable prefix as a prompt of its own plants a checkpoint right where it ends, so every later prompt
@@ -650,7 +668,7 @@ def check_reachable(profile: ModelProfile, transport: httpx.BaseTransport | None
 
             found = try_to_load_from_cache(profile.model, "config.json")
             return "downloaded (live only)" if isinstance(found, str) else f"not downloaded (hf download {profile.model})"
-        with httpx.Client(timeout=5, transport=transport) as http:
+        with http_client(timeout=5, transport=transport) as http:
             if profile.provider == "ollama-cloud":
                 key = profile.api_key()
                 r = http.post(f"{base}/api/show", json={"model": profile.model},
@@ -685,4 +703,4 @@ def check_reachable(profile: ModelProfile, transport: httpx.BaseTransport | None
     except Exception as e:  # noqa: BLE001 - a status line, not control flow
         from wingman.secrets import redact
 
-        return f"unavailable: {redact(str(e))}"
+        return f"unavailable: {redact(tls_problem(e, urlsplit(profile.base_url).hostname or '') or str(e))}"

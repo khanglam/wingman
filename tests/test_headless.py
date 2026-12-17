@@ -52,16 +52,18 @@ def test_a_run_reports_the_sessions_own_record_and_a_warm_rerun_uses_the_saved_s
     request = "count to two"
     a, logs = agent(tmp_path, [[{"action": "automate", "goal": "click Add until Count 2"}], [COMPLETE], [COMPLETE]],
                     app, coder=FakeModel([COUNT_TO_2], name="coder"))
+    a.session.skills.triager = FakeModel(lambda system, text: '{"kind": "routine", "reason": "fake"}', "triage")
+    a.session.s.scout = False  # its tries would take the brain's scripted passes
     try:
         cold = a.run(request, timeout=10, app="Google Chrome")
         assert cold["success"] and cold["method"] == "routine" and not cold["timed_out"]
-        assert cold["used_saved_skill"] is False and cold["skills_saved"] == ["click_add_until_count_2"]
+        assert cold["used_saved_skill"] is False and cold["skills_saved"] == ["count_two"]
         assert cold["passes"] == 2 and cold["actions"] == 2 and cold["models"]["coder"] == "coder"
-        assert SkillStore(tmp_path).get("click_add_until_count_2").request == request
+        assert SkillStore(tmp_path).get("count_two").request == request
         app.elements[1].label, count["n"] = "Count 0", 0
         warm = a.run(request, timeout=10, app="Google Chrome")
         assert warm["success"] and warm["fast_path"] and warm["used_saved_skill"]
-        assert warm["used_skills"] == ["click_add_until_count_2"] and warm["method"] == "routine"
+        assert warm["used_skills"] == ["count_two"] and warm["method"] == "routine"
         assert warm["passes"] == 1 and warm["skills_saved"] == [] and count["n"] == 2
         asked = a.session.brain.calls[-1]["prompt"].split("NEW FROM THE USER")[0]
         assert asked.count("- count to two") == 1  # this request only: the earlier conversation was forgotten

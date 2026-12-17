@@ -60,42 +60,6 @@ def test_redact_hides_every_known_key_and_key_shaped_text(keychain, monkeypatch)
 # ---------------------------------------------------------------- models per role
 
 
-def fake_tags(url):
-    assert url == "http://localhost:11434/api/tags"
-    return {"models": [
-        {"name": "qwen4:35b-a3b-q4_K_M", "size": 23_000_000_000, "details": {"families": ["qwen4"]}},
-        {"name": "llama3.2:3b", "size": 2_019_000_000, "details": {"families": ["llama"]}},
-        {"name": "qwen3-vl:8b", "size": 6_100_000_000, "details": {"families": ["qwen3vl"]}}]}
-
-
-def test_local_ollama_models_with_size_and_a_vision_hint():
-    found = sm.local_ollama_models(get=fake_tags)
-    assert [(m.name, m.vision) for m in found] == [("llama3.2:3b", False), ("qwen3-vl:8b", True),
-                                                    ("qwen4:35b-a3b-q4_K_M", True)]
-    assert sm.size_text(found[0].size) == "2.0 GB"
-
-    def down(url):
-        raise ConnectionError("refused")
-    assert sm.local_ollama_models(get=down) == []
-
-
-def test_role_choices_list_profiles_then_unnamed_local_models_and_say_which_need_a_key(keychain):
-    s = _settings()
-    local = sm.local_ollama_models(get=fake_tags)
-    options = sm.role_options(s, "deliberate", local)
-    values = [o.value for o in options]
-    assert "qwen4-think" in values and "claude" in values
-    assert "ollama:llama3.2:3b" in values and "ollama:qwen4:35b-a3b-q4_K_M" not in values  # a profile names it
-    claude = next(o for o in options if o.value == "claude")
-    assert claude.key_provider == "anthropic" and "cloud" in claude.label
-    assert sm.key_note(claude) == "Needs an API key from Anthropic: add it in the API keys tab."
-    secrets.set("anthropic", "sk-ant-api03-abcdefghijklmnop")
-    assert sm.key_note(claude) == "Uses your Anthropic key (saved)."
-    llama = next(o for o in options if o.value == "ollama:llama3.2:3b")
-    assert llama.label == "llama3.2:3b (local, 2.0 GB)" and not llama.needs_key()
-    assert sm.key_note(llama).startswith("Runs on this Mac")
-
-
 def _settings():
     from wingman.config import BUILTIN_MODELS, ModelProfile, Settings
 
@@ -104,12 +68,13 @@ def _settings():
     return s
 
 
-def test_role_prefs_are_applied_and_a_local_model_becomes_a_profile():
+def test_role_prefs_are_applied_with_the_models_added_in_settings():
     s = _settings()
-    prefs = Prefs(deliberate_model="ollama:llama3.2:3b", coder_model="gone-profile")
+    prefs = Prefs(models={"llama": {"provider": "ollama", "model": "llama3.2:3b", "vision": False}},
+                  deliberate_model="llama", coder_model="gone-profile", verify_model="")
     notes = sm.apply_role_prefs(s, prefs)
-    assert s.deliberate_model == "ollama:llama3.2:3b" and s.models["ollama:llama3.2:3b"].model == "llama3.2:3b"
-    assert s.role_profile("deliberate").provider == "ollama"
+    assert s.deliberate_model == "llama" and s.role_profile("deliberate").model == "llama3.2:3b"
+    assert s.verify_model == "" and s.role_profile("verify").name == "llama"  # "Same as the Careful brain"
     assert s.coder_model == "qwen4-code" and len(notes) == 1 and "gone-profile" in notes[0]
 
 
@@ -132,7 +97,14 @@ def test_what_leaves_the_mac_is_said_plainly():
     assert "only the window" in sm.leaves_the_mac(True, "ask", "window", claude)
     assert "asks you before" in sm.leaves_the_mac(True, "ask", "window", claude)
     assert sm.leaves_the_mac(False, "auto", "screen", claude).startswith("The advisor is off")
-    assert sm.leaves_the_mac(True, "never", "screen", claude).startswith("The advisor is off")
+    assert sm.leaves_the_mac(True, "never", "screen", claude) == "The advisor is off. Nothing is sent anywhere."
+    s = _settings()
+    assert sm.cloud_roles(s) == ""
+    s.live_model, s.verify_model = "claude", "claude"
+    assert sm.cloud_roles(s) == "the Everyday brain (Anthropic), Deciding (Anthropic) and Checking (Anthropic)"
+    off = sm.leaves_the_mac(False, "auto", "screen", claude, sm.cloud_roles(s))
+    assert off.startswith("The advisor is off. Besides the advisor, the Everyday brain (Anthropic)")
+    assert "Nothing is sent" not in off
 
 
 def test_key_status_words(keychain, monkeypatch):
@@ -147,20 +119,22 @@ def test_key_status_words(keychain, monkeypatch):
 
 
 class FakeClient:
-    def __init__(self, reply="OK", error=None):
-        self.reply, self.error = reply, error
+    def __init__(self, reply="OK", error=None, clock=None):
+        self.reply, self.error, self.calls = reply, error, []
 
-    def complete(self, system, text, image_jpeg=None, **kw):
+    def stream(self, system, text, image_jpeg=None, cancel=None, **kw):
+        self.calls.append((text, image_jpeg is not None))
         if self.error:
             raise self.error
-        return self.reply
+        yield from self.reply.split(" ")
 
 
 def test_the_test_button_makes_one_tiny_call_and_says_the_result_plainly(keychain):
     s = _settings()
-    times = iter([10.0, 11.25])
-    ok, msg = sm.test_model(s.models["qwen4"], make=lambda p: FakeClient(), clock=lambda: next(times))
-    assert ok and msg == "Works: answered in 1.2 s"
+    times = iter([10.0, 10.5, 11.25])
+    text_only = s.models["qwen4"].__class__(name="t", provider="ollama", model="llama3.2:3b", vision=False)
+    ok, msg = sm.test_model(text_only, make=lambda p: FakeClient("OK"), clock=lambda: next(times))
+    assert ok and msg == "Works: first words after 0.5 s, done in 1.2 s."
     secrets.set("anthropic", "sk-ant-api03-verysecretvalue")
     err = RuntimeError("anthropic HTTP 401: invalid x-api-key sk-ant-api03-verysecretvalue")
     ok, msg = sm.test_model(s.models["claude"], make=lambda p: FakeClient(error=err))
@@ -168,6 +142,17 @@ def test_the_test_button_makes_one_tiny_call_and_says_the_result_plainly(keychai
     ok, msg = sm.test_model(s.models["qwen4"], make=lambda p: FakeClient(error=OSError("Connection refused")))
     assert msg == "Could not reach it. Is it running, and are you online?"
     assert "verysecret" not in sm.plain_error("weird failure sk-ant-api03-verysecretvalue")
+
+
+def test_a_model_said_to_see_images_is_shown_a_red_square(keychain):
+    s = _settings()
+    client = FakeClient("Red.")
+    made = []
+    ok, msg = sm.test_model(s.models["qwen4"], make=lambda p: made.append(p) or client)
+    assert ok and msg.startswith("Works, and sees images") and client.calls[0][1]  # the picture went with it
+    assert made[0].json_mode is False and made[0].max_tokens == 1000  # room for a thinking model's answer
+    ok, msg = sm.test_model(s.models["qwen4"], make=lambda p: FakeClient("blue"))
+    assert ok and "it may not see images" in msg and "“blue”" in msg
 
 
 # ---------------------------------------------------------------- memory
@@ -214,15 +199,23 @@ def test_settings_actions_save_and_apply_each_change(tmp_path):
     a.set_pref("advisor_when", "ask")
     a.set_pref("advisor_view", "window")
     a.set_role("advisor", "openrouter:anthropic/claude-opus-5.5")
-    a.set_role("deliberate", "ollama:llama3.2:3b")
+    assert a.add_model("llama", {"provider": "ollama", "model": "llama3.2:3b", "vision": False}) == ""
+    a.set_role("deliberate", "llama")
     a.set_role("reactive", "qwen4")
+    a.set_role("triage", "")
+    a.set_role("deliberate", "not-a-model")  # ignored
     assert modes == ["background", "dry_run"]
-    assert roles == ["ollama:llama3.2:3b"] and s.role_profile("deliberate").model == "llama3.2:3b"
+    assert roles == ["llama", "llama"] and s.role_profile("deliberate").model == "llama3.2:3b"
     assert live == ["qwen4"]
     saved = json.loads((tmp_path / "prefs.json").read_text())
     assert (saved["cursor"], saved["dry_run"], saved["advisor_when"], saved["advisor_view"], saved["advisor_model"],
-            saved["deliberate_model"]) == ("never", True, "ask", "window", "openrouter:anthropic/claude-opus-5.5",
-                                           "ollama:llama3.2:3b")
+            saved["deliberate_model"], saved["triage_model"]) == (
+        "never", True, "ask", "window", "openrouter:anthropic/claude-opus-5.5", "llama", "")
+    assert saved["models"]["llama"]["model"] == "llama3.2:3b"
+    assert "Careful brain" in a.remove_model("llama") and "llama" in s.models  # in use: kept
+    a.set_role("deliberate", "qwen4-think")
+    assert a.remove_model("llama") == "" and "llama" not in s.models
+    assert "llama" not in json.loads((tmp_path / "prefs.json").read_text())["models"]
     locked = SettingsActions(s, Prefs(dry_run=True), runner, control, None, None, True, log.append)
     locked.on_mode = lambda: modes.append("changed")
     locked.set_pref("dry_run", False)  # started with --dry-run: stays on for this run

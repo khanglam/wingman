@@ -1,6 +1,9 @@
 """Choices you make in the panel and the Settings window, remembered between launches in ~/.wingman/prefs.json.
 Command-line flags still win for that run; a choice left unset (None) falls back to the config file.
 
+`user_settings` is how every entry point loads its settings (live, run, chat, resume, doctor, models, practice): the
+config file, then the models added and the roles chosen in Settings. Only the benchmark reads the config file alone.
+
 API keys are never stored here: they are in the macOS Keychain (wingman.secrets)."""
 
 from __future__ import annotations
@@ -19,8 +22,12 @@ ADVISOR_VIEW = ("screen", "window")
 class Prefs:
     talk_key: str = "right_option"
     live_model: str | None = None        # Everyday brain (the reactive role); None: the config file's live_model
-    deliberate_model: str | None = None  # Careful brain (triage when needed, checking, second opinion)
+    deliberate_model: str | None = None  # Careful brain (lessons, skill names, a second opinion)
     coder_model: str | None = None       # Coder
+    triage_model: str | None = None      # Deciding (steps or a routine); "": the Everyday brain
+    verify_model: str | None = None      # Checking (is it really done); "": the Careful brain
+    models: dict = field(default_factory=dict)       # models added in Settings: {name: ModelProfile fields}
+    hidden_models: list = field(default_factory=list)  # built-in / config models left out of Settings' menus
     confirm: str | None = None
     show_transcript: bool = False
     speak_replies: bool = False
@@ -73,7 +80,30 @@ class Prefs:
             prefs.advisor_view = cls.advisor_view
         if not isinstance(prefs.advisor_model, str):
             prefs.advisor_model = ""
+        if not isinstance(prefs.models, dict):
+            prefs.models = {}
+        prefs.models = {str(k): v for k, v in prefs.models.items() if isinstance(v, dict)}
+        if not isinstance(prefs.hidden_models, list):
+            prefs.hidden_models = []
+        prefs._migrate_local_choices()
         return prefs
+
+    def _migrate_local_choices(self) -> None:
+        """Before the model list, a role could name a pulled Ollama model directly as "ollama:<model>". Such a choice
+        becomes an entry in the list, named by the model, and the role names that entry."""
+        from wingman.model_list import VISION_HINTS
+
+        for attr in ("live_model", "deliberate_model", "coder_model", "triage_model", "verify_model"):
+            value = getattr(self, attr)
+            if not (isinstance(value, str) and value.startswith("ollama:")):
+                continue
+            model = value.split(":", 1)[1]
+            if model not in self.models:
+                self.models[model] = {"provider": "ollama", "model": model,
+                                      "vision": any(h in model.lower() for h in VISION_HINTS)}
+                self.notes.append(f"{model} is now in the model list (Settings ▸ Models), where it can be edited or "
+                                  "removed.")
+            setattr(self, attr, model)
 
     def save(self, home: Path) -> None:
         home.mkdir(parents=True, exist_ok=True)
@@ -88,3 +118,19 @@ class Prefs:
         tmp = path.with_suffix(".json.tmp")
         tmp.write_text(json.dumps({**extra, **data}, indent=1))
         tmp.replace(path)
+
+
+def user_settings(config_path: Path | None = None):
+    """(settings, prefs, notes): the config file with what Settings chose applied on top (the models added there and
+    the roles); notes say what loading changed (a one-time migration, saved now) or could not use."""
+    from wingman.config import load_settings
+    from wingman.settings_model import apply_role_prefs
+
+    s = load_settings(config_path)
+    prefs = Prefs.load(s.home)
+    notes = list(prefs.notes)
+    if notes:
+        prefs.save(s.home)
+    notes += apply_role_prefs(s, prefs)
+    s.validate()
+    return s, prefs, notes

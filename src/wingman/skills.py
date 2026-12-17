@@ -14,11 +14,13 @@ import re
 import tempfile
 import threading
 import time
+from collections import Counter
 from dataclasses import asdict, dataclass, field, fields
 from pathlib import Path
 
 from wingman.actions import Action
 from wingman.grounding import find_targets
+from wingman.lessons import ADDRESS_LABEL, host_of, site_matches
 from wingman.routines import run_routine
 from wingman.runner import succeeded
 from wingman.world import Halt, Locator, World
@@ -52,6 +54,8 @@ class Skill:
     # What must be on screen before it replays, recorded when it was learned (files from before have none):
     needs: list | None = None  # [{"text", "role"}] it looks for and that were on screen then; None = not recorded
     window: str = ""           # the window title it was learned in
+    # Where it was learned: a page's host or "*.ext" (lessons.site_of), "" = anywhere in its app, None = not recorded
+    site: str | None = None
     setup: str = ""            # the goal that got its subject on screen first, when that was needed
     runs: int = 0
     successes: int = 0
@@ -70,6 +74,23 @@ class Skill:
         """Its first step opens the app or page it needs, so it does not matter which app is in front."""
         first = self.steps[0]["action"] if self.kind == "macro" and self.steps else {}
         return first.get("kind") in ("open_app", "open_url")
+
+    def fits(self, app: str, site: str, title: str) -> bool:
+        """May it run in this app, on this site, in this window? A skill learned on one site is for that site: on
+        another the page is different even when it does the same job. A skill from before sites were recorded keeps
+        to the window it was learned in wherever a site can be told (a browser page with a host); elsewhere, as
+        before, to its app."""
+        if self.starts_anywhere:
+            return True
+        if self.app and app and self.app.lower() != app.lower():
+            return False
+        if self.site is None:
+            return not (site and self.window) or page_title(self.window) == page_title(title)
+        return site_matches(self.site, site)
+
+    def where(self) -> str:
+        """Where it was learned, in words, for a refusal."""
+        return self.site or (f'the window "{self.window}"' if self.window else self.app or "another app")
 
     @property
     def targets(self) -> list[dict]:
@@ -120,6 +141,55 @@ class SkillRunResult:
 
 def normalize(text: str) -> str:
     return " ".join(_WORD.findall(text.lower()))
+
+
+_BROWSER_SUFFIX = re.compile(r"\s+[-–—]\s+(google chrome|chromium|microsoft edge|brave|arc|safari|(mozilla )?firefox)$",
+                             re.IGNORECASE)
+_CHROME_NOTE = re.compile(r"\s+[-–—]\s+high memory usage\b.*$", re.IGNORECASE)
+_UNREAD = re.compile(r"^\(\d+\+?\)\s*")
+
+
+def page_title(title: str) -> str:
+    """A window or tab title as the page names itself: without the browser's name, Chrome's "High memory usage - 512
+    MB" note and a leading unread count ("(3) Inbox - Gmail - Google Chrome" -> "inbox gmail")."""
+    t = _CHROME_NOTE.sub("", _BROWSER_SUFFIX.sub("", (title or "").strip()))
+    return normalize(_UNREAD.sub("", t))
+
+
+_TAB = re.compile(r'RadioButton label="([^"]*)" checked')
+_FIELD = re.compile(r'TextField label="([^"]*)" value="([^"]*)"')
+SITE_SIGHTINGS = 2   # a page title seen with one host at least this often ...
+SITE_SHARE = 0.8     # ... and that host this share of its sightings: the title's site
+PLACEHOLDER_TITLES = {"new tab", "untitled", "just a moment"}  # shown before any page: no site of their own
+
+
+def sites_by_title(runs: Path) -> dict[str, str]:
+    """Which site each page title was seen on, read from the step prompts kept in the run logs (the browser's
+    selected tab and its address field, in the same prompt). Only titles seen on one host clearly enough: a
+    half-loaded page shows the old title with the new address, and an address being typed is no host at all."""
+    seen: dict[str, Counter] = {}
+    for path in sorted(runs.glob("*/run.jsonl")) + sorted(runs.glob("*.jsonl")):
+        try:
+            lines = path.read_text(errors="replace").splitlines()
+        except OSError:
+            continue
+        for line in lines:
+            if '"event": "pass"' not in line:
+                continue
+            try:
+                prompt = str(json.loads(line).get("prompt") or "")
+            except ValueError:
+                continue
+            tabs = _TAB.findall(prompt)
+            hosts = [host_of(value) for label, value in _FIELD.findall(prompt) if ADDRESS_LABEL.search(label)]
+            if len(tabs) == 1 and hosts:
+                seen.setdefault(page_title(tabs[0]), Counter())[hosts[0]] += 1
+    out = {}
+    for title, hosts in seen.items():
+        host, n = hosts.most_common(1)[0]
+        if host and title not in PLACEHOLDER_TITLES and n >= SITE_SIGHTINGS and n >= SITE_SHARE * sum(hosts.values()):
+            out[title] = host
+    return out
 
 
 def slugify(text: str, limit: int = 40) -> str:
@@ -364,9 +434,10 @@ class SkillStore:
         return skill
 
     @_locked
-    def remember(self, name: str, setup: str = "", window: str = "") -> Skill | None:
-        """After a verified run: keep the setup goal that got its subject on screen and the window it worked in, where
-        the skill has none recorded yet (a skill learned before they were recorded). What is recorded stays."""
+    def remember(self, name: str, setup: str = "", window: str = "", site: str | None = None) -> Skill | None:
+        """After a verified run: keep the setup goal that got its subject on screen, the window it worked in and its
+        site, where the skill has none recorded yet (a skill learned before they were recorded). What is recorded
+        stays."""
         skill = self.get(name)
         if skill is None:
             return None
@@ -375,9 +446,29 @@ class SkillStore:
             if value and not getattr(skill, key):
                 setattr(skill, key, value)
                 changed = True
+        if skill.site is None and site is not None:
+            skill.site = site
+            changed = True
         if changed:
             self._write(skill)
         return skill
+
+    @_locked
+    def backfill_sites(self, runs: Path) -> list[Skill]:
+        """Skills from before sites were recorded get the site their window title was seen on in the run logs, once
+        that is clear (sites_by_title); the others stay as they are. Returns the skills given a site."""
+        legacy = [s for s in self.all() if s.site is None and s.window]
+        if not legacy:
+            return []
+        sites = sites_by_title(Path(runs))
+        done = []
+        for skill in legacy:
+            site = sites.get(page_title(skill.window))
+            if site:
+                skill.site = site
+                self._write(skill)
+                done.append(skill)
+        return done
 
     @_locked
     def save_memory(self, name: str, memory: dict) -> None:
@@ -388,12 +479,14 @@ class SkillStore:
 
     def exact(self, request: str, app: str = "") -> tuple[Skill, dict] | None:
         """An enabled skill learned from this very request (or from the same request with other parameter
-        values), with the arguments to run it with. Only skills for this app, or that open their own app."""
+        values), with the arguments to run it with. Only skills for this app, or that open their own app. A skill with a
+        parameter the request never gave a value for ("", what you typed while showing it) is not one: it is offered
+        to the brain, which supplies the value."""
         wanted = normalize(request)
         if not wanted:
             return None
-        usable = [s for s in self.all() if s.enabled and (not app or not s.app or s.app.lower() == app.lower()
-                                                           or s.starts_anywhere)]
+        usable = [s for s in self.all() if s.enabled and all(s.params.values())
+                  and (not app or not s.app or s.app.lower() == app.lower() or s.starts_anywhere)]
         for skill in usable:
             if normalize(skill.request) == wanted:
                 return skill, dict(skill.params)
@@ -404,15 +497,17 @@ class SkillStore:
                 return skill, _original_case(request, m.groupdict())
         return None
 
-    def candidates(self, request: str, app: str = "", limit: int = 6, this_app: bool = False) -> list[Skill]:
+    def candidates(self, request: str, app: str = "", limit: int = 6,
+                   here: tuple[str, str] | None = None) -> list[Skill]:
         """Enabled skills that look relevant to the request: words shared with the skill's request,
-        description and name, with a bonus for the same app."""
+        description and name, with a bonus for the same app. here: (site, window title) to offer only the skills
+        that fit this app, site and window (Skill.fits)."""
         words = _tokens(request)
         scored = []
         for skill in self.all():
             if not skill.enabled or skill.exact_only:  # it would repeat its own values for another request
                 continue
-            if this_app and app and skill.app and skill.app.lower() != app.lower() and not skill.starts_anywhere:
+            if here is not None and not skill.fits(app, *here):
                 continue
             theirs = _tokens(f"{skill.request} {skill.description} {skill.name.replace('_', ' ')}")
             overlap = len(words & theirs)
@@ -423,9 +518,9 @@ class SkillStore:
         scored.sort(key=lambda t: (-t[0], -t[1], t[2]))
         return [t[3] for t in scored[:limit]]
 
-    def for_prompt(self, request: str, app: str = "", limit: int = 6, this_app: bool = False) -> list[str]:
+    def for_prompt(self, request: str, app: str = "", limit: int = 6, here: tuple[str, str] | None = None) -> list[str]:
         return [f"{s.signature()}: {s.description or s.request} [{s.kind}, {s.record()}]"
-                for s in self.candidates(request, app, limit, this_app)]
+                for s in self.candidates(request, app, limit, here)]
 
 
 def version_history(skill: Skill) -> list[str]:

@@ -14,6 +14,7 @@ from wingman.control import Control
 from wingman.etiquette import ForegroundPolicy, UncoverPolicy, mac_executor
 from wingman.executor import DryRunExecutor
 from wingman.live.brains import make_brain
+from wingman.live.dictation import LiveWords
 from wingman.live.ears import Ears
 from wingman.live.protocol import reactive_profile
 from wingman.live.speech import Speaker
@@ -50,25 +51,20 @@ class ClickThrough:
 
 
 def run_panel_app(s: Settings, model: str | None, dry_run: bool, confirm_flag: str | None = None,
-                  say: bool = False, ui_choice: str | None = None) -> int:
-    """The panel app. ui_choice (--ui) wins over prefs, which win over the config file's `ui`: "popover" (the
-    menu-bar item with the task timeline and the marker) or "pill". Both get the same wiring below."""
+                  say: bool = False, ui_choice: str | None = None, notes: list[str] = ()) -> int:
+    """The panel app, on settings from prefs.user_settings (Settings' models and roles already applied; `notes` are
+    what loading them said, shown in the panel). ui_choice (--ui) wins over prefs, which win over the config file's
+    `ui`: "popover" (the menu-bar item with the task timeline and the marker) or "pill". Both get the same wiring."""
     from wingman.live import panel as ui
 
-    from wingman.settings_model import apply_role_prefs, profile_for
+    from wingman.model_list import can_fill
 
     prefs = Prefs.load(s.home)
-    notes = list(prefs.notes)  # what loading the prefs changed (a one-time migration), said once below
-    if notes:
-        prefs.save(s.home)
-    notes += apply_role_prefs(s, prefs)  # the Careful brain and Coder chosen in Settings
     try:
         talk_key = parse_talk_key(prefs.talk_key)
     except ValueError:
         talk_key = parse_talk_key("right_option")
     ask_mode = confirm_flag or prefs.confirm or s.confirm
-    if prefs.live_model:
-        profile_for(s, prefs.live_model)  # a local Ollama model chosen in Settings becomes a profile
     chosen = model or (prefs.live_model if prefs.live_model in s.models else None) or s.live_model
     profile = s.profile(chosen)
 
@@ -77,7 +73,8 @@ def run_panel_app(s: Settings, model: str | None, dry_run: bool, confirm_flag: s
     marker_on = s.marker if prefs.show_marker is None else prefs.show_marker
 
     ui.start_app()
-    models = [(name, p.provider == "mlx-omni") for name, p in sorted(s.models.items())]
+    models = [(name, p.provider == "mlx-omni") for name, p in sorted(s.models.items())
+              if name not in prefs.hidden_models and can_fill(p, "reactive")]
     if kind == "pill":
         panel = ui.Panel.alloc().initWithModels_current_askMode_talkLabel_showTranscript_(
             models, profile.name, ask_mode, talk_key.label, prefs.show_transcript)
@@ -171,7 +168,10 @@ def run_panel_app(s: Settings, model: str | None, dry_run: bool, confirm_flag: s
         on_partial=lambda a: with_session(lambda x: x.on_speech_partial(a)),
         on_end=lambda a: with_session(lambda x: x.on_speech_end(a)),
         on_level=lambda lvl: panel.set_level(max(lvl, 0.02) if ptt.holding else 0.0),
+        words=LiveWords(panel.dictate, log) if hasattr(panel, "dictate") else None,
     )
+    if ptt.words is not None:
+        ptt.words.prepare_in_background()
 
     def switch_model(name: str) -> None:
         prefs.live_model = name
@@ -311,6 +311,9 @@ def _load_brain(profile, log):
         return None
 
 
+ROLE_WORDS = {"deliberate": "careful brain", "coder": "coder", "triage": "deciding", "verify": "checking"}
+
+
 class SettingsActions:
     """What the Settings window reads and changes: the prefs (saved at once) and the running pieces they steer."""
 
@@ -348,14 +351,14 @@ class SettingsActions:
 
     # what it changes
     def set_role(self, role: str, value: str) -> None:
-        from wingman.settings_model import ROLE_SETTING, profile_for
+        from wingman.settings_model import ROLE_SETTING, SAME_AS
 
         if role == "advisor":
             self.prefs.advisor_model = value
             self.prefs.save(self.settings.home)
             self.log(f"⚙️  advisor: {value or 'none'}")
             return
-        if not value or profile_for(self.settings, value) is None:
+        if not (value in self.settings.models or (value == "" and role in SAME_AS)):
             return
         if role == "reactive":
             self.on_role_live(value)  # saves prefs.live_model and loads the brain
@@ -363,8 +366,48 @@ class SettingsActions:
         setattr(self.prefs, ROLE_SETTING[role], value)
         setattr(self.settings, ROLE_SETTING[role], value)
         self.prefs.save(self.settings.home)
-        self.log(f"⚙️  {'careful brain' if role == 'deliberate' else 'coder'}: {value}")
+        self.log(f"⚙️  {ROLE_WORDS[role]}: {value or SAME_AS[role].lower()}")
         self.on_roles_changed()
+
+    def add_model(self, name: str, spec: dict) -> str:
+        """Add a model to the list, or change one added in Settings. "" or what is wrong. A changed model that fills
+        a role is used from its next call (the Everyday brain is reloaded)."""
+        from wingman import model_list
+
+        replacing = name in self.prefs.models
+        problem = model_list.add(self.settings, self.prefs, name, spec)
+        if problem:
+            return problem
+        self.prefs.save(self.settings.home)
+        self.log(f"⚙️  model {'changed' if replacing else 'added'}: {name} ({spec.get('provider')} {spec.get('model')})")
+        if replacing:
+            self._reload_users(name)
+        return ""
+
+    def remove_model(self, name: str) -> str:
+        """Remove a model added in Settings, or hide a built-in / config one. "" or why it cannot be (in use)."""
+        from wingman import model_list
+
+        added = name in self.prefs.models
+        problem = model_list.remove(self.settings, self.prefs, name)
+        if problem:
+            return problem
+        self.prefs.save(self.settings.home)
+        self.log(f"⚙️  model {'removed' if added else 'hidden'}: {name}")
+        return ""
+
+    def unhide_model(self, name: str) -> None:
+        from wingman import model_list
+
+        model_list.unhide(self.prefs, name)
+        self.prefs.save(self.settings.home)
+
+    def _reload_users(self, name: str) -> None:
+        s = self.settings
+        if s.live_model == name:
+            self.on_role_live(name)
+        if name in (s.deliberate_model, s.coder_model, s.triage_model, s.verify_model):
+            self.on_roles_changed()
 
     def set_pref(self, name: str, value) -> None:
         p = self.prefs
@@ -393,13 +436,17 @@ class SettingsActions:
             self.on_talk_preset(value)
 
     def test(self, role: str) -> tuple[bool, str]:
-        from wingman.settings_model import current_role, profile_for, test_advisor, test_model
+        from wingman.settings_model import current_role, test_advisor, test_model
 
         if role == "advisor":
             if not self.prefs.advisor_model:
                 return False, "No advisor model is chosen."
             return test_advisor(self.prefs.advisor_model)
-        profile = profile_for(self.settings, current_role(self.settings, role))
+        name = current_role(self.settings, role)
+        if not name:
+            role = "reactive" if role == "triage" else "deliberate"
+            name = current_role(self.settings, role)
+        profile = self.settings.models.get(name)
         if profile is None:
             return False, "No model is chosen for this role."
         if profile.provider == "mlx-omni":

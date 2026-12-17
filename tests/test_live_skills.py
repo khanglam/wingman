@@ -122,14 +122,14 @@ def test_automate_success_is_verified_then_saved(tmp_path):
     app, count = counter_app()
     coder = FakeModel([count_to(3)], name="coder")
     sess, brain, logs = live_session(tmp_path, [[NOT_YET, {"action": "automate", "goal": "click Add until Count 3"}],
-                                                [COMPLETE]], app, coder=coder)
+                                                [COMPLETE]], app, coder=coder, triage="routine")
     sess.submit_text("count to three")
     run_until_idle(sess)
     assert count["n"] == 3 and '"action": "automate"' in brain.calls[0]["system"]
-    assert "REQUEST: click Add until Count 3" in coder.prompts[0][1]
+    assert "REQUEST: count to three" in coder.prompts[0][1]  # triage said routine: written for the request
     assert "ran a routine -> finished: the screen shows Count 3" in brain.calls[1]["prompt"]
     [skill] = SkillStore(tmp_path).all()
-    assert skill.kind == "routine" and skill.name == "click_add_until_count_3" and "Count 3" in skill.code
+    assert skill.kind == "routine" and skill.name == "count_three" and "Count 3" in skill.code
     assert (skill.runs, skill.successes) == (1, 1)
     [score] = scores(tmp_path)
     assert score["method"] == "routine" and score["success"] and score["models"]["coder"] == "coder"
@@ -140,7 +140,7 @@ def test_a_routine_that_raises_is_repaired_and_the_fixed_one_saved(tmp_path):
     broken = "```python\ndef run(w):\n    buttons = w.find(role='Button')\n    w.click(buttons[3])\n```"
     coder = FakeModel([broken, count_to(2)])
     sess, brain, logs = live_session(tmp_path, [[{"action": "automate", "goal": "count to 2"}], [COMPLETE]], app,
-                                     coder=coder)
+                                     coder=coder, triage="routine")
     sess.submit_text("count to 2")
     run_until_idle(sess)
     assert len(coder.prompts) == 2
@@ -157,7 +157,7 @@ def test_a_routine_that_claims_success_falsely_gets_one_more_repair(tmp_path):
     sess, brain, logs = live_session(tmp_path, [[{"action": "automate", "goal": "count to 2"}],
                                                 [{"check": "the count is still 0", "complete": False},
                                                  {"action": "click", "element": 1}],
-                                                [COMPLETE]], app, coder=coder)
+                                                [COMPLETE]], app, coder=coder, triage="routine")
     sess.submit_text("count to 2")
     run_until_idle(sess)
     assert "reported success but the request is not complete: the count is still 0" in coder.prompts[1][1]
@@ -165,7 +165,7 @@ def test_a_routine_that_claims_success_falsely_gets_one_more_repair(tmp_path):
     assert "Count 2" in SkillStore(tmp_path).all()[0].code
 
 
-def test_without_a_triage_verdict_it_escalates_to_a_routine_after_automate_after_passes(tmp_path):
+def test_without_a_triage_verdict_no_routine_is_written_however_many_passes(tmp_path):
     from wingman import author
 
     app, count = counter_app()
@@ -178,26 +178,38 @@ def test_without_a_triage_verdict_it_escalates_to_a_routine_after_automate_after
             return '{"complete": %s, "missing": "the count is not 4"}' % ("true" if count["n"] >= 4 else "false")
         return '{"lessons": []}'
 
-    sess, brain, logs = live_session(tmp_path, [[{"action": "click", "element": 1}], [{"action": "key", "keys": "tab"}],
+    click = [{"action": "click", "element": 1}]
+    sess, brain, logs = live_session(tmp_path, [click, [{"action": "key", "keys": "tab"}], click, click, click,
                                                 [COMPLETE]], app, coder=coder, deliberate=FakeModel(judge),
                                      automate_after=2, triage_always=True)
     sess.submit_text("count to four")
     run_until_idle(sess)
-    assert len(brain.calls) == 2 and count["n"] == 4  # the routine's finish was confirmed by the verifier
-    assert "ALREADY TRIED" in coder.prompts[0][1] and "Clicking “Add”" in coder.prompts[0][1]
-    assert any("asking for a routine" in l for l in logs)
-    assert SkillStore(tmp_path).all()[0].kind == "routine"
+    assert count["n"] == 4 and coder.prompts == [] and not any("asking for a routine" in l for l in logs)
+    assert scores(tmp_path)[0]["success"] and scores(tmp_path)[0]["method"] == "step"
 
 
-def test_escalates_to_a_routine_when_going_in_circles(tmp_path):
+def test_a_steps_task_going_in_circles_gets_advice_not_a_routine_then_stops_saying_what_it_tried(tmp_path):
+    from wingman import author
+
     app, count = counter_app()
     coder = FakeModel([count_to(5)])
-    sess, brain, logs = live_session(tmp_path, [[{"action": "click", "element": 1}]] * 3 + [[COMPLETE]], app,
-                                     coder=coder)
+
+    def judge(system, text):
+        if system == author.VERIFY_SYSTEM:
+            return '{"complete": false, "missing": "the count is not 5"}'
+        if system == author.RETHINK_SYSTEM:
+            return "Press Add once more, then check the count."
+        return '{"lessons": []}'
+
+    sess, brain, logs = live_session(tmp_path, [[{"action": "click", "element": 1}]] * 12, app, coder=coder,
+                                     deliberate=FakeModel(judge), rethinks=1)
     sess.submit_text("count to five")
     run_until_idle(sess)
-    assert count["n"] == 5 and any("repeating myself" in l for l in logs)
-    assert sess.skills.task is None and scores(tmp_path)[0]["success"]
+    assert coder.prompts == [] and not any("job for a routine" in l for l in logs)
+    assert any("asking for a second opinion" in l for l in logs)
+    end = [l for l in logs if l.startswith("🛑")][-1]
+    assert "I'm stuck:" in end and "Last tries:" in end and "Also tried: a second opinion." in end
+    assert not sess.task_active and scores(tmp_path)[0]["success"] is False
 
 
 def test_without_a_coder_going_in_circles_still_stops(tmp_path):
@@ -289,7 +301,8 @@ def test_speaking_halts_a_running_routine_without_a_repair(tmp_path):
     app, count = counter_app()
     forever = "```python\ndef run(w):\n    while True:\n        w.click(w.find(label='Add')[0])\n        w.wait(0.2)\n```"
     coder = FakeModel([forever, count_to(1)])
-    sess, brain, logs = live_session(tmp_path, [[{"action": "automate", "goal": "count forever"}]], app, coder=coder)
+    sess, brain, logs = live_session(tmp_path, [[{"action": "automate", "goal": "count forever"}]], app, coder=coder,
+                                     triage="routine")
 
     def barge_in(a):
         if count["n"] == 5:
@@ -306,7 +319,7 @@ def test_the_stop_button_ends_a_running_skill_and_the_task(tmp_path):
     app, count = counter_app()
     forever = "```python\ndef run(w):\n    while True:\n        w.click(w.find(label='Add')[0])\n```"
     sess, brain, logs = live_session(tmp_path, [[{"action": "automate", "goal": "count"}]], app,
-                                     coder=FakeModel([forever]))
+                                     coder=FakeModel([forever]), triage="routine")
     app.on_observe = lambda a: count["n"] == 3 and sess.stop_task()
     sess.submit_text("count")
     run_until_idle(sess)
@@ -323,7 +336,7 @@ def test_tic_tac_toe_end_to_end(tmp_path):
     sess, brain, logs = live_session(tmp_path, [
         [{"check": "an empty board, my turn", "complete": False}, {"action": "automate", "goal": request}],
         [{"check": "the page says X wins", "complete": True}],
-    ], game, coder=coder)
+    ], game, coder=coder, triage="routine")
     sess.submit_text(request)
     run_until_idle(sess)
     assert game.x_wins == 1 and game.status == "X wins"

@@ -64,7 +64,7 @@ def test_only_skills_for_this_app_are_offered(tmp_path):
     store = SkillStore(tmp_path)
     store.save(Skill(name="send_form", kind="macro", app="Google Chrome", request="send the form"))
     store.save(Skill(name="send_mail", kind="macro", app="Mail", request="send the form by mail"))
-    names = [l.split("(")[0] for l in store.for_prompt("send the form", "Google Chrome", this_app=True)]
+    names = [l.split("(")[0] for l in store.for_prompt("send the form", "Google Chrome", here=("", ""))]
     assert names == ["send_form"]
     assert len(store.for_prompt("send the form", "Google Chrome")) == 2
 

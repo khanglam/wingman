@@ -100,7 +100,7 @@ def test_hosted_roles_are_checked_by_their_key_without_a_call(tmp_path):
     s = settings(tmp_path, verify_model="claude")
     [verify] = by_name(run_checks(s, tmp_path / "c.toml", FakeProbes(keys=False)), "role verify")
     assert verify.ok is False and "ANTHROPIC_API_KEY is not set" in verify.detail
-    assert verify.fix == "export ANTHROPIC_API_KEY=..."
+    assert verify.fix == "save the key in Settings ▸ API keys, or export ANTHROPIC_API_KEY=..."
     [verify] = by_name(run_checks(s, tmp_path / "c.toml", FakeProbes()), "role verify")
     assert verify.ok and "API key set (not called)" in verify.detail
 

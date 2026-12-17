@@ -162,7 +162,8 @@ def test_a_dry_run_writes_no_routine_and_runs_no_saved_skill(tmp_path):
     app = FakeApp()
     app.add("AXButton", "Go")
     coder = FakeModel([])
-    sess, brain, logs = live_session(tmp_path, [[{"action": "automate", "goal": "play"}]], app, coder=coder)
+    sess, brain, logs = live_session(tmp_path, [[{"action": "automate", "goal": "play"}]], app, coder=coder,
+                                     triage="routine")
     sess.runner.mode = "dry_run"
     sess.submit_text("press go until it stops")
     run_until_idle(sess)

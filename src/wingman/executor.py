@@ -44,6 +44,9 @@ MODIFIER_FLAGS = {"Command": 0x100000, "Shift": 0x20000, "Alternate": 0x80000, "
 AX_MENU_MODIFIERS = {"Shift": 1, "Alternate": 2, "Control": 4}  # kAXMenuItemModifier*; cmd is implied
 CHAR_KEYCODES = {" ": 49, "\t": 48}
 FOREGROUND_ACTING_S = 0.1
+# A key posted to a window made main for it, before the previous main window is put back: a margin (Chrome took the
+# key 6 / 6 with no pause too; docs/experiments.md, "Return after typing into the address bar").
+KEY_LANDS_S = 0.05
 WHEEL_PX_PER_LINE = 120
 
 
@@ -136,22 +139,39 @@ class MacBackend:
         _timeout(ref)
         return AXUIElementSetAttributeValue(ref, attr, value) == 0
 
-    def make_key_target(self, t: Target) -> bool:
-        """Keys posted to a pid go to the app's main window: make the target's window main, then focus the
-        element in it. Neither activates the app. Setting AXMain alone is sometimes accepted but ignored; raising
-        the window within the app first makes it stick (it stays below the app you are in)."""
-        window = _ax(t.ref, "AXWindow")
-        if window is not None and not _is_main(window):
-            self.set_attr(window, "AXMain", True)
-            if not _is_main(window):
-                self.perform(window, "AXRaise")
+    @contextmanager
+    def key_target(self, t: Target):
+        """Keys posted to a pid go to the app's main window: make the target's window main, then focus the element
+        in it, and yield whether that worked. Neither activates the app. Setting AXMain alone is sometimes accepted
+        but ignored; raising the window within the app first makes it stick (it stays below the app you are in).
+        Afterwards the window that was main before is put back: you may be working in another window of the same
+        app, and the agent's must not stay over yours (docs/experiments.md, "Return after typing into the address
+        bar"). The element stays focused in its own window."""
+        with self._main_kept(t.pid):
+            window = _ax(t.ref, "AXWindow")
+            if window is not None and not _is_main(window):
                 self.set_attr(window, "AXMain", True)
-        ok = self.set_attr(t.ref, "AXFocused", True)
-        time.sleep(0.03)
-        # Some native fields accept the request and ignore it (a combo box's text): believe the read-back there.
-        # Not in web pages, where Chrome honours it but its read-back lags or freezes while the window is covered.
-        focused = None if t.web else _ax(t.ref, "AXFocused")
-        return ok and focused is not False and (window is None or _is_main(window))
+                if not _is_main(window):
+                    self.perform(window, "AXRaise")
+                    self.set_attr(window, "AXMain", True)
+            ok = self.set_attr(t.ref, "AXFocused", True)
+            time.sleep(0.03)
+            # Some native fields accept the request and ignore it (a combo box's text): believe the read-back there.
+            # Not in web pages, where Chrome honours it but its read-back lags or freezes while the window is covered.
+            focused = None if t.web else _ax(t.ref, "AXFocused")
+            yield ok and focused is not False and (window is None or _is_main(window))
+
+    @contextmanager
+    def _main_kept(self, pid: int | None):
+        """Put back the app's main window as it was, after a pause for keys posted meanwhile to land."""
+        before = _ax(AXApp(pid), "AXMainWindow") if pid is not None else None
+        try:
+            yield
+        finally:
+            if before is not None and not _is_main(before):
+                time.sleep(KEY_LANDS_S)
+                self.perform(before, "AXRaise")
+                self.set_attr(before, "AXMain", True)
 
     def menu_item(self, pid: int, char: str, mods: list[str]):
         """The enabled menu item whose shortcut is cmd + `mods` + `char`, or None."""
@@ -395,8 +415,9 @@ class MacBackend:
 
     @contextmanager
     def foreground(self, t: Target):
-        """Bring the target (and its window, when known) to the front for real input. Afterwards put the pointer
-        back and, if you were in another app and nothing has moved focus since, return to it."""
+        """Bring the target (and its window, when known) to the front for real input. Afterwards put the app's main
+        window back, the pointer back and, if you were in another app and nothing has moved focus since, return to
+        it."""
         import Quartz
 
         from wingman.perception import frontmost_app
@@ -404,14 +425,15 @@ class MacBackend:
         home = Quartz.CGEventGetLocation(Quartz.CGEventCreate(None))
         previous = frontmost_app()[1]
         activated = False
-        if t.ref is not None and (window := _ax(t.ref, "AXWindow")) is not None:
-            self.perform(window, "AXRaise")  # the app may have other windows in front of the target's
-            self.set_attr(window, "AXMain", True)
-        if t.pid is not None and previous != t.pid:
-            _activate(t.pid)
-            activated = True
         try:
-            yield
+            with self._main_kept(t.pid):  # your window of the same app comes back in front afterwards
+                if t.ref is not None and (window := _ax(t.ref, "AXWindow")) is not None:
+                    self.perform(window, "AXRaise")  # the app may have other windows in front of the target's
+                    self.set_attr(window, "AXMain", True)
+                if t.pid is not None and previous != t.pid:
+                    _activate(t.pid)
+                    activated = True
+                yield
         finally:
             if self.restore_cursor:
                 Quartz.CGWarpMouseCursorPosition((home.x, home.y))

@@ -1809,3 +1809,154 @@ captured from or done to the desktop):
 **Not run on the real desktop**: any long task, the grind benchmark, a checkpoint against a real screen, Vision on a
 real window capture, a real crash and resume, an Ollama restart mid-task, hours of uptime, the Settings Memory changes
 on screen. Whether play improves over a real session is not known. Fakes only for the session tests (991 tests pass).
+
+## 2026-12-17 (night): Return after typing into the address bar, and polite requests taken for questions
+
+From a real run (14:44, "In Chrome, can you try navigating to the same human benchmark test and see if you can get
+under 500 milliseconds?"). It ended "I could not find that by reading this page ... and would have to keep using
+your cursor; it shows: "Back"; "Forward"; "Reload"; "Home"".
+
+- *A request taken for a question.* Triage said "steps", but `is_question()` also said yes for any request ending in
+  "?" or starting with "can/could/will/would". After two actions with the real cursor, the question rule stopped the
+  task with what the page shows (the browser's toolbar, as the page had no web area). The same rule kept a done
+  claim after "can you ... ?" from being checked. Now triage's verdict decides when there is one, and otherwise the
+  triage gate's own reading (`author.asks_question`: polite openings stripped, then "what / how / is / tell me ...").
+  "It shows" lists the page's texts, not the toolbar.
+- *Return after typing a URL did not navigate.* Passes 8-10 set the URL into "Address and search bar" (`ax_value`)
+  and posted Return to the pid; the bar kept the text, the page never changed, every action said "ok". Setting
+  AXValue does not focus a field, and keys posted to the app go to its focused element: the page, after the user
+  had taken over. Measured on a test Chrome of my own (own `--user-data-dir`, in the background, the user's app in
+  front throughout; a local http server's log as the sign that Chrome requested the typed URL, since the title of a
+  covered window lags): the page focused, then type + Return as before: 0 / 6 navigated; the same with Return aimed
+  at the bar (focused first): 6 / 6; the bar already focused: 6 / 6. Through `ActionRunner` with real reads (type by
+  element, then a bare `{"action": "key", "keys": "Return"}`): 6 / 6. Fix: a plain key (no modifier) right after a
+  type is aimed at the field typed into, found again in the current read by role and label; anything else in
+  between (a wait aside), another app, or a shortcut, and the key goes where the focus is, as before.
+- *The agent's window over yours.* Making the field's window main (AXMain, AXRaise) for that key raised it over a
+  window of the same Chrome you work in: two windows of the test Chrome, the "user" one in front, type + Return into
+  the other's address bar: the agent's window ended on top and main 6 / 6, both with Chrome in the background and
+  with Chrome the frontmost app (the front app itself never changed). AXConfirm on the address bar (no raise)
+  returned success and navigated 0 / 6. Now the window that was main is put back right after the key
+  (`keep_main`): navigated 6 / 6 and the user's window on top and main afterwards 6 / 6, in both cases; with no
+  pause before putting it back also 6 / 6 (background). The agent's window is still in front for about 0.1 s.
+  One rule for every key path: the backend has a single `key_target(t)` (make the window main, focus the element,
+  put the previous main window back on exit), used by keys, typing by keys, select-all keys, scroll keys, a field
+  clicked by focusing it, a web <select> chosen by typing, and the foreground lane (`foreground` puts the main
+  window back too). Recheck, typing a URL by keys (`pid_keys`) into the agent's window, then Return: navigated 6 / 6
+  with Chrome in the background and 6 / 6 frontmost; 0.6 s after typing, the user's window was on top, main and
+  focused 6 / 6, and on top after Return 12 / 12.
+- *Did the page change?* Not added as a check: on the covered test window Chrome's Reload button never showed
+  "Stop" during a load, the bar kept focus after a navigation, and the title lagged by up to 3 s, so none of these
+  tells a load from a no-op reliably.
+- *Not changed: routing to `open_url`.* `open_url` runs `open <url>`: the default browser, a new tab, perhaps another
+  browser or profile than the window being worked in. Typing into the address bar now navigates the tab in front, so
+  no prompt change was made (none measured).
+- *The URL.* The model guessed "/reaction/test"; the earlier run (12:58) had opened
+  humanbenchmark.com/tests/reactiontime, but it was stopped with Esc Esc, so nothing was learned, and `wingman live`
+  was restarted at 14:36, so triage had no previous request (`"previous": null`). lessons.json is still the legacy
+  list: no lesson names the site, and none of the legacy lessons passes `prompt_eligible`, hence no LESSONS block.
+- *Seen, not fixed:* after the first navigation the page had no web area in any later read (passes 4-11). The test
+  window shows the same when covered (`page=False` after a navigation through the bar), the known behaviour of a
+  covered Chrome window; whether the user's window was covered then is not known.
+
+## 2026-12-17 (night): words while you speak, and log lines you can read
+
+**Words while you speak.** Before, holding the talk key showed only "Listening" in the header and a red mic; the ask
+box kept its placeholder, and the words appeared only as the card's title after release and Whisper. For a brain
+that cannot hear audio, the partial audio sent every second was dropped (the early pass runs only for brains that
+hear audio).
+
+Measured with recorded phrases (`say -o`, five sentences, 4.3-7.0 s, 16 kHz), fed at real-time pace in 30 ms blocks
+like the microphone (scratchpad `stt/bench.py`; the real LiveWords inside the real PushToTalk in `stt/e2e.py`):
+
+| | first words shown | updates while speaking | final text after release | word error of the final text | CPU |
+|---|---|---|---|---|---|
+| Apple SFSpeechRecognizer, on-device, partial results | 0.55-0.78 s after speech starts (0.8-0.97 s after the press, end to end) | 3.1-3.9 a second, one word at a time | 0.04-0.07 s | 3.6% mean: "opened" for "open" (twice), "side" for "site" | ~0.07 CPU-s per second of speech, including the speech daemons; no GPU |
+| Whisper large-v3-turbo on the growing audio, every 0.5 s | ~0.5 s, in chunks | 1.1-2.0 a second, whole phrases | 0.26 s | 0% | 250 ms of GPU per update: half the GPU while you talk, competing with the local brain |
+| Same, every 1.0 s | ~0.75 s | 0.8-1.0 a second | 0.26 s | 0% | 250 ms of GPU each second |
+
+One cold start of the Apple recogniser (the first use in a while) took 2.6 s to its first word; afterwards
+0.8-0.97 s, also after 2 minutes idle. No permission prompt appeared: `SFSpeechRecognizer.authorizationStatus()` stays
+"not determined" and on-device recognition still runs (macOS 27.2, from the terminal).
+
+Chosen: Apple's recogniser for the words shown while you speak (word by word, nearly free, off the GPU), Whisper
+for the request as before (it got every word right; Apple's errors change meaning). `live/dictation.py`: LiveWords
+gets each push-to-talk block, so there is one microphone stream; `Dictation` (no AppKit) is what the box shows:
+listening, partial words (whole words unchanged since the last update firm, the rest lighter), released (the last
+words stay), final (Whisper's text, from a panel-only `heard` event), cleared when the request is taken. Words from
+other threads are coalesced to the newest before the main thread draws them,
+and the field is read-only meanwhile. The box grows with its text, typed or spoken, up to four lines (past that
+its newest lines stay in view, after "…"), easing to each new height in 0.16 s with the card moving along with its
+bottom edge, and shrinks back once the request is sent. A brain
+that hears audio gets the live words as the card's title instead of "Listening". The recogniser is woken at launch
+with half a second of silence. The early pass on partial audio is unchanged.
+
+**Log lines cut off.** Three causes. The timeline cut the text itself: "Said:" at 80 characters, the result at 220,
+the title at 60. The card allowed two lines for everything. And heights were measured with
+`boundingRectWithSize` while the label draws with its cell's padding, so a text measured as four lines needed five,
+and its last line was cut. Now the timeline keeps the words whole; a line wraps to two lines, what it said and the
+result to four, and a click opens a cut-off line in full (the title: two lines, click for all); heights come from
+the label's own cell (`drawing.text_height`), so each label is exactly as tall as it draws. Rendered offscreen
+(window image, never shown): the 12:58-style run with long "Said:" and "Couldn't finish" lines, closed and opened,
+dark and light; the ask box listening, partial, refined, two lines, four lines with the start cut, final,
+submitted, and typed text over three lines.
+
+Not verified: the live microphone (the recogniser was fed files), the panel on screen while you talk, and a real
+`wingman live` with the new pieces.
+
+## 2026-12-17 (night): cloud models in any role, and a model list Settings can edit
+
+The Settings dropdown labelled the local Ollama's cloud tags as local: "deepseek-v3.1:671b-cloud (local, 0 MB)",
+"qwen3-coder:480b-cloud (local, 0 MB)". The local Ollama 0.40.21's `/api/tags` says what they are: each has
+`"remote_host": "https://ollama.com:443"`, a size of a few hundred bytes, and `capabilities` (`completion`, `tools`,
+`thinking`; no `vision`). `ModelProfile.local` now calls such a tag (`…:cloud`, `…-cloud`) cloud: labels, the "Nothing
+leaves it" line (now only for models that really run here), a cloud call's retry and error words, and no extra
+prompt-prefix call (a cache on this Mac only).
+
+**Ollama Cloud, checked with the saved key** (Keychain, never printed): `GET https://ollama.com/api/tags` with
+`Authorization: Bearer <key>` returned 29 models, each with `capabilities`; 27 can answer a prompt (two are
+`decision` classifiers). 18 read images (deepseek-v4.1-flash and two dated variants, gemma4:31b, glm-5.3-flash,
+glm-5.4, hy4, inkling-2-small, kimi-k2.6, kimi-k2.7-code, kimi-k3, kimi-k3.1-pro, mimo-v2.6-flash, mimo-v2.6-pro,
+minimax-m3, minimax-m3.1-flash, mistral-large-4, muse-spark-open); 9 are text only (beam, deepseek-v4-pro:0813, ergo,
+glm-5.2, glm-5.3, gpt-oss:20b and 120b, nemotron-3-super and -ultra).
+
+**No latency could be measured.** Three tiny calls through Settings' Test path (`/api/chat`, thinking off):
+gemma4:31b and kimi-k2.6 with a 64 px red square, minimax-m3.1-flash text only. All three returned HTTP 402, "Add usage
+credits or subscribe": the account behind the key has no credits. The two cloud tags pulled into the local Ollama
+returned HTTP 410: both models were retired on 2026-07-15. Both errors are now said plainly ("Ollama Cloud says the
+account is out of credits", "Ollama has retired the model …"). First-token latency for a cloud Everyday brain is
+still to be measured once the account has credits.
+
+## 2026-12-17 (night): skills are for where they were learned; routines only where needed; HTTPS trusts the Mac
+
+**The run** (`runs/20261217-145643-can-you-try-to-navigate-in-chrome-a-new`): "navigate in Chrome a new tab to play
+tic-tac-toe against an easy bot". Stepping reached playtictactoe.org; the step prompt offered `play_tictactoe_until_win`
+(learned on data.bangtech.com, recorded with `app: ""` and only a window title, so the app filter let it through
+everywhere). The brain called it; it found no 9-square board and gave up (0 actions). `_repair_saved` then repaired
+it for 285 s: 6 routine attempts, 100+ clicks with the user's cursor on a board it could not read. The advisor's code
+call failed with `CERTIFICATE_VERIFY_FAILED`: ollama.com is re-signed here by a corporate inspection CA the macOS
+Keychain trusts and Python's bundled list does not (api.openai.com is not intercepted). The skill stayed at v1; its
+failed run was counted (fail_streak 1).
+
+**Changes.**
+- A skill keeps its site (`Skill.site`: host, "*.ext", "" = the whole app, None = not recorded) and `Skill.fits(app,
+  site, title)` decides where it is offered (step prompt), replayed (fast path; off its site it runs its kept setup,
+  else is stepped) and run (`run_skill` refuses off-site: no run, no count, no repair). New routines and macros save
+  the site (a routine's from its program's last read, so a task with no pass has one). Old skills: the site is read
+  from the run logs at session start (tab title and address in the same step prompt; a title seen with one host at
+  least twice and 80 % of its sightings; placeholders like "New Tab" never). On this Mac that gives
+  `play_tictactoe_until_win` data.bangtech.com. Without that evidence they keep to their window title, compared
+  without the browser's name, unread counts and Chrome's "High memory usage" note.
+- Routines only in a task that needs one (`Task.realtime`: triaged "routine", or a saved routine replayed for its own
+  request). `automate()` refuses otherwise; the ladder for a stepped task is advice (the cloud advisor when set up,
+  else the local deliberate model), then a stop that says what it is stuck on, why it stopped, its last tries and
+  the help it got. A saved routine that fails in a stepped task is not repaired. The brain's own `automate` line stays
+  ("a timed task: it must react within a second", unchanged, so no prompt measurement was needed): with no triage
+  yet it triages, and "steps" is told to carry on step by step. Removed: the unchanged-pass escalation
+  (`UNCHANGED_PASSES`, `_unchanged_passes`).
+- Every outbound HTTPS client verifies against the macOS trust store (`truststore`, `net.py`); a certificate failure
+  is said as such and not retried. Checked against the real network: `GET https://ollama.com` 200 through `net.get`;
+  Ollama Cloud `check_reachable` "ready"; a `complete()` got past TLS and was answered HTTP 402 (the account behind
+  the saved key has no credits).
+
+Not verified: a live `wingman live` run of the same request after these changes.

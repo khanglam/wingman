@@ -1,6 +1,7 @@
-"""A request triaged as steps is never handed to a routine for its number of passes, only for passes that change
-nothing; before any hand-over the verifier is asked whether it is already done; "element": [6] is element 6; an
-action line that cannot be carried out is reported back. The calc run that failed this way, replayed. Fakes only."""
+"""A request triaged as steps is never handed to a routine, however many passes and whether or not they change
+anything; before any hand-over (a task that needs a routine) the verifier is asked whether it is already done;
+"element": [6] is element 6; an action line that cannot be carried out is reported back. The calc run that failed
+this way, replayed. Fakes only."""
 
 import pytest
 
@@ -50,29 +51,29 @@ def test_the_calc_run_eight_single_click_passes_ends_verified_with_no_routine(tm
 
 def test_before_handing_over_to_a_routine_the_verifier_is_asked_if_it_is_already_done(tmp_path):
     app = FakeApp(name="Counter")
-    app.add("AXButton", "Refresh")  # changes nothing
     app.add("AXStaticText", "Count 9")
     coder = FakeModel([], name="coder")
-    sess, brain, logs = live_session(tmp_path, [[{"action": "click", "element": 1}]] * 4, app, coder=coder,
+    sess, brain, logs = live_session(tmp_path, [], app, coder=coder,
                                      deliberate=FakeModel(judge_for(app, lambda a: True)))
-    sess.submit_text("make the counter show 9")
-    run_until_idle(sess)
+    task = sess.skills._task()
+    task.requests, task.realtime, task.actions = ["make the counter show 9"], True, 1
+    assert sess.skills.escalate() == 0
     assert coder.prompts == []  # it was already done: nothing was written
-    assert sess.skills.last_score["success"] and not sess.task_active
+    assert not sess.task_active
 
 
-def test_a_steps_task_whose_passes_change_nothing_does_go_to_a_routine(tmp_path):
+def test_a_steps_task_whose_passes_change_nothing_gets_advice_and_stops_with_no_routine(tmp_path):
     app = FakeApp(name="Counter")
     for label in ("A", "B", "C"):
         app.add("AXButton", label)  # none of them changes anything
     coder = FakeModel(['```python\ndef run(w):\n    w.fail("cannot")\n```'], name="coder")
-    passes = [[{"action": "click", "element": i}] for i in (1, 2, 3, 1)] + [[{"action": "done", "summary": "x",
-                                                                           "success": False}]]
-    sess, _, logs = live_session(tmp_path, passes, app, coder=coder, routine_attempts=1, rethinks=0,
+    passes = [[{"action": "click", "element": i}] for i in (1, 2, 3)] * 4
+    sess, _, logs = live_session(tmp_path, passes, app, coder=coder, rethinks=1,
                                  deliberate=FakeModel(judge_for(app, lambda a: False)))
     sess.submit_text("make it say ok")
-    run_until_idle(sess)
-    assert any("asking for a routine" in line for line in logs) and coder.prompts
+    run_until_idle(sess, limit=100)
+    assert coder.prompts == [] and not any("routine" in line for line in logs)
+    assert not sess.task_active and sess.skills.last_score["success"] is False
 
 
 def test_an_element_written_as_a_one_item_list_is_that_element():

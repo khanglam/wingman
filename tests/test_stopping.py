@@ -94,7 +94,7 @@ def test_a_stop_ends_the_model_call_in_flight_within_a_second(tmp_path, kind):
         deliberate = blocked = Blocking(answers, block={author.TRIAGE_SYSTEM})
         passes, request = [], "press Add once"
     sess, brain, _ = live_session(tmp_path, passes, app, coder=coder, deliberate=deliberate,
-                                  triage_always=kind == "triage")
+                                  triage_always=kind != "verifier", triage="routine" if kind == "coder" else None)
     assert stop_while(sess, blocked, request) < 1.0
     blocked.block.clear()
     next_request_works(sess, brain, app)

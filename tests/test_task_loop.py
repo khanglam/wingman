@@ -147,7 +147,7 @@ def test_a_routines_success_is_verified_and_ends_the_task_without_a_pass(tmp_pat
     app, count = counter_app()
     deliberate = judge(verdicts=[(True, 'the counter shows "Count 3"', "")])
     sess, brain, logs = live_session(tmp_path, [[{"action": "automate", "goal": "count to 3"}]], app,
-                                     coder=FakeModel([COUNT_TO_3]), deliberate=deliberate)
+                                     coder=FakeModel([COUNT_TO_3]), deliberate=deliberate, triage="routine")
     sess.submit_text("count to three")
     run_until_idle(sess)
     assert len(brain.calls) == 1 and count["n"] == 3
@@ -162,7 +162,7 @@ def test_a_routine_the_verifier_rejects_is_repaired_with_what_is_missing(tmp_pat
     coder = FakeModel([liar, COUNT_TO_3])
     deliberate = judge(verdicts=[(False, "", 'the counter still shows "Count 0"'), (True, "Count 3", "")])
     sess, brain, logs = live_session(tmp_path, [[{"action": "automate", "goal": "count to 3"}]], app, coder=coder,
-                                     deliberate=deliberate)
+                                     deliberate=deliberate, triage="routine")
     sess.submit_text("count to three")
     run_until_idle(sess)
     assert 'the request is not complete: the counter still shows "Count 0"' in coder.prompts[1][1]
@@ -194,13 +194,15 @@ def test_empty_passes_wait_for_the_screen_then_go_on(tmp_path):
     assert count["n"] == 2 and len(brain.calls) == 4 and any(l.startswith("✅") for l in logs)
 
 
-def test_three_empty_passes_go_to_the_ladder(tmp_path):
+def test_three_empty_passes_go_to_the_ladder_which_writes_no_routine_for_a_steps_task(tmp_path):
     app, count = counter_app()
+    coder = FakeModel([COUNT_TO_3])
     sess, brain, logs = live_session(tmp_path, [[{"action": "click", "element": 1}], [], [], [], [COMPLETE]], app,
-                                     coder=FakeModel([COUNT_TO_3]))
+                                     coder=coder)
     sess.submit_text("count to three")
     run_until_idle(sess)
-    assert count["n"] == 3 and not sess.task_active  # the routine did it after three empty passes
+    assert coder.prompts == [] and count["n"] == 1 and not sess.task_active
+    assert any("I found nothing more to do, but the request does not look complete" in l for l in logs)
 
 
 def test_without_anything_to_escalate_to_it_stops_and_says_why(tmp_path):
@@ -342,7 +344,7 @@ def test_every_routine_attempt_is_written_to_the_run_log(tmp_path):
     app, count = counter_app()
     broken = fence("def run(w):\n    w.fail('no idea')")
     sess, brain, logs = live_session(tmp_path, [[{"action": "automate", "goal": "count to 3"}], [COMPLETE]], app,
-                                     coder=FakeModel([broken, COUNT_TO_3]))
+                                     coder=FakeModel([broken, COUNT_TO_3]), triage="routine")
     sess.run_log = RunLog(tmp_path / "run.jsonl")
     sess.submit_text("count to three")
     run_until_idle(sess)
@@ -350,7 +352,14 @@ def test_every_routine_attempt_is_written_to_the_run_log(tmp_path):
     attempts = [e for e in events if e.get("event") == "routine_attempt"]
     assert [a["ended"] for a in attempts] == ["gave up", "done"]
     assert attempts[0]["problem"] == "your program gave up at line 2 with: no idea" and "w.fail" in attempts[0]["code"]
-    assert attempts[1]["actions"] == 3 and attempts[1]["goal"] == "count to 3"
+    assert attempts[1]["actions"] == 3 and attempts[1]["goal"] == "count to three"
+
+
+def triaging_coder(programs):
+    """A coder that is also the triager, and calls every task one that needs a routine."""
+    programs = list(programs)
+    return FakeModel(lambda system, text: '{"kind": "routine", "reason": "fake"}' if system == author.TRIAGE_SYSTEM
+                     else programs.pop(0))
 
 
 def test_a_headless_run_keeps_its_log_run_log_and_routine_attempts(tmp_path):
@@ -359,10 +368,10 @@ def test_a_headless_run_keeps_its_log_run_log_and_routine_attempts(tmp_path):
 
     app, count = counter_app()
     app.name, app.pid = "Google Chrome", 42
-    agent = HeadlessAgent(Settings(home=tmp_path), log=lambda *_: None,
+    agent = HeadlessAgent(Settings(home=tmp_path, scout=False), log=lambda *_: None,
                           brain=ScriptedBrain([[{"action": "automate", "goal": "count to 3"}], [COMPLETE]]),
                           observer=app, executor=app, screen=FakeScreen(), control=Control(),
-                          clients=(None, FakeModel([fence("def run(w):\n    w.fail('hm')"), COUNT_TO_3])),
+                          clients=(None, triaging_coder([fence("def run(w):\n    w.fail('hm')"), COUNT_TO_3])),
                           frontmost=lambda: ("Google Chrome", 42), poll=0.005)
     try:
         info = agent.run("count to three", timeout=10, keep=tmp_path / "keep")
@@ -373,7 +382,7 @@ def test_a_headless_run_keeps_its_log_run_log_and_routine_attempts(tmp_path):
     assert "ran a routine -> finished" in (keep / "agent.log").read_text()
     assert '"event": "routine_attempt"' in (keep / "run.jsonl").read_text()
     first = (keep / "routines" / "attempt-01.py").read_text()
-    assert first.startswith("# goal: count to 3\n# ended: gave up\n# problem: your program gave up at line 2")
+    assert first.startswith("# goal: count to three\n# ended: gave up\n# problem: your program gave up at line 2")
     assert "w.fail('hm')" in first and (keep / "routines" / "attempt-02.py").exists()
 
 

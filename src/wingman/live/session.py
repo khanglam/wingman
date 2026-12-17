@@ -34,7 +34,8 @@ from wingman.actions import POINTER_KINDS, Action
 from wingman.config import Settings
 from wingman.control import Control
 from wingman.live import change, instant
-from wingman.live.protocol import (EARLY_SAFE_KINDS, QUESTION, SCREEN_REPLACING_KINDS, Automate, Check, Find,
+from wingman.live.demonstration import Demonstration
+from wingman.live.protocol import (EARLY_SAFE_KINDS, SCREEN_REPLACING_KINDS, Automate, Check, Find,
                                    Heard, Invalid, LiveContext, Look, Say, SkillCall, Unknown, Watch, lines,
                                    live_system_prompt, parse_line, step_elements)
 from wingman.live.keepawake import KeepAwake
@@ -49,6 +50,7 @@ from wingman.runs import run_dir, write_attempts
 from wingman.world import Halt
 
 MAX_PENDING_AUDIO_S = 30.0
+CONTROL_AUDIO_S = 3.0  # speech this short may be a control phrase ("stop", "watch me"): read before a brain hears it
 RECENT_CAP, RECENT_KEEP = 400, 200  # the action history: past the cap the oldest lines go, down to the keep
 REQUESTS_CAP = 50
 # A failure that may pass: no connection, a local server restarting or loading the model, a dropped stream
@@ -119,7 +121,6 @@ class LiveSession:
         self._full_next = False  # ... and for the browser's own UI too
         self._last_stable: str | None = None  # the stable part of the last prompt: a change means a new prefix read
         self._empty_passes = 0  # passes in a row in which the brain did nothing
-        self._unchanged_passes = 0  # passes in a row whose actions changed nothing in the app
         self._instant_text: str | None = None  # a new request, tried against the instant table before anything else
         self.apps: Callable[[], list[str]] = instant.installed_apps  # app names for "open <app>" (a seam for tests)
         self._tabs_opened: dict[int, int] = {}  # browser pid -> tabs Wingman opened there (cmd+t, cmd+n, open_url)
@@ -156,6 +157,7 @@ class LiveSession:
             foreground.where = self.current_title
         self.skills = SkillDriver(self, skills, memory, deliberate, coder, triager, verifier, coder_deep,
                                   advisor=advisor)  # advisor: the cloud advisor (advisor.py); None = from Settings
+        self.demo = Demonstration(self)  # "watch me": you show it how, it stops acting and learns from what it saw
         # Surviving hours: the Mac stays awake while a task runs; failures are retried, then pause a long task
         self.keep_awake = KeepAwake(log=self.detail) if settings.keep_awake else None
         self._fail_streak = 0
@@ -190,10 +192,15 @@ class LiveSession:
         self.events.put(("brain", brain))
 
     def stop_task(self) -> None:
-        """The panel's stop button: same as Esc Esc. A model call in flight ends within a tenth of a second."""
+        """The panel's stop button: same as Esc Esc, except while it watches you show it how, when it throws away what
+        it saw (Esc Esc keeps it: Esc is a common key in apps). A model call in flight ends within a tenth of a
+        second."""
         self.stops += 1
         self.cancel.set()
-        self.control.killed.set()
+        if self.demo.active:
+            self.events.put(("discard", None))
+        else:
+            self.control.killed.set()
 
     def _plan_checked(self, item: Action, problem: str) -> None:
         """Record each time the bare-number safety net had a plan to compare with, and whether it stopped the action
@@ -291,6 +298,9 @@ class LiveSession:
         if self.control.killed.is_set():
             self.stops += 1
             self.control.reset()
+            if self.demo.active:  # Esc is common in apps: it ends watching, and what was shown is kept
+                self.demo.finish("you pressed Esc twice")
+                return
             self._end_task("stopped: you pressed Esc twice")
             return
         try:
@@ -302,6 +312,9 @@ class LiveSession:
             self._failure("reading the screen", e)
 
     def _work(self) -> None:
+        if self.demo.active:  # it is watching you: no pass, no action
+            self.demo.tick()
+            return
         if self.control.paused.is_set():
             if self.task_active and not self._paused_announced:
                 self.log("⏸  paused: you took over. Talk or type to redirect, or press resume.")
@@ -373,11 +386,14 @@ class LiveSession:
                     self._want_early = True
             elif kind == "speech":
                 self.partial_audio = None
-                if self.brain.hears_audio:
+                if self.brain.hears_audio and not self.demo.active:
+                    if self._spoken_control(payload):
+                        continue
                     self.pending_audio.append(payload)
                     self._new_instruction()
                     continue
                 text = self._transcribe(payload)
+                self._notify({"event": "heard", "text": text})  # the ask box swaps its live words for these
                 if text and self._control(text):
                     continue
                 if text:
@@ -401,6 +417,12 @@ class LiveSession:
                         future.set_result(fn())
                     except Exception as e:  # noqa: BLE001 - handed to whoever waits on it
                         future.set_exception(e)
+            elif kind == "resume" and self.demo.active:
+                self.demo.finish("you pressed resume")
+            elif kind == "discard" and self.demo.active:
+                self.demo.cancel("you pressed Stop")
+                if self.task_active:
+                    self._end_task("stopped: you pressed Stop")
             elif kind == "resume":
                 self.control.reset()
                 self._paused_announced = False
@@ -415,6 +437,18 @@ class LiveSession:
                 if self.task_active:
                     self.log("▶️  resuming" + self._took_over_note())
                     self._want_full = True
+
+    def _spoken_control(self, audio) -> bool:
+        """For a brain that hears audio itself: a short utterance is transcribed first (about 0.1 s with Whisper), so
+        "stop", "watch me", "remember ..." said aloud are acted on as when typed. True if it was one of those."""
+        if self.ears is None or len(audio) > CONTROL_AUDIO_S * 16000:
+            return False
+        try:
+            text = self.ears.transcribe(audio)
+        except Exception as e:  # noqa: BLE001 - the brain still hears the audio
+            self.detail(f"(could not read a short utterance for control words: {e})")
+            return False
+        return bool(text) and self._control(text)
 
     def _transcribe(self, audio) -> str:
         if self.ears is None:
@@ -447,7 +481,7 @@ class LiveSession:
         self._paused_announced = False
         self.task_active = True
         self.steps = 0
-        self._empty_passes = self._unchanged_passes = 0
+        self._empty_passes = 0
         self._want_full = True
         self._instant_text = text if (text and not was_active) else None  # a correction is the brain's to read
         if not was_active:
@@ -497,8 +531,6 @@ class LiveSession:
         self._bound_memory()
         self._last_app = obs.app
         changed = self._note_if_nothing_changed(obs, seen)
-        if changed is not None:
-            self._unchanged_passes = 0 if changed else self._unchanged_passes + 1
         image = self._screenshot(obs, frame) if self._wants_screenshot(obs, changed) else None
         if not early:
             self.skills.on_look(obs, _jpeg(image) if image is not None and self.skills.task is not None
@@ -525,7 +557,7 @@ class LiveSession:
             lessons=lessons, skills=skills, advice=advice, plan=self.plan, nudge="" if early else self.nudge,
             found="" if early else self.found,
             notes=extra.get("notes", []), strategy=extra.get("strategy", ""), ongoing=extra.get("ongoing", ""),
-            tracked=extra.get("tracked", ""), canvas=image is not None and _poor(obs, self.s.vision_min_elements),
+            tracked=extra.get("tracked", ""), shown=extra.get("shown", ""), canvas=image is not None and _poor(obs, self.s.vision_min_elements),
         )
         profile = self.brain.profile
         system = live_system_prompt(profile.vision, self.brain.hears_audio, profile.coord_scale,
@@ -838,7 +870,7 @@ class LiveSession:
                 self.skills.answered()  # the request was to be told something: the answer is the result
                 self._end_task(f"✅ answered: {said}", speak=False)  # it was said already
                 return
-            if said and _claims_done(said, self.skills._task().goal):
+            if said and "?" not in said:
                 # "The form has been submitted": a completion claim, checked like one, not a turn handed to you
                 if self._claim_complete(said, nothing_done=not self._task_actions):
                     return
@@ -853,7 +885,7 @@ class LiveSession:
         self._retried_after_heard = False
         self._empty_passes = self._refusals = 0
         self._task_actions += executed
-        if self.skills.should_escalate(self.steps, self._unchanged_passes):
+        if self.skills.should_escalate(self.steps):
             self.log(f"🤖 {self.steps} passes and not done yet: asking for a routine")
             self._task_actions += self.skills.escalate()
             if self._interrupted():
@@ -878,6 +910,8 @@ class LiveSession:
     def _control(self, text: str) -> bool:
         """"stop", "pause" or "resume" said or typed on its own: done to the task at once, with no model call. True if
         it was one of those (a "continue" with no task to continue is a request like any other)."""
+        if self.demo.handles(text):  # "watch me", "done", what you say while it watches, a correction of what it saw
+            return True
         if not self.task_active and self.skills.remember(text):  # "remember ...", "next time ...": a lesson only
             return True
         what = instant.control_intent(text)
@@ -1279,9 +1313,9 @@ class LiveSession:
     def _routine_asked(self, item: Automate) -> int:
         """The brain asked for a routine on a task that was stepped with no triage call: triage decides now, as it
         would have at the start. "routine" goes the same way as then (a setup first when what it acts on is not on
-        screen); anything else goes on to the routine as it did after a "steps" triage."""
+        screen); anything else is told to carry on step by step, as after a "steps" triage at the start."""
         if self.skills.triage(why="the brain asked for a routine") != "routine":
-            return self.skills.escalate(item.goal)  # as when triage said "steps" at the start
+            return self.skills.escalate(item.goal)  # refused: not a task that needs a routine
         if self.skills.ready_for_routine():
             return self.skills.after_ready()
         return 1 if self.task_active else 0
@@ -1293,12 +1327,8 @@ class LiveSession:
             self.uncover.check(self.target_pid, self._last_app, may_raise=not self.background_only)
 
     def _give_up(self, reason: str) -> None:
-        """The last rung: stop, and say plainly what it is stuck on."""
-        if self.skills.deliberate is None:
-            setup = self.skills.setup_running()
-            self._end_task(f"🛑 Stopped: {self.skills.setup_failed()} {reason}" if setup else f"🛑 Stopped: {reason}")
-            return
-        message = self.skills.stuck_message()
+        """The last rung: stop, and say plainly what it is stuck on, why it stopped and what it tried."""
+        message = self.skills.stuck_message(reason)
         self.say(message)
         self._end_task(f"🛑 {message}")
 
@@ -1564,9 +1594,9 @@ class LiveSession:
     def model_server_up(self, base: str) -> bool:
         """Ollama answers /api/version (a seam for tests)."""
         try:
-            import httpx
+            from wingman import net
 
-            return httpx.get(base.rstrip("/") + "/api/version", timeout=2.0).status_code == 200
+            return net.get(base.rstrip("/") + "/api/version", timeout=2.0).status_code == 200
         except Exception:  # noqa: BLE001
             return False
 
@@ -1776,8 +1806,10 @@ class LiveSession:
         return "you started speaking"
 
     def _what_it_sees(self, obs: Observation) -> str:
-        """For a question it could not answer by reading: what the page is, in its own words."""
-        texts = [" ".join(t.split())[:60] for e in obs.elements for t in (e.label, e.value) if t and t.strip()][:4]
+        """For a question it could not answer by reading: what the page is, in its own words (in a browser, the
+        page's texts, not its toolbar's "Back"; "Forward")."""
+        shown = obs.elements if obs.page is None else obs.elements[:obs.content] if obs.page and obs.content else []
+        texts = [" ".join(t.split())[:60] for e in shown for t in (e.label, e.value) if t and t.strip()][:4]
         where = f' "{self.target_title}"' if self.target_title else ""
         shows = "; ".join(f'"{t}"' for t in texts) or "nothing readable"
         return (f"I could not find that by reading this page{where} and would have to keep using your cursor; "
@@ -2023,11 +2055,6 @@ def _by_label(item: Action, obs: Observation) -> tuple[str, str]:
 # click / press / tap / choose, only when exactly one element shows it, only for the reply's first action.
 PLAN_TARGET = re.compile(r"\b(?:click|press|tap|choose)\s+(?:on\s+)?(?:the\s+)?[\"'“‘]?([A-Za-z0-9]+)[\"'”’]?"
                          r"(?=[\s,.;:!]|$)", re.IGNORECASE)
-
-
-def _claims_done(said: str, request: str) -> bool:
-    """A say line that reports the work as done rather than asking something or answering your question."""
-    return "?" not in said and not request.strip().endswith("?") and not QUESTION.match(request)
 
 
 TAB_ROLES = {"AXRadioButton", "AXTab", "AXTabButton"}  # a browser's tabs (outside the page)

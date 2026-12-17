@@ -65,13 +65,14 @@ STATES = {  # state -> (orb colour, pulse?, default text)
     "acting": ((0.25, 0.85, 0.50), False, "Working…"),
     "watching": ((0.36, 0.70, 1.0), True, "Checking…"),
     "paused": ((1.0, 0.70, 0.20), False, "Paused — you took over. Talk, type, or press ▶"),
+    "observing": ((0.36, 0.70, 1.0), True, "Watching you — say or type “done”, or press ▶"),
     "done": ((0.25, 0.85, 0.50), False, ""),
     "stopped": ((0.62, 0.62, 0.68), False, ""),
     "error": ((1.0, 0.30, 0.32), False, ""),
     "loading": ((0.66, 0.50, 1.0), True, "Loading model…"),
     "confirm": ((1.0, 0.70, 0.20), False, ""),
 }
-BUSY = {"listening", "thinking", "acting", "watching", "loading", "paused"}
+BUSY = {"listening", "thinking", "acting", "watching", "loading", "paused", "observing"}
 ASK_MODES = [("Risky actions only", "risky"), ("Every action", "all"), ("Never", "never")]
 TALK_PRESETS = [("Right ⌥", "right_option"), ("F13", "f13"), ("Mouse 4", "mouse4"), ("Mouse 5", "mouse5")]
 TRANSCRIPT_COLOURS = {"🗣": (1, 1, 1), "⌨️": (1, 1, 1), "💬": (0.72, 0.84, 1.0), "✅": (0.5, 0.95, 0.65),
@@ -357,8 +358,8 @@ class Panel(NSObject):
         self.more_btn.setHidden_(False)
         self.more_btn.setFrame_(NSMakeRect(right - 28, mid - 14, 28, 28))
         right -= 30
-        self.resume_btn.setHidden_(state != "paused")
-        self.stop_btn.setHidden_(state not in ("listening", "thinking", "acting", "watching"))
+        self.resume_btn.setHidden_(state not in ("paused", "observing"))
+        self.stop_btn.setHidden_(state not in ("listening", "thinking", "acting", "watching", "observing"))
         for b in (self.resume_btn, self.stop_btn):
             if not b.isHidden():
                 b.setFrame_(NSMakeRect(right - 28, mid - 14, 28, 28))

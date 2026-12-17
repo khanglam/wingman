@@ -79,11 +79,11 @@ class Probes:
 
     def ollama(self, base_url: str) -> tuple[str | None, dict[str, int]]:
         """(version, {model tag: size in bytes}); version None when Ollama does not answer."""
-        import httpx
+        from wingman.net import http_client
 
         base = base_url.rstrip("/")
         try:
-            with httpx.Client(timeout=3) as http:
+            with http_client(timeout=3) as http:
                 version = http.get(f"{base}/api/version").json().get("version")
                 tags = http.get(f"{base}/api/tags").json().get("models", [])
         except Exception:  # noqa: BLE001 - not reachable
@@ -92,7 +92,7 @@ class Probes:
 
     def key_set(self, profile) -> bool:
         try:
-            return bool(profile.api_key()) if profile.api_key_env else True
+            return bool(profile.api_key()) if profile.key_provider or profile.api_key_env else True
         except RuntimeError:
             return False
 
@@ -164,9 +164,12 @@ def run_checks(settings, config_path: Path, probes: Probes | None = None) -> lis
                       f"uv run hf download {p.model}", "models"))
         else:
             ok = probes.key_set(p)
+            from wingman import secrets
+
+            env = p.api_key_env or (secrets.PROVIDERS[p.key_provider].env if p.key_provider else "")
             add(Check(f"role {role}", ok, f"{p.name} ({p.provider}, {p.model}): "
-                      + ("API key set (not called)" if ok else f"{p.api_key_env} is not set"),
-                      f"export {p.api_key_env}=...", "models"))
+                      + ("API key set (not called)" if ok else f"no API key ({env} is not set, none saved in Settings)"),
+                      f"save the key in Settings ▸ API keys, or export {env}=...", "models"))
     weights = {(p.base_url, p.model) for p in roles.values() if p.provider == "ollama"}
     if len(weights) > 1:
         sizes = {m: pulled.get(url, {}).get(m) or pulled.get(url, {}).get(f"{m}:latest") or 0 for url, m in weights}

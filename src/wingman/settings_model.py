@@ -1,153 +1,195 @@
 """What the Settings window shows and does, with no AppKit in it (settings_window.py only draws it).
 
-Models: one choice per role, listing the model profiles from the config file, the local Ollama models found on this
-Mac (with their size, and a hint when they can see images), and for the Advisor the cloud providers. A choice is a
-profile name, or "ollama:<model>" for a local model that no profile names (registered as a profile at use).
+Models: one choice per role from the model list (model_list.py: built-in, config file and added in Settings, minus the
+hidden ones), only models that can do the role, each labelled with where it runs and whether it sees images; for the
+Advisor the cloud providers. Below the roles, the list itself, with Add model…, Edit, Remove and Hide.
 Keys: one row per cloud provider, stored in the Keychain (wingman.secrets), never shown again once saved.
 """
 
 from __future__ import annotations
 
+import io
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Callable
+from urllib.parse import urlsplit
 
-from wingman import secrets
+from wingman import model_list, secrets
 from wingman.config import ModelProfile, Settings
+from wingman.model_list import Available
 
 ROLES = [  # (role, title, what it does)
     ("reactive", "Everyday brain", "Decides each step while it watches the screen."),
-    ("deliberate", "Careful brain", "Decides how to approach a task when needed, checks it is done, gives a "
-                                    "second opinion."),
+    ("deliberate", "Careful brain", "Writes lessons, names skills, gives a second opinion when stuck."),
     ("coder", "Coder", "Writes and repairs the small programs (routines) for timed tasks."),
+    ("triage", "Deciding", "Steps or a routine? One short call, only when a request hints at it."),
+    ("verify", "Checking", "Checks from the screen's text that a task is really done."),
     ("advisor", "Advisor", "A stronger cloud model, asked when Wingman is stuck."),
 ]
-ROLE_SETTING = {"reactive": "live_model", "deliberate": "deliberate_model", "coder": "coder_model"}
-PROVIDER_OF_PROFILE = {"anthropic": "anthropic"}  # profile provider -> key provider (openai below, by base_url)
-KEY_PROVIDER_BY_ENV = {p.env: p.id for p in secrets.PROVIDERS.values()}
-VISION_HINTS = ("vl", "vision", "llava", "clip", "mllama", "gemma3", "qwen4", "minicpm-v", "moondream")
+ROLE_SETTING = {"reactive": "live_model", "deliberate": "deliberate_model", "coder": "coder_model",
+                "triage": "triage_model", "verify": "verify_model"}
+SAME_AS = {"triage": "Same as the Everyday brain", "verify": "Same as the Careful brain"}  # the empty choice
+# What a role sends to the model at each call, for the line under a cloud choice.
+SENDS = {"reactive": "a screenshot and the screen's text at every step",
+         "advisor": "screenshots and the screen's text when it is asked"}
+SENDS_OTHER = "your request and the screen's text (now and then a screenshot) whenever it is used"
 CURSOR_LABELS = [("fallback", "When nothing else works"), ("never", "Never")]
 ADVISOR_WHEN_LABELS = [("auto", "Automatically when stuck"), ("ask", "Ask me first"), ("never", "Never")]
 ADVISOR_VIEW_LABELS = [("screen", "Whole screen"), ("window", "Only the window being worked in")]
 CONFIRM_LABELS = [("risky", "Risky actions only"), ("all", "Every action"), ("never", "Never")]
 UI_LABELS = [("popover", "Menu-bar panel"), ("pill", "Slim pill")]
-
-
-@dataclass
-class LocalModel:
-    name: str
-    size: int          # bytes
-    vision: bool       # a hint from its name and families, not a promise
+THINK_LABELS = {  # the Add model sheet's Thinking menu: (stored value, title); Ollama's `think`, else `effort`
+    "ollama": [(None, "Model's default"), (False, "Off"), (True, "On"), ("low", "Low"), ("medium", "Medium"),
+               ("high", "High")],
+    "effort": [(None, "Provider's default"), ("low", "Low"), ("medium", "Medium"), ("high", "High")],
+}
 
 
 @dataclass
 class ModelOption:
-    value: str         # what is stored: a profile name, "ollama:<model>", or for the Advisor "provider:model"
+    value: str         # what is stored: a model name, "" (the role's default), or for the Advisor "provider:model"
     label: str         # what the menu shows
     key_provider: str = ""   # the secrets provider whose key it needs ("" = none)
+    profile: ModelProfile | None = None
 
     def needs_key(self) -> bool:
         return bool(self.key_provider)
+
+
+@dataclass
+class ListRow:
+    """One model in Settings' model list."""
+
+    name: str
+    label: str
+    source: str        # "added", "built in", "config file"
+    hidden: bool
 
 
 def size_text(n: int) -> str:
     return f"{n / 1e9:.1f} GB" if n >= 1e9 else f"{n / 1e6:.0f} MB"
 
 
-def local_ollama_models(base_url: str = "http://localhost:11434", get: Callable | None = None) -> list[LocalModel]:
-    """The models pulled into the local Ollama (GET /api/tags, read-only), or [] when Ollama is not running."""
-    try:
-        if get is None:
-            import httpx
-
-            def get(url):
-                return httpx.get(url, timeout=2.0).json()
-        data = get(base_url.rstrip("/") + "/api/tags")
-    except Exception:  # noqa: BLE001 - Ollama not running: nothing local to list
-        return []
-    out = []
-    for m in data.get("models", []) if isinstance(data, dict) else []:
-        name = str(m.get("name") or m.get("model") or "")
-        if not name:
-            continue
-        details = m.get("details") or {}
-        words = " ".join([name, *[str(f) for f in details.get("families") or []]]).lower()
-        out.append(LocalModel(name, int(m.get("size") or 0), any(h in words for h in VISION_HINTS)))
-    return sorted(out, key=lambda x: x.name)
+def provider_name(profile: ModelProfile) -> str:
+    """Who runs a cloud model, as people know them: "Ollama", "Anthropic", "OpenAI", "OpenRouter"."""
+    if profile.provider in ("ollama", "ollama-cloud"):
+        return "Ollama"
+    if profile.key_provider:
+        return secrets.PROVIDERS[profile.key_provider].label
+    return urlsplit(profile.base_url).hostname or profile.name
 
 
-def key_provider(profile: ModelProfile) -> str:
-    """The secrets provider a profile's key comes from ("" when it needs none)."""
-    if profile.api_key_env in KEY_PROVIDER_BY_ENV:
-        return KEY_PROVIDER_BY_ENV[profile.api_key_env]
-    if profile.provider == "anthropic":
-        return "anthropic"
-    if profile.provider == "openai" and profile.api_key_env:
-        return "openrouter" if "openrouter.ai" in profile.base_url else "openai"
-    if profile.provider == "ollama" and "ollama.com" in profile.base_url:
-        return "ollama-cloud"
-    return ""
+def where(profile: ModelProfile, local: list[Available]) -> str:
+    """Where a model runs, for its label: "local, 19.6 GB", "cloud · Ollama", "local server"."""
+    if profile.provider == "mlx-omni":
+        return "local, hears audio"
+    if retired(profile, local):
+        return "retired by Ollama"
+    if not profile.local:
+        return f"cloud · {provider_name(profile)}"
+    if profile.provider != "ollama":
+        return "local server"
+    pulled = next((m for m in local if m.id in (profile.model, f"{profile.model}:latest")), None)
+    if pulled is not None:
+        return f"local, {size_text(pulled.size)}"
+    return "local, not pulled" if local else "local"
 
 
-def profile_for(s: Settings, value: str) -> ModelProfile | None:
-    """The profile a role choice names, registering "ollama:<model>" as a profile on first use."""
-    if not value:
-        return None
-    if value in s.models:
-        return s.models[value]
-    if value.startswith("ollama:"):
-        model = value.split(":", 1)[1]
-        vision = any(h in model.lower() for h in VISION_HINTS)
-        s.models[value] = ModelProfile(name=value, provider="ollama", model=model, vision=vision)
-        return s.models[value]
-    return None
+def retired(profile: ModelProfile, local: list[Available]) -> str:
+    """Ollama's words if it has retired this cloud tag of the local Ollama, else ""."""
+    if profile.provider != "ollama":
+        return ""
+    return next((m.retired for m in local if m.id == profile.model), "")
+
+
+def option_label(name: str, profile: ModelProfile, local: list[Available]) -> str:
+    sees = "" if profile.provider == "mlx-omni" else ", sees images" if profile.vision else ", text only"
+    return f"{name} ({where(profile, local)}{sees})"
+
+
+def think_options(kind: str) -> list[tuple]:
+    """The Add model sheet's Thinking menu for a provider: Ollama's `think` levels, else the reasoning effort."""
+    return THINK_LABELS["ollama" if kind in ("ollama", "ollama-cloud") else "effort"]
+
+
+def suggested(kind: str, found: Available | None) -> dict:
+    """What the Add model sheet fills in when a listed model is picked: whether it sees images (as the provider says,
+    else on for Claude and off for an unknown), thinking off where it can think (a step needs a quick answer, and
+    thinking counts against the Everyday brain's 300-token reply), and the 0-1000 click grid of Qwen-VL models."""
+    model = found.id.lower() if found is not None else ""
+    vision = found.vision if found is not None and found.vision is not None else kind == "anthropic"
+    thinks = found is not None and found.thinks
+    think = False if thinks and kind in ("ollama", "ollama-cloud") else "low" if thinks else None
+    return {"vision": vision, "think": think, "grid": "qwen" in model and "vl" in model}
+
+
+def vision_note(kind: str, found: Available | None) -> str:
+    """Where the "sees images" tick came from."""
+    if kind == "anthropic":
+        return "Every current Claude model reads images."
+    who = "Ollama" if kind in ("ollama", "ollama-cloud") else model_list.KINDS[kind].label
+    if found is None or found.vision is None:
+        return f"{who}'s list does not say: tick it only if the model reads images."
+    return f"{who} says it {'reads' if found.vision else 'does not read'} images."
+
+
+def sheet_note(kind: str, found: Available | None, vision: bool) -> str:
+    """What choosing this model means for what leaves the Mac."""
+    if kind == "ollama" and not (found is not None and found.cloud):
+        said = "Runs on this Mac: nothing it is sent leaves it."
+    else:
+        who = "Ollama (ollama.com), through the Ollama app on this Mac" if kind == "ollama" else \
+            model_list.KINDS[kind].label.split(" (")[0]
+        said = f"A cloud model: whatever its role sends goes to {who}."
+        if vision:
+            return f"{said} As the Everyday brain that is a screenshot and the screen's text at every step."
+    return said if vision else f"{said} It cannot be the Everyday brain, which needs a model that sees images."
 
 
 def apply_role_prefs(s: Settings, prefs) -> list[str]:
-    """Put the roles chosen in Settings into `s` (before the brains are made). Returns notes for choices that no
-    longer exist (a profile removed from the config file): those roles keep the config file's choice."""
-    notes = []
+    """Put the models added in Settings and the roles chosen there into `s` (before the brains are made). Returns
+    notes for what could not be used: those roles keep the config file's choice."""
+    notes = model_list.apply(s, prefs)
+    titles = {r: t for r, t, _ in ROLES}
     for role, attr in ROLE_SETTING.items():
         value = getattr(prefs, attr, None)
-        if not value:
+        if value is None or (value == "" and role not in SAME_AS):
             continue
-        if profile_for(s, value) is None:
-            notes.append(f"{dict((r, t) for r, t, _ in ROLES)[role]}: {value} is no longer available; using "
-                         f"{getattr(s, attr)}")
+        if value and value not in s.models:
+            notes.append(f"{titles[role]}: {value} is no longer available; using {getattr(s, attr) or SAME_AS[role]}")
             continue
         setattr(s, attr, value)
     return notes
 
 
 def current_role(s: Settings, role: str) -> str:
-    return getattr(s, ROLE_SETTING[role]) or (s.deliberate_model if role == "coder" else "")
+    value = getattr(s, ROLE_SETTING[role])
+    return value or ("" if role in SAME_AS else s.deliberate_model if role == "coder" else "")
 
 
-def role_options(s: Settings, role: str, local: list[LocalModel]) -> list[ModelOption]:
-    """The choices for one of the three local-capable roles: config profiles first, then local Ollama models that
-    no profile already names."""
+def role_options(s: Settings, prefs, role: str, local: list[Available]) -> list[ModelOption]:
+    """The choices for a role: the models in the list that are not hidden and can do it, plus the current choice
+    whatever it is. Deciding and Checking start with "Same as …" (empty)."""
+    current = current_role(s, role)
+    hidden = set(prefs.hidden_models)
     out = []
-    for name, p in sorted(s.models.items()):
-        if p.provider == "mlx-omni" and role != "reactive":
+    if role in SAME_AS:  # the profile it comes to, for the line under the menu
+        same = s.models.get(s.live_model if role == "triage" else s.deliberate_model)
+        out.append(ModelOption("", SAME_AS[role], same.key_provider or "" if same else "", same))
+    for name, p in sorted(s.models.items(), key=lambda kv: kv[0].lower()):
+        if name != current and (name in hidden or not model_list.can_fill(p, role) or retired(p, local)):
             continue
-        if name.startswith("ollama:"):
-            continue  # listed below with its size
-        where = {"ollama": "local", "mlx-omni": "local, hears audio"}.get(p.provider, "cloud")
-        if p.provider == "ollama" and "ollama.com" in p.base_url:
-            where = "cloud"
-        elif p.provider == "ollama":
-            pulled = next((m for m in local if m.name in (p.model, f"{p.model}:latest")), None)
-            where = f"local, {size_text(pulled.size)}" if pulled else ("local" if not local else "local, not pulled")
-        seen = ", sees images" if p.vision and p.provider != "mlx-omni" else ""
-        out.append(ModelOption(name, f"{name} ({where}{seen})", key_provider(p)))
-    named = {p.model for p in s.models.values() if p.provider == "ollama"}
-    for m in local:
-        if m.name in named or m.name.removesuffix(":latest") in named:
-            continue
-        hint = ", sees images" if m.vision else ""
-        out.append(ModelOption(f"ollama:{m.name}", f"{m.name} (local, {size_text(m.size)}{hint})"))
+        out.append(ModelOption(name, option_label(name, p, local), p.key_provider or "", p))
     return out
+
+
+def list_rows(s: Settings, prefs, local: list[Available]) -> list[ListRow]:
+    """Every model, for the list under the roles: added ones first, then the rest by name."""
+    hidden = set(prefs.hidden_models)
+    rows = [ListRow(name, option_label(name, p, local), model_list.source(s, prefs, name), name in hidden)
+            for name, p in s.models.items()]
+    return sorted(rows, key=lambda r: (r.source != "added", r.name.lower()))
 
 
 def advisor_defaults() -> dict[str, str]:
@@ -186,20 +228,45 @@ def key_status(provider: str, source: Callable[[str], str | None] = secrets.sour
     return "Not set"
 
 
-def key_note(option: ModelOption, source: Callable[[str], str | None] = secrets.source) -> str:
-    """The line under a model choice: where it runs and whether its key is there."""
+def role_note(role: str, option: ModelOption | None, source: Callable[[str], str | None] = secrets.source) -> str:
+    """The line under a role's menu: where its model runs, what is sent there if that is not this Mac, and whether
+    its key is saved."""
+    if option is None or not (option.value or option.profile):
+        return ""
+    p = option.profile
+    if p is not None and p.local:
+        return "Runs on this Mac. Nothing leaves it."
+    who = provider_name(p) if p is not None else secrets.PROVIDERS[option.key_provider].label
+    said = f"Runs at {who}, which gets {SENDS.get(role, SENDS_OTHER)}."
+    if p is not None and p.provider == "ollama":
+        return f"{said} Reached through the Ollama app on this Mac, signed in to ollama.com."
     if not option.needs_key():
-        return "Runs on this Mac. Nothing leaves it." if option.value else ""
+        return said
     label = secrets.PROVIDERS[option.key_provider].label
     if source(option.key_provider):
-        return f"Uses your {label} key (saved)."
-    return f"Needs an API key from {label}: add it in the API keys tab."
+        return f"{said} Uses your {label} key."
+    return f"{said} Needs an API key from {label}: add it in the API keys tab."
 
 
-def leaves_the_mac(enabled: bool, when: str, view: str, option: ModelOption | None) -> str:
-    """The plain statement of what is sent when the Advisor is used."""
+def cloud_roles(s: Settings) -> str:
+    """The roles whose model runs in the cloud, in words ("the Everyday brain (Ollama)"), or ""."""
+    titles = {r: t for r, t, _ in ROLES}
+    out = []
+    for role in ROLE_SETTING:
+        p = s.role_profile(role)
+        if not p.local:
+            out.append(f"{'the ' if role in ('reactive', 'deliberate', 'coder') else ''}{titles[role]} "
+                       f"({provider_name(p)})")
+    return ", ".join(out[:-1]) + " and " + out[-1] if len(out) > 1 else "".join(out)
+
+
+def leaves_the_mac(enabled: bool, when: str, view: str, option: ModelOption | None, cloud: str = "") -> str:
+    """The plain statement of what is sent when the Advisor is used, and by the roles whose model is in the cloud
+    (`cloud`, from cloud_roles)."""
+    roles = (f" Besides the advisor, {cloud} run in the cloud and get what those roles send (Settings ▸ Models)."
+             if cloud else "")
     if not enabled or when == "never" or option is None or not option.value:
-        return "The advisor is off: nothing is sent anywhere."
+        return "The advisor is off." + (roles or " Nothing is sent anywhere.")
     who = secrets.PROVIDERS[option.key_provider].label if option.key_provider else "the provider"
     seen = "a screenshot of your whole screen" if view == "screen" else \
         "a screenshot of only the window it is working in"
@@ -207,23 +274,45 @@ def leaves_the_mac(enabled: bool, when: str, view: str, option: ModelOption | No
     return (f"When it is used, {seen}, the text of the window it works in, your request, what was tried and the "
             f"lessons for that page are sent to {who}. It may also drive a few steps itself or write a program, "
             f"sending the same each time. Password fields are blacked out and Wingman's own windows are never in the "
-            f"picture; keys, audio and your files are never sent. Every call is listed in the task's log.{ask}")
+            f"picture; keys, audio and your files are never sent. Every call is listed in the task's log.{ask}{roles}")
+
+
+def test_picture() -> bytes:
+    """A small red square, for the Test button of a model said to see images."""
+    from PIL import Image
+
+    out = io.BytesIO()
+    Image.new("RGB", (64, 64), (220, 30, 30)).save(out, "JPEG")
+    return out.getvalue()
 
 
 def test_model(profile: ModelProfile, make: Callable | None = None, clock: Callable[[], float] = time.monotonic) \
         -> tuple[bool, str]:
-    """One tiny text-only call ("reply OK"). (ok, plain words); any key in an error is hidden."""
+    """One tiny real call, timed to its first words and to the end. A model said to see images is shown a red square
+    and asked its colour, so a wrong "sees images" shows. (ok, plain words); any key in an error is hidden."""
+    sees = profile.vision
     try:
         if make is None:
             from wingman.models import make_client as make
-        client = make(profile)
-        t0 = clock()
-        reply = client.complete("Reply with the single word OK.", "Say OK.",
-                                max_tokens=None if profile.provider == "anthropic" else 200)
+        client = make(replace(profile, json_mode=False,
+                              max_tokens=profile.max_tokens if profile.provider == "anthropic" else 1000))
+        t0, first, reply = clock(), None, ""
+        for chunk in client.stream("Answer with one word.", "What colour is this picture?" if sees else "Say OK.",
+                                   test_picture() if sees else None):
+            if chunk and first is None:
+                first = clock() - t0
+            reply += chunk
         took = clock() - t0
-        return True, f"Works: answered in {took:.1f} s" + ("" if reply.strip() else " (an empty reply)")
     except Exception as e:  # noqa: BLE001 - shown in the window
         return False, plain_error(str(e))
+    timing = f"first words after {first:.1f} s, done in {took:.1f} s" if first is not None else \
+        f"an empty reply after {took:.1f} s"
+    said = " ".join(reply.split())[:30]
+    if not sees or not said:
+        return True, f"Works: {timing}."
+    if "red" in said.lower():
+        return True, f"Works, and sees images (it called the red test square red): {timing}."
+    return True, f"Answers ({timing}), but called a red square “{said}”: it may not see images."
 
 
 def test_advisor(value: str) -> tuple[bool, str]:
@@ -247,6 +336,8 @@ def plain_error(text: str) -> str:
     """An exception's text in plain words, with keys hidden."""
     text = secrets.redact(" ".join(str(text).split()))
     low = text.lower()
+    if "not signed in to ollama.com" in low:
+        return "The Ollama app on this Mac is not signed in to ollama.com: run “ollama signin” in Terminal."
     if any(w in low for w in ("401", "403", "api key", "x-api-key", "unauthorized", "authentication")):
         return "The key was not accepted. Check it under API keys."
     if "environment variable" in low and "needs" in low:
@@ -262,7 +353,7 @@ def plain_error(text: str) -> str:
 @dataclass
 class MemoryView:
     home: Path
-    lessons: list[dict]   # flat: {"id", "where", "text", "told"}
+    lessons: list[dict]   # flat: {"id", "where", "text", "told", "shown"}
     skills: list[dict]    # {"name", "description"}
     places: list = None   # per place: {"app", "site", "where", "lessons", "notes", "told", "strategy", "words"}
     tracked: list = None  # the unfinished long task's numbers: ["XP 1240 (+420/min)", ...]
@@ -335,7 +426,7 @@ def memory_view(home: Path, include_all: bool = False) -> MemoryView:
                 where = site["site"] or app
                 for item in site["lessons"]:
                     flat.append({"id": item["id"], "where": where, "text": item["text"],
-                                 "told": bool(item.get("told"))})
+                                 "told": bool(item.get("told")), "shown": item.get("source") == "shown"})
     except Exception:  # noqa: BLE001 - a lessons file from another version: show none rather than fail
         flat = []
     skills = []

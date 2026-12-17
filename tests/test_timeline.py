@@ -49,7 +49,7 @@ def test_durations_clock_and_titles():
     assert tl.duration(0.84) == "0.8 s" and tl.duration(12.4) == "12 s" and tl.duration(150) == "2 min"
     assert tl.clock_text(8.7) == "0:08" and tl.clock_text(723) == "12:03"
     assert tl.title_of("search for Jev.") == "Search for Jev"
-    assert tl.title_of("x" * 80).endswith("…") and len(tl.title_of("x" * 80)) == 60
+    assert tl.title_of("x  " * 80) == ("x " * 80).strip().capitalize()  # whole: the card wraps it, not the model
     assert tl.ago(1000, 1030) == "now" and tl.ago(1000, 1000 + 240) == "4 m" and tl.ago(1000, 1000 + 7300) == "2 h"
 
 
@@ -230,7 +230,7 @@ def test_verifying_then_done_with_the_verifiers_evidence_goes_to_recent():
     t.event({"event": "task_end", "success": True, "message": "✅ results for Jev are listed"})
     assert [(r.text, r.note) for r in t.card.rows[-2:]] == [("Checked: it is done", "results for Jev are listed"),
                                                            ("Done: results for Jev are listed", "")]
-    assert t.card.rows[-1].lines == 2 and t.card.rows[-1].right(clock()) == ""  # the total is the card's clock
+    assert t.card.rows[-1].lines == tl.READ_LINES and t.card.rows[-1].right(clock()) == ""  # the total is the card's clock
     assert t.recent[0].title == "Search for Jev" and t.recent[0].ok and t.recent[0].seconds == 2
     assert t.marker().kind == "done" and t.marker().label == "Done"
     clock.tick(tl.RESULT_SHOWN_S + 1)
@@ -468,3 +468,16 @@ def test_the_cloud_advisor_says_what_was_sent_and_its_advice_in_plain_lines():
     assert t.card.rows[1].detail == "1. Click “Click to start”\n2. Wait for green"
     assert [x[1] for x in got[2:]] == ["The advisor takes over for up to 3 steps", "The advisor handed back",
                                        "The advisor could not help"]
+
+
+def test_what_it_said_and_how_it_ended_are_kept_whole_for_the_card_to_wrap():
+    said = ('I could not find that by reading this page "Human Benchmark - High memory test" and the score is '
+            'not shown anywhere on it, so I will look at the screen next')
+    t, _ = started("In Chrome, can you try number memory on the Human Benchmark page and tell me my best level")
+    assert t.card.title == "In Chrome, can you try number memory on the Human Benchmark page and tell me my best level"
+    t.log(f"💬 {said}")
+    t.event({"event": "task_end", "success": False, "message": f"🛑 {said}. Then I stopped after three tries."})
+    say, end = t.card.rows[-2:]
+    assert say.text == f"Said: {said}" and say.lines == tl.READ_LINES
+    assert end.text == f"Couldn't finish: {said}. Then I stopped after three tries." and end.lines == tl.READ_LINES
+    assert all(r.lines == 2 for r in t.card.rows[:-2])

@@ -170,7 +170,8 @@ class FakeModel:
 
 
 def live_session(tmp_path, passes, app, *, coder=None, deliberate=None, store=True, memory=True, on_pass=None,
-                 **settings):
+                 triage=None, **settings):
+    """triage: the kind every triage call returns ("routine": a task that gets routines), else the models' own."""
     from wingman.config import Settings
     from wingman.control import Control
     from wingman.live.session import LiveSession
@@ -191,6 +192,8 @@ def live_session(tmp_path, passes, app, *, coder=None, deliberate=None, store=Tr
     sess._frontmost = lambda: (app.name, app.pid)
     sess._pid_for_app = lambda name: app.pid
     sess._grab_window = lambda pid: None
+    if triage is not None:
+        sess.skills.triager = FakeModel(lambda system, text: '{"kind": "%s", "reason": "fake"}' % triage, "triage")
     return sess, brain, logs
 
 

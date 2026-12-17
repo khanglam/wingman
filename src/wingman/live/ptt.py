@@ -3,6 +3,8 @@
 press   -> session.on_speech_start()  (interrupts whatever Wingman is doing)
 holding -> session.on_speech_partial(audio so far), every second (lets it open the right app early)
 release -> session.on_speech_end(audio)  (the request; ignored if shorter than MIN_HOLD_S)
+
+words (dictation.LiveWords, optional) gets start() on press, every block as it is recorded, and finish() on release.
 """
 
 from __future__ import annotations
@@ -22,8 +24,9 @@ MAX_HOLD_S = 60.0
 class PushToTalk:
     def __init__(self, on_start: Callable[[], None], on_partial: Callable[[np.ndarray], None],
                  on_end: Callable[[np.ndarray], None], on_level: Callable[[float], None] | None = None,
-                 open_stream=None):
+                 open_stream=None, words=None):
         self.on_start, self.on_partial, self.on_end = on_start, on_partial, on_end
+        self.words = words
         self.on_level = on_level or (lambda level: None)
         self._open_stream = open_stream or _sounddevice_stream
         self._lock = threading.Lock()
@@ -42,6 +45,8 @@ class PushToTalk:
                 return
             self._blocks = []
             self._held_since = time.monotonic()
+            if self.words is not None:
+                self.words.start()
             self._stream = self._open_stream(self._on_block)
         self.on_start()
         self._partial_thread = threading.Thread(target=self._partials, name="wingman-ptt", daemon=True)
@@ -58,6 +63,8 @@ class PushToTalk:
         if stream is not None:
             stream.stop()
             stream.close()
+        if self.words is not None:
+            self.words.finish()
         self.on_level(0.0)
         if held >= MIN_HOLD_S and len(audio) >= int(MIN_HOLD_S * SAMPLE_RATE):
             self.on_end(audio)
@@ -67,6 +74,8 @@ class PushToTalk:
             if self._held_since is None:
                 return
             self._blocks.append(block)
+        if self.words is not None:
+            self.words.feed(block)
         self.on_level(min(1.0, float(np.sqrt(np.mean(block ** 2))) * 12))
 
     def _partials(self) -> None:

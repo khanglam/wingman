@@ -758,6 +758,11 @@ class World:
         """The app the routine last read, without reading again."""
         return self._obs.app if self._obs is not None else ""
 
+    @property
+    def last_observation(self) -> Observation | None:
+        """What the routine last read, without reading again."""
+        return self._obs
+
     def screen_text(self, limit: int = 60) -> str:
         """The screen as the routine last read it, one element per line, without reading again."""
         if self._obs is None:

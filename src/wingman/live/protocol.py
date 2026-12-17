@@ -12,7 +12,6 @@ last. Screenshots are sent only when the element list is not enough (live/sessio
 from __future__ import annotations
 
 import json
-import re
 from dataclasses import dataclass, field
 from typing import Callable, Iterable, Iterator
 
@@ -49,9 +48,6 @@ WATCH_ACTION = """
 AUTOMATE_ACTION = """
 {"action": "automate", "goal": "<the request>"}   (a timed task: it must react within a second)"""
 
-# A request phrased as a question: it asks to be told something.
-QUESTION = re.compile(r"^\s*(what|which|who|whom|whose|where|when|why|how|is|are|was|were|does|do|did|can|could|"
-                      r"will|would|should|tell me|show me|find out)\b", re.IGNORECASE)
 EARLY_SAFE_KINDS = {"open_app", "open_url", "wait"}  # allowed while the user is still talking (plus "say")
 # What comes after these must be planned on the screen they produce, so a batch ends right after one. Other
 # actions go on while their targets stay put (live/session.py checks before each one).
@@ -104,6 +100,7 @@ class LiveContext:
     ongoing: str = ""                                  # a long task's rule: it has no finish (live/ongoing.py)
     tracked: str = ""                                  # a long task's tracked numbers now ("TRACKED: XP 1240 ...")
     canvas: bool = False                               # the screen has (almost) no readable elements
+    shown: str = ""                                    # the steps the user just showed it (live/demonstration.py)
 
     def render(self) -> str:
         return "\n\n".join(p for p in self.parts().values() if p)
@@ -115,6 +112,8 @@ class LiveContext:
         stable = []
         if self.requests:
             stable.append("WHAT THE USER ASKED (oldest first):\n" + "\n".join(f"- {r}" for r in self.requests[-8:]))
+        if self.shown:
+            stable.append("THE USER JUST SHOWED YOU HOW, while you watched (do it their way):\n" + self.shown)
         if self.ongoing:
             stable.append(self.ongoing)
         if self.strategy:

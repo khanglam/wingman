@@ -146,18 +146,17 @@ def test_without_a_deliberate_model_the_old_stop_stays(tmp_path):
     assert len(brain.calls) == 4 and any("repeating the same action" in l for l in logs)
 
 
-def test_automate_comes_first_and_a_routine_out_of_tries_leads_to_advice(tmp_path):
+def test_a_stepped_task_stuck_in_circles_gets_advice_first_and_no_program(tmp_path):
     app, count = counter_app()
-    gives_up = fence("def run(w):\n    w.fail('I do not know what to do')")
-    coder = FakeModel([gives_up, gives_up + "\n", gives_up, fence("def run(w):\n    w.fail('still no idea')")],
-                      name="coder")  # the second attempt returns the same program twice
+    coder = FakeModel([fence("def run(w):\n    w.fail('I do not know what to do')")], name="coder")
     deliberate = FakeModel(lambda s, t: "Press Add until the count says 9." if "stuck" in s else '{"lessons": []}')
-    passes = circling(4) + [[{"action": "click", "element": 1}], [COMPLETE]]
-    sess, brain, logs = live_session(tmp_path, passes, app, coder=coder, deliberate=deliberate, routine_attempts=3)
+    passes = circling(3) + [[{"action": "click", "element": 1}], [COMPLETE]]
+    sess, brain, logs = live_session(tmp_path, passes, app, coder=coder, deliberate=deliberate)
     sess.submit_text("count to nine")
     run_until_idle(sess)
-    assert len(coder.prompts) == 4 and "ran a routine -> failed after 3 tries" in brain.calls[4]["prompt"]
-    assert "ADVICE (you were stuck; follow this now):\n- Press Add until the count says 9." in brain.calls[4]["prompt"]
+    assert coder.prompts == [] and not any("routine" in line for line in logs)
+    assert any("ADVICE (you were stuck; follow this now):\n- Press Add until the count says 9." in c["prompt"]
+               for c in brain.calls)
     assert not sess.task_active and count["n"] == 1
 
 
@@ -188,7 +187,7 @@ def test_a_long_routine_reports_status_and_notes(tmp_path):
             w.note(f"counted {i + 1}")
     w.done("counted 20")''')
     sess, brain, logs = live_session(tmp_path, [[{"action": "automate", "goal": "count to 20"}], [COMPLETE]], app,
-                                     coder=FakeModel([long_one]))
+                                     coder=FakeModel([long_one]), triage="routine")
     statuses = []
     sess.on_status = lambda state, detail: statuses.append((state, detail))
     sess.submit_text("count to twenty")

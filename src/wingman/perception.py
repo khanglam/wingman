@@ -398,6 +398,67 @@ def _make_element(el, role: str, eid: int, interactive: bool) -> Element | None:
     return Element(eid, role, label, value, p.x, p.y, s.width, s.height, interactive, el, enabled, secure)
 
 
+def element_at_point(x: float, y: float) -> tuple[Element | None, int | None]:
+    """The control under a screen point and its app's pid, in a few Accessibility reads instead of the whole tree: the
+    control the deepest element there belongs to (a button's text is the button), else that element itself."""
+    from ApplicationServices import AXUIElementCopyElementAtPosition, AXUIElementCreateSystemWide
+
+    err, hit = AXUIElementCopyElementAtPosition(AXUIElementCreateSystemWide(), x, y, None)
+    if err != 0 or hit is None:
+        return None, None
+    el = hit
+    for _ in range(5):
+        role = str(_ax(el, "AXRole") or "")
+        if role in INTERACTIVE_ROLES:
+            return _make_element(el, role, 0, True), _pid_of(hit)
+        el = None if role in ("AXWebArea", "AXWindow", "AXApplication") else _ax(el, "AXParent")
+        if el is None:
+            break
+    role = str(_ax(hit, "AXRole") or "")
+    return _make_element(hit, role, 0, role in INTERACTIVE_ROLES), _pid_of(hit)
+
+
+def focused_element() -> tuple[Element | None, int | None]:
+    """The element with keyboard focus anywhere on the Mac, and its app's pid. A password field comes back marked
+    secure, with no value."""
+    from ApplicationServices import AXUIElementCreateSystemWide
+
+    el = _ax(AXUIElementCreateSystemWide(), "AXFocusedUIElement")
+    if el is None:
+        return None, None
+    role = str(_ax(el, "AXRole") or "")
+    return _make_element(el, role, 0, role in INTERACTIVE_ROLES), _pid_of(el)
+
+
+def window_context(pid: int) -> tuple[str, str, str]:
+    """(app name, focused window title, page address) of an app now, in a few Accessibility reads rather than the
+    whole tree: the address is the AXURL of the first web area in the window (a browser), else ""."""
+    from ApplicationServices import AXUIElementCreateApplication
+
+    window = _ax(AXUIElementCreateApplication(pid), "AXFocusedWindow")
+    if window is None:
+        return app_name_for(pid), "", ""
+    title, url = str(_ax(window, "AXTitle") or ""), ""
+    queue, seen = [(window, 0)], 0
+    while queue and seen < 400:  # breadth first: the web area sits a few levels down, the page's tree below it
+        el, depth = queue.pop(0)
+        seen += 1
+        if _ax(el, "AXRole") == "AXWebArea":
+            value = _ax(el, "AXURL")
+            url = str(value.absoluteString()) if hasattr(value, "absoluteString") else str(value or "")
+            break
+        if depth < 12:
+            queue.extend((c, depth + 1) for c in _ax(el, "AXChildren") or [])
+    return app_name_for(pid), title, url
+
+
+def _pid_of(el) -> int | None:
+    from ApplicationServices import AXUIElementGetPid
+
+    err, pid = AXUIElementGetPid(el, None)
+    return int(pid) if err == 0 else None
+
+
 def frontmost_app() -> tuple[str, int | None]:
     from AppKit import NSDate, NSRunLoop, NSWorkspace
 

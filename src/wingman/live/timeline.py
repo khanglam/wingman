@@ -27,15 +27,18 @@ from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Callable
 
+from wingman.live.dictation import Dictation
+
 DONE, ACTIVE, UPCOMING, FAILED, WAITING, NOTE = "done", "active", "upcoming", "failed", "waiting", "note"
 
 # session status -> the header's state (its word comes from STATE_WORDS)
 STATE_OF = {"idle": "idle", "listening": "listening", "thinking": "thinking", "loading": "loading",
             "acting": "working", "watching": "working", "covered": "working", "confirm": "waiting",
-            "paused": "paused", "error": "error", "done": "done", "stopped": "idle"}
+            "paused": "paused", "error": "error", "done": "done", "stopped": "idle", "observing": "observing"}
 STATE_WORDS = {"idle": "Idle", "listening": "Listening", "thinking": "Thinking", "loading": "Loading model",
                "working": "Working", "waiting": "Waiting for you", "paused": "Paused", "error": "Error",
-               "done": "Done"}
+               "done": "Done", "observing": "Watching you"}
+READ_LINES = 4  # what it said to you and how the task ended: lines shown before the row is opened
 RESULT_SHOWN_S = 6.0  # "Done" / "Error" stay in the header and on the marker this long, then it is Idle again
 
 TIMED = {"action", "instant", "routine", "run", "setup", "scout"}  # kinds whose duration is worth showing
@@ -169,11 +172,10 @@ def ago(then: float, now: float) -> str:
     return time.strftime("%a", time.localtime(then))
 
 
-def title_of(request: str, limit: int = 60) -> str:
-    """The task card's title: the request, one line, without speech punctuation."""
+def title_of(request: str) -> str:
+    """The task card's title: the whole request on one line, without speech punctuation (the view wraps it)."""
     text = " ".join(request.split()).strip().rstrip(".!")
-    text = text[:1].upper() + text[1:]
-    return text if len(text) <= limit else text[:limit - 1].rstrip() + "…"
+    return text[:1].upper() + text[1:]
 
 
 def short(text: str, limit: int = 90) -> str:
@@ -204,7 +206,7 @@ class Row:
     said: str = ""                  # an action's friendly wording, to match its record
     detail: str = ""                # what the model thought, in full (shown when the row is expanded)
     count: int = 1                  # identical lines in a row, shown once as "×3"
-    lines: int = 1                  # lines it may wrap to (the result: 2)
+    lines: int = 2                  # lines shown before it is opened (what it said and the result: more)
     opens: str = ""                 # a click opens this ("settings": a rejected API key)
 
     def right(self, now: float) -> str:
@@ -307,6 +309,7 @@ class Timeline:
         self._transcribing_at: float | None = None
         self._result_at: float | None = None           # when the last task ended (Done / Error fade after this)
         self._result = ""                              # "done" | "error"
+        self.dictation = Dictation()                   # the words in the ask box while you speak
 
     # ------------------------------------------------------------------ inputs
 
@@ -360,6 +363,7 @@ class Timeline:
         text = line.strip()
         card = self.card if self.card is not None and self.card.running else None
         if text.startswith(("🗣", "⌨️")):
+            self.dictation.clear()  # taken as the request
             said = text.split(" ", 1)[-1].strip()
             heard = text.startswith("🗣")
             took = at - self._transcribing_at if heard and self._transcribing_at is not None else None
@@ -380,8 +384,8 @@ class Timeline:
             if said == "waiting for your answer":
                 return
             asking = said.endswith("?")
-            self._add(Row("say", f"{'Asked' if asking else 'Said'}: {short(said, 80)}", WAITING if asking else DONE,
-                          at, None if asking else at))
+            self._add(Row("say", f"{'Asked' if asking else 'Said'}: {' '.join(said.split())}",
+                          WAITING if asking else DONE, at, None if asking else at, lines=READ_LINES))
         elif text.startswith("🔍 find"):
             self._add(Row("note", f"Searched the page for {_quote(text.split(' ', 2)[-1].strip(chr(34)))}", DONE,
                           at, at))
@@ -433,10 +437,15 @@ class Timeline:
 
     def _on_task_start(self, r: dict, at: float) -> None:
         request = str(r.get("request") or "")
-        self.card = Card(title_of(request) if request != "speech" else "Listening", at,
+        spoken = self.dictation.text if request == "speech" else ""  # a brain that hears the audio itself
+        self.dictation.clear()
+        self.card = Card(title_of(request) if request != "speech" else title_of(spoken) or "Listening", at,
                          request="" if request == "speech" else request)
         self.point, self._think, self.confirm = None, None, None
         self._result_at, self._result = None, ""
+
+    def _on_heard(self, r: dict, at: float) -> None:
+        self.dictation.final(str(r.get("text") or ""), at)
 
     def _on_run_dir(self, r: dict, at: float) -> None:
         if self.card is not None:
@@ -446,6 +455,22 @@ class Timeline:
         if self._card():
             where = r.get("site") or (r.get("app") if r.get("app") not in (None, "", "*") else "every app")
             self._add(Row("noted", f"Noted for {where}: {plain(r.get('text') or '', 140)}", NOTE, at, at))
+
+    def _on_demonstration(self, r: dict, at: float) -> None:
+        """Watching you show it how (live/demonstration.py): one row while it watches, closed when it ends."""
+        if not self._card():
+            return
+        stage = r.get("stage")
+        if stage == "start":
+            self._close_think(at)
+            self._add(Row("note", "Watching you", ACTIVE, at, live=True, note="say “done” when you're finished"))
+            return
+        row = self._active("note")
+        if stage == "end" and row is not None:
+            steps = [s for s in r.get("steps") or [] if s.get("kind") != "said"]
+            row.finish(at, DONE, f"Watched you: {len(steps)} step{'s' if len(steps) != 1 else ''}", "")
+        elif stage == "cancelled" and row is not None:
+            row.finish(at, FAILED, "Stopped watching", "nothing kept")
 
     def _on_target(self, r: dict, at: float) -> None:
         if self.card is not None:
@@ -599,7 +624,6 @@ class Timeline:
             who = str(r.get("advisor") or r.get("by_name") or "")
             advice = plain(r.get("advice") or "", 400)
             row.finish(at, DONE, f"Second opinion{f' from {who}' if who else ''}: {advice or 'none given'}", "")
-            row.lines = 2
             row.detail = "\n\n".join(x for x in (advice if len(advice) > 110 else "",
                                                  str(r.get("thinking") or "")) if x)
         elif step == "advisor":
@@ -608,7 +632,7 @@ class Timeline:
                 self._drop(row)
             plan = [plain(str(x), 160) for x in (r.get("steps") or [])]
             text = plain(r.get("diagnosis") or "", 300) or (plan[0] if plan else "")
-            row = self._add(Row("rethink", f"The advisor's advice: {text}", DONE, at, at, lines=2))
+            row = self._add(Row("rethink", f"The advisor's advice: {text}", DONE, at, at))
             row.detail = "\n".join(f"{i}. {s}" for i, s in enumerate(plan, start=1))
         elif step == "advisor_takes_over":
             n = r.get("passes") or 0
@@ -622,7 +646,7 @@ class Timeline:
         """What was sent to the cloud advisor, in its own plain line ("Asked the advisor (…) for advice: sent …")."""
         if self._card() and r.get("line"):
             self._close_think(at)
-            self._add(Row("advisor", plain(r["line"], 200), NOTE, at, at, lines=2))
+            self._add(Row("advisor", plain(r["line"], 200), NOTE, at, at))
 
     def _on_triage(self, r: dict, at: float) -> None:
         if not self._card() or r.get("by") == "hints":
@@ -647,7 +671,7 @@ class Timeline:
         row = self._active("checkpoint")
         if row is not None:
             self._drop(row)
-        self._add(Row("checkpoint", plain(r.get("line") or "", 220), NOTE, at, at, lines=2,
+        self._add(Row("checkpoint", plain(r.get("line") or "", 220), NOTE, at, at,
                       detail=plain(r.get("summary") or "", 600)))
 
     def _on_ongoing(self, r: dict, at: float) -> None:
@@ -655,7 +679,7 @@ class Timeline:
             return
         names = ", ".join(str(t.get("name")) for t in r.get("trackers") or []) or "nothing it can read"
         limit = f"for {r['minutes']:.0f} min" if r.get("minutes") else "until you stop it"
-        self._add(Row("note", f"No finish: it keeps going {limit} and tracks {names}", NOTE, at, at, lines=2))
+        self._add(Row("note", f"No finish: it keeps going {limit} and tracks {names}", NOTE, at, at))
 
     def _on_took_over(self, r: dict, at: float) -> None:
         if self._card():
@@ -718,8 +742,8 @@ class Timeline:
         if self._think is not None:
             self._drop(self._think)
             self._think = None
-        body = plain(body, 220)
-        self._add(Row("end", f"{text}: {body}" if body else text, state, at, at, lines=2))
+        body = plain(body, 2000)
+        self._add(Row("end", f"{text}: {body}" if body else text, state, at, at, lines=READ_LINES))
         card.ended, card.outcome, card.message, card.next = at, outcome, body, ""
         self.confirm = None
         self._result_at = at
@@ -742,20 +766,21 @@ class Timeline:
         state = self._state(now)
         running = self.card is not None and self.card.running
         label = {"idle": "", "loading": "Loading", "listening": "Listening", "thinking": "Thinking",
-                 "working": "Working", "waiting": "Waiting for you", "paused": "Paused", "done": "Done"}.get(state, "")
+                 "working": "Working", "waiting": "Waiting for you", "paused": "Paused", "done": "Done",
+                 "observing": "Watching you"}.get(state, "")
         if state == "error":
             failed = next((r for r in reversed(self.card.rows) if r.state == FAILED), None) if self.card else None
             words = (self.card.message if self.card is not None else "") or \
                 (failed.note or failed.text if failed is not None else "")
             label = short(words, 32) if words else "Something went wrong"
         point = self.point if running or state in ("done", "error") else None
-        return Marker(state, label, point if state not in ("idle", "listening") else None,
-                      running and state != "idle")
+        return Marker(state, label, point if state not in ("idle", "listening", "observing") else None,
+                      running and state not in ("idle", "observing"))  # watching you: beside your cursor, no stop
 
     def is_busy(self) -> bool:
         """Something on screen changes by itself (a clock, a live timer, a fading result): redraw on a timer."""
         return (self.card is not None and self.card.running) or self._result_at is not None or \
-            self.status_state in ("listening", "thinking", "loading")
+            self.status_state in ("listening", "thinking", "loading") or self.dictation.visible(self.clock())
 
     def load_recent(self, runs: Path, limit: int | None = None) -> None:
         """The newest finished tasks from <home>/runs (their run.jsonl), after the ones this session saw."""
@@ -778,7 +803,7 @@ class Timeline:
         if self._result_at is not None and now - self._result_at <= RESULT_SHOWN_S and (
                 self.status_at <= self._result_at or state in ("idle", "working", "done")):
             return self._result  # how the last task ended, for a few seconds (a newer status of its own wins)
-        return state if state in ("listening", "thinking", "loading", "paused", "error", "working") and \
+        return state if state in ("listening", "thinking", "loading", "paused", "error", "working", "observing") and \
             (self._result_at is None or self.status_at > self._result_at) else "idle"
 
     def _at(self, at) -> float:

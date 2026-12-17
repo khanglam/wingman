@@ -43,7 +43,8 @@ def start_watching(session, store, speak: Callable[[str], None] | None = None, n
     from wingman.watchers import WatcherRunner, make_notifier
 
     runner = WatcherRunner(store, world_for(session), notify or make_notifier(speak=speak), submit=session.submit_text,
-                           busy=lambda: session.task_active or session.control.executing.is_set(), log=session.log)
+                           busy=lambda: session.task_active or session.demo.active
+                           or session.control.executing.is_set(), log=session.log)
     return runner.start()
 
 

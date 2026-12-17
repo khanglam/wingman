@@ -139,6 +139,12 @@ def post_mouse_click(pid: int, point, wid: int | None) -> None:
         time.sleep(0.02)
 
 
+def focus(ex: MacExecutor, pid: int, el) -> bool:
+    """Focus `el` in its window, made main for it (in the probe's own app, so nothing of yours is put back)."""
+    with ex.backend.key_target(ex.backend.inspect(pid, el, None)) as ok:
+        return ok
+
+
 def wait_until(pred, timeout: float = 2.0, step: float = 0.003):
     end = time.time() + timeout
     while time.time() < end:
@@ -307,24 +313,24 @@ def chrome_rows(page: ChromePage, ex: MacExecutor, trials: int, foreground: bool
                                "yes" if lat else "no", latency=lat,
                                notes=f"method {o.method}; {len(text)} chars, time until the page has all of them")))
     AXUIElementSetAttributeValue(page.el("plain"), "AXValue", "")
-    ex.backend.make_key_target(ex.backend.inspect(pid, page.el("plain"), None))
-    post_key(pid, 0, True, text="Hello"); post_key(pid, 0, False, text="Hello")
+    with ex.backend.key_target(ex.backend.inspect(pid, page.el("plain"), None)):
+        post_key(pid, 0, True, text="Hello"); post_key(pid, 0, False, text="Hello")
     time.sleep(0.4)
     got = page.state().get("v", {}).get("plain", "")
     rows.append(Row("Chrome: multi-character unicode key event", "partly" if got else "no",
                     notes=f"'Hello' in one event gave {got!r}"))
     AXUIElementSetAttributeValue(page.el("plain"), "AXValue", "old")
     time.sleep(0.05)
-    ex.backend.make_key_target(ex.backend.inspect(pid, page.el("plain"), None))
-    post_key(pid, 0, True, 0x100000); post_key(pid, 0, False, 0x100000)
-    ex.backend.type_chars(pid, "Z")
+    with ex.backend.key_target(ex.backend.inspect(pid, page.el("plain"), None)):
+        post_key(pid, 0, True, 0x100000); post_key(pid, 0, False, 0x100000)
+        ex.backend.type_chars(pid, "Z")
     time.sleep(0.4)
     got = page.state().get("v", {}).get("plain", "")
     rows.append(Row("Chrome: cmd+a posted to pid", "yes" if got == "Z" else "no",
                     notes=f"field became {got!r}; keydown reaches JS, menu key equivalent does not run"))
 
     # keys
-    ex.backend.make_key_target(ex.backend.inspect(pid, page.el("btn"), None))
+    focus(ex, pid, page.el("btn"))
     lat = []
     with Watch() as watch:
         for _ in range(trials):
@@ -410,7 +416,7 @@ def chrome_rows(page: ChromePage, ex: MacExecutor, trials: int, foreground: bool
         f = wp.grab((cx, cy, 60, 60))
         lat.append((time.perf_counter() - t0) * 1000)
     rows.append(Row("Chrome: capture 60x60 pt region of the window", "yes", latency=lat, notes=f"{f.rgb.shape[:2]} px"))
-    ex.backend.make_key_target(ex.backend.inspect(pid, find(page.win, lambda e: ax(e, "AXRole") == "AXWebArea"), None))
+    focus(ex, pid, find(page.win, lambda e: ax(e, "AXRole") == "AXWebArea"))
     fresh = []
     for ch, rgb in (("g", (0, 255, 0)), ("b", (0, 0, 255)), ("r", (255, 0, 0))):
         t0 = time.time()
@@ -503,7 +509,7 @@ def textedit_rows(doc: TextEditDoc, ex: MacExecutor, trials: int, user_front: in
     rows.append(watch.fill(Row("TextEdit: insert at caret (AXSelectedText)", "yes" if len(lat) == trials else "partly",
                                latency=lat, notes=f"method {o.method}")))
     AXUIElementSetAttributeValue(doc.text, "AXValue", "")
-    ex.backend.make_key_target(ex.backend.inspect(pid, doc.text, None))
+    focus(ex, pid, doc.text)
     t0 = time.time()
     ex.backend.type_chars(pid, "keys wörld 123")
     ok = wait_until(lambda: doc.value() == "keys wörld 123")
@@ -528,9 +534,9 @@ def textedit_rows(doc: TextEditDoc, ex: MacExecutor, trials: int, user_front: in
     time.sleep(0.3)
     went_other = str(ax(other_text, "AXValue") or "") == "a" and doc.value() == ""
     with Watch() as watch:
-        ex.backend.make_key_target(ex.backend.inspect(pid, doc.text, None))
-        ex.backend.type_chars(pid, "b")
-        ok = wait_until(lambda: doc.value() == "b", 1)
+        with ex.backend.key_target(ex.backend.inspect(pid, doc.text, None)):
+            ex.backend.type_chars(pid, "b")
+            ok = wait_until(lambda: doc.value() == "b", 1)
     rows.append(watch.fill(Row("TextEdit: keys reach the window made AXMain (2 documents)", "yes" if ok else "no",
                                notes=f"AXFocused alone: key went to the other (main) window = {went_other}")))
     n0 = len(ax(doc.app, "AXWindows") or [])
@@ -543,7 +549,7 @@ def textedit_rows(doc: TextEditDoc, ex: MacExecutor, trials: int, user_front: in
         doc.extra_docs += [n for n in names if n not in (doc.name, other)]
     rows.append(watch.fill(Row("TextEdit: cmd+n as the File > New menu item (AX)", "yes" if ok else "no",
                                notes=f"method {o.method}")))
-    ex.backend.make_key_target(ex.backend.inspect(pid, doc.text, None))
+    focus(ex, pid, doc.text)
     item = ex.backend.menu_item(pid, "A", [])
     rows.append(Row("TextEdit: cmd+a as menu item while app is in background", "no" if item is None else "yes",
                     notes="Select All is disabled while the app is inactive; key equivalent to pid does nothing too"))

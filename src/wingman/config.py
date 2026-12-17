@@ -9,6 +9,7 @@ import os
 import tomllib
 from dataclasses import dataclass, field, fields
 from pathlib import Path
+from urllib.parse import urlsplit
 
 DEFAULT_CONFIG_PATH = Path(os.environ.get("WINGMAN_CONFIG", "~/.config/wingman/config.toml")).expanduser()
 DEFAULT_HOME = Path(os.environ.get("WINGMAN_HOME", "~/.wingman")).expanduser()
@@ -23,6 +24,14 @@ ADVISOR_VIEW = ("screen", "window")
 SPEEDS = {"deliberate": 1.0, "balanced": 0.5, "fast": 0.2}
 CONFIRM_MODES = ("risky", "all", "never")
 ROLES = ("reactive", "deliberate", "coder", "triage", "verify")
+LOCAL_HOSTS = ("localhost", "127.0.0.1", "::1")
+
+
+def is_cloud_tag(model: str) -> bool:
+    """An Ollama cloud model pulled into the local Ollama ("gpt-oss:120b-cloud", "glm-4.6:cloud"): the app on this Mac
+    only relays it to ollama.com, where it runs."""
+    tag = model.rpartition(":")[2] if ":" in model else ""
+    return tag == "cloud" or tag.endswith("-cloud")
 
 
 @dataclass
@@ -70,9 +79,19 @@ class ModelProfile:
     def key_provider(self) -> str | None:
         """The Settings provider id whose saved key this profile uses ("anthropic", "openai", "openrouter",
         "ollama-cloud"), or None for a profile that needs no key (a local server)."""
-        if self.provider in ("openrouter", "ollama-cloud"):
+        if self.provider in ("anthropic", "openrouter", "ollama-cloud"):
             return self.provider
         return KEY_PROVIDERS.get(self.api_key_env or "")
+
+    @property
+    def local(self) -> bool:
+        """The model runs on this Mac: nothing it is sent leaves it. A server on localhost is local, except for an
+        Ollama cloud model, which the local Ollama only relays to ollama.com."""
+        if self.provider == "mlx-omni":
+            return True
+        if urlsplit(self.base_url).hostname not in LOCAL_HOSTS:
+            return False
+        return not (self.provider == "ollama" and is_cloud_tag(self.model))
 
     def api_key(self) -> str | None:
         """The key from the environment variable, else the one saved in Settings (the Keychain)."""
@@ -142,7 +161,7 @@ class Settings:
     verify_max_tokens: int = 4000       # is it really done?
     deliberate_max_tokens: int = 4000   # advice when stuck, skill names, lessons
     triage_max_tokens: int = 1000       # steps, routine or watch
-    automate_after: int = 8             # passes on one request before the coder is asked to write a routine
+    automate_after: int = 8             # passes before a task that needs a routine, being stepped, gets one
     routine_attempts: int = 6           # write + repair tries per routine (each failure so far was a different
                                         # shallow bug that the next repair fixed)
     retry_temperature: float = 0.7      # the coder returned the same program: it is asked once more at this

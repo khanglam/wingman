@@ -130,6 +130,30 @@ Reply with one JSON object and nothing else:
   "In <app>,". Use the assistant's last actions to say what "that" or "it" refers to. Keep the user's meaning and
   add nothing: no reason, consequence or "since ..." the user did not say."""
 
+SHOWN_SYSTEM = """A user just showed an assistant how to do something on their Mac by doing it themselves while the
+assistant watched. You get where it happened, the task the assistant was on (if any), what the assistant had tried
+before (its own actions, only context: never tell them as the user's), and the user's steps as recorded, each with
+what changed after it. What they typed is not recorded, only what kind of thing it was ("typed an email address into
+'Email'"); an address they typed is recorded as host and path. Reply with one JSON object and nothing else:
+{"readback": "You pressed 'cmd+L', typed 'example.com/login' and pressed 'Return'. Next time I'll go to that address directly.", "lessons": ["In Safari, to open the login page, press 'cmd+L', type 'example.com/login' and press 'Return'"], "task": "open the example.com login page"}
+- "readback": what you understood, said to the user in one or two short sentences: first what they did, in order,
+  then what you will do next time. Name what they clicked, typed and pressed exactly as recorded, in single quotes;
+  for typing recorded only as a kind of thing, say that kind ("an email address"), never guess the words.
+- "lessons": one to three rules for next time, each one sentence under 25 words starting with the given "On <site>,"
+  or "In <app>,". Copy every label, address and key exactly as recorded, in single quotes; for other typing name
+  only the kind of thing and the field. Only what the steps show; no general advice (verify, confirm, make sure, retry), nothing about scripts or code.
+- "task": what the steps get done, as a short request a user would type (imperative, under 10 words)."""
+
+SHOWN_REPLY_SYSTEM = """An assistant just watched a user show it how to do something on their Mac and said back what it
+understood. Then the user said something. Decide whether it is about that demonstration or the read-back (a
+correction or a tip on how it is done: "no, I used the search box", "you also have to press Enter", "not that one,
+the second Next button"), or something else: a new request, a question, thanks ("actually, open my calendar", "now
+check my email", "great").
+Reply with one JSON object and nothing else:
+{"about_it": true, "lesson": "On example.com, use the search box instead of the address bar"}  or  {"about_it": false}
+- "lesson": what the user meant, as a rule for next time, one sentence starting with the given "On <site>," or
+  "In <app>,". Use the steps to say what "that" or "it" refers to. Keep the user's meaning and add nothing."""
+
 SAME_POINT_SYSTEM = """A user gave an assistant two instructions about the same app, the second later. Is the second about
 the same point as the first, so that it replaces it (even if it says the opposite)? Reply with one word: yes or no."""
 
@@ -209,11 +233,19 @@ TRIAGE_HINTS = (
         r"\b(?:arrives?|finish(?:es|ed)?|completes?|done|changes?|appears?|turns?|goes|comes?|is (?:green|red|ready|back))\b",
         re.IGNORECASE)),
 )
-ASKS = re.compile(r"^(what|which|who|whom|whose|where|when|why|how|is|are|was|were|does|do|did|tell me|find out)\b",
-                  re.IGNORECASE)
+WH = r"(?:what|which|who|whom|whose|where|when|why|how)"
+# Asks to be told something: a question, or finding something out ("check what time my flight is", "see if it passed").
+ASKS = re.compile(rf"^(?:{WH}|is|are|was|were|does|do|did|tell me|find out|"
+                  rf"(?:check|see|find|look up|figure out|work out)\s+(?:{WH}|whether|if))\b", re.IGNORECASE)
 POLITE_START = re.compile(r"^(?:(?:please|hey|ok|okay|so|now)[,\s]+|(?:can|could|would|will) you\s+)+", re.IGNORECASE)
 REFERS_BACK = re.compile(r"\b(again|retry|redo|same|that|it|this|those|them|previous|last time|earlier|continue|"
                          r"keep going|one more|another|instead)\b", re.IGNORECASE)
+
+
+def asks_question(request: str) -> bool:
+    """The request asks to be told something ("what is ...", "can you tell me ..."). A polite request ("can you try
+    X?", "could you open Y?", "please ... ?") asks for something to be done, question mark or not."""
+    return bool(ASKS.match(POLITE_START.sub("", " ".join(request.split()))))
 
 
 def triage_hint(request: str, previous: str = "") -> str:
@@ -223,7 +255,7 @@ def triage_hint(request: str, previous: str = "") -> str:
         if rx.search(request):
             return why
     plain = POLITE_START.sub("", " ".join(request.split()))
-    if ASKS.match(plain):
+    if asks_question(plain):
         return "a question"
     if previous and (REFERS_BACK.search(plain) or len(plain.split()) <= 4):
         return "a follow-up to the previous request"
@@ -921,6 +953,40 @@ def told_lesson(client, said: str, where: str, goal: str, last_actions: list[str
     reply = re.sub(r"<think>.*?</think>", "", reply, flags=re.DOTALL)
     data = _loose_json(reply)
     if not _truthy(data.get("teaches")):
+        return ""
+    return " ".join(str(data.get("lesson") or "").split()).strip('"')[:300]
+
+
+def shown_prompt(where: str, goal: str, before: list[str], steps: list[str], said: list[str]) -> str:
+    lines = [f"WHERE: {where}", f"THE TASK: {goal or '(none: the user showed it unprompted)'}"]
+    if before:
+        lines.append("WHAT THE ASSISTANT HAD TRIED BEFORE (not the user's steps):\n"
+                     + "\n".join(f"- {_single_quotes(a)}" for a in before[-3:]))
+    lines.append("THE USER'S STEPS:\n" + "\n".join(_single_quotes(s) for s in steps))
+    if said:
+        lines.append("WHAT THE USER SAID WHILE SHOWING:\n" + "\n".join(f"- {s}" for s in said))
+    return "\n".join(lines)
+
+
+def understand_shown(client, where: str, goal: str, before: list[str], steps: list[str],
+                     said: list[str] | None = None) -> dict:
+    """{"readback", "lessons", "task"} worded by the model from a recorded demonstration, each "" or [] when the reply
+    has none. The caller checks every text against what was recorded (live/demonstration.understood)."""
+    reply = client.complete(SHOWN_SYSTEM, shown_prompt(where, goal, before, steps, said or []))
+    data = _loose_json(re.sub(r"<think>.*?</think>", "", reply, flags=re.DOTALL))
+    lessons = data.get("lessons") if isinstance(data.get("lessons"), list) else []
+    return {"readback": " ".join(str(data.get("readback") or "").split()),
+            "lessons": [" ".join(str(l).split()).strip('"') for l in lessons if isinstance(l, str) and l.strip()][:3],
+            "task": " ".join(str(data.get("task") or "").split()).strip(" .\"'")[:120]}
+
+
+def shown_reply(client, said: str, where: str, readback: str, steps: list[str]) -> str:
+    """The lesson in a reply to a demonstration's read-back, or "" when the reply is not about the demonstration."""
+    text = "\n".join([f"WHERE: {where}", "THE USER'S STEPS:\n" + "\n".join(_single_quotes(s) for s in steps[-8:]),
+                      f"THE ASSISTANT SAID IT UNDERSTOOD: {readback}", f"THEN THE USER SAID: {said}"])
+    reply = client.complete(SHOWN_REPLY_SYSTEM, text)
+    data = _loose_json(re.sub(r"<think>.*?</think>", "", reply, flags=re.DOTALL))
+    if not _truthy(data.get("about_it")):
         return ""
     return " ".join(str(data.get("lesson") or "").split()).strip('"')[:300]
 

@@ -231,6 +231,21 @@ def test_still_stuck_after_the_advice_it_drives_then_says_it_could_not_either(tm
     assert sess.brain is brain  # the local brain is back
 
 
+def test_with_a_coder_too_a_stepped_task_that_is_stuck_gets_the_advisors_advice_not_a_program(tmp_path):
+    cloud = FakeCloud(lambda system, text: ADVICE if system == adv.SYSTEM else "```python\ndef run(w):\n    pass\n```")
+    said = []
+    sess, brain, logs, *_ = wired(tmp_path, circling(20), cloud, prefs=P(), advisor_takeover_passes=0)
+    coder = FakeModel([], name="coder")
+    sess.skills.coder = coder
+    sess.say = said.append
+    sess.submit_text("count to nine")
+    run_until_idle(sess, limit=200)
+    assert [c["system"] for c in cloud.calls] == [adv.SYSTEM] and coder.prompts == []
+    assert not any("routine" in l for l in logs)
+    assert said and said[0].startswith("I'm stuck: the count is not 9 yet. I was repeating the same action")
+    assert said[0].endswith("Also tried: the advisor's advice.")
+
+
 def form_app():
     app = FakeApp(name="Form")
     state = {"saved": None}
@@ -290,10 +305,9 @@ def test_ask_asks_once_per_task_and_no_means_local(tmp_path):
         run_until_idle(sess, limit=100)
     finally:
         asked_answer[0] = True
-    # asked once in the task (here first for the program the ladder wanted), and after "no" never again
-    assert len(asked) == 1 and asked[0][0].startswith("Send the whole screen to Anthropic")
+    # asked once in the task (stuck: a task being stepped gets advice, never a program), and after "no" never again
+    assert len(asked) == 1 and asked[0][0] == "Wingman is stuck. Send the whole screen to Anthropic for advice?"
     assert cloud.calls == [] and any("stuck" in s for s, _ in deliberate.prompts)
-    # with no routine to write first, the question is the stuck one
     asked.clear()
     sess2, *_ = wired(tmp_path / "b", circling(12), FakeCloud([ADVICE]), prefs=P(when="ask"), asked=asked)
     sess2.submit_text("count to nine")
@@ -396,8 +410,9 @@ def test_the_advisor_writes_the_first_program_and_the_local_coder_repairs(tmp_pa
            "        w.wait_change(timeout=1)\n    w.done('Count 3')\n```"
     cloud = FakeCloud([good])
     coder = FakeModel([good], name="fast")
-    sess, brain, logs, app, count, _ = wired(tmp_path, [[{"action": "automate", "goal": "count to 3"}],
-                                                        [{"check": "Count 3", "complete": True}]], cloud, prefs=P())
+    # "as a script": triage says routine, so the program comes first; the one pass confirms it
+    sess, brain, logs, app, count, _ = wired(tmp_path, [[{"check": "Count 3", "complete": True}]], cloud, prefs=P(),
+                                             triage="routine")
     sess.skills.coder = coder
     sess.submit_text("press Add until the count is 3, as a script")
     run_until_idle(sess, limit=60)

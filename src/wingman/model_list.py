@@ -1,0 +1,304 @@
+"""The models Settings offers for each role, and adding, editing, hiding and removing them. No AppKit.
+
+Every model is a ModelProfile that lives in exactly one place:
+- built in (config.BUILTIN_MODELS), or in the config file's [models.*] tables: changed by hand there. Settings can hide
+  one from its menus (prefs.hidden_models) but not delete it.
+- added in Settings: kept in prefs.json under "models" ({name: the ModelProfile fields it sets}), where Settings edits
+  and removes it. A name is unique across all three; an entry that clashes with a built-in or config name is skipped
+  with a note.
+
+The prefs are the layer Settings writes (as for the role choices, which already live there), so the hand-written TOML
+is never rewritten and loses no comments; `apply` merges the entries into Settings.models when the panel starts.
+
+`available(kind)` lists what a provider offers from its own API, with the saved key: the local Ollama's /api/tags
+(pulled models, and the "-cloud" tags it only relays to ollama.com), ollama.com's /api/tags, Anthropic's, OpenAI's and
+OpenRouter's /models. Where the provider says whether a model reads images (Ollama's capabilities, OpenRouter's input
+modalities, every Claude model) that is used; OpenAI's list does not say, so the person adding it does.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, fields
+from typing import Callable
+
+from wingman.config import BUILTIN_MODELS, ModelProfile, Settings
+
+# Names in a model id that suggest image input, for a local Ollama too old to report capabilities.
+VISION_HINTS = ("vl", "vision", "llava", "clip", "mllama", "gemma3", "gemma4", "qwen4", "minicpm-v", "moondream")
+# Fields an entry added in Settings may set (the rest keep ModelProfile's defaults).
+ENTRY_FIELDS = ("provider", "model", "base_url", "api_key_env", "vision", "think", "effort", "max_tokens",
+                "coord_scale", "num_ctx", "input_usd_per_mtok", "output_usd_per_mtok")
+# The role settings a model can fill, with the words for "it is the ... " when it cannot be removed.
+ROLE_ATTRS = {"live_model": "the Everyday brain", "deliberate_model": "the Careful brain", "coder_model": "the Coder",
+              "coder_deep_model": "the deep coder (config file)", "triage_model": "Deciding",
+              "verify_model": "Checking", "default_model": "the default model (config file)"}
+
+
+@dataclass(frozen=True)
+class Kind:
+    """A provider as the Add model sheet offers it."""
+
+    id: str
+    label: str
+    provider: str           # ModelProfile.provider
+    key: str = ""           # the secrets provider whose saved key it needs ("" = none)
+    api_key_env: str | None = None
+
+
+KINDS: dict[str, Kind] = {k.id: k for k in (
+    Kind("ollama", "Ollama on this Mac (pulled models and -cloud tags)", "ollama"),
+    Kind("ollama-cloud", "Ollama Cloud (ollama.com, with your API key)", "ollama-cloud", "ollama-cloud"),
+    Kind("anthropic", "Anthropic", "anthropic", "anthropic", "ANTHROPIC_API_KEY"),
+    Kind("openai", "OpenAI", "openai", "openai", "OPENAI_API_KEY"),
+    Kind("openrouter", "OpenRouter", "openrouter", "openrouter"),
+)}
+
+
+@dataclass
+class Available:
+    """One model a provider offers."""
+
+    id: str
+    vision: bool | None = None   # None: the provider does not say
+    thinks: bool = False         # it can think before answering (Ollama "thinking", OpenRouter "reasoning")
+    size: int = 0                # bytes on this Mac (local Ollama; a -cloud tag is a few hundred bytes)
+    cloud: bool = False          # a local Ollama tag that runs on ollama.com
+    retired: str = ""            # the provider's words when it has retired the model ("" = available)
+    input_usd_per_mtok: float = 0.0
+    output_usd_per_mtok: float = 0.0
+
+
+def _get_json(url: str, headers: dict, timeout: float) -> dict:
+    from wingman import net
+
+    r = net.get(url, headers=headers, timeout=timeout)
+    r.raise_for_status()
+    return r.json()
+
+
+def _show(url: str, model: str) -> dict:
+    from wingman import net
+
+    with net.http_client(timeout=5.0) as http:
+        return http.post(url, json={"model": model}).json()
+
+
+def available(kind: str, base_url: str = "", get: Callable | None = None,
+              key: Callable[[str], str | None] | None = None, show: Callable | None = None) \
+        -> tuple[list[Available], str]:
+    """(the models `kind` offers, "") or ([], why not in plain words). Read-only: lists, never calls a model.
+    A cloud tag in the local Ollama stays listed after ollama.com retires its model, so each one is looked up with
+    /api/show (free, no tokens), which answers a retired model with an error saying so.
+    `get(url, headers, timeout) -> dict`, `show(url, model) -> dict` and `key(provider)` are seams for tests."""
+    from wingman import secrets
+    from wingman.net import tls_problem
+
+    k = KINDS[kind]
+    get = get or _get_json
+    key = key or secrets.get
+    headers: dict = {}
+    if k.key:
+        secret = key(k.key)
+        if not secret and kind != "openrouter":  # OpenRouter lists its models without a key
+            return [], f"No {secrets.PROVIDERS[k.key].label} key is saved: add it under API keys, or type a model id."
+        if secret:
+            headers = {"x-api-key": secret, "anthropic-version": "2026-10-21"} if kind == "anthropic" else \
+                {"Authorization": f"Bearer {secret}"}
+    base = (base_url or ModelProfile(name="-", provider=k.provider, model="").base_url).rstrip("/")
+    url = {"ollama": f"{base}/api/tags", "ollama-cloud": f"{base}/api/tags", "anthropic": f"{base}/v1/models",
+           "openai": f"{base}/models", "openrouter": f"{base}/models"}[kind]
+    try:
+        data = get(url, headers, 3.0 if kind == "ollama" else 15.0)
+    except Exception as e:  # noqa: BLE001 - said in the sheet; typing an id still works
+        if kind == "ollama":
+            return [], "Ollama is not running on this Mac (nothing answers at localhost:11434)."
+        status = getattr(getattr(e, "response", None), "status_code", None)
+        if status in (401, 403):
+            return [], "The saved key was not accepted. Check it under API keys."
+        host = url.split("/")[2]
+        return [], secrets.redact(tls_problem(e, host) or f"Could not list the models at {host}: {e}")[:300]
+    found = _parse(kind, data if isinstance(data, dict) else {})
+    for m in (m for m in found if m.cloud):
+        try:
+            error = str((show or _show)(f"{base}/api/show", m.id).get("error") or "")
+        except Exception:  # noqa: BLE001 - not known to be retired
+            error = ""
+        if "retired" in error:
+            m.retired = error.split(" (ref:")[0]
+    return sorted(found, key=lambda m: m.id), ""
+
+
+def _parse(kind: str, data: dict) -> list[Available]:
+    out = []
+    if kind in ("ollama", "ollama-cloud"):
+        for m in data.get("models") or []:
+            name = str(m.get("name") or m.get("model") or "")
+            caps = m.get("capabilities")
+            if not name or (isinstance(caps, list) and "completion" not in caps):
+                continue  # embedding and classifier models cannot answer a prompt
+            if isinstance(caps, list):
+                vision: bool | None = "vision" in caps
+            else:  # an Ollama from before capabilities were listed
+                words = " ".join([name, *[str(f) for f in (m.get("details") or {}).get("families") or []]]).lower()
+                vision = any(h in words for h in VISION_HINTS)
+            out.append(Available(name, vision, isinstance(caps, list) and "thinking" in caps,
+                                 int(m.get("size") or 0), kind == "ollama" and bool(m.get("remote_host"))))
+    elif kind == "anthropic":
+        out = [Available(str(m["id"]), True) for m in data.get("data") or [] if m.get("id")]
+    elif kind == "openai":
+        skip = ("embedding", "tts", "whisper", "dall-e", "moderation", "transcribe", "realtime", "audio", "image")
+        out = [Available(str(m["id"])) for m in data.get("data") or []
+               if m.get("id") and not any(w in str(m["id"]) for w in skip)]
+    elif kind == "openrouter":
+        for m in data.get("data") or []:
+            if not m.get("id"):
+                continue
+            arch = m.get("architecture") or {}
+            if "text" not in (arch.get("output_modalities") or ["text"]):
+                continue
+            price = m.get("pricing") or {}
+            out.append(Available(str(m["id"]), "image" in (arch.get("input_modalities") or []),
+                                 "reasoning" in (m.get("supported_parameters") or []),
+                                 input_usd_per_mtok=_per_mtok(price.get("prompt")),
+                                 output_usd_per_mtok=_per_mtok(price.get("completion"))))
+    return out
+
+
+def _per_mtok(per_token) -> float:
+    try:
+        return round(float(per_token) * 1_000_000, 4)
+    except (TypeError, ValueError):
+        return 0.0
+
+
+def entry(kind: str, model: str, vision: bool, think: bool | str | None = None, effort: str | None = None,
+          max_tokens: int = 0, coord_scale: int = 0, found: Available | None = None) -> dict:
+    """The prefs entry for a model added in Settings: only what differs from ModelProfile's defaults."""
+    k = KINDS[kind]
+    spec: dict = {"provider": k.provider, "model": model.strip(), "vision": bool(vision)}
+    if k.api_key_env:
+        spec["api_key_env"] = k.api_key_env
+    if think is not None:
+        spec["think"] = think
+    if effort:
+        spec["effort"] = effort
+    if max_tokens:
+        spec["max_tokens"] = int(max_tokens)
+    if coord_scale:
+        spec["coord_scale"] = int(coord_scale)
+    if found is not None and found.input_usd_per_mtok:
+        spec["input_usd_per_mtok"] = found.input_usd_per_mtok
+        spec["output_usd_per_mtok"] = found.output_usd_per_mtok
+    return spec
+
+
+def kind_of(profile: ModelProfile) -> str:
+    """The Add-sheet provider a profile belongs to ("" for one it does not offer, e.g. mlx-omni)."""
+    if profile.provider == "openai":
+        return "openai" if profile.key_provider == "openai" else ""
+    return profile.provider if profile.provider in KINDS else ""
+
+
+def default_name(model: str, kind: str, taken) -> str:
+    """The model id, or "id · Provider" when that name is taken."""
+    if model not in taken:
+        return model
+    name = f"{model} · {KINDS[kind].label.split(' (')[0]}"
+    n = 2
+    while name in taken:
+        name, n = f"{model} · {KINDS[kind].label.split(' (')[0]} {n}", n + 1
+    return name
+
+
+def source(s: Settings, prefs, name: str) -> str:
+    """Where a model is defined: "added" (in Settings), "built in" or "config file"."""
+    if name in (prefs.models or {}):
+        return "added"
+    return "built in" if name in BUILTIN_MODELS and not _overridden(s, name) else "config file"
+
+
+def _overridden(s: Settings, name: str) -> bool:
+    p = s.models.get(name)
+    if p is None:
+        return False
+    built = ModelProfile(name=name, **BUILTIN_MODELS[name])
+    return any(getattr(p, f.name) != getattr(built, f.name) for f in fields(ModelProfile))
+
+
+def apply(s: Settings, prefs) -> list[str]:
+    """Add the models added in Settings to `s.models`. Returns notes for entries that were skipped."""
+    notes = []
+    for name, spec in (prefs.models or {}).items():
+        try:
+            profile = ModelProfile(name=name, **{k: v for k, v in spec.items() if k in ENTRY_FIELDS})
+        except (TypeError, ValueError) as e:
+            notes.append(f"The model “{name}” in Settings could not be read ({e}); it is left out.")
+            continue
+        if s.models.get(name, profile) != profile:
+            notes.append(f"The model “{name}” added in Settings has the same name as one in the config file; the "
+                         "config file's is used.")
+            continue
+        s.models[name] = profile
+    return notes
+
+
+def in_use(s: Settings, prefs, name: str) -> list[str]:
+    """What uses the model `name` ("the Careful brain", "the Advisor"): such a model cannot be removed or hidden."""
+    out = [words for attr, words in ROLE_ATTRS.items() if getattr(s, attr, "") == name]
+    if getattr(prefs, "advisor_model", "") == name:
+        out.append("the Advisor")
+    return out
+
+
+def blocked(s: Settings, prefs, name: str, doing: str) -> str:
+    """Why `name` cannot be removed or hidden now ("" when it can)."""
+    users = in_use(s, prefs, name)
+    if not users:
+        return ""
+    roles = users[0] if len(users) == 1 else ", ".join(users[:-1]) + " and " + users[-1]
+    return f"“{name}” is {roles}. Pick another model there first, then {doing} it."
+
+
+def add(s: Settings, prefs, name: str, spec: dict) -> str:
+    """Add (or replace, for an entry added in Settings) a model. Returns "" or what is wrong, in plain words."""
+    name = name.strip()
+    if not name:
+        return "Give it a name."
+    if not spec.get("model"):
+        return "Pick or type a model id."
+    if name in s.models and name not in (prefs.models or {}):
+        return f"“{name}” is already a {source(s, prefs, name)} model: choose another name."
+    try:
+        profile = ModelProfile(name=name, **spec)
+    except (TypeError, ValueError) as e:
+        return str(e)
+    prefs.models = {**(prefs.models or {}), name: spec}
+    prefs.hidden_models = [n for n in prefs.hidden_models if n != name]
+    s.models[name] = profile
+    return ""
+
+
+def remove(s: Settings, prefs, name: str) -> str:
+    """Remove a model added in Settings, or hide a built-in / config one. "" or why not."""
+    added = name in (prefs.models or {})
+    why = blocked(s, prefs, name, "remove" if added else "hide")
+    if why:
+        return why
+    if added:
+        prefs.models = {k: v for k, v in prefs.models.items() if k != name}
+        s.models.pop(name, None)
+    elif name not in prefs.hidden_models:
+        prefs.hidden_models = [*prefs.hidden_models, name]
+    return ""
+
+
+def unhide(prefs, name: str) -> None:
+    prefs.hidden_models = [n for n in prefs.hidden_models if n != name]
+
+
+def can_fill(profile: ModelProfile, role: str) -> bool:
+    """Whether the model can do the role. The Everyday brain needs a model that reads screenshots (canvases, games
+    and poor element lists are seen only in pictures); a live-only brain (mlx-omni) can fill no other role."""
+    if profile.provider == "mlx-omni":
+        return role == "reactive"
+    return profile.vision or role != "reactive"

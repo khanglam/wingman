@@ -16,13 +16,14 @@ import threading
 import time
 from collections import Counter
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Callable
 
 from wingman import author, grounding
 from wingman.actions import Action
 from wingman.develop import blind, develop, loop_rate
-from wingman.lessons import RunFacts, Step, explicit_lesson, scope_site, site_of
-from wingman.live.protocol import QUESTION, step_elements
+from wingman.lessons import TOLD, RunFacts, Step, explicit_lesson, scope_site, site_of
+from wingman.live.protocol import step_elements
 from wingman.live.timeline import plain
 from wingman.models import thinking_of
 from wingman.perception import Observation
@@ -36,7 +37,6 @@ from wingman.world import Budget, Halt, World, fmt_duration, locator_for
 NO_CHANGE_MARK = " (but NOTHING changed"  # what the session appends to an action that changed nothing
 
 MACRO_MIN_STEPS, MACRO_MAX_STEPS = 2, 25
-UNCHANGED_PASSES = 3  # stepped passes in a row that changed nothing in the app before a routine is asked for
 MEMORY_SAVE_EVERY = 30.0  # seconds: a skill running for hours keeps its memory if Wingman crashes
 RECORDED_FIELDS = ("kind", "text", "keys", "dy", "app", "url", "risky", "append")
 RELOAD_KEYS = {"cmd+r", "cmd+shift+r", "f5"}
@@ -46,6 +46,7 @@ SETUP_REQUEST = ("SET UP FIRST, only this: {setup}. In a browser use a new tab (
                  'that was open as it is. When it is on screen, ready to use, write "complete": true; do not use it.')
 SETUP_FAILED = "I could not get it on screen first ({setup}), so {withheld}."
 NO_PROGRAM = "I wrote no program for it"
+STEPPED = "this task is done step by step (a routine is only for a timed task, or when you are asked for a program)"
 NOT_RUN = "I did not run the skill {name}"
 PREVIOUS_GOAL, PREVIOUS_ENDED = 300, 120  # how much of the last request and its ending triage is shown
 NOTES_EVERY = 3  # passes between two retrievals of notes for the same place (a checkpoint forces one)
@@ -137,7 +138,8 @@ class Task:
     triaged: bool = False
     triage_by: str = ""                   # "model" (the triage call) or "hints" (stepped with no call: no hint)
     kinds: dict = field(default_factory=dict)  # request text -> its triage: steps, routine or watch
-    realtime: bool = False                # triaged "routine": a loop or a game, never stepped
+    realtime: bool = False                # needs a routine: triaged "routine" (timed, or a program asked for), or
+                                          # a saved routine replayed for its own request. Only these get routines
     extra_attempts: int = 0               # routine attempts granted after advice (real-time tasks)
     fast_fails: int = 0                   # failed fast-coder attempts in a row, toward the next deep attempt
     deep_off: bool = False                # the deep coder ran out of room once: no more deep attempts
@@ -162,6 +164,7 @@ class Task:
     ongoing: object = None                # live/ongoing.Ongoing: the task has no finish
     notes_shown: dict = field(default_factory=dict)  # (app, site) -> [ids, lines, pass]: notes in its prompt
     used_notes: list = field(default_factory=list)   # ids of notebook entries its prompts showed
+    shown: str = ""                       # the steps you showed it mid-task (live/demonstration.py), for its prompts
 
     @property
     def goal(self) -> str:
@@ -196,6 +199,9 @@ class SkillDriver:
         self.advisor = advisor  # the cloud advisor (advisor.py): consulted only when stuck, and for first programs
         self._local_brain = None  # the step brain while the advisor drives
         self.skills = skills
+        if skills is not None:  # skills from before sites were recorded: their site, from the run logs, once
+            for skill in skills.backfill_sites(Path(session.s.home) / "runs"):
+                session.log(f"🧰 skill {skill.name}: learned on {skill.site} (read from the run logs)")
         self.memory = memory
 
         def stoppable(client):  # every model call made for a task ends at once when you stop
@@ -346,14 +352,15 @@ class SkillDriver:
         except Exception as e:  # noqa: BLE001 - not tracked; said in the detail log
             sess.detail(f"(could not add what you asked to track: {e})")
 
-    def _noted(self, app: str, site: str, text: str, said: str, after: list[str], record: dict | None) -> None:
+    def _noted(self, app: str, site: str, text: str, said: str, after: list[str], record: dict | None,
+               source: str = TOLD, local: bool = False, cloud: str = "") -> None:
         def same_point(a, b):
             return author.same_meaning(getattr(self.deliberate, "inner", self.deliberate), a, b,
                                        author.SAME_POINT_SYSTEM)
         run_dir = getattr(self.session, "run_dir", None)
         lesson, replaced = self.memory.lesson_store.tell(
             app, site, text, said, run=run_dir.name if run_dir is not None else "", events=after,
-            same_point=same_point if self.deliberate is not None else None)
+            same_point=same_point if self.deliberate is not None else None, source=source, local=local, cloud=cloud)
         if record is not None:
             record["lesson"] = lesson.id
         where = site or (app if app != "*" else "every app")
@@ -363,7 +370,7 @@ class SkillDriver:
         for old in replaced:
             self.session.log(f"   (replaces: {plain(old.text, 100)})")
         self.session.record_event({"event": "noted", "id": lesson.id, "app": app, "site": site, "text": text,
-                                   "said": said, "replaced": [l.id for l in replaced]})
+                                   "said": said, "source": source, "replaced": [l.id for l in replaced]})
 
     def finish(self, success: bool, summary: str) -> None:
         task, self.task = self.task, None
@@ -454,7 +461,7 @@ class SkillDriver:
             # once; the deliberate model names it properly in the background.
             saved = self.skills.save(Skill(name=short_name(goal), kind="routine", description=goal, app=task.app,
                                            request=task.goal or goal, code=code, memory=memory,
-                                           needs=seen_targets(code, world), window=task.window,
+                                           needs=seen_targets(code, world), window=task.window, site=task.site,
                                            setup=task.setup if task.setup_state == "done" else ""))
             self.session.log(f"💾 saved skill {saved.name} (routine)")
             task.skill_runs[saved.name] = [True, routine_seconds]
@@ -468,7 +475,8 @@ class SkillDriver:
                 if worked and skill in task.skill_scores:
                     self.skills.record_score(skill, *task.skill_scores[skill])
                 if worked:  # a skill from before these were recorded keeps the setup and window that worked
-                    self.skills.remember(skill, task.setup if task.setup_state == "done" else "", task.window)
+                    self.skills.remember(skill, task.setup if task.setup_state == "done" else "", task.window,
+                                         task.site)
                 if record is not None and not record.enabled and not worked:
                     self.session.log(f"⚠️  skill {skill} failed {record.fail_streak} times in a row: disabled "
                                      "until it is learned again")
@@ -530,7 +538,8 @@ class SkillDriver:
                     task.shown_lessons.extend(l.id for l in picked if l.id not in task.shown_lessons)
                     lessons = [l.prompt_line() for l in picked]
                 if self.skills is not None and app:
-                    skills = self.skills.for_prompt(request, app, limit=4, this_app=True)
+                    skills = self.skills.for_prompt(request, app, limit=4,
+                                                    here=(site, self.session.target_title or ""))
             except Exception as e:  # noqa: BLE001 - a half-written file must not stop the pass
                 self.session.log(f"(skipped lessons/skills: {e})")
             task.prompt_cache[key] = (lessons, skills)
@@ -554,6 +563,10 @@ class SkillDriver:
         place has no notes and the task has an end."""
         task = self._task()
         out: dict = {}
+        if task.shown:  # the cloud advisor driving the steps is told at most the host of an address you showed
+            from wingman.live.demonstration import host_only
+
+            out["shown"] = host_only(task.shown) if task.advisor_stage == "driving" else task.shown
         ongoing = task.ongoing
         if ongoing is not None:
             out["ongoing"] = ongoing.rule()
@@ -820,6 +833,8 @@ class SkillDriver:
         self.session.log(f"⚡ I know this one: {skill.signature()}")
         task = self._task()
         task.fast_path = not after_setup
+        if skill.kind == "routine" and task.goal not in task.kinds:  # not triaged: a program was written for this
+            task.realtime = True                                       # very request because it needed one
         self.run_skill(skill.name, args, skill)
         if self.task is not task:  # the run (or the repair of a skill that failed) already ended the task
             return
@@ -842,12 +857,19 @@ class SkillDriver:
         skill, args = self.fast
         sess, task = self.session, self._task()
         obs, self._start_obs = self._start_obs, None
-        ready, why, looked, found = self._on_screen(skill, obs)
+        off = self._off_scope(skill, obs)
+        if off and not skill.setup:  # nothing recorded that would take it back to where it was learned
+            sess.record_event({"event": "skill_ready", "skill": skill.name, "ready": False, "by": "scope", "why": off})
+            sess.log(f"🧰 not replaying {skill.name}: {off}; working on it step by step")
+            self.fast = None
+            return False
+        ready, why, looked, found = (False, off, [], []) if off else self._on_screen(skill, obs)
         setup = skill.setup
         if ready is None or (not ready and not setup):  # no way to tell from the screen, or no setup goal recorded
             verdict = self._classify(task.goal, self._triage_screen())
             task.triaged = True
             task.kinds[task.goal] = verdict.kind
+            task.realtime = verdict.kind == "routine"
             if ready is None:
                 ready, why = verdict.ready, "triage"
             setup = setup or verdict.setup
@@ -895,6 +917,33 @@ class SkillDriver:
             return None, "", [], []
         found = [n["text"] for n in looked if any(grounding.shows(n, e.role, (e.label, e.value)) for e in page)]
         return bool(found), "what it looks for" if found else "none of what it looks for is there", looked, found
+
+    def _looked(self, world: World | None) -> None:
+        """A program ran: where it last looked is where the task is (a routine task may have had no pass at all)."""
+        obs = world.last_observation if world is not None else None
+        if obs is not None and obs.pid not in self._own_pids():
+            self._task().site = site_of(obs, self.session.target_title or "")
+
+    def _here(self, obs: Observation | None = None) -> tuple[str, str, str] | None:
+        """(app, site, window title) of the target window now; None when it cannot be read."""
+        sess = self.session
+        if obs is None:
+            try:
+                obs = sess.observer.observe(vision=False, pid=sess.target_pid)
+            except Exception as e:  # noqa: BLE001 - unknown, as if nothing was read
+                sess.log(f"(could not read the window: {e})")
+                return None
+        title = sess.target_title or ""
+        return obs.app or "", site_of(obs, title), title
+
+    def _off_scope(self, skill: Skill, obs: Observation | None = None) -> str:
+        """Why the skill does not belong here ("" = it does, or the window cannot be read): it was learned in another
+        app, on another site or (from before sites were recorded) in another window."""
+        here = self._here(obs)
+        if here is None or skill.fits(*here):
+            return ""
+        app, site, title = here
+        return f"it was learned on {skill.where()}, and this is {site or (f'the window {title!r}' if title else app)}"
 
     def after_ready(self) -> int:
         """What it acts on is on screen (the setup put it there): replay the saved skill that waited for it, else
@@ -953,11 +1002,12 @@ class SkillDriver:
         return {os.getpid(), getattr(self.session.runner, "host_pid", None)} - {None}
 
     def is_question(self) -> bool:
-        """The request only asks to be told something: triage said "answer", or it is phrased as a question."""
+        """The request only asks to be told something: triage's verdict when it was triaged ("answer"), else how it
+        reads ("what is ...", not "can you try ...?")."""
         task = self._task()
-        if task.kinds.get(task.goal) == "answer":
-            return True
-        return task.goal.strip().endswith("?") or bool(QUESTION.match(task.goal))
+        if task.goal in task.kinds:
+            return task.kinds[task.goal] == "answer"
+        return author.asks_question(task.goal)
 
     def answered(self) -> None:
         self._task().answered = True
@@ -1137,6 +1187,10 @@ class SkillDriver:
             sess.recent.append(f"skill {name} -> not done: it only repeats the exact request it was learned from "
                                f"({skill.request!r}); do this one step by step")
             return 1
+        if off := self._off_scope(skill):  # a page it was not learned on: its program would act on the wrong things
+            sess.log(f"🧰 not running {name}: {off}")
+            sess.recent.append(f"skill {name} -> not done here; do it step by step: {off}")
+            return 1
         if sess.dry_run:  # its program or recorded steps would act at once: that is the decision to show
             self._task().dry_run = True
             sess.end_dry_run(f"it would run the saved skill {skill.signature()}")
@@ -1157,6 +1211,7 @@ class SkillDriver:
         finally:  # however it ended: done, failed, stopped by you, or an error in Wingman itself
             if keeps_memory:
                 self.skills.save_memory(skill.name, world.memory)
+        self._looked(world)
         task = self._task()
         task.actions += result.actions
         task.method = skill.kind
@@ -1216,9 +1271,10 @@ class SkillDriver:
                      screen, app, halted)
 
     def _repair_saved(self, skill: Skill, result: SkillRunResult, world: World) -> int:
-        """A saved routine failed through its own fault (gave up, stalled, error, budget): repair it from its code
-        and the evidence of this run, instead of only counting the failure. If the task is complete anyway, end it
-        and repair in the background. Returns the actions the repair took."""
+        """A saved routine failed through its own fault (gave up, stalled, error, budget). If the task is complete
+        anyway, end it and repair the routine in the background. Otherwise it is repaired now, from its code and the
+        evidence of this run, only in a task that needs a routine (Task.realtime); a task being stepped goes back to
+        stepping, and the failed run is counted. Returns the actions the repair took."""
         sess, task = self.session, self._task()
         if (skill.kind != "routine" or result.success or result.halted or self.coder is None or self.skills is None
                 or result.ended not in ("gave up", "stalled", "budget", "error", "not progressing", "did nothing")
@@ -1241,6 +1297,9 @@ class SkillDriver:
                 self.learner.submit(f"repairing skill {skill.name}",  # the repair resets the streak
                                     lambda: self._repair_offline(skill, goal, evidence, screen, app))
                 return 0
+        if not task.realtime:
+            sess.log(f"   (not repairing {skill.name}: {STEPPED})")
+            return 0
         left = self._s.routine_attempts + task.extra_attempts - task.routine_attempts
         if left <= 0:
             return 0
@@ -1261,6 +1320,7 @@ class SkillDriver:
         task.fast_fails, task.deep_off = dev.fast_fails, dev.deep_off
         task.routine_attempts += len(dev.attempts)
         task.actions += dev.actions
+        self._looked(dev.world)
         if not dev.success:
             task.routine_problem = dev.problem or task.routine_problem
             sess.recent.append(f"repaired skill {skill.name} -> did not work either: {dev.problem}")
@@ -1295,26 +1355,21 @@ class SkillDriver:
     # ------------------------------------------------------------------ routines
 
     def can_escalate(self) -> bool:
-        """A routine may take over (never for a request that only asks to be told something)."""
-        return (self.coder is not None and self.task is not None and not self.task.automate_tried
-                and self.session.task_active and self.task.kinds.get(self.task.goal) != "answer"
-                and self.task.setup_state != "running")
+        """A routine may take over: only in a task that needs one (Task.realtime), once, not while its setup runs."""
+        return (self.coder is not None and self.task is not None and self.task.realtime
+                and not self.task.automate_tried and self.session.task_active and self.task.setup_state != "running")
 
-    def should_escalate(self, passes: int, unchanged: int = 0) -> bool:
-        """Hand a stepped task to a routine? After triage said "steps", never for the number of passes: only when
-        UNCHANGED_PASSES passes in a row changed nothing (going in circles, empty passes and rejected claims have
-        their own rungs). Without triage, after automate_after passes, as before."""
-        if not self.can_escalate():
-            return False
-        if self._task().kinds.get(self._task().goal) == "steps":
-            return unchanged >= UNCHANGED_PASSES
-        return passes >= self._s.automate_after
+    def should_escalate(self, passes: int) -> bool:
+        """A task that needs a routine is being stepped (a saved skill it replayed did not finish the job): hand it to
+        a routine after automate_after passes."""
+        return self.can_escalate() and passes >= self._s.automate_after
 
     def escalate(self, goal: str = "") -> int:
-        """From stepping to a routine, whatever asked for it: first, if anything was done, ask the verifier whether
-        the request is already complete. If it is, the task ends and nothing is written."""
+        """From stepping to a routine, whatever asked for it (only for a task that needs one: automate). First, if
+        anything was done, ask the verifier whether the request is already complete. If it is, the task ends and
+        nothing is written."""
         task = self._task()
-        if task.actions and self.verifier is not None and task.ongoing is None:
+        if task.realtime and task.actions and self.verifier is not None and task.ongoing is None:
             verdict = self.verify("before writing a routine for it: is the request already done?")
             if verdict["complete"]:
                 self.session._end_task(f"✅ {verdict['evidence'] or 'done'}")
@@ -1324,8 +1379,8 @@ class SkillDriver:
     # ------------------------------------------------------------------ when stepping is stuck
 
     def next_rung(self) -> str:
-        """What to try when stepping is stuck: "automate" (once, with a coder), then "rethink" (with a
-        deliberate model, settings.rethinks times), then "stop"."""
+        """What to try when stepping is stuck: "automate" (once, with a coder, only in a task that needs a routine),
+        then "rethink" (the advisor, else the deliberate model, settings.rethinks times), then "stop"."""
         if self.can_escalate():
             return "automate"
         if self.can_rethink():
@@ -1570,14 +1625,24 @@ class SkillDriver:
             self.session.record_event({"event": "lessons", "app": task.app, "site": task.site, "added": [text],
                                        "source": "advisor"})
 
-    def stuck_message(self) -> str:
-        """What it is stuck on, in plain words: its last look at the screen and the last tries that failed."""
+    def stuck_message(self, reason: str = "") -> str:
+        """What it is stuck on, in plain words: its last look at the screen, why it stopped (reason), the last tries
+        that failed, and the help it got before giving up (programs, advice, the advisor driving)."""
         task = self._task()
         lines = self.session.recent[task.recent_start:]
         failed = [l for l in lines if NO_CHANGE_MARK in l or "-> not done" in l or "-> error" in l or "failed" in l]
         tries = "; ".join(l.split(NO_CHANGE_MARK)[0] for l in (failed or lines)[-3:])
         where = task.last_check or "the request is not done"
-        stuck = f"I'm stuck: {where}." + (f" Last tries: {tries}." if tries else "")
+        helped = [f"{task.routine_attempts} program{'s' if task.routine_attempts > 1 else ''}"] \
+            if task.routine_attempts else []
+        if task.advisor_stage in ("driving", "done"):
+            helped.append("the advisor's advice, then the advisor working on it itself")
+        elif task.advisor_stage == "advised":
+            helped.append("the advisor's advice")
+        elif task.rethinks:
+            helped.append("a second opinion" + (f" ({task.rethinks} times)" if task.rethinks > 1 else ""))
+        stuck = " ".join(part for part in (f"I'm stuck: {where}.", reason, f"Last tries: {tries}." if tries else "",
+                                           f"Also tried: {', '.join(helped)}." if helped else "") if part)
         if task.advisor_stage in ("driving", "done"):
             stuck = "The advisor could not do it either. " + stuck
         return f"{self.setup_failed()} {stuck}" if task.setup_state == "running" else stuck
@@ -1587,7 +1652,11 @@ class SkillDriver:
         return self.task is not None and self.task.candidate is not None
 
     def automate(self, goal: str = "") -> int:
-        """Have the coder write a routine for the goal and run it, repairing it when it fails."""
+        """Have the coder write a routine for the goal and run it, repairing it when it fails. Only in a task that
+        needs one (Task.realtime); any other is told to carry on step by step."""
+        if not self._task().realtime:
+            self.session.recent.append(f"automate -> not done: {STEPPED}")
+            return 1
         if self.coder is None:
             self.session.recent.append("automate -> not done: no coder model is set up; carry on step by step")
             return 1
@@ -1673,6 +1742,7 @@ class SkillDriver:
         task.fast_fails, task.deep_off = dev.fast_fails, dev.deep_off
         task.routine_attempts += len(dev.attempts)
         task.actions += dev.actions
+        self._looked(dev.world)
         if dev.result is not None:
             task.method = "routine"
         r = dev.result
@@ -1737,21 +1807,28 @@ class SkillDriver:
     # ------------------------------------------------------------------ learning (learner thread)
 
     def _learn_macro(self, task: Task) -> None:
-        request, app = task.goal, task.app
+        self.save_macro(task.goal, task.app, task.steps, task.window, task.site)
+
+    def save_macro(self, request: str, app: str, steps: list[dict], window: str, site: str | None = None,
+                   slots: dict | None = None) -> None:
+        """Learner thread: recorded steps that did `request` saved as a macro, its values that a user would change made
+        parameters (author.generalize); nothing when the model reads them as not reusable. slots: parameters the steps
+        already carry as {name} (what you typed in a demonstration), each with its value in the request or ""."""
         if self.deliberate is None:
             info = {"reusable": True, "name": slugify(request), "description": request, "params": {}}
         else:
-            info = author.generalize(self.deliberate, request, app, task.steps)
+            info = author.generalize(self.deliberate, request, app, steps)
         if not info["reusable"]:
             return
-        steps, params = parameterize(task.steps, info["params"])
+        steps, params = parameterize(steps, info["params"])
+        params = {**(slots or {}), **params}
         # No parameters although the request names values (51 times 17): the steps replay exactly those values, so
         # it is kept for this very request only, named after it, and never offered for other requests.
         exact = not params and has_specific_values(request)
         name = short_name(request, words=8) if exact else info["name"]
         saved = self.skills.save(Skill(name=name, kind="macro", description=request if exact else info["description"],
                                        app=app, request=request, params=params, steps=steps, exact_only=exact,
-                                       needs=macro_targets(steps), window=task.window))
+                                       needs=macro_targets(steps), window=window, site=site))
         self.session.log(f"💾 saved skill {saved.signature()} (macro, {len(steps)} steps"
                          + (", only for this exact request)" if exact else ")"))
 
