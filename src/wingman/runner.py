@@ -186,7 +186,24 @@ class ActionRunner:
             if isinstance(result, Outcome) and not result.ok:
                 raise RuntimeError(f"could not {k}: {result.detail}")
             return result
+        if k == "key" and action.seconds and hasattr(ex, "key_down") and hasattr(ex, "key_up"):
+            return self._hold(action, pid, ref)
         return ex.execute(action, point, pid=pid, ref=ref)
+
+    def _hold(self, action: Action, pid: int | None, ref):
+        """A key held down for action.seconds (released however the wait ends; lanes.HeldKeys releases it anyway
+        after MAX_HOLD_S)."""
+        ex = self.executor
+        down = ex.key_down(action.keys or "", pid=pid, ref=ref)
+        if isinstance(down, Outcome) and down.refused:
+            raise Refused(down)
+        if isinstance(down, Outcome) and not down.ok:
+            raise RuntimeError(f"could not hold {action.keys}: {down.detail}")
+        try:
+            self.sleep(action.seconds or 0.0)
+        finally:
+            up = ex.key_up(action.keys or "", pid=pid, ref=ref)
+        return down if isinstance(down, Outcome) else up
 
     @property
     def refused(self) -> str:

@@ -200,6 +200,24 @@ class Settings:
     advisor_effort: str = "medium"      # Anthropic effort / OpenAI reasoning_effort for its calls ("" = provider's)
     advisor_max_tokens: int = 16000     # its output cap (thinking counts toward it)
     advisor_timeout: float = 180.0      # seconds without a byte before a call is given up
+    # The notebook (notebook.py): notes retrieved per pass for what is on screen, within this many tokens (on top of
+    # the lessons' ~150); only when the place has notes. Measured on Qwen4 in docs/experiments.md.
+    notes_tokens: int = 400
+    notes_max: int = 12
+    # Ongoing tasks (live/ongoing.py): no finish; a checkpoint every so many minutes of work, region trackers read
+    # every so many seconds of work, the advisor at most so many calls an hour.
+    checkpoint_minutes: float = 10.0
+    track_seconds: float = 15.0
+    advisor_calls_per_hour: int = 4
+    # Surviving hours: keep the Mac awake while a task runs; a failed model call, capture or read is retried this many
+    # times (backoff 1, 2, 4 s) and then pauses a long task with a plain message; a local model server that went away
+    # is waited for this long; a long task's logs rotate at each checkpoint, keeping this many old segments; and its
+    # screenshots (checkpoints and failures only) are kept up to this many.
+    keep_awake: bool = True
+    failure_retries: int = 3
+    model_wait_seconds: float = 120.0
+    keep_segments: int = 6
+    keep_shots: int = 20
     home: Path = DEFAULT_HOME
     voice_model: str = "mlx-community/whisper-large-v3-turbo"
     models: dict[str, ModelProfile] = field(default_factory=dict)

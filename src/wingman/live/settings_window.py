@@ -4,7 +4,8 @@
     API keys   Anthropic, OpenAI, OpenRouter, Ollama Cloud: a secure field, Save, Remove, where the key is
     Advisor    on/off, when to ask it, what it sees, and what leaves the Mac when it is used
     Behaviour  ask before, cursor use, dry run, talk key, speak replies, marker, interface
-    Memory     where it is stored, lessons (Forget), saved skills (Forget)
+    Memory     where it is stored, the notebook per place with its strategy page (Reset), the numbers a long task
+               tracks, lessons (Forget), saved skills (Forget)
     History    the last tasks, each with its detailed log
 
 What it lists comes from settings_model (no AppKit there); a change goes to the app through `actions` (app.py's
@@ -240,10 +241,18 @@ class SettingsWindow(NSObject):
     def _memory(self, f: Form):
         home = Path(self.actions.settings.home)
         mem = sm.memory_view(home)
-        f.section("Memory", f"Stored in {home}  ·  {len(mem.lessons)} lessons  ·  {len(mem.skills)} saved skills")
+        notes = sum(p.get("notes", 0) for p in mem.places or [])
+        f.section("Memory", f"Stored in {home}  ·  {len(mem.lessons)} lessons  ·  {notes} notes  ·  "
+                  f"{len(mem.skills)} saved skills")
         f.y -= 4
         f.button("Reveal in Finder", "reveal_home", "revealHome:", X0)
         f.y += 34
+        if mem.tracked:
+            f.note("Long task in progress, tracking: " + ", ".join(mem.tracked), X0, lines=2)
+        if mem.places:
+            places = [("place", f"{p['app']}\t{p['site']}", p["words"]) for p in mem.places]
+            self._list(f, places, "", "Reset", "resetPlace:", height=150)
+            f.y += 160
         rows = [("lesson", l["id"], f"{l['where']}: {l['text']}" + ("  (you said this)" if l["told"] else ""))
                 for l in mem.lessons]
         rows += [("skill", k["name"], f"Skill “{k['name']}”" + (f": {k['description']}" if k["description"] else ""))
@@ -263,8 +272,8 @@ class SettingsWindow(NSObject):
         self._list(f, rows, "No tasks yet.", "Log", "openLog:")
 
     @objc.python_method
-    def _list(self, f: Form, rows, empty: str, button: str, action: str):
-        h = WIN_H - 60 - f.y - 20
+    def _list(self, f: Form, rows, empty: str, button: str, action: str, height: float = 0):
+        h = height or WIN_H - 60 - f.y - 20
         scroll = NSScrollView.alloc().initWithFrame_(NSMakeRect(X0, f.y, WIN_W - 2 * X0 - 20, h))
         scroll.setHasVerticalScroller_(True)
         scroll.setBorderType_(2)  # bezel
@@ -398,6 +407,12 @@ class SettingsWindow(NSObject):
             sm.forget_lesson(home, key)
         elif kind == "skill":
             sm.forget_skill(home, key)
+        self.build()
+
+    def resetPlace_(self, sender):
+        _, _, key = str(sender.identifier()).partition(":")
+        app, _, site = key.partition("\t")
+        sm.reset_place(Path(self.actions.settings.home), app, site)
         self.build()
 
     def openLog_(self, sender):

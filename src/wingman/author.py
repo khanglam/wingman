@@ -13,7 +13,7 @@ import json
 import re
 import threading
 import time
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from typing import Callable, NamedTuple
 
 from wingman.actions import ActionParseError, _extract_json
@@ -172,7 +172,10 @@ say?", "how many unread messages are there?"); nothing is to be done.
 "ready" (for "routine"): true only if WINDOW NOW already shows the thing the routine acts on (the game, the test,
 the list); false if it shows something else.
 "setup": when not ready, one short goal that gets that thing on screen, ready to use, without touching what is
-open now: in a browser, in a new tab (e.g. "open an online typing test in a new browser tab"). "" when ready."""
+open now: in a browser, in a new tab (e.g. "open an online typing test in a new browser tab"). "" when ready.
+"ongoing": true only when the task has no finish line: it goes on until the user stops it, or for a stretch of time
+("grind until I stop you", "farm gold for 30 minutes", "keep doing this and get better at it"); false when it ends
+once something is done or reached ("win one game", "fill in the form", "until you score under 200 ms"). "minutes": the time limit the user gave, else 0."""
 TRIAGE_KINDS = ("steps", "routine", "watch", "answer")
 TRIAGE_SCREEN = "WINDOW NOW"
 TRIAGE_PREVIOUS = ("PREVIOUS REQUEST (asked before this task): {previous}\n"
@@ -190,6 +193,16 @@ TRIAGE_HINTS = (
         r"\b(scripts?|automat\w*|programs?|macros?|reaction|react|reflex\w*|timed|timer|countdown|arcade|whack\w*|"
         r"catch\w*|dodge|falling|as (?:fast|quickly) as|faster than|per second|within (?:a|one) second|"
         r"every \d+\s*(?:s|secs?|seconds?|minutes?|ms)|milli ?seconds?|\d+\s*ms)\b", re.IGNORECASE)),
+    # A gate, not the decision: the triage call decides whether the task has no finish ("ongoing"). These are the
+    # shapes such requests take (a stretch of time, "until I stop you", "keep ...ing", "get better at"); a request
+    # without one is stepped with no call, as before.
+    ("something that goes on", re.compile(
+        r"\buntil (?:i|you'?re|you are|we|someone) (?:stop|say|tell|come back)|"
+        r"\bfor (?:the next )?(?:\d+(?:\.\d+)?|an?|one|two|three|four|five|six|eight|ten|half an?|a couple of) ?"
+        r"(?:hours?|hrs?|h|minutes?|mins?)\b|\bkeep (?:on |going|it up|\w+ing)\b|\bget(?:ting)? better\b|"
+        r"\b(?:forever|indefinitely|endlessly|non-?stop|all (?:day|night|evening)|as long as you can)\b|"
+        r"\b(?:grind\w*|farm(?:ing)?|level(?:ling|ing)? up)\b|\bwork out the best\b|\bimprove\b",
+        re.IGNORECASE)),
     ("something to watch for", re.compile(
         r"\b(?:tell|let) me (?:know|when|once|if)\b|\b(?:notify|alert|remind|ping) me\b|\bwhenever\b|"
         r"\bkeep an eye\b|\bwatch (?:for|out)\b|\bmonitor\b|\bwhen(?:ever)? (?:a|an|the|it|my|new)\b.*"
@@ -219,13 +232,16 @@ def triage_hint(request: str, previous: str = "") -> str:
 
 class Triage(NamedTuple):
     """Triage's verdict on a request. ready/setup matter for a routine: whether what it acts on is on screen now,
-    and if not, the goal that puts it there first."""
+    and if not, the goal that puts it there first. ongoing: the task has no finish (live/ongoing.py); minutes: its
+    time limit, 0 for none."""
 
     kind: str
     reason: str
     ready: bool = True
     setup: str = ""
     goal: str = ""  # the request restated to stand alone, when it followed an earlier one ("" = as written)
+    ongoing: bool = False
+    minutes: float = 0.0
 
 
 class AuthorError(RuntimeError):
@@ -689,11 +705,150 @@ def triage(client, request: str, screen: str = "", previous: str = "") -> Triage
     reason = " ".join(str(data.get("reason") or "").split())[:160]
     goal = " ".join(str(data.get("goal") or "").split())[:GOAL_CHARS] if previous else ""
     goal = "" if goal.lower() == " ".join(request.split()).lower() else goal
+    ongoing = _truthy(data.get("ongoing")) and kind in ("steps", "routine")
+    if ongoing and kind == "routine" and not TRIAGE_HINTS[0][1].search(request):
+        # The model calls most long grinding tasks "routine" (measured: 9 of 12); stepping is the design for
+        # anything that is not timed, so a task with no finish is stepped unless the request reads as timed.
+        kind = "steps"
+    try:
+        minutes = max(0.0, float(data.get("minutes") or 0)) if ongoing else 0.0
+    except (TypeError, ValueError):
+        minutes = 0.0
+    minutes = minutes or (minutes_in(request) if ongoing else 0.0)
     said = data.get("ready")
     not_ready = said is False or (isinstance(said, str) and said.strip().lower() == "false")
     if kind != "routine" or not screen or not not_ready:
-        return Triage(kind, reason, goal=goal)
-    return Triage(kind, reason, False, " ".join(str(data.get("setup") or "").split())[:200], goal)
+        return Triage(kind, reason, goal=goal, ongoing=ongoing, minutes=minutes)
+    return Triage(kind, reason, False, " ".join(str(data.get("setup") or "").split())[:200], goal, ongoing, minutes)
+
+
+DURATION = re.compile(r"\bfor (?:the next )?(\d+(?:\.\d+)?|an?|one|two|three|four|five|six|eight|ten|half an?) ?"
+                      r"(hours?|hrs?|h|minutes?|mins?)\b", re.IGNORECASE)
+WORD_NUMBERS = {"a": 1, "an": 1, "one": 1, "two": 2, "three": 3, "four": 4, "five": 5, "six": 6, "eight": 8, "ten": 10,
+                "half a": 0.5, "half an": 0.5}
+
+
+def minutes_in(request: str) -> float:
+    """The time limit a request states ("for two hours" -> 120), else 0."""
+    m = DURATION.search(request or "")
+    if not m:
+        return 0.0
+    raw = m.group(1).lower()
+    n = WORD_NUMBERS.get(raw)
+    n = float(raw) if n is None else n
+    return n * (60 if m.group(2).lower().startswith("h") else 1)
+
+
+# ---------------------------------------------------------------------------------------------- long tasks
+
+TRACK_SYSTEM = """An assistant is starting a long task on a Mac and must tell whether it is getting better at it. Pick
+the numbers on screen that measure progress toward the goal (XP, gold, score, a level, items done): at most 3, the
+most direct first.
+You get the goal, the window's elements (one per line), and maybe a screenshot.
+Reply with one JSON object and nothing else:
+{"goal_kind": "grind xp", "track": [{"name": "XP", "label": "XP", "better": "up", "box": null}]}
+- "goal_kind": 2 or 3 words, what kind of goal this is.
+- "label": the word printed next to the number, copied exactly.
+- "box": null when the number is in the elements. When it is only drawn in the screenshot (a game, a picture):
+  [x0, y0, x1, y1] in screenshot pixels, tight around the label and its number.
+- No number on screen measures it: "track": []."""
+
+CHECKPOINT_SYSTEM = """You keep the notebook and the strategy of an assistant that has been doing a long task on a Mac
+for a while. The task has no finish: it should get better at it over time. You get the goal, the current strategy,
+the numbers Wingman measured, what happened since the last checkpoint, the screen now and the notes for this place.
+Reply with one JSON object and nothing else:
+{"summary": "what happened since the last checkpoint, in one or two sentences",
+ "notes": [{"text": "one fact about this place worth knowing next time", "tags": ["word"], "cites": ["exact words"]}],
+ "confirm": ["id of a note this stretch showed true"],
+ "retire": [{"id": "id of a note it showed wrong", "why": "what showed it"}],
+ "strategy": "the new strategy in under 80 words, or empty to keep it",
+ "now": "what it does now and why, one short sentence for the user"}
+- A note states something observed. "cites": words or numbers copied exactly from WHAT HAPPENED or THE SCREEN that
+  show it. No general advice (look, verify, retry), nothing about code. At most 3 notes.
+- Change the strategy only when the numbers say so (the rate fell or stalled) or a note shows a better way. Make it
+  concrete: where, what, in what order, when to do something else."""
+
+
+@dataclass
+class TrackPlan:
+    goal_kind: str
+    track: list  # [{"name", "label", "better", "box": [x0, y0, x1, y1] in screenshot pixels or None}]
+
+
+def propose_tracking(client, goal: str, screen_text: str, app: str = "", image_jpeg: bytes | None = None,
+                     asked: str = "") -> TrackPlan:
+    """What to track for a long task, read off the screen. asked: what the user said to track, if anything."""
+    parts = [f"GOAL: {goal}"]
+    if asked:
+        parts.append(f"THE USER ASKED TO TRACK: {asked}")
+    parts.append(screen_block(app, screen_text))
+    if image_jpeg is not None:
+        parts.append("A SCREENSHOT OF THE WINDOW IS ATTACHED.")
+    reply = client.complete(TRACK_SYSTEM, "\n\n".join(parts), image_jpeg) if image_jpeg is not None else \
+        client.complete(TRACK_SYSTEM, "\n\n".join(parts))
+    data = _loose_json(re.sub(r"<think>.*?</think>", "", reply, flags=re.DOTALL))
+    out = []
+    for item in data.get("track") if isinstance(data.get("track"), list) else []:
+        if not isinstance(item, dict) or not str(item.get("name") or "").strip():
+            continue
+        box = item.get("box")
+        try:
+            box = [float(v) for v in box] if isinstance(box, list) and len(box) == 4 else None
+        except (TypeError, ValueError):
+            box = None
+        if box is not None and (box[2] <= box[0] or box[3] <= box[1]):
+            box = None
+        out.append({"name": " ".join(str(item["name"]).split())[:30],
+                    "label": " ".join(str(item.get("label") or item["name"]).split())[:30],
+                    "better": "down" if str(item.get("better") or "").lower() == "down" else "up", "box": box})
+    kind = " ".join(str(data.get("goal_kind") or "").split())[:40]
+    return TrackPlan(kind, out[:3])
+
+
+def checkpoint_prompt(goal: str, strategy: str, numbers: str, happened: list[str], screen: str, notes: list[str],
+                      app: str = "", told: list[str] | None = None) -> str:
+    parts = [f"GOAL: {goal}", f"CURRENT STRATEGY: {strategy or '(none yet: write the first one)'}",
+             f"NUMBERS (measured by Wingman):\n{numbers or '(nothing tracked)'}"]
+    if told:
+        parts.append("THE USER SAID:\n" + "\n".join(f"- {t}" for t in told[-5:]))
+    parts.append("WHAT HAPPENED SINCE THE LAST CHECKPOINT:\n" + ("\n".join(happened[-40:]) or "(nothing)"))
+    parts.append(f"THE SCREEN NOW:\nAPP: {app or 'unknown'}\n{screen}")
+    parts.append("NOTES FOR THIS PLACE ([id] text):\n" + ("\n".join(notes) or "(none yet)"))
+    return "\n\n".join(parts)
+
+
+@dataclass
+class Checkpoint:
+    summary: str = ""
+    notes: list = field(default_factory=list)    # [{"text", "tags", "cites"}]
+    confirm: list = field(default_factory=list)  # ids
+    retire: dict = field(default_factory=dict)   # id -> why
+    strategy: str = ""
+    now: str = ""
+
+
+def checkpoint(client, prompt: str) -> Checkpoint:
+    reply = client.complete(CHECKPOINT_SYSTEM, prompt)
+    data = _loose_json(re.sub(r"<think>.*?</think>", "", reply, flags=re.DOTALL))
+    out = Checkpoint(summary=" ".join(str(data.get("summary") or "").split())[:400],
+                     strategy=" ".join(str(data.get("strategy") or "").split())[:1000],
+                     now=" ".join(str(data.get("now") or "").split())[:200])
+    for n in data.get("notes") if isinstance(data.get("notes"), list) else []:
+        if isinstance(n, dict) and str(n.get("text") or "").strip():
+            cites = n.get("cites") if isinstance(n.get("cites"), list) else [n.get("cites")] if n.get("cites") else []
+            tags = n.get("tags") if isinstance(n.get("tags"), list) else []
+            out.notes.append({"text": " ".join(str(n["text"]).split())[:220],
+                              "tags": [str(t)[:30] for t in tags][:6],
+                              "cites": [" ".join(str(c).split())[:120] for c in cites if str(c).strip()][:4]})
+    out.notes = out.notes[:3]
+    out.confirm = [str(i).strip("[] ") for i in (data.get("confirm") if isinstance(data.get("confirm"), list) else [])
+                   if str(i).strip()][:10]
+    for r in data.get("retire") if isinstance(data.get("retire"), list) else []:
+        if isinstance(r, dict) and r.get("id"):
+            out.retire[str(r["id"]).strip("[] ")] = " ".join(str(r.get("why") or "").split())[:160]
+        elif isinstance(r, str) and r.strip():
+            out.retire[r.strip("[] ")] = ""
+    return out
 
 
 def name_skill(client, request: str, code: str = "") -> dict:

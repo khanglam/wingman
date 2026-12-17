@@ -1,4 +1,5 @@
-"""wingman run "goal" | chat | live | skills | practice | apps | lessons | watch | bench | doctor | models"""
+"""wingman run "goal" | chat | live | resume | skills | practice | apps | lessons | notebook | watch | bench | doctor |
+models"""
 
 from __future__ import annotations
 
@@ -64,6 +65,13 @@ def build_parser() -> argparse.ArgumentParser:
     les.add_argument("--forget", metavar="ID", help="delete one lesson (its id, or the start of it)")
     les.add_argument("--path", action="store_true", help="print where lessons are stored")
     les.add_argument("--config", type=Path)
+    nb = sub.add_parser("notebook", help="what it knows per place (lessons and notes), the strategy pages, and the "
+                                         "numbers an unfinished long task tracks; --reset APP [SITE] forgets a place")
+    nb.add_argument("--reset", nargs="+", metavar="APP_OR_SITE", help="forget one place: the app, and its site")
+    nb.add_argument("--config", type=Path)
+    res = sub.add_parser("resume", help="carry on with a long task that was interrupted (a crash, a restart, quitting)")
+    _common(res)
+    res.add_argument("--hours", type=float, default=12.0, help="stop after this long at most (default 12)")
     apps = sub.add_parser("apps", help="what Wingman knows per app: input methods that work, lessons, skills")
     apps.add_argument("--config", type=Path)
     sk = sub.add_parser("skills", help="list learned skills; `skills show NAME` prints one, `skills rm NAME` deletes "
@@ -435,6 +443,40 @@ def cmd_lessons(args) -> int:
     return 0
 
 
+def cmd_notebook(args) -> int:
+    from wingman.notebook import describe
+    from wingman.settings_model import reset_place
+
+    s = load_settings(args.config)
+    if args.reset:
+        app, site = args.reset[0], (args.reset[1] if len(args.reset) > 1 else "")
+        print(f"forgot {reset_place(s.home, app, site)} entries for {app}" + (f" · {site}" if site else ""))
+        return 0
+    print(describe(s.home))
+    return 0
+
+
+def cmd_resume(args) -> int:
+    """The long task saved in <home>/ongoing.json, carried on in this terminal until it ends or you stop it."""
+    from wingman.live.ongoing import load_state
+
+    s = _settings(args)
+    state = load_state(s.home)
+    if state is None:
+        print("wingman: no unfinished long task to resume", file=sys.stderr)
+        return 1
+    agent = _engine(s, args)
+    print(f"resuming: {state.get('goal')} ({float(state.get('active_s') or 0) / 60:.0f} min done so far)")
+    try:
+        result = agent.run("resume", timeout=args.hours * 3600)
+    except KeyboardInterrupt:
+        agent.session.stop_task()
+        return 130
+    finally:
+        agent.close()
+    return 0 if result.get("success") else 1
+
+
 def cmd_apps(args) -> int:
     from wingman.memory import CapabilityStore, Memory
     from wingman.skills import SkillStore
@@ -547,6 +589,7 @@ def main(argv: list[str] | None = None) -> int:
     try:
         return {"run": cmd_run, "chat": cmd_chat, "live": cmd_live, "doctor": cmd_doctor,
                 "models": cmd_models, "skills": cmd_skills, "apps": cmd_apps, "lessons": cmd_lessons,
+                "notebook": cmd_notebook, "resume": cmd_resume,
                 "watch": cmd_watch,
                 "bench": cmd_bench, "practice": cmd_practice}[args.cmd](args)
     except (KeyError, ValueError, FileNotFoundError, RuntimeError) as e:

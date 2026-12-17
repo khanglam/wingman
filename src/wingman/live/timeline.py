@@ -45,7 +45,8 @@ PROVIDER_NAMES = {"anthropic": "Anthropic", "openai": "OpenAI", "openrouter": "O
 # carried out "Click “Search”", one in a dry run "Would click “Search”".
 VERBS = {"Clicking": ("Clicked", "Click"), "Double-clicking": ("Double-clicked", "Double-click"),
          "Right-clicking": ("Right-clicked", "Right-click"), "Typing": ("Typed", "Type"),
-         "Pressing": ("Pressed", "Press"), "Scrolling": ("Scrolled", "Scroll"), "Opening": ("Opened", "Open"),
+         "Pressing": ("Pressed", "Press"), "Holding": ("Held", "Hold"), "Scrolling": ("Scrolled", "Scroll"),
+         "Opening": ("Opened", "Open"),
          "Waiting": ("Waited", "Wait")}
 
 ROUTINE_ENDS = {  # a routine attempt's "ended" (develop.py) -> (row text, state)
@@ -66,6 +67,7 @@ STATUS_ROWS = {  # a "thinking" status detail -> (row kind, row text) while that
     "checking it is really done": ("verify", "Checking it is done"),
     "rethinking": ("rethink", "Asking for a second opinion"),
     "trying it first": ("scout", "Trying it first"),
+    "checkpoint": ("checkpoint", "Checkpoint: looking back at the last stretch"),
 }
 TRIAGE_WORDS = {"routine": "Taken as a timed task: a routine will do it", "watch": "Taken as something to watch for",
                 "answer": "Taken as a question"}
@@ -637,6 +639,33 @@ class Timeline:
         words = "Progress check: getting there" if r["progressing"] else "Progress check: not getting anywhere"
         self._add(Row("reason", words, NOTE if r["progressing"] else FAILED, at, at, note=plain(r.get("why"), 90),
                       detail=str(r.get("thinking") or "")))
+
+    def _on_checkpoint(self, r: dict, at: float) -> None:
+        """A long task's checkpoint: one plain line ("10 min: 420 XP/min, up from 310. Now ...")."""
+        if not self._card():
+            return
+        row = self._active("checkpoint")
+        if row is not None:
+            self._drop(row)
+        self._add(Row("checkpoint", plain(r.get("line") or "", 220), NOTE, at, at, lines=2,
+                      detail=plain(r.get("summary") or "", 600)))
+
+    def _on_ongoing(self, r: dict, at: float) -> None:
+        if not self._card() or r.get("stage") != "start":
+            return
+        names = ", ".join(str(t.get("name")) for t in r.get("trackers") or []) or "nothing it can read"
+        limit = f"for {r['minutes']:.0f} min" if r.get("minutes") else "until you stop it"
+        self._add(Row("note", f"No finish: it keeps going {limit} and tracks {names}", NOTE, at, at, lines=2))
+
+    def _on_took_over(self, r: dict, at: float) -> None:
+        if self._card():
+            self._add(Row("note", f"You took over for {duration(float(r.get('seconds') or 0))}", NOTE, at, at))
+
+    def _on_model_server(self, r: dict, at: float) -> None:
+        if self._card():
+            back = r.get("back")
+            self._add(Row("note", "The local model server answers again" if back else
+                          "The local model server did not come back", DONE if back else FAILED, at, at))
 
     def _on_effect(self, r: dict, at: float) -> None:
         if not self._card() or r.get("elements_changed") or r.get("pixels_changed") is True:

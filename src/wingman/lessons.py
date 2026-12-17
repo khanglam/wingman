@@ -11,9 +11,16 @@ token budget. A lesson gains a confirmation when its fact is seen again or when 
 (verified); one contradicted by a later run, used only in failed runs, or unused for STALE_DAYS is retired (kept in
 the file, shown with `wingman lessons --all`).
 
-Stored in <home>/lessons.json as {"version": 2, "lessons": [...]}. The old format (a list of {app, text, success,
-ts}) still loads: each becomes an "unverified" legacy lesson, which reaches a prompt only if it names something
-specific (a quoted text, a site or a key combination) and passes the same rules.
+Two tiers in one store (the notebook, notebook.py): "lesson" entries compete for the short block every prompt in their
+scope gets (MAX_ACTIVE_PER_APP per app, PROMPT_TOKENS); "note" entries are reached only by retrieval, ranked
+against what is on screen (notebook.Notebook.retrieve), and are kept up to NOTES_PER_SCOPE per app and site. A lesson
+pushed out of the per-app cap becomes a note instead of being retired. Notes come from long tasks' checkpoints (the
+model's notes, which must cite what was observed), from facts read off the run, and from the advisor.
+
+Stored in <home>/lessons.json as {"version": 3, "lessons": [...]}. Version 2 files load as they are (every entry is a
+lesson). The old format (a list of {app, text, success, ts}) still loads: each becomes an "unverified" legacy lesson,
+which reaches a prompt only if it names something specific (a quoted text, a site or a key combination) and passes the
+same rules.
 """
 
 from __future__ import annotations
@@ -30,7 +37,9 @@ from pathlib import Path
 from typing import Callable
 from urllib.parse import urlsplit
 
-VERSION = 2
+VERSION = 3
+LESSON, NOTE = "lesson", "note"   # tiers: the always-shown block, or retrieved only (notebook.py)
+NOTES_PER_SCOPE = 400      # notes kept per app and site; past it the least used are retired
 ACTIVE, UNVERIFIED, RETIRED = "active", "unverified", "retired"
 PROMPT_TOKENS = 150         # lessons in one prompt, estimated at 4 characters a token
 MAX_NEW_PER_RUN = 3
@@ -88,6 +97,9 @@ class Lesson:
     last_confirmed: float | None = None
     last_used: float | None = None
     retired_why: str = ""
+    tier: str = LESSON                   # lesson (the short block every prompt gets) | note (retrieved only)
+    tags: list = field(default_factory=list)  # a few words it is about ("cave", "shop"), ranked with its text
+    topic: str = ""                      # what part of the task it is about ("where to fight", "money")
 
     @property
     def success(self) -> bool:  # older callers
@@ -153,6 +165,22 @@ def site_of(obs, window_title: str = "") -> str:
     return f"*.{m.group(1).lower()}" if m and not m.group(1).isdigit() else ""
 
 
+def window_kind(title: str) -> str:
+    """What kind of window a native app shows, from its title without numbers, counters or punctuation ("Save 3 -
+    Forest (Day 12)" -> "save forest day"): the notebook's scope for a native game, where there is no site."""
+    words = [w for w in re.findall(r"[a-z]+", (title or "").lower()) if len(w) > 1][:5]
+    return "window:" + " ".join(words) if words else ""
+
+
+def scope_site(obs, window_title: str = "") -> str:
+    """The notebook's place for an observation: the site (host, "*.ext"), else the kind of window a native app
+    shows (window_kind), else "" (the whole app)."""
+    site = site_of(obs, window_title)
+    if site or (obs is not None and getattr(obs, "page", None) is not None):
+        return site
+    return window_kind(window_title)
+
+
 def site_matches(lesson_site: str, site: str) -> bool:
     if not lesson_site:
         return True
@@ -181,6 +209,11 @@ def rejection(text: str, anchors: list[str] | None = None) -> str:
 
 def _plain(s: str) -> str:
     return " ".join(re.sub(r"[“”\"'‘’]", "", s).lower().split())
+
+
+def plain_words(s: str) -> str:
+    """Lower case, no quotes, single spaces: for "is this text in that one" checks."""
+    return _plain(s)
 
 
 def _words(s: str) -> set[str]:
@@ -404,7 +437,7 @@ class LessonStore:
         if not app:
             return []
         now = self.clock()
-        picked = [l for l in self.all() if prompt_eligible(l) and not self._stale(l, now)
+        picked = [l for l in self.all() if l.tier == LESSON and prompt_eligible(l) and not self._stale(l, now)
                   and (l.app.lower() == app.lower() or (l.app == "*" and l.status == ACTIVE))
                   and site_matches(l.site, site) and (not l.kind or l.kind == kind)]
         picked.sort(key=lambda l: (l.told, bool(l.site), bool(l.kind), l.status == ACTIVE, l.app != "*",
@@ -566,17 +599,80 @@ class LessonStore:
         for l in lessons:
             if l.status != RETIRED and self._stale(l, now):
                 self._retire(l, f"not used or confirmed in {STALE_DAYS} days", out)
-        per_app: dict[str, list[Lesson]] = {}
-        for l in lessons:
-            if l.status == ACTIVE and not l.told:
-                per_app.setdefault(l.app.lower(), []).append(l)
-        for group in per_app.values():
-            group.sort(key=lambda l: (l.confirmed, l.touched()), reverse=True)
-            for l in group[MAX_ACTIVE_PER_APP:]:
-                self._retire(l, f"more than {MAX_ACTIVE_PER_APP} lessons for this app; it was used least", out)
-        if run.shown or out.added or out.confirmed or out.retired:
+        demoted = cap_tiers(lessons, out)
+        if run.shown or out.added or out.confirmed or out.retired or demoted:
             self.save(lessons)
         return out
+
+    # ----------------------------------------------------------------- the notebook tier
+
+    def add_note(self, app: str, site: str, text: str, tags: list[str] | None = None, topic: str = "",
+                 source: str = "note", run: str = "", events: list[str] | None = None,
+                 same: Callable[[str, str], bool] | None = None) -> tuple[Lesson | None, bool]:
+        """A note for the notebook tier: (the note, True) when new, (the entry it repeats, False) when one in the
+        same scope already says it (word overlap, `same` breaking ties), which is then confirmed. (None, False) if
+        it breaks the rules (lessons.rejection)."""
+        text = " ".join((text or "").split())
+        if rejection(text):
+            return None, False
+        with self.lock:
+            lessons, now = self.all(), self.clock()
+            evidence = {"run": run, "at": round(now, 3), "events": list(events or [])[:6]}
+            fact = {"app": app, "site": site}
+            twin = self._twin(lessons, fact, text, same)
+            if twin is not None:
+                twin.confirmed += 1
+                twin.last_confirmed = now
+                twin.evidence = (twin.evidence + [evidence])[-MAX_EVIDENCE:]
+                twin.tags = list(dict.fromkeys([*twin.tags, *(tags or [])]))[:8]
+                self.save(lessons)
+                return twin, False
+            note = Lesson(id=lesson_id(app, site, text), app=app, site=site, text=text, source=source, tier=NOTE,
+                          tags=[str(t)[:30] for t in (tags or [])][:8], topic=topic[:60], created=now,
+                          evidence=[evidence])
+            lessons.append(note)
+            cap_tiers(lessons, Learned())
+            self.save(lessons)
+            return note, True
+
+    def touch(self, confirm: list[str] = (), retire: dict[str, str] | None = None, used: list[str] = (),
+              run: str = "") -> tuple[list[Lesson], list[Lesson]]:
+        """Confirm, retire (never one you told it) and mark as used entries by id. Returns (confirmed, retired)."""
+        retire = retire or {}
+        if not (confirm or retire or used):
+            return [], []
+        with self.lock:
+            lessons, now = self.all(), self.clock()
+            confirmed, retired = [], []
+            for l in lessons:
+                if l.status == RETIRED:
+                    continue
+                if l.id in retire and not l.told:
+                    l.status, l.retired_why = RETIRED, f"retired at a checkpoint: {retire[l.id][:100]}"
+                    retired.append(l)
+                    continue
+                if l.id in confirm:
+                    l.confirmed += 1
+                    l.last_confirmed = now
+                    if l.status == UNVERIFIED:
+                        l.status = ACTIVE
+                    if run:
+                        l.evidence = (l.evidence + [{"run": run, "at": round(now, 3), "events": ["confirmed at a "
+                                                                                                "checkpoint"]}])[-MAX_EVIDENCE:]
+                    confirmed.append(l)
+                if l.id in used:
+                    l.last_used = now
+            self.save(lessons)
+            return confirmed, retired
+
+    def forget_scope(self, app: str, site: str | None = None) -> int:
+        """Delete every lesson and note of an app (and site, when given): Settings' Reset. Returns how many."""
+        with self.lock:
+            lessons = self.all()
+            keep = [l for l in lessons if not (l.app.lower() == app.lower() and (site is None or l.site == site))]
+            if len(keep) != len(lessons):
+                self.save(keep)
+            return len(lessons) - len(keep)
 
     def _phrasing(self, proposed: str, f: dict, out: Learned) -> tuple[str, str]:
         proposed = " ".join((proposed or "").split()).strip('"')
@@ -630,6 +726,31 @@ class LessonStore:
         return l.status != RETIRED and not l.told and now - l.touched() > STALE_DAYS * 86400
 
 
+def cap_tiers(lessons: list[Lesson], out: Learned) -> int:
+    """Keep the tiers within their caps: past MAX_ACTIVE_PER_APP active lessons for an app the least used become notes
+    (still retrievable), and past NOTES_PER_SCOPE notes in one app and site the least used are retired. Lessons you
+    told it are never moved or retired. Returns how many were demoted."""
+    per_app: dict[str, list[Lesson]] = {}
+    for l in lessons:
+        if l.status == ACTIVE and not l.told and l.tier == LESSON:
+            per_app.setdefault(l.app.lower(), []).append(l)
+    demoted = 0
+    for group in per_app.values():
+        group.sort(key=lambda l: (l.confirmed, l.touched()), reverse=True)
+        for l in group[MAX_ACTIVE_PER_APP:]:
+            l.tier = NOTE
+            demoted += 1
+    per_scope: dict[tuple[str, str], list[Lesson]] = {}
+    for l in lessons:
+        if l.status != RETIRED and not l.told and l.tier == NOTE:
+            per_scope.setdefault((l.app.lower(), l.site), []).append(l)
+    for group in per_scope.values():
+        group.sort(key=lambda l: (l.confirmed, l.touched()), reverse=True)
+        for l in group[NOTES_PER_SCOPE:]:
+            LessonStore._retire(l, f"more than {NOTES_PER_SCOPE} notes here; it was used least", out)
+    return demoted
+
+
 # ---------------------------------------------------------------------------------------------- seeing them
 
 
@@ -649,7 +770,7 @@ def summary(home: Path, include_all: bool = False, clock: Callable[[], float] = 
             "id": l.id, "text": l.text, "status": l.status, "confirmed": l.confirmed, "misses": l.misses,
             "last_used": l.last_used, "last_confirmed": l.last_confirmed, "created": l.created,
             "retired_why": l.retired_why, "in_prompts": eligible, "source": l.source,
-            "told": l.told})
+            "told": l.told, "tier": l.tier, "tags": list(l.tags)})
     out = []
     for app in sorted(groups, key=lambda a: (a == "*", a.lower())):
         sites = groups[app]
@@ -687,6 +808,7 @@ def format_summary(groups: list[dict], path: Path, include_all: bool = False, hi
                     if d["status"] == UNVERIFIED and not d["in_prompts"]:
                         tag = tag[:-1] + ", not shown to the model]"
                     who = "told by you" if d["told"] else f"confirmed {d['confirmed']}×"
+                    who += " · note" if d.get("tier") == NOTE else ""
                     lines.append(f"    {d['id']}  {who}, used {ago(d['last_used'], now)}  {d['text']}{tag}")
     lines.append("")
     lines.append(f"stored in {path}")

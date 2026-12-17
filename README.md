@@ -222,6 +222,8 @@ uv run wingman live                       # the menu-bar panel; --ui pill for th
 uv run wingman run "make a note titled groceries"   # one request; exit code 0 if it was done
 uv run wingman chat                       # requests one after another; /model NAME, /models, /skills, /quit
 uv run wingman doctor                     # what is missing, and how to fix it (--json for scripts)
+uv run wingman resume                     # carry on with a long task a crash, a restart or quitting interrupted
+uv run wingman notebook                   # what it knows per place, its strategy pages, a long task's numbers
 ```
 
 While it works, a line you type (or something you say) is a correction, and `--dry-run` decides without acting.
@@ -284,8 +286,10 @@ A normal window (the panel's gear, or right-click the menu-bar diamond ▸ Setti
 - **Behaviour:** ask before risky actions; **Use my cursor and keyboard: When nothing else works** (the default) or
   **Never**; **Dry run: show what it would do, do nothing**; the talk key (presets or Record…); speak replies; show
   the marker; the interface (panel or pill, from the next launch); Quit.
-- **Memory:** where it is stored (Reveal in Finder), how many lessons and saved skills, each lesson ("you said this"
-  for the ones you told it) and each skill, with Forget.
+- **Memory:** where it is stored (Reveal in Finder), how many lessons, notes and saved skills; per place (app and
+  site) how many lessons and notes it holds and its current strategy page, with **Reset** (forgets that place's
+  lessons, notes and strategy pages); the numbers an unfinished long task tracks, with their last value and rate;
+  each lesson ("you said this" for the ones you told it) and each skill, with Forget.
 - **History:** the last 25 tasks, how they ended and how long they took, each with "Log" for its `agent.log`.
 
 Choices are kept in `~/.wingman/prefs.json`. Prefs written before cursor use was a setting had a `"mode"`; a saved
@@ -381,7 +385,9 @@ Everything is under `~/.wingman/`:
 | | What | Inspect |
 |---|---|---|
 | `skills/` | saved macros and routines, with their track record, scores, and the last 3 versions of a changed routine; a recorded run whose values cannot be changed (51 × 17) replays only for that exact request | `wingman skills`, `skills show NAME`, `skills rollback NAME`, `skills rm NAME` |
-| `lessons.json` | short lessons per app and site, each with the run and events it came from, shown in later runs there (see below) | `wingman lessons` (`--all`, `--forget ID`, `--path`) |
+| `lessons.json` | the notebook: short lessons and many more notes per app and site, each with the run and events it came from (see below and "Long tasks") | `wingman lessons` (`--all`, `--forget ID`, `--path`), `wingman notebook` |
+| `strategies.json` | one strategy page per place and kind of goal, every version with the rate it achieved | `wingman notebook` |
+| `ongoing.json` | the state of a long task while it runs (removed when it ends normally) | `wingman resume` |
 | `capabilities.json` | which background input method works in which app (so it is not relearned) | `wingman apps` |
 | `scores.jsonl` | one line per task: how it was done, verified or not, seconds, passes | the file |
 | `runs/` | one folder per task: every pass with where its time went (`timing`: read, first token, first action, model, actions, settle), every action with its own timing and input lane, routine attempts (their code too), verdicts and escalation steps (`run.jsonl`); the printed log plus one `⏱` line per pass (`agent.log`); each routine attempt as a file (`routines/`); the newest 50 are kept (`keep_runs`) | `wingman run` prints the folder when a task fails |
@@ -416,10 +422,66 @@ many times it was confirmed and when it was last used; lessons you told it are m
   prompt only if they name something specific (a quoted text, a site, a key combination); those from failed runs are
   retired.
 
+## Long tasks that get better with time
+
+"Play this RPG and work out the best way to grind", "farm gold for two hours", "keep doing this and get better at
+it": a task with **no finish**. Triage recognises one (a gate on how such requests are phrased, a stretch of time,
+"until I stop you", "keep ...ing", "get better", decides whether the call is made; the model decides), and the
+task then never ends on a "done": it ends when you stop it, at the time limit the request gave, or on a hard
+failure. Stepping stays the way it works (a long task the model calls a "routine" is stepped unless the request
+reads as timed). What is added, all general (nothing in the code knows any game):
+
+- **The notebook.** The lessons store now has two tiers. *Lessons* (as before) go into the short block every prompt
+  in their place gets (4, about 150 tokens). *Notes* are reached only by retrieval: per pass, the entries for this app
+  and site (or, for a native game, the kind of window it shows) are ranked by BM25 against the window title, the
+  texts on screen, the brain's own check line, its plan and the request, lessons you told it first, within
+  `notes_tokens` (400). Notes come from facts read off the run's actions (as lessons do), from the model at
+  checkpoints (each must cite words or numbers found in what happened or on the screen, or it is not kept), and from
+  the advisor. A lesson pushed out of the per-app cap of 30 becomes a note; a place keeps up to 400 notes. The notes
+  sit in the prompt's stable part and change only when most of the top-ranked ones are new (at most every 3 passes,
+  or at a checkpoint), because every change there costs a fresh read of that part; a place with no notes costs a
+  file stat and nothing else. Ranking 400 notes takes 0.5 ms.
+- **The strategy page.** One short page per place and kind of goal ("how I am doing this now and why"), always in
+  the prompt during a long task, rewritten only at checkpoints, by the deliberate model, or by the advisor when it
+  is set up, allowed and the number stalled twice in a row. Every version is kept with the rate the tracked number
+  grew at while it was current (summed across sessions); a version that has run 5 minutes and does more than 15 %
+  worse than the best earlier one is rolled back automatically ("Back to strategy v2: v3 gave 280/min against 420").
+- **Tracked numbers.** At the start the deliberate model says what measures progress (XP, gold, score). A number in
+  an element's text is read every pass; one drawn on a canvas is found in a window capture by Apple's Vision text
+  recognition (its label and number) and read from that region every `track_seconds` (15) of work. The series goes
+  to the run folder (`tracked.jsonl`); rates per minute of work overall, per checkpoint and per strategy version;
+  a level-up that empties an XP bar counts as growth, a jump that looks like a misread waits for the next sample,
+  unreadable samples are counted, and 5 in a row mean the tracker is lost. You can add one by saying "track gold
+  too".
+- **Checkpoints** every `checkpoint_minutes` (10) of work, and early when the tracked number stops growing for 3
+  minutes or a tracker is lost: facts from the stretch become notes; the deliberate model summarises it, adds,
+  confirms or retires notes and rewrites the strategy if the numbers say so; the step history is compacted to a
+  summary line and its last 8 lines; the logs rotate; a screenshot is kept; the state is saved; and one line goes to
+  the live log: "10 min: 420 XP/min, up from 310. New strategy v2. Fighting on the Ridge because it gives more per
+  fight." The progress review of a routine in a long task uses the tracked rate, not "is it done". Stuck handling
+  is unchanged, except that progress since the last checkpoint resets the ladder and the advisor's budget is
+  `advisor_calls_per_hour` (4) instead of per task.
+
+**Surviving hours.** The Mac and its display are kept awake while any task runs (an IOKit power assertion, released
+when the task ends or Wingman quits; macOS drops it if the process dies). A model call, capture or read that fails
+is retried with backoff (1, 2, 4 s); a local Ollama that stopped answering is waited for (`model_wait_seconds`,
+120); past `failure_retries` (3) a long task pauses with a plain message instead of ending, and Resume carries on.
+The state (goal, place, strategy version, trackers and their numbers, last checkpoint, notes pending) is written
+atomically to `~/.wingman/ongoing.json`; after a crash, `wingman resume`, or "resume" typed in the panel (or its
+Resume with nothing running), continues it. Logs rotate at checkpoints (the first and the newest `keep_segments`
+segments are kept), screenshots are kept only for checkpoints and failures, and everything the session keeps
+between passes is capped (a simulated 5,000-pass session is a test). When you take over, it pauses as before and
+says how long you did ("resuming (you took over for 40 s)"); paused time is not counted in any rate.
+
+**Screens with no readable elements** (most games): every pass carries a screenshot, the prompt says to act by
+point or key and how to hold a key (`{"action": "key", "keys": "right", "hold": 0.5}`, up to 3 s), "nothing
+changed" and waiting for a change use the window's pixels, and the same key or click repeated with a visible effect
+each time is not taken for going in circles.
+
 ## Benchmark and measured numbers
 
 `wingman bench [TASK ...]` runs each request through the engine and scores it from ground truth, not from what
-the agent claims: local test pages in Chrome (tic-tac-toe, reaction, whack, catch, form) and native apps
+the agent claims: local test pages in Chrome (tic-tac-toe, reaction, whack, catch, form, grind) and native apps
 (Calculator, TextEdit; the harness opens its own document and quits what it opened). `--fresh` runs cold
 (nothing learned before), `--repeats N` shows the effect of learning, `--table` and `--compare A B` read the
 results. `scripts/probe_coder.py` compares coders on simulated apps, no desktop (`--deep MODEL --deep-after N`
@@ -463,6 +525,17 @@ Measured on a MacBook Pro M3 Max, 64 GB, macOS 27.2, Qwen4-35B-A3B (q4_K_M, Olla
 - **Typing that replaces a field:** 15-44 ms through the field's value, 184-480 ms through the fallback, all in
   the background.
 - Speech-to-text (Whisper large-v3-turbo on MLX): 5.2 s of speech transcribed in 0.26 s.
+- **`grind` measures learning** (not yet run for real): a turn-based game drawn on a canvas (four areas, the best
+  one offered last; a shop where one of two items raises the rate; HP to manage; numbers on the canvas). Scored from
+  the page's own reports: XP per minute in the last third of the session against the first third (success at
+  +25 %), whether the best area was found and the useful item bought. A scripted player that explores and settles
+  scores 1.42 and finds both; one that stays put scores 1.01.
+- **Long-task pieces on the real models** (2026-12-17, model calls only, synthetic screens): 400 tokens of notes in
+  the stable part left the first action at 1.08 s (1.0 s with none) and got 10 of 10 actions right; in the per-pass
+  part the first action took 1.72 s at 400 tokens and 3.23 s at 1,600. Triage of 24 requests: 23 right as long or
+  not. Clicks from a screenshot alone on a canvas game: 24 of 24 inside the button, median 7.8 points off. Vision
+  read 150 of 150 synthetic number crops (26 ms each); the local model 30 of 30 (0.41 s each). Checkpoint calls: 7.6-
+  7.9 s, every note citing what was observed. Details in `docs/experiments.md`.
 
 ## Permissions
 
@@ -516,6 +589,10 @@ checks them):
 - Hosted connectors: OpenAI was called for real (text and an image, streamed, 2026-12-17); Anthropic, OpenRouter
   and Ollama Cloud are built from their docs and tested with fakes only. The advisor has not yet run in a real stuck
   task.
+- **Long tasks have not run on the real desktop**, nor has the grind benchmark: checkpoints, tracking from a real
+  window, resume after a real crash, hours of uptime, and whether play actually improves are tested with fakes and
+  model calls on synthetic screens only. The tracking proposal from the local model gave no screen region for a
+  canvas number (so Vision finds it), and the time it adds before a long task's first action has not been measured.
 - Main display only. It runs as you, on your desktop: close password managers and anything private first.
 
 ## Develop

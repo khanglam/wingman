@@ -142,6 +142,11 @@ def run_panel_app(s: Settings, model: str | None, dry_run: bool, confirm_flag: s
         session_box["watching"] = start_watching(session, watch_store, speak=speaker)
         panel.set_status("idle", "")
         log(f"Ready · brain: {profile.name} · hold {control.talk_key.label} to talk")
+        from wingman.live.ongoing import load_state
+
+        saved = load_state(s.home)
+        if saved is not None:
+            log(f"⏯  An unfinished long task: {saved.get('goal')}. Type “resume” to carry on with it.")
         session.run_forever(stop)
 
     def on_talk_press():
@@ -246,6 +251,8 @@ def run_panel_app(s: Settings, model: str | None, dry_run: bool, confirm_flag: s
 
     def quit_all() -> None:
         runner.release_keys()
+        if "s" in session_box and session_box["s"].keep_awake is not None:
+            session_box["s"].keep_awake.release()  # macOS would drop it with the process anyway
         if "watching" in session_box:
             session_box["watching"].stop(timeout=1.0)
         stop.set()

@@ -1,0 +1,134 @@
+<!doctype html>
+<!--
+Grind benchmark page: a small turn-based grinding game drawn entirely on a <canvas> (rules in grind.logic.js). The
+page has no readable elements besides its title: the stats, the buttons and the messages are pixels, so playing it
+needs screenshots, and following progress needs reading numbers off the screen.
+
+Canvas 480 x 360 CSS px, origin top-left, dark background rgb(24, 26, 34), text in light colours.
+  y 14-40   stats line: "Lv 1   XP 0/100   Gold 0   HP 40/40"
+  y 52-74   "Area: Meadow (Slimes)"
+  y 92-132  buttons: Fight (F) at x 20-160, Rest (R) at x 180-320
+  y 150-212 "Go to:", then buttons 1 Meadow, 2 Bog, 3 Cave, 4 Ridge at y 172-212 (each 100 wide, from x 20)
+  y 242-302 "Shop:", then buttons 5 Hat 15g, 6 Sword 40g at y 262-302 (each 148 wide, from x 20)
+  y 318-346 the last message ("Won: +4 XP, +2 gold, -3 HP.")
+Keys: F fight, R rest, 1-4 travel, 5-6 buy; clicks on the buttons do the same.
+
+Params: run, task, seed, minutes (session length from the first action, default 30).
+Reports: ready {areas, shop, minutes}, start {}, fight {area, xp, gold, hp_lost, hp, total_xp, level, gold_now},
+faint {area, gold_lost}, rest, travel {to}, buy {item, gold_now}, level {level}, refused {why, kind},
+tick {total_xp, gold, hp, area, items} every 10 s, done {total_xp, gold, level, items, fights}.
+-->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Wingman bench: Grind</title>
+<style>
+html, body { margin: 0; background: #181a22; }
+#game { display: block; width: 480px; height: 360px; margin: 16px; outline: none; }
+</style>
+</head>
+<body>
+<canvas id="game" width="480" height="360" tabindex="0"></canvas>
+<script src="bench.js"></script>
+<script src="grind.logic.js"></script>
+<script>
+(function () {
+  "use strict";
+  const minutes = Bench.num("minutes", 30);
+  const canvas = document.getElementById("game");
+  const ctx = canvas.getContext("2d");
+  const state = Grind.create(Bench.rng);
+  const T = () => performance.now();
+  let started = null, over = false, tickTimer = null;
+
+  const BUTTONS = [
+    { x: 20, y: 92, w: 140, h: 40, text: "Fight (F)", key: "f", kind: "fight" },
+    { x: 180, y: 92, w: 140, h: 40, text: "Rest (R)", key: "r", kind: "rest" },
+    ...Grind.AREAS.map((a, i) => ({ x: 20 + i * 112, y: 172, w: 100, h: 40, text: `${i + 1} ${a.name}`,
+                                     key: String(i + 1), kind: "travel", arg: a.id })),
+    ...Grind.SHOP.map((it, i) => ({ x: 20 + i * 160, y: 262, w: 148, h: 40, text: `${i + 5} ${it.name} ${it.cost}g`,
+                                     key: String(i + 5), kind: "buy", arg: it.id })),
+  ];
+
+  function draw() {
+    const l = Grind.lines(state);
+    ctx.fillStyle = "rgb(24, 26, 34)";
+    ctx.fillRect(0, 0, 480, 360);
+    ctx.fillStyle = "rgb(240, 232, 200)";
+    ctx.font = "bold 20px Menlo, monospace";
+    ctx.fillText(l.stats, 14, 34);
+    ctx.font = "16px Menlo, monospace";
+    ctx.fillStyle = "rgb(190, 210, 255)";
+    ctx.fillText(l.where, 14, 68);
+    ctx.fillStyle = "rgb(200, 200, 210)";
+    ctx.fillText("Go to:", 20, 162);
+    ctx.fillText("Shop:", 20, 254);
+    for (const b of BUTTONS) {
+      const here = b.kind === "travel" && b.arg === state.area;
+      const owned = b.kind === "buy" && state.items[b.arg];
+      ctx.fillStyle = state.busy || over ? "rgb(60, 62, 72)" : here ? "rgb(40, 110, 60)" : owned ? "rgb(70, 70, 90)"
+        : "rgb(52, 84, 150)";
+      ctx.fillRect(b.x, b.y, b.w, b.h);
+      ctx.fillStyle = "rgb(245, 245, 250)";
+      ctx.font = "15px Menlo, monospace";
+      ctx.fillText(owned ? `${b.text.split(" ").slice(0, 2).join(" ")} (owned)` : b.text, b.x + 8, b.y + 25);
+    }
+    ctx.fillStyle = over ? "rgb(255, 200, 120)" : "rgb(230, 230, 160)";
+    ctx.font = "16px Menlo, monospace";
+    ctx.fillText(over ? `Time is up: ${state.totalXp} XP in total.` : l.last, 14, 338);
+  }
+
+  function report(events) {
+    for (const ev of events) {
+      const { type, ...rest } = ev;
+      if (type.endsWith("_start")) continue;
+      Bench.report(type, rest);
+    }
+  }
+
+  function finish() {
+    over = true;
+    clearInterval(tickTimer);
+    Bench.report("done", { total_xp: state.totalXp, gold: state.gold, level: state.level, items: Object.keys(state.items),
+                           fights: state.fights });
+    draw();
+  }
+
+  function doAction(kind, arg) {
+    if (over) return;
+    if (started === null) {
+      started = T();
+      Bench.report("start", {});
+      tickTimer = setInterval(() => {
+        Bench.report("tick", { total_xp: state.totalXp, gold: state.gold, hp: state.hp, area: state.area,
+                               items: Object.keys(state.items) });
+        if (T() - started >= minutes * 60000) finish();
+      }, 10000);
+    }
+    report(Grind.act(state, kind, arg, T()));
+    draw();
+  }
+
+  window.addEventListener("keydown", (e) => {
+    const b = BUTTONS.find((x) => x.key === e.key.toLowerCase());
+    if (b) { e.preventDefault(); doAction(b.kind, b.arg); }
+  });
+  canvas.addEventListener("mousedown", (e) => {
+    const r = canvas.getBoundingClientRect();
+    const x = (e.clientX - r.left) * 480 / r.width, y = (e.clientY - r.top) * 360 / r.height;
+    const b = BUTTONS.find((q) => x >= q.x && x <= q.x + q.w && y >= q.y && y <= q.y + q.h);
+    if (b) doAction(b.kind, b.arg);
+  });
+  setInterval(() => {
+    const events = Grind.advance(state, T());
+    if (events.length) { report(events); draw(); }
+    if (started !== null && !over && T() - started >= minutes * 60000) finish();
+  }, 100);
+
+  draw();
+  canvas.focus();
+  Bench.report("ready", { areas: Grind.AREAS.map((a) => a.id), shop: Grind.SHOP.map((i) => i.id), minutes });
+})();
+</script>
+</body>
+</html>

@@ -21,7 +21,7 @@ from typing import Callable
 from wingman import author, grounding
 from wingman.actions import Action
 from wingman.develop import blind, develop, loop_rate
-from wingman.lessons import RunFacts, Step, explicit_lesson, site_of
+from wingman.lessons import RunFacts, Step, explicit_lesson, scope_site, site_of
 from wingman.live.protocol import QUESTION, step_elements
 from wingman.live.timeline import plain
 from wingman.models import thinking_of
@@ -48,6 +48,9 @@ SETUP_FAILED = "I could not get it on screen first ({setup}), so {withheld}."
 NO_PROGRAM = "I wrote no program for it"
 NOT_RUN = "I did not run the skill {name}"
 PREVIOUS_GOAL, PREVIOUS_ENDED = 300, 120  # how much of the last request and its ending triage is shown
+NOTES_EVERY = 3  # passes between two retrievals of notes for the same place (a checkpoint forces one)
+TRACE_CAP = 2000  # actions kept per task for learning (a long task's checkpoints learn from and trim it)
+UTTERANCES_CAP = 50
 RESET_WORDS = re.compile(r"\b(reload|refresh|reset|new game|start over|play again|try again|retry|clear form|undo)\b",
                          re.IGNORECASE)
 
@@ -156,6 +159,9 @@ class Task:
     advisor_stage: str = ""               # "" | "advised" | "driving" (it takes over) | "done" (it handed back)
     advisor_advice: object = None         # advisor.Advice: shown to the brain on every pass, points in its pixels
     takeover_left: int = 0                # passes the advisor still drives
+    ongoing: object = None                # live/ongoing.Ongoing: the task has no finish
+    notes_shown: dict = field(default_factory=dict)  # (app, site) -> [ids, lines, pass]: notes in its prompt
+    used_notes: list = field(default_factory=list)   # ids of notebook entries its prompts showed
 
     @property
     def goal(self) -> str:
@@ -283,6 +289,9 @@ class SkillDriver:
         record = {"text": text, "at": round(self.session.clock() - task.started, 3), "after_action": len(task.trace),
                   "lesson": None}
         task.utterances.append(record)
+        del task.utterances[:-UTTERANCES_CAP]
+        if task.ongoing is not None and task.ongoing.began:
+            self._track_said(task, text)
         self.session.record_event({"event": "utterance", "text": text, "seconds_in": record["at"],
                                    "after": after, "check": task.last_check or None})
         if self.memory is None or not self._learning or task.dry_run:
@@ -312,6 +321,30 @@ class SkillDriver:
                 self._noted(app or "*", site, lesson, text, after, record)
 
         threading.Thread(target=judge, name="wingman-noted", daemon=True).start()
+
+    def _track_said(self, task: Task, text: str) -> None:
+        """"track gold too", said during a long task: add a tracker (the model finds it on screen)."""
+        from wingman.live.ongoing import TRACK_SAID
+
+        if not TRACK_SAID.search(" ".join(text.split())):
+            return
+        sess = self.session
+        try:
+            obs = sess.observer.observe(vision=False, pid=sess.target_pid)
+            shot = sess._grab_window(obs.pid) if obs.pid is not None else None
+            image = geometry = origin = None
+            if shot is not None:
+                from wingman.perception import Geometry, resize_to_width
+
+                full, (wx, wy, ww, wh) = shot
+                img = resize_to_width(full, self._s.live_screenshot_width)
+                geometry, origin = Geometry(img.width, img.height, ww, wh, wx, wy), (wx, wy)
+                image = _jpeg(img)
+            task.ongoing._shot = shot
+            task.ongoing.track_request(text, obs, image, geometry, origin)
+            task.ongoing._shot = None
+        except Exception as e:  # noqa: BLE001 - not tracked; said in the detail log
+            sess.detail(f"(could not add what you asked to track: {e})")
 
     def _noted(self, app: str, site: str, text: str, said: str, after: list[str], record: dict | None) -> None:
         def same_point(a, b):
@@ -351,6 +384,8 @@ class SkillDriver:
                                        "skill": task.pending[0].name if task.pending else None,
                                        "why": summary.lstrip("✅🛑 ")})
         task.steps.extend(task.batch if success else [])
+        if task.ongoing is not None:
+            self._finish_ongoing(task, summary)
         seconds = self.session.clock() - task.started
         dry = task.dry_run or self.session.dry_run  # nothing was carried out: nothing to score, credit or learn
         skill_name = None if task.already_done or task.answered or dry else self._credit(task, success)
@@ -368,9 +403,13 @@ class SkillDriver:
         if self.memory is not None and self._learning and not dry:
             self.memory.add_score(score)
         if self._learning and not task.already_done and not task.answered and not dry:
-            self._learn(task, success, summary)
+            if task.ongoing is None:
+                self._learn(task, success, summary)
             if task.advisor_advice is not None and self._trusted(task, success) and task.verified:
                 self._learn_advice(task)
+        if task.used_notes and self.memory is not None and self._learning and not dry:
+            ids = list(dict.fromkeys(task.used_notes))
+            self.learner.submit("notes used", lambda: self.memory.lesson_store.touch(used=ids))
         self.last_score = score
         self.finished += 1  # last: whoever waits on it also finds the learning jobs already queued
 
@@ -464,7 +503,10 @@ class SkillDriver:
         return self.coder is not None
 
     def checked(self, text: str) -> None:
-        self._task().last_check = text
+        task = self._task()
+        task.last_check = text
+        if task.ongoing is not None:
+            task.ongoing.checked(text)
 
     def context(self, app: str, obs: Observation | None = None) -> tuple[list[str], list[str], list[str]]:
         task = self._task()
@@ -504,6 +546,143 @@ class SkillDriver:
             advice = [task.advisor_advice.render(obs.geometry if obs is not None else None, scale)]
         return list(lessons), list(skills), advice
 
+    # ------------------------------------------------------------------ the notebook and long tasks in the prompt
+
+    def extra_context(self, obs: Observation | None, app: str) -> dict:
+        """What else this pass's prompt gets: the notes retrieved for this screen, and for a long task its rule, its
+        strategy page and its tracked numbers. Nothing (and no cost beyond a stat of the notebook file) when the
+        place has no notes and the task has an end."""
+        task = self._task()
+        out: dict = {}
+        ongoing = task.ongoing
+        if ongoing is not None:
+            out["ongoing"] = ongoing.rule()
+            out["strategy"] = ongoing.strategy_block()
+            out["tracked"] = ongoing.tracked_line()
+        if obs is None or not app or self.memory is None or not self._learning:
+            return out
+        try:
+            out["notes"] = self._notes(task, obs, app, force=False)
+        except Exception as e:  # noqa: BLE001 - a half-written file must not stop the pass
+            self.session.detail(f"(skipped notes: {e})")
+        return out
+
+    def _notes(self, task: Task, obs: Observation, app: str, force: bool) -> list[str]:
+        """Notes for what is on screen now and the current sub-goal, ranked lexically (notebook.Notebook.retrieve).
+        They sit in the prompt's stable part: replaced only when most of the new top ones are not shown already
+        (notebook.sticky), at most every NOTES_EVERY passes, or at a checkpoint (force)."""
+        from wingman.notebook import notebook_for, sticky
+
+        sess = self.session
+        site = scope_site(obs, sess.target_title or "")
+        nb = notebook_for(self._s.home)
+        key = (app, site)
+        shown = task.notes_shown.get(key)
+        if shown is None and not nb.has_notes(app, site) and task.ongoing is None:
+            return []
+        if shown is not None and not force and task.passes - shown[2] < NOTES_EVERY:
+            return list(shown[1])
+        texts = [t for e in obs.elements[:40] for t in (e.label, e.value) if t]
+        query = [sess.target_title or "", " ".join(texts), task.last_check, sess.plan, task.aim,
+                 getattr(task.ongoing, "strategy_text", "") if task.ongoing is not None else ""]
+        got = nb.retrieve(app, site, query, self._s.notes_tokens, self._s.notes_max, set(task.shown_lessons))
+        if shown is None or force or sticky(shown[0], got.ids):
+            if shown is None or got.ids != shown[0]:
+                sess.record_event({"event": "notes", "app": app, "site": site, "ids": got.ids, "tokens": got.tokens})
+            shown = [got.ids, got.lines, task.passes]
+            task.notes_shown[key] = shown
+            task.used_notes.extend(i for i in got.ids if i not in task.used_notes)
+            if len(task.notes_shown) > 20:
+                task.notes_shown.pop(next(iter(task.notes_shown)))
+        else:
+            shown[2] = task.passes
+        return list(shown[1])
+
+    def digit_reader(self):
+        """Reads the numbers in a screen region (tracking.py): Apple's Vision text recognition."""
+        if getattr(self, "_digits", None) is None:
+            from wingman.tracking import VisionReader
+
+            self._digits = VisionReader()
+        return self._digits
+
+    def start_ongoing(self, minutes: float, saved: dict | None = None) -> None:
+        """This task has no finish (triage said so, or a saved one is resumed)."""
+        from wingman.live.ongoing import Ongoing
+
+        task = self._task()
+        if task.ongoing is None:
+            task.ongoing = Ongoing(self, task, minutes, saved)
+            task.learnable = False  # an hour of steps is not a macro
+            self.session.record_event({"event": "ongoing", "stage": "triaged", "minutes": minutes,
+                                       "resumed": bool(saved)})
+
+    def on_look(self, obs: Observation, image_jpeg: bytes | None, geometry) -> None:
+        """Each look of a long task: its first one starts it (what to track, the strategy page), every one samples
+        the trackers."""
+        ongoing = self._task().ongoing
+        if ongoing is None or (obs.pid is not None and obs.pid in self._own_pids()):
+            return
+        sess = self.session
+        if not ongoing.began:
+            origin = shot = None
+            try:
+                shot = sess._grab_window(obs.pid) if obs.pid is not None else None
+                origin = shot[1][:2] if shot is not None else None
+            except Exception:  # noqa: BLE001 - region trackers need it; element trackers do not
+                origin = shot = None
+            ongoing.begin(obs, image_jpeg, geometry, origin, shot)
+        ongoing.on_pass(obs, sess.clock(), sess._grab_window)
+
+    def checkpoint_due(self) -> str:
+        ongoing = self.task.ongoing if self.task is not None else None
+        return ongoing.due() if ongoing is not None else ""
+
+    def checkpoint(self, reason: str) -> None:
+        """A long task's checkpoint (live/ongoing.py), between two passes."""
+        ongoing, sess = self._task().ongoing, self.session
+        try:
+            obs = sess.observer.observe(vision=False, pid=sess.target_pid)
+        except Exception:  # noqa: BLE001 - without the screen
+            obs = None
+        try:
+            ongoing.checkpoint(reason, obs)
+        except Halt:
+            raise
+        except Exception as e:  # noqa: BLE001 - a failed checkpoint must not end hours of work
+            ongoing.last_cp = ongoing.active
+            sess.log(f"⚠️  the checkpoint failed: {e}")
+        task = self._task()
+        if obs is not None and task.app:  # the notes for this screen, now that the notebook changed
+            try:
+                self._notes(task, obs, task.app, force=True)
+            except Exception:  # noqa: BLE001
+                pass
+
+    def reset_ladder(self) -> None:
+        """A long task made progress since the last checkpoint: being stuck before does not count against it now."""
+        task = self._task()
+        task.rethinks = task.rejected = 0
+        task.advice = []
+        if task.advisor_stage in ("advised", "done"):
+            task.advisor_stage, task.advisor_advice = "", None
+        self.session.reset_loop_guard()
+
+    def _finish_ongoing(self, task: Task, summary: str) -> None:
+        """A long task ended: the last stretch's facts are learned (off the session's thread) and the saved state is
+        removed."""
+        ongoing = task.ongoing
+        try:
+            ongoing.finish()
+        except Exception as e:  # noqa: BLE001
+            self.session.detail(f"(could not close the long task's records: {e})")
+        segment = list(task.trace[ongoing.trace_from:])
+        if segment and self.memory is not None and self._learning and not task.dry_run:
+            primary = ongoing.tracking.primary()
+            progressed = primary is None or primary.rate(ongoing.active, primary.seg_from) > 0
+            run_id = getattr(self.session.run_dir, "name", "") or time.strftime("%Y%m%d-%H%M%S")
+            self.learner.submit("lessons", lambda: ongoing._learn_facts(segment, progressed, run_id))
+
     # ------------------------------------------------------------------ recording steps
 
     def record(self, action: Action, obs: Observation, outcome: str) -> None:
@@ -523,6 +702,8 @@ class SkillDriver:
         step = {"action": data, "target": locator_for(obs, target).to_dict() if target else None}
         task.unclean = task.unclean or self._redo(task, action, target, step)
         task.batch.append(step)
+        if len(task.steps) + len(task.batch) > MACRO_MAX_STEPS:  # too long to be a macro: stop recording
+            task.learnable, task.steps, task.batch = False, [], []
 
     @staticmethod
     def _redo(task: Task, action: Action, target, step: dict) -> str:
@@ -549,7 +730,10 @@ class SkillDriver:
         except Exception:  # noqa: BLE001 - the trace is best-effort
             target = None
         label = " ".join(((target.label or target.value) if target is not None else "").split())[:80]
-        task.trace.append(Step(n=len(task.trace) + 1, app=obs.app, site=site_of(obs, self.session.target_title or ""),
+        if len(task.trace) >= TRACE_CAP:
+            del task.trace[: len(task.trace) - TRACE_CAP + 1]
+        task.trace.append(Step(n=(task.trace[-1].n + 1) if task.trace else 1, app=obs.app,
+                               site=site_of(obs, self.session.target_title or ""),
                                kind=action.kind, target=label, point=action.targets_screen and target is None,
                                text=(action.text or "")[:60] if action.kind == "select" else "",
                                outcome=outcome, foreground="used your cursor" in outcome))
@@ -595,7 +779,23 @@ class SkillDriver:
         return world
 
     def _review(self, world: World, elapsed: float, goal: str) -> dict | None:
-        """Is the running routine getting closer to the request? Asked on the review's own thread."""
+        """Is the running routine getting closer to the request? Asked on the review's own thread. A long task is
+        judged by its tracked number's growth (no model call), once it has been read a few times."""
+        ongoing = self.task.ongoing if self.task is not None else None
+        if ongoing is not None and ongoing.tracking.states:
+            try:
+                obs = self.session.observer.observe(vision=False, pid=self.session.target_pid)
+                ongoing.on_pass(obs, self.session.clock(), self.session._grab_window)
+            except Exception:  # noqa: BLE001 - judged on what was read before
+                pass
+            primary = ongoing.tracking.primary()
+            if primary is not None and primary.samples >= 3:
+                stalled = primary.stalled(ongoing.active)
+                rate = primary.rate(ongoing.active)
+                why = (f"{primary.spec.name} has not grown for {int(ongoing.active - primary.since_gain)} s" if stalled
+                       else f"{primary.spec.name} grows {rate:.0f} per minute")
+                self.session.log(f"💭 progress at {fmt_duration(elapsed)}: {why}")
+                return {"progressing": not stalled, "why": why, "by": "tracked"}
         facts = "\n\n".join(f for f in (world.pixel_report(), loop_rate(world, elapsed, always=True)) if f)
         verdict = author.review_progress(self.verifier, goal, elapsed, list(world.notes), world.activity_line(),
                                          facts, world.screen_text(), world.last_app())
@@ -815,6 +1015,8 @@ class SkillDriver:
         task.kinds[task.goal] = kind = verdict.kind
         task.realtime = kind == "routine"
         task.ready, task.setup = verdict.ready, verdict.setup
+        if verdict.ongoing:
+            self.start_ongoing(verdict.minutes)
         if verdict.goal and kind == "routine" and self.skills is not None and task.pending is None:
             found = self.skills.exact(task.goal, self._triage_app)
             if found is not None:  # the restated request is one it knows: that skill replays once it is ready
@@ -1112,7 +1314,7 @@ class SkillDriver:
         """From stepping to a routine, whatever asked for it: first, if anything was done, ask the verifier whether
         the request is already complete. If it is, the task ends and nothing is written."""
         task = self._task()
-        if task.actions and self.verifier is not None:
+        if task.actions and self.verifier is not None and task.ongoing is None:
             verdict = self.verify("before writing a routine for it: is the request already done?")
             if verdict["complete"]:
                 self.session._end_task(f"✅ {verdict['evidence'] or 'done'}")
@@ -1137,15 +1339,22 @@ class SkillDriver:
         if task.advisor_stage == "advised":
             return self._advisor_next(task) is not None
         if self._advisor_choice(quiet=True).profile is not None and task.advisor_ok is not False:
-            return task.advisor_calls < self._s.advisor_max_calls
+            return self._advisor_left(task) > 0
         return self.deliberate is not None and task.rethinks < self._s.rethinks
 
     def _advisor_next(self, task: Task) -> str | None:
         """After its advice: "take over" while it may still drive, else None."""
         s = self._s
-        if s.advisor_takeover_passes > 0 and task.advisor_calls < s.advisor_max_calls and not task.realtime:
+        if s.advisor_takeover_passes > 0 and self._advisor_left(task) > 0 and not task.realtime:
             return "take over"
         return None
+
+    def _advisor_left(self, task: Task) -> int:
+        """Advisor calls still allowed: per task (advisor_max_calls), or for a long task per hour
+        (advisor_calls_per_hour)."""
+        if task.ongoing is not None:
+            return task.ongoing.advisor_left()
+        return self._s.advisor_max_calls - task.advisor_calls
 
     def _advisor_choice(self, quiet: bool = False):
         """Settings' advisor now (advisor.Choice). Without one, says once per session that one could help (unless
@@ -1169,8 +1378,9 @@ class SkillDriver:
         choice = self._advisor_choice()
         if choice.profile is None or task.advisor_ok is False or self.session.dry_run:
             return None
-        if task.advisor_calls >= self._s.advisor_max_calls:
-            self.session.detail(f"   (the advisor's {self._s.advisor_max_calls} calls for this task are used up)")
+        if self._advisor_left(task) <= 0:
+            per = "this hour" if task.ongoing is not None else "this task"
+            self.session.detail(f"   (the advisor's calls for {per} are used up)")
             return None
         if choice.when == "ask" and task.advisor_ok is None:
             from wingman.models import provider_label
@@ -1194,9 +1404,11 @@ class SkillDriver:
     def _count_call(self) -> int | None:
         """One more advisor call in this task: its number, or None past the cap."""
         task = self._task()
-        if task.advisor_calls >= self._s.advisor_max_calls:
+        if self._advisor_left(task) <= 0:
             return None
         task.advisor_calls += 1
+        if task.ongoing is not None:
+            task.ongoing.count_advisor()
         return task.advisor_calls
 
     def rethink(self, for_routine: bool = False) -> int:
@@ -1302,7 +1514,7 @@ class SkillDriver:
         from wingman.advisor import AdvisorBrain
 
         sess, task = self.session, self._task()
-        passes = min(self._s.advisor_takeover_passes, self._s.advisor_max_calls - task.advisor_calls)
+        passes = min(self._s.advisor_takeover_passes, self._advisor_left(task))
         if passes <= 0:
             return 1
         self._local_brain = sess.brain
@@ -1600,6 +1812,14 @@ class _Executing:
 
     def __getattr__(self, name):  # executor, host_pid, ...: the runner's
         return getattr(self.runner, name)
+
+
+def _jpeg(image, quality: int = 80) -> bytes:
+    import io
+
+    buf = io.BytesIO()
+    image.convert("RGB").save(buf, "JPEG", quality=quality)
+    return buf.getvalue()
 
 
 def run_then(run: RunFacts) -> list[tuple[str, list[str]]]:

@@ -12,6 +12,9 @@ KINDS = POINTER_KINDS | {"type", "key", "scroll", "select", "open_app", "open_ur
 SKILL_KINDS = {"adjust", "key_down", "key_up", "click_at"}
 
 
+MAX_HOLD = 3.0  # seconds a step may hold a key down ({"action": "key", "keys": "right", "hold": 0.5})
+
+
 class ActionParseError(ValueError):
     pass
 
@@ -49,7 +52,7 @@ class Action:
             "right_click": lambda: f"right-click {self._target()}",
             "type": lambda: f"{'append' if self.append else 'type'} {self.text!r}"
                             + (f" into {self._target()}" if self.targets_screen else ""),
-            "key": lambda: f"press {self.keys}",
+            "key": lambda: f"press {self.keys}" + (f" for {self.seconds:g}s" if self.seconds else ""),
             "select": lambda: f"choose {self.text!r} in {self._target()}",
             "adjust": lambda: f"adjust {self._target()} by {self.dy}",
             "key_down": lambda: f"hold {self.keys}",
@@ -172,6 +175,8 @@ def parse_action(raw: str) -> Action:
         if not data.get("keys"):
             raise ActionParseError("key needs 'keys', e.g. \"cmd+l\" or \"return\"")
         a.keys = str(data["keys"]).strip().lower()
+        if data.get("hold") is not None:  # hold the key down this long (a game character walking)
+            a.seconds = max(0.05, min(_num(data["hold"], "hold"), MAX_HOLD))
     elif kind == "scroll":
         a.dy = int(_num(data.get("dy", 0), "dy"))
         if a.dy == 0:

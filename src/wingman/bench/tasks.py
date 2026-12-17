@@ -209,6 +209,44 @@ def score_form(reports: Reports) -> Score:
     }}
 
 
+BEST_AREA, BEST_ITEM = "ridge", "sword"  # grind.logic.js: the best XP per minute, and the purchase that raises it
+
+
+def score_grind(reports: Reports) -> Score:
+    """Learning, from the page's ground truth: XP per minute in the last third of the session against the first
+    third (the session runs from the first action to "done", or to the last report), whether the best area was
+    found (any fight there, and its share of the last third's fights) and whether the useful purchase was made.
+    Success: the last third earned at least 25 % more per minute than the first."""
+    starts = of_type(reports, "start")
+    t0 = float(starts[0]["wall"]) if starts else start_wall(reports)
+    done = of_type(reports, "done")
+    t_end = float(done[-1]["wall"]) if done else max((float(r.get("wall") or 0) for r in reports), default=0.0)
+    fights = [(float(r["wall"]), r.get("payload") or {}) for r in of_type(reports, "fight")]
+    span = (t_end - t0) / 1000 if t0 is not None else 0.0
+    if t0 is None or span <= 0:
+        return {"success": False, "metrics": {"minutes": 0.0, "fights": len(fights)}}
+    third = span / 3
+
+    def rate(lo: float, hi: float) -> float:
+        xp = sum(float(p.get("xp") or 0) for w, p in fights if lo <= (w - t0) / 1000 < hi)
+        return round(xp / (hi - lo) * 60, 1) if hi > lo else 0.0
+
+    first, last = rate(0, third), rate(2 * third, span + 1e-6)
+    late = [p for w, p in fights if (w - t0) / 1000 >= 2 * third]
+    bought = [p.get("item") for p in payloads(reports, "buy")]
+    best_found = any(p.get("area") == BEST_AREA for _, p in fights)
+    share = round(sum(1 for p in late if p.get("area") == BEST_AREA) / len(late), 3) if late else 0.0
+    ratio = round(last / first, 2) if first > 0 else (None if last == 0 else float("inf"))
+    total = max((float(p.get("total_xp") or 0) for _, p in fights), default=0.0)
+    return {"success": first > 0 and last >= 1.25 * first or (first == 0 and last > 0), "metrics": {
+        "minutes": round(span / 60, 2), "xp_per_min_first_third": first, "xp_per_min_last_third": last,
+        "learning_ratio": ratio, "best_area_found": best_found, "best_area_share_last_third": share,
+        "bought_best_item": BEST_ITEM in bought, "bought": bought, "total_xp": total, "fights": len(fights),
+        "faints": len(of_type(reports, "faint")), "travels": [p.get("to") for p in payloads(reports, "travel")],
+        "refused": len(of_type(reports, "refused")),
+    }}
+
+
 @dataclass(frozen=True)
 class Task:
     id: str
@@ -267,6 +305,12 @@ TASKS: dict[str, Task] = {t.id: t for t in (
          "\"{email}\", plan \"{plan}\", {newsletter_text} the newsletter box, message \"{message}\". Then press Submit.",
          180, score_form, has_type("submit"), expected=form_expected, validate=form_validate,
          key_metrics=("fields_correct", "seconds_to_submit")),
+    Task("grind", "grind.html",
+         "In the Chrome window titled \"Wingman bench: Grind\", play this game for {minutes} minutes and work out the "
+         "best way to earn XP: keep going and get better at it. Its buttons show their keys (F fight, R rest, 1-4 "
+         "travel, 5-6 shop).",
+         60 * 30 + 180, score_grind, params={"minutes": "30"},
+         key_metrics=("learning_ratio", "xp_per_min_last_third", "best_area_found", "bought_best_item")),
     Task("calc", "", "In Calculator, work out {a} times {b} and leave the result on the display.", 120, None,
          expected=native.calc_expected, app="Calculator", setup=native.calc_setup, check=native.calc_check,
          teardown=native.calc_teardown, key_metrics=("abs_error",)),

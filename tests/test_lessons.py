@@ -224,7 +224,7 @@ def test_the_old_file_loads_flagged_unverified_and_generic_ones_stay_out_of_prom
     assert store.for_prompt("Google Chrome") == []  # generic, or from a failed run
     store.add("Notes", ["In Notes, the pencil icon is New Note"])  # saving writes the new format, keeps the old ones
     data = json.loads((tmp_path / "lessons.json").read_text())
-    assert data["version"] == 2 and len(data["lessons"]) == 4
+    assert data["version"] == 3 and len(data["lessons"]) == 4
 
 
 # ---------------------------------------------------------------- the app it is filed under

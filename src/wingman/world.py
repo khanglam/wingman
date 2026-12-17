@@ -20,6 +20,21 @@ from dataclasses import dataclass, field, replace
 from typing import Callable
 
 from wingman.actions import Action
+
+TRACE_CAP, NOTES_CAP = 2000, 500
+
+
+class Capped(list):
+    """A list that keeps only its newest `cap` items as it grows (appends only; slicing and indexing as a list)."""
+
+    def __init__(self, cap: int, items=()):
+        super().__init__(items)
+        self.cap = cap
+
+    def append(self, item) -> None:
+        super().append(item)
+        if len(self) > self.cap:
+            del self[: len(self) - self.cap]
 from wingman.grounding import find_key
 from wingman.perception import Element, Observation, element_line
 from wingman.runner import succeeded
@@ -380,9 +395,10 @@ class World:
         self._sleep = sleep
         self._on_retarget = on_retarget
         self.actions = 0
-        self.trace: list[str] = []  # what the skill did, for the log and for repairing a routine that failed
-        self.notes: list[str] = []  # what the routine wrote down with w.note(): its own view, for a repair
-        self.scores: list[tuple[float, str]] = []  # what it reported with w.score(): (value, what it counts)
+        # Bounded: a routine may run for hours (only the newest are kept; repairs read the last few dozen)
+        self.trace: list[str] = Capped(TRACE_CAP)  # what the skill did, for the log and for repairing a routine
+        self.notes: list[str] = Capped(NOTES_CAP)  # what the routine wrote down with w.note(), for a repair
+        self.scores: list[tuple[float, str]] = Capped(NOTES_CAP)  # what it reported with w.score(): (value, what)
         self.guessed: set[str] = set()  # texts the program waits for that were never seen: their waits are short
         # Progress review (set by the session): reviewer(world, elapsed) -> {"progressing", "why"} or None, asked on
         # its own thread every review interval (doubling while it goes well); two "not progressing" in a row stop

@@ -99,6 +99,11 @@ class LiveContext:
     plan: str = ""                                     # the rest of its plan, from its last check line
     nudge: str = ""                                    # its last reply planned but did not act: say so
     found: str = ""                                    # what its last find matched on the whole page
+    notes: list[str] = field(default_factory=list)     # notebook entries retrieved for this screen (notebook.py)
+    strategy: str = ""                                 # a long task's strategy page (strategy.py)
+    ongoing: str = ""                                  # a long task's rule: it has no finish (live/ongoing.py)
+    tracked: str = ""                                  # a long task's tracked numbers now ("TRACKED: XP 1240 ...")
+    canvas: bool = False                               # the screen has (almost) no readable elements
 
     def render(self) -> str:
         return "\n\n".join(p for p in self.parts().values() if p)
@@ -110,8 +115,15 @@ class LiveContext:
         stable = []
         if self.requests:
             stable.append("WHAT THE USER ASKED (oldest first):\n" + "\n".join(f"- {r}" for r in self.requests[-8:]))
+        if self.ongoing:
+            stable.append(self.ongoing)
+        if self.strategy:
+            stable.append(self.strategy)
         if self.lessons:
             stable.append("LESSONS FROM EARLIER:\n" + "\n".join(f"- {l}" for l in self.lessons[:STEP_LESSONS]))
+        if self.notes:
+            stable.append("NOTES FOR THIS PLACE (from earlier; most relevant first):\n"
+                          + "\n".join(f"- {n}" for n in self.notes))
         if self.skills:
             stable.append("SKILLS YOU KNOW:\n" + "\n".join(f"- {s}" for s in self.skills[:STEP_SKILLS]))
         if self.advice:
@@ -127,6 +139,10 @@ class LiveContext:
         screen = [f"FRONTMOST APP: {self.app or 'unknown'}"]
         if self.screen_size:
             screen.append(f"SCREENSHOT: {self.screen_size[0]}x{self.screen_size[1]} px")
+        if self.canvas and self.screen_size:
+            screen.append(CANVAS_HINT)
+        if self.tracked:
+            screen.append(self.tracked)
         recent = [_short(r, RECENT_CHARS) for r in self.recent[-STEP_RECENT:]]
         return {"stable": "\n\n".join(stable), "new": "\n\n".join(new), "screen": "\n\n".join(screen),
                 "elements": "UI ELEMENTS:\n" + ("\n".join(self.elements) if self.elements else "(none readable)"),
@@ -215,6 +231,9 @@ class Watch:
 
 
 STEP_RECENT, RECENT_CHARS = 6, 140  # the last few actions, one short line each
+# Only on a screen with (almost) no readable elements, in the per-pass part, so the system prompt stays the same
+CANVAS_HINT = ('NO READABLE ELEMENTS HERE: act on the screenshot ("x", "y") or with keys; to hold a key: '
+               '{"action": "key", "keys": "right", "hold": 0.5}')
 STEP_LESSONS = STEP_SKILLS = 4
 STEP_LESS_ROLES = {"AXMenuBarItem", "AXMenuItem"}
 

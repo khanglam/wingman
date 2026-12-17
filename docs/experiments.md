@@ -1735,3 +1735,77 @@ right-click menu by hand; the Settings window's controls by hand (Save/Remove a 
 Record…); a key rejected by a real provider showing its line; whether the advisor statement stays true if the advisor
 engine changes what it sends; the Settings window in the model's screenshots (it is a normal window below the anchor,
 so a screenshot taken while it is open shows it, password fields as dots). Fakes only for the tests.
+
+## 2026-12-17 (night, later): long tasks that get better with time
+
+Khang's goal: hours-long sessions ("play this RPG and work out the best way to grind") that improve. Built, all
+general (no game logic in `src/`):
+
+- **Notebook** (`notebook.py`, tiers in `lessons.py`, file `lessons.json` v3; v2 and the old list still load). Notes
+  are a second tier of the lessons store, retrieved per pass by BM25 (k1 1.2, b 0.75) over text + tags + topic
+  against window title, screen texts, check line, plan, request; told-by-you first; `notes_tokens` 400, `notes_max`
+  12. Placed in the prompt's stable part, sticky (replaced when at least half of the new top 3 are not shown, at
+  most every 3 passes, or at a checkpoint). Lessons pushed past the per-app cap of 30 become notes; 400 notes per
+  place. `Ranker` protocol for a later embedding ranker. Retrieval over 400 notes: 0.47 ms; a place with no notes:
+  0.08 ms.
+- **Strategy pages** (`strategy.py`, `strategies.json`): versions with the tracked rate under each, automatic rollback
+  (judged after 300 s of work, 15 % margin).
+- **Tracked numbers** (`tracking.py`): element text or a window region; Apple Vision (VNRecognizeTextRequest through
+  `objc.loadBundle`, no new dependency) reads regions and locates a label's line on a window capture; roll-overs,
+  held jumps, unreadable streaks, stalls; `tracked.jsonl` in the run folder.
+- **Ongoing tasks** (`live/ongoing.py`, triage `ongoing`/`minutes`): no verifier "done"; time limit; checkpoints
+  (facts → notes, model summary/notes/confirm/retire/strategy, history compaction to 8 lines, log rotation,
+  screenshot, atomic `ongoing.json`); live-log line "N min: R X/min, up from P. ..."; routine progress review by
+  rate; ladder reset on progress; advisor budget per hour.
+- **Surviving hours**: IOKit assertion per task (`live/keepawake.py`); retries with backoff and waiting for a local
+  Ollama, then a long task pauses; any exception in a tick no longer kills the session thread; `wingman resume`,
+  "resume" typed or the panel's Resume; caps on `recent` (400 → 200), requests (50), trace (2000), utterances (50),
+  macro recording (25), notes shown (20 places), World trace/notes/scores (2000/500); "you took over for 40 s".
+- **No readable elements**: per-pass canvas hint with held keys (`"hold"`, ≤ 3 s, key_down/sleep/key_up in the
+  runner), `_wait_for_change` by pixels, identical actions with a visible effect not counted as circles in long
+  tasks or on screenshot passes over a poor element list.
+- **Bench `grind`** (`grind.html`, `grind.logic.js`, `score_grind`): four areas (Ridge best per minute, offered last;
+  Cave tempting per fight, ruinous on HP), Hat (decoy) and Sword (×1.5 XP, ½ HP loss, ¾ fight time), faints, levels
+  that empty the XP bar. Score: last-third vs first-third XP/min, best area found and its share, useful item bought.
+  Simulated players (node, 3 s per decision, 30 min): stays put 47.1 → 47.5 XP/min (ratio 1.01); explores and settles
+  149.7 → 212.2 (1.42), Ridge and Sword found.
+- UI: Settings ▸ Memory per place (lessons, notes, strategy, Reset), tracked numbers; `wingman notebook`.
+
+**Real-model checks** (qwen4 / qwen4-think in Ollama on this M3 Max; model calls only, synthetic screens; nothing
+captured from or done to the desktop):
+
+- *Notes vs action choice and time* (reactive qwen4, text only, 10 step scenarios, 2 of which need a note to be
+  right, one run each at temperature 0): stable placement, warm pass, first action median 0.95 / 1.04 / 1.08 / 1.16 /
+  1.13 s at 0 / 150 / 400 / 800 / 1,600 tokens of notes; right 6 / 7 / 10 / 7 / 9 of 10 (the note-dependent ones 0 / 0
+  / 2 / 1 / 2 of 2). The misses at every size are mostly replies with a check line and no action (the session nudges
+  and retries those), not wrong actions; no trend with size. The pass right after the notes change (prefix read
+  again): 1.79 / 2.49 / 3.03 / 3.07 / 4.14 s. Per-pass placement: first action 1.00 / 1.17 / 1.72 / 2.27 / 3.23 s, right
+  8 / 7 / 9 / 9 / 9. Hence notes in the stable part, sticky, 400 tokens by default. Ten scenarios per cell is small.
+- *Triage of long tasks* (qwen4, 24 requests, 12 each way): first wording 22 / 24 (missed "farm gold for 30 minutes",
+  took "reaction test until under 200 ms" as long), and called 9 of 12 long tasks "routine". With examples for both
+  sides: 24 / 24; adding "a long task is steps" to the prompt broke whack-a-mole (→ steps), so that sentence was
+  dropped and a code rule steps a long task the model calls routine unless the request reads as timed (the existing
+  timed hint). Final: 23 / 24 (the reaction-until miss), 1.5 s median per call; on 7 timed / ordinary requests 6 / 7
+  (whack, reaction, catch routine; tic-tac-toe, form steps; grind steps + long, 30 min); the miss, "write a script
+  that renames these 150 rows" → steps, misses with the previous prompt too. The gate fires on 12 / 12 long and 6 / 12
+  other requests (those cost the call, as any hint does).
+- *Digit reader*: Apple Vision on synthetic crops (5 fonts, 10-24 px at 2x, some halved, 4 colour schemes, labels
+  and separators): 120 / 120 and 30 / 30 right, median 25-26 ms (first call ~100 ms). qwen4 with the crop: 30 / 30,
+  median 0.41 s. Vision chosen: same accuracy here, 16× faster, no model call. Vision locating "XP" / "Gold" on three
+  synthetic grind windows (2x) and reading the region: 6 / 6, 230-540 ms per locate + read.
+- *Tracking proposal* (qwen4-think): with the number in an element: XP, label "XP", 1.1 s. On a canvas screenshot:
+  XP, Lv, Gold with the right labels but no box (3.9 s), so the region comes from Vision locating the label.
+- *Checkpoint* (qwen4-think, 3 synthetic stretches of a grind session): JSON readable 3 / 3, 7.6-7.9 s; 9 of 9 notes
+  kept by the citation check; strategies concrete (stalled → sample each untried area; improving → farm the Ridge,
+  buy the Sword; enough gold → buy the Sword).
+- *Clicks from a screenshot alone* (qwen4, the step prompt with the canvas hint and no elements, a 1200 x 800 pt
+  window at 768 x 512 px): 24 / 24 point clicks inside the asked button (100-148 x 40 pt), median 7.8 pt off, max
+  47.7; first action median 1.83 s.
+- *Request to first action* (`e2e_first_action.py`, real session and qwen4, fake app; second of two runs): before
+  1.61 / 1.38 / 1.57 s, after 1.64 / 1.39 / 1.58 s (Calculator / form / Wikipedia); instant requests 0.0 s both.
+- *Keep awake*, real IOKit: the assertion shows in `pmset -g assertions` while held (4.7-5.9 ms to take), is gone after
+  release, and gone after the process was killed without releasing.
+
+**Not run on the real desktop**: any long task, the grind benchmark, a checkpoint against a real screen, Vision on a
+real window capture, a real crash and resume, an Ollama restart mid-task, hours of uptime, the Settings Memory changes
+on screen. Whether play improves over a real session is not known. Fakes only for the session tests (991 tests pass).

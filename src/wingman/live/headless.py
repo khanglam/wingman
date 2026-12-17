@@ -240,6 +240,8 @@ class HeadlessAgent:
 
     def close(self) -> None:
         self.session.runner.release_keys()
+        if self.session.keep_awake is not None:
+            self.session.keep_awake.release()
         if self.watching is not None:
             self.watching.stop(timeout=1.0)
         self._stop.set()

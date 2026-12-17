@@ -37,6 +37,7 @@ from wingman.live import change, instant
 from wingman.live.protocol import (EARLY_SAFE_KINDS, QUESTION, SCREEN_REPLACING_KINDS, Automate, Check, Find,
                                    Heard, Invalid, LiveContext, Look, Say, SkillCall, Unknown, Watch, lines,
                                    live_system_prompt, parse_line, step_elements)
+from wingman.live.keepawake import KeepAwake
 from wingman.live.screen_stream import ScreenStream
 from wingman.live.skill_driver import SkillDriver
 from wingman.live.timeline import action_line, past, plain, stopped_note
@@ -48,6 +49,11 @@ from wingman.runs import run_dir, write_attempts
 from wingman.world import Halt
 
 MAX_PENDING_AUDIO_S = 30.0
+RECENT_CAP, RECENT_KEEP = 400, 200  # the action history: past the cap the oldest lines go, down to the keep
+REQUESTS_CAP = 50
+# A failure that may pass: no connection, a local server restarting or loading the model, a dropped stream
+PASSING_FAILURE = re.compile(r"cannot reach|connection|timed? ?out|refused|reset by peer|broken pipe|HTTP 50[0234]|"
+                             r"loading|unreadable response|temporarily|try again", re.IGNORECASE)
 
 
 class LiveSession:
@@ -150,6 +156,11 @@ class LiveSession:
             foreground.where = self.current_title
         self.skills = SkillDriver(self, skills, memory, deliberate, coder, triager, verifier, coder_deep,
                                   advisor=advisor)  # advisor: the cloud advisor (advisor.py); None = from Settings
+        # Surviving hours: the Mac stays awake while a task runs; failures are retried, then pause a long task
+        self.keep_awake = KeepAwake(log=self.detail) if settings.keep_awake else None
+        self._fail_streak = 0
+        self._paused_at: float | None = None  # when a pause began (you took over, or a failure)
+        self._resume_saved: dict | None = None  # a long task's saved state, being resumed (live/ongoing.py)
         if hasattr(runner, "check_typing_with"):
             runner.check_typing_with(lambda pid: self.observer.observe(vision=False, pid=pid))
         if hasattr(runner, "guard"):
@@ -287,6 +298,8 @@ class LiveSession:
         except Halt as h:  # a model call was cut short by a stop or a new instruction: the next tick handles that
             self.log(f"⏹  stopped mid-thought: {h}")
             self._status("stopped", str(h))
+        except Exception as e:  # noqa: BLE001 - a failed read or capture must not kill the session's thread
+            self._failure("reading the screen", e)
 
     def _work(self) -> None:
         if self.control.paused.is_set():
@@ -294,7 +307,18 @@ class LiveSession:
                 self.log("⏸  paused: you took over. Talk or type to redirect, or press resume.")
                 self._status("paused", "you took over")
                 self._paused_announced = True
+                self._pause_began()
             return
+        ongoing = self.skills.task.ongoing if self.skills.task is not None and self.task_active else None
+        if ongoing is not None and self._want_full:
+            if ongoing.over():
+                self._end_task(f"✅ {ongoing.minutes:.0f} minutes are up. {ongoing.summary or ''}".strip())
+                return
+            why = self.skills.checkpoint_due()
+            if why:
+                self.skills.checkpoint(why)
+                if not self.task_active or self.control.killed.is_set():
+                    return
         if self._want_full and self._refusal:  # the request named a window that is not open: never act elsewhere
             said, self._refusal = self._refusal, ""
             self.log(f"💬 {said}")
@@ -380,8 +404,16 @@ class LiveSession:
             elif kind == "resume":
                 self.control.reset()
                 self._paused_announced = False
+                self._fail_streak = 0
+                if not self.task_active and self.s.home is not None:  # the panel's Resume with nothing running
+                    from wingman.live.ongoing import load_state
+
+                    saved = load_state(self.s.home)
+                    if saved is not None:
+                        self.resume_saved(saved)
+                        continue
                 if self.task_active:
-                    self.log("▶️  resuming")
+                    self.log("▶️  resuming" + self._took_over_note())
                     self._want_full = True
 
     def _transcribe(self, audio) -> str:
@@ -419,6 +451,9 @@ class LiveSession:
         self._want_full = True
         self._instant_text = text if (text and not was_active) else None  # a correction is the brain's to read
         if not was_active:
+            if self.keep_awake is not None:
+                self.keep_awake.hold()
+            self._fail_streak, self._paused_at = 0, None
             self._open_run(text or "speech")
             if self.run_log is None or self.pinned_log:  # no record of its own: the panel still hears of it
                 self._notify({"event": "task_start", "request": text or "speech"})
@@ -458,16 +493,23 @@ class LiveSession:
         if not early:
             self.current_title()
         seen = None if early else self._print(obs)  # the window's pixels now: did the last actions change them?
+        self._seen_print = seen
+        self._bound_memory()
         self._last_app = obs.app
         changed = self._note_if_nothing_changed(obs, seen)
         if changed is not None:
             self._unchanged_passes = 0 if changed else self._unchanged_passes + 1
         image = self._screenshot(obs, frame) if self._wants_screenshot(obs, changed) else None
+        if not early:
+            self.skills.on_look(obs, _jpeg(image) if image is not None and self.skills.task is not None
+                                and self.skills.task.ongoing is not None and not self.skills.task.ongoing.began
+                                else None, obs.geometry)
         self.skills.commit_batch(changed)
         if changed is not None:
             self.runner.effect(changed)  # an input method that keeps doing nothing in this app is dropped
         audio = self._audio_for_pass(early)
         lessons, skills, advice = self.skills.context(obs.app, obs)
+        extra = self.skills.extra_context(obs, obs.app) if not early else {}
         ctx = LiveContext(
             # the request is in the stable part from the first pass on, so the second pass does not re-read it
             requests=self.skills.shown_requests(list(self.requests) + ([] if early else list(self.typed))),
@@ -482,6 +524,8 @@ class LiveSession:
             screen_size=(obs.geometry.image_w, obs.geometry.image_h) if obs.geometry else None,
             lessons=lessons, skills=skills, advice=advice, plan=self.plan, nudge="" if early else self.nudge,
             found="" if early else self.found,
+            notes=extra.get("notes", []), strategy=extra.get("strategy", ""), ongoing=extra.get("ongoing", ""),
+            tracked=extra.get("tracked", ""), canvas=image is not None and _poor(obs, self.s.vision_min_elements),
         )
         profile = self.brain.profile
         system = live_system_prompt(profile.vision, self.brain.hears_audio, profile.coord_scale,
@@ -508,6 +552,7 @@ class LiveSession:
         raw: list[str] = []
         cut: list[str] = []  # a last line the output cap cut off: never run
         refused_repeat = False  # an action was refused for repeating one that changed nothing
+        lenient = self._is_ongoing() or (image is not None and _poor(obs, self.s.vision_min_elements))
         stable = ctx.stable_text()
         stable_changed = stable != self._last_stable
         self._last_stable = stable
@@ -552,6 +597,8 @@ class LiveSession:
                         plan_said = item.next or item.text  # what this reply itself says it will do next
                         last_check = item
                     nothing = not (self._task_actions or executed)
+                    if item.complete and not early and self._no_finish():
+                        break
                     if item.complete and not early and (not nothing or self.skills.verifier is not None):
                         if self._claim_complete(item.text, nothing_done=nothing):
                             done = True
@@ -589,6 +636,10 @@ class LiveSession:
                 elif isinstance(item, Action):
                     if early and item.kind not in EARLY_SAFE_KINDS:
                         break  # wait for the user to finish before doing anything that matters
+                    if item.kind == "done" and self._no_finish():
+                        if not item.success:
+                            pending = RETHINK  # it gave up: the stuck ladder decides, not the end of a long task
+                        break
                     if item.kind == "done":
                         if not item.success:
                             done = True
@@ -690,7 +741,7 @@ class LiveSession:
                     self.recent.append(f"[{obs.app}] {said} -> {outcome}{relabelled}")
                     self.skills.record(item, obs, outcome)
                     refused = getattr(self.runner, "refused", "") if not succeeded(outcome) else ""
-                    if _going_in_circles(self.recent[self._guard_from:]):
+                    if _going_in_circles(self.recent[self._guard_from:], lenient=lenient):
                         rung = self.skills.next_rung()
                         if rung == "automate":
                             self.log("🤖 I keep repeating myself: this looks like a job for a routine")
@@ -714,16 +765,19 @@ class LiveSession:
                     if item.kind in SCREEN_REPLACING_KINDS:
                         break  # the rest of the batch was planned against a screen that is now gone
         except Exception as e:  # noqa: BLE001 - a failed pass must not kill the session
-            self.log(f"❌ brain error: {e}")
-            self._status("error", str(e))
-            self.task_active = False
-            self.skills.finish(False, f"brain error: {e}")
-            return
+            failed_with = e
+        else:
+            failed_with = None
+            if raw or executed:
+                self._fail_streak = 0
         finally:
             t["model_s"] = round(t.get("_last_chunk", self.clock()) - started, 3)
             t["executed"] = executed
             self._record(early, started, first_line_at, executed, heard, done, raw, locals().get("prompt"),
                          ctx.token_estimate(system), stable_changed)
+        if failed_with is not None:
+            self._failure("the model", failed_with)
+            return
 
         if cut and not early:  # the output cap cut the last line short: it did not run, and the brain is told
             self.log(f"   (reply cut off at the output cap; its last line did not run: {_short_text(cut[0], 80)})")
@@ -827,6 +881,14 @@ class LiveSession:
         if not self.task_active and self.skills.remember(text):  # "remember ...", "next time ...": a lesson only
             return True
         what = instant.control_intent(text)
+        if what == "resume" and not self.task_active and self.s.home is not None:
+            from wingman.live.ongoing import load_state
+
+            saved = load_state(self.s.home)
+            if saved is not None:
+                self.log(f"⌨️  {text}")
+                self.resume_saved(saved)
+                return True
         if not what or (what == "resume" and not self.task_active):
             return False
         self.log(f"⌨️  {text}")
@@ -840,12 +902,14 @@ class LiveSession:
         elif what == "pause":
             self.control.paused.set()
             self._paused_announced = True
+            self._pause_began()
             self.log("⏸  paused: say or type resume to carry on")
             self._status("paused", "you asked")
         else:
             self.control.reset()
             self._paused_announced = False
-            self.log("▶️  resuming")
+            self._fail_streak = 0
+            self.log("▶️  resuming" + self._took_over_note())
             self._want_full = True
         return True
 
@@ -1146,11 +1210,14 @@ class LiveSession:
     def _wait_for_change(self, timeout: float) -> bool:
         """Wait until the target app's state differs from what the last pass saw. True if it changed."""
         before = getattr(self, "_current_sig", None)
+        seen = getattr(self, "_seen_print", None)
         deadline = self.clock() + timeout
         while self.clock() < deadline and not self._interrupted():
             self.sleep(0.2)
             obs = self.observer.observe(vision=False, pid=self.target_pid)
             if tuple((e.role, e.label, e.value) for e in obs.elements) != before:
+                return True
+            if seen is not None and change.changed(seen, self._print(obs)):  # a canvas: its pixels changed
                 return True
         return False
 
@@ -1432,6 +1499,198 @@ class LiveSession:
         self.record_event({"event": "target", "app": name, "title": self.target_title, "pid": self.target_pid})
         self.skills.set_target(where, name)
 
+    # ------------------------------------------------------------------ surviving hours
+
+    def _failure(self, what: str, e: Exception) -> None:
+        """A model call, a capture or a read failed. A failure that looks passing (no connection, a server that went
+        away or is loading) is retried with backoff (1, 2, 4 s), after waiting for a local model server to come
+        back; past settings.failure_retries a long task pauses with a plain message (resume carries on) and any
+        other task ends as before."""
+        self._fail_streak += 1
+        self.detail(f"⚠️  {what} failed ({self._fail_streak}× in a row): {e}")
+        if not self.task_active:
+            self.log(f"❌ {what} failed: {plain(str(e), 160)}")
+            return
+        ongoing = self.skills.task.ongoing if self.skills.task is not None else None
+        passing = bool(PASSING_FAILURE.search(str(e)))
+        if (passing or ongoing is not None) and self._fail_streak <= self.s.failure_retries:
+            if not (passing and self._wait_for_model_server()):
+                self._sleep_unless_stopped(min(2.0 ** (self._fail_streak - 1), 8.0))
+            self._want_full = self.task_active and not self.control.killed.is_set()
+            return
+        if ongoing is not None:
+            said = (f"{what[:1].upper() + what[1:]} keeps failing ({plain(str(e), 120)}). Paused: press Resume, or "
+                    "say resume, to carry on.")
+            self.log(f"⏸  {said}")
+            self._status("paused", f"{what} keeps failing")
+            self.record_event({"event": "paused", "why": "failure", "what": what, "error": str(e)[:300]})
+            self.control.paused.set()
+            self._paused_announced = True
+            self._pause_began("failure")
+            self.save_shot("failure")
+            ongoing.save(force=True)
+            return
+        self.log(f"❌ brain error: {e}" if what == "the model" else f"❌ {what} failed: {e}")
+        self._status("error", str(e))
+        self.task_active = False
+        self.skills.finish(False, f"brain error: {e}")
+        if self.keep_awake is not None:
+            self.keep_awake.release()
+
+    def _sleep_unless_stopped(self, seconds: float) -> None:
+        deadline = self.clock() + seconds
+        while self.clock() < deadline and not self.control.killed.is_set() and not self.cancel.is_set():
+            self.sleep(min(0.2, max(deadline - self.clock(), 0.001)))
+
+    def _wait_for_model_server(self) -> bool:
+        """The local model server stopped answering (restarted, or still loading the model): wait until it answers
+        again, up to settings.model_wait_seconds. True if it came back (False: not a local server, or it did not)."""
+        profile = getattr(self.brain, "profile", None)
+        base = getattr(profile, "base_url", "") or ""
+        if getattr(profile, "provider", "") != "ollama" or not any(h in base for h in ("localhost", "127.0.0.1")):
+            return False
+        self.log(f"⏳ The local model server is not answering; waiting for it (up to {self.s.model_wait_seconds:.0f} s)")
+        self._status("paused", "waiting for the local model server")
+        deadline = self.clock() + self.s.model_wait_seconds
+        while self.clock() < deadline and not self.control.killed.is_set():
+            if self.model_server_up(base):
+                self.log("▶️  The local model server answers again; carrying on")
+                self.record_event({"event": "model_server", "back": True})
+                return True
+            self._sleep_unless_stopped(2.0)
+        self.record_event({"event": "model_server", "back": False})
+        return False
+
+    def model_server_up(self, base: str) -> bool:
+        """Ollama answers /api/version (a seam for tests)."""
+        try:
+            import httpx
+
+            return httpx.get(base.rstrip("/") + "/api/version", timeout=2.0).status_code == 200
+        except Exception:  # noqa: BLE001
+            return False
+
+    def _pause_began(self, why: str = "you") -> None:
+        self._paused_at, self._pause_why = self.clock(), why
+        ongoing = self.skills.task.ongoing if self.skills.task is not None else None
+        if ongoing is not None:
+            ongoing.paused()
+
+    def _took_over_note(self) -> str:
+        """" (you took over for 40 s)": how long the pause lasted, told to the brain and kept for the checkpoint."""
+        if self._paused_at is None:
+            return ""
+        secs, self._paused_at = self.clock() - self._paused_at, None
+        if secs < 1:
+            return ""
+        if getattr(self, "_pause_why", "you") != "you":
+            return f" (after a pause of {secs:.0f} s)"
+        note = f"you took over for {secs:.0f} s"
+        self.recent.append(f"(the user took over for {secs:.0f} s; the screen may have changed: look before acting)")
+        self.record_event({"event": "took_over", "seconds": round(secs, 1)})
+        ongoing = self.skills.task.ongoing if self.skills.task is not None else None
+        if ongoing is not None:
+            ongoing.took_over += secs
+        return f" ({note})"
+
+    def _is_ongoing(self) -> bool:
+        task = self.skills.task
+        return task is not None and task.ongoing is not None
+
+    def _no_finish(self) -> bool:
+        """This task has no finish (live/ongoing.py): a "complete" or "done" is not the end, and the brain hears so."""
+        task = self.skills.task
+        if task is None or task.ongoing is None:
+            return False
+        note = "(this task has no finish: it goes on until the user stops it; keep going and get better at it)"
+        if not self.recent or self.recent[-1] != note:
+            self.recent.append(note)
+        return True
+
+    def resume_saved(self, state: dict) -> None:
+        """Carry on with a long task saved before a crash or a restart (<home>/ongoing.json)."""
+        goal = str(state.get("goal") or "")
+        self._resume_saved = state
+        self.log(f"▶️  resuming the long task: {goal}")
+        self.typed.append(goal)
+        self._new_instruction(goal)
+        self._instant_text = None
+        task = self.skills._task()
+        task.triaged, task.triage_by = True, "resume"
+        task.kinds[task.goal] = "steps"
+        self.skills.start_ongoing(float(state.get("minutes") or 0.0), saved=state)
+        app = state.get("app") or ""
+        if app and self.windows is not None:
+            pid = next((p for n, p in self.windows.running() if n == app), None)
+            if pid is not None and pid != self.target_pid:
+                self.target_pid = pid
+                self._announce_target()
+        self._resume_saved = None
+
+    def compact_history(self, summary: str, keep: int) -> None:
+        """The task's step history down to a summary line and its last `keep` lines (a long task's checkpoint), so
+        the prompt and the session's memory do not grow with the length of the session."""
+        task = self.skills.task
+        start = task.recent_start if task is not None else 0
+        body = self.recent[start:]
+        if len(body) <= keep + 1:
+            return
+        removed = len(body) - keep - 1
+        self.recent = self.recent[:start] + [summary] + body[-keep:]
+        self._guard_from = max(start, self._guard_from - removed)
+        if task is not None and task.setup_end > start:
+            task.setup_end = max(start, task.setup_end - removed)
+
+    def _bound_memory(self) -> None:
+        """Caps on what the session keeps between passes: the action history, the requests, the futile-action and
+        dead-scroll records."""
+        if len(self.recent) > RECENT_CAP:
+            drop = len(self.recent) - RECENT_KEEP
+            self.recent = self.recent[drop:]
+            self._guard_from = max(0, self._guard_from - drop)
+            task = self.skills.task
+            if task is not None:
+                task.recent_start = max(0, task.recent_start - drop)
+                task.setup_end = max(0, task.setup_end - drop)
+        del self.requests[:-REQUESTS_CAP]
+        if len(self._futile) > 200:
+            self._futile = {}
+        if len(self._dead_scrolls) > 100:
+            self._dead_scrolls = set()
+
+    def rotate_logs(self, segment: int) -> None:
+        """A long task's run.jsonl and agent.log start afresh at each checkpoint; the first segment (the task's
+        start) and the newest settings.keep_segments are kept."""
+        if self.run_dir is None or self.pinned_log:
+            return
+        for name, stem, ext in (("run.jsonl", "run", ".jsonl"), ("agent.log", "agent", ".log")):
+            cur = self.run_dir / name
+            try:
+                if cur.exists() and cur.stat().st_size > 0:
+                    cur.rename(self.run_dir / f"{stem}.{segment:03d}{ext}")
+                old = sorted(self.run_dir.glob(f"{stem}.[0-9][0-9][0-9]{ext}"))
+                for path in old[1:max(1, len(old) - self.s.keep_segments)]:  # the first stays, and the newest
+                    path.unlink()
+            except OSError as e:
+                self.detail(f"(could not rotate {name}: {e})")
+
+    def save_shot(self, kind: str) -> None:
+        """A screenshot of the window for a checkpoint or a failure, in the run folder (the newest keep_shots)."""
+        if self.run_dir is None or self.target_pid is None or self.pinned_log:
+            return
+        try:
+            shot = self._grab_window(self.target_pid)
+            if shot is None:
+                return
+            folder = self.run_dir / "shots"
+            folder.mkdir(exist_ok=True)
+            img = resize_to_width(shot[0], 1024).convert("RGB")
+            img.save(folder / f"{time.strftime('%Y%m%d-%H%M%S')}-{kind}.jpg", quality=70)
+            for old in sorted(folder.glob("*.jpg"))[:-max(self.s.keep_shots, 1)]:
+                old.unlink()
+        except Exception as e:  # noqa: BLE001 - a screenshot is best-effort
+            self.detail(f"(no {kind} screenshot: {e})")
+
     # seams for tests
     def _frontmost(self) -> tuple[str, int | None]:
         from wingman.perception import frontmost_app
@@ -1503,6 +1762,9 @@ class LiveSession:
         self.pending_audio, self.partial_audio, self.typed = [], None, []
         self.runner.release_keys()
         self.skills.finish(message.startswith("✅"), message)
+        if self.keep_awake is not None:
+            self.keep_awake.release()
+        self._paused_at = None
         if self.run_dir is not None and not self.pinned_log:
             write_attempts(self.run_dir)
 
@@ -1632,7 +1894,7 @@ def friendly(action: Action, obs: Observation) -> str:
         text = action.text or ""
         return f"Typing “{text[:40]}{'…' if len(text) > 40 else ''}”"
     if k == "key":
-        return f"Pressing {action.keys}"
+        return f"Holding {action.keys} for {action.seconds:g} s" if action.seconds else f"Pressing {action.keys}"
     if k == "scroll":
         return "Scrolling " + ("down" if (action.dy or 0) < 0 else "up")
     if k == "open_app":
@@ -1869,14 +2131,33 @@ def _batch_broken(item: Action, planned: Observation, view: Observation, last_ta
     return "", view
 
 
+def _poor(obs: Observation, min_elements: int) -> bool:
+    """(Almost) nothing readable inside the window or page: a canvas, a game."""
+    content = obs.content if obs.content is not None else \
+        sum(1 for e in obs.elements if e.role not in ("AXMenuBarItem", "AXMenuItem"))
+    return content < min_elements
+
+
+def _jpeg(image, quality: int = 80) -> bytes:
+    import io
+
+    buf = io.BytesIO()
+    image.convert("RGB").save(buf, "JPEG", quality=quality)
+    return buf.getvalue()
+
+
 RETHINK = object()  # pending work after a pass: ask the deliberate model for advice
 REJECTED = object()  # pending work after a pass: the brain's "done" was not confirmed
 
 
-def _going_in_circles(recent: list[str], n: int = 3, futile: int = 4) -> bool:
-    """The same action n times in a row, or `futile` actions in a row (before this one) that changed nothing."""
+def _going_in_circles(recent: list[str], n: int = 3, futile: int = 4, lenient: bool = False) -> bool:
+    """The same action n times in a row, or `futile` actions in a row (before this one) that changed nothing.
+    lenient (a long task, or a screen with no readable elements: a game): the same action n times counts only if
+    nothing changed after at least one of them, since pressing the same key that moves a character, or the same
+    attack, each time with a visible effect is play, not a circle."""
     plain = [r.split(NO_CHANGE)[0] for r in recent]
-    if len(plain) >= n and len(set(plain[-n:])) == 1:
+    if (len(plain) >= n and len(set(plain[-n:])) == 1
+            and (not lenient or any(NO_CHANGE in r for r in recent[-n:-1]))):
         return True
     return len(recent) > futile and all(NO_CHANGE in r for r in recent[-futile - 1:-1])
 

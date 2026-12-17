@@ -264,6 +264,63 @@ class MemoryView:
     home: Path
     lessons: list[dict]   # flat: {"id", "where", "text", "told"}
     skills: list[dict]    # {"name", "description"}
+    places: list = None   # per place: {"app", "site", "where", "lessons", "notes", "told", "strategy", "words"}
+    tracked: list = None  # the unfinished long task's numbers: ["XP 1240 (+420/min)", ...]
+
+
+def places_view(home: Path) -> list[dict]:
+    """Per place (app and site) what the notebook holds, with the current strategy page for it, for Settings ▸
+    Memory and `wingman notebook`."""
+    from wingman import strategy  # noqa: PLC0415
+    from wingman.notebook import notebook_for  # noqa: PLC0415
+
+    pages = strategy.StrategyBook(home).all()
+    out = []
+    for g in notebook_for(home).summary():
+        scope = " · ".join(p for p in (g["app"], g["site"]) if p)
+        page = next((p for p in pages if p.scope == scope and p.current() is not None), None)
+        cur = page.current() if page is not None else None
+        where = f"{'any app' if g['app'] == '*' else g['app']} · {g['site'] or 'whole app'}"
+        words = f"{where}: {g['lessons']} lessons, {g['notes']} notes" + (f" ({g['told']} you said)" if g["told"] else "")
+        if cur is not None:
+            rate = f", {cur.rate:.0f} {page.unit}/min" if cur.seconds else ""
+            words += f"\nStrategy v{cur.v}{rate}: {cur.text}"
+        out.append({**g, "where": where, "strategy": cur.text if cur is not None else "", "words": words})
+    seen = {(g["app"], g["site"]) for g in out}
+    for page in pages:  # a page for a place whose notes were all forgotten
+        cur = page.current()
+        app, _, site = page.scope.partition(" · ")
+        if cur is not None and (app, site) not in seen:
+            out.append({"app": app, "site": site, "where": page.scope, "lessons": 0, "notes": 0, "told": 0,
+                        "strategy": cur.text, "words": f"{page.scope}: Strategy v{cur.v}: {cur.text}"})
+            seen.add((app, site))
+    return out
+
+
+def tracked_view(home: Path) -> list[str]:
+    """The numbers the unfinished long task (if any) tracks, with their last value and rate."""
+    from wingman.live.ongoing import load_state  # noqa: PLC0415
+
+    state = load_state(home)
+    if state is None:
+        return []
+    out = []
+    for name, t in (state.get("trackers") or {}).items():
+        last = t.get("last")
+        rate = t.get("rate") or 0
+        out.append(f"{name} {last:g}" if isinstance(last, (int, float)) else f"{name} (not read yet)")
+        if rate:
+            out[-1] += f" (+{rate:.0f}/min)"
+    return out
+
+
+def reset_place(home: Path, app: str, site: str) -> int:
+    """Settings ▸ Memory ▸ Reset: forget every lesson and note of a place and its strategy pages."""
+    from wingman import strategy  # noqa: PLC0415
+    from wingman.lessons import LessonStore  # noqa: PLC0415
+
+    n = LessonStore(home).forget_scope(app, site)
+    return n + strategy.StrategyBook(home).reset(" · ".join(p for p in (app, site) if p))
 
 
 def memory_view(home: Path, include_all: bool = False) -> MemoryView:
@@ -288,7 +345,15 @@ def memory_view(home: Path, include_all: bool = False) -> MemoryView:
         skills = [{"name": k.name, "description": k.description or k.request} for k in SkillStore(home).all()]
     except Exception:  # noqa: BLE001
         skills = []
-    return MemoryView(Path(home), flat, skills)
+    try:
+        places = places_view(Path(home))
+    except Exception:  # noqa: BLE001
+        places = []
+    try:
+        tracked = tracked_view(Path(home))
+    except Exception:  # noqa: BLE001
+        tracked = []
+    return MemoryView(Path(home), flat, skills, places, tracked)
 
 
 def forget_lesson(home: Path, lesson_id: str) -> bool:
