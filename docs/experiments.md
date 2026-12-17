@@ -1384,3 +1384,18 @@ green search. The rule now refuses only when nothing that could change the searc
 unchanged AND the actions before it in the program (clicks, keys, typing: kind, target expression, order, in source
 order) are unchanged. A search for a colour or text that the scout block shows appearing after an action is never
 refused. Fakes only (806 tests pass); not run on the real desktop.
+
+### 2026-12-17 (later): turn-based games are stepped, not programmed
+
+Triage sent every game to "routine" ("a loop, a game, a reaction test, until…"), so "play tic-tac-toe until you
+win" always began with a program being written. That was my rule, and it was too broad: a turn-based game leaves
+seconds between moves, which the step loop has. The rule now says "routine" only when the task must react within a
+second or two, or repeats the same thing dozens of times; turn-based games, including "until you win", are "steps"
+(the existing ladder still escalates a steps task to a routine when stepping makes no progress).
+
+Checked against the real model, model calls only, no desktop: 12 sample requests through `author.triage` on
+`qwen4-think` with a Reddit window as the screen: 12 of 12 as intended (tic-tac-toe, chess and solitaire "until
+you win" → steps; reaction test, whack-a-mole, catch, "150 rows" → routine; watch and answer unchanged), 2.4–10.6 s
+per call. Not checked: the panel's default triage profile is the reactive model, not `qwen4-think`; and whether the
+step brain can actually play tic-tac-toe on a real page (it reads elements as text; a board drawn on a canvas
+needs the screenshot path). No real-desktop run.

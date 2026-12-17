@@ -138,8 +138,10 @@ else: {"progressing": true, "why": "one short reason"}"""
 TRIAGE_SYSTEM = """Classify a computer task. You get the task and, when known, the window it starts in.
 Reply with one JSON object: {"kind": "routine", "reason": "...", "ready": true, "setup": ""}
 "kind":
-"steps": a few distinct actions (fill in a form, open a page, send a message, change a setting).
-"routine": a loop, a game, a reaction test, "until", "keep doing", "every time", or many similar items.
+"steps": actions taken one at a time, looking between them, with seconds to spare for each (fill in a form, open
+a page, send a message, change a setting, a turn-based game such as tic-tac-toe or chess, even "until you win").
+"routine": only when looking between actions is too slow or too many: it must react within a second or two (a
+reaction test, an arcade game, anything timed), or repeat the same thing dozens of times ("every row", "all 200").
 "watch": the user asks to be told, or to have something done, when something happens later ("tell me when the
 download finishes", "when a new email arrives, open it"). Doing something now is never "watch".
 "answer": the user only asks to be told something, about what is on screen or otherwise ("what does this error
