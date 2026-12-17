@@ -204,3 +204,22 @@ Verdict: the routine path is strong (above); the step loop around it is not. Fix
 be confirmed by the deliberate model from on-screen evidence before a task ends or anything is learned; a pass
 with no action waits and looks again instead of ending the task; a request that is a loop or a game goes
 straight to a routine instead of 8 slow passes first.
+
+### Where a step's time goes (one reactive pass on the empty bench form, real models)
+
+| Brain | Screenshot | Input tokens | First action line | Total | Same prompt again (cached) |
+|---|---|---|---|---|---|
+| qwen4 | 768 px | 2476 | 3.56 s | 5.2 s | 0.47 s / 2.1 s |
+| qwen4 | 512 px | 2265 | 2.92 s | 6.4 s | 0.26 s / 3.6 s |
+| qwen4 | none | 1669 | 2.08 s | 3.8 s | 0.25 s / 1.9 s |
+| qwen3-vl-fast | 768 px | 3144 | 12.4 s (first use after load) | 13.7 s | 0.27 s / 1.6 s |
+| qwen3-vl-fast | none | 1555 | 1.34 s | 2.8 s | 0.23 s / 1.5 s |
+
+- Almost all of a pass is reading the prompt (the image and any text not already cached), then 1.7–3.4 s writing
+  130–270 output tokens at about 80 tokens/s. With the prompt cached the first line arrives in about 0.25 s.
+- **Both models described the untouched, empty form as filled in or submitted.** The element list printed a
+  field's value only when it was non-empty, so an empty field looked the same as one whose content was not shown.
+  This is the likely cause of the false "done" in run A above.
+
+Next: print every element's state literally (empty value, checked or unchecked, current choice), order the prompt
+so the unchanging part is cached, and skip the screenshot when the element list is rich.
