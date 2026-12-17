@@ -6,9 +6,11 @@ default_model = "qwen4"           # used by run, chat and live
 # Roles: any profile name below (or a built-in one) can fill any role.
 live_model = "qwen4"              # "reactive": decides each step while it watches the screen
 deliberate_model = "qwen4-think"  # "deliberate": writes lessons, names skills, gives advice when stuck
-coder_model = "qwen4-code"        # "coder": writes routines, fast (thinking off, the model card's sampling)
-coder_deep_model = "qwen4-think"  # one attempt after coder_deep_after failed fast ones in a row ("" = never)
+coder_model = "qwen4-code"        # the fast coder: repairs routines (about 16 s, never overflows)
+coder_deep_model = "qwen4-think"  # writes a routine's first program, and a fresh one after coder_deep_after
+                                  # failed repairs in a row ("" = never)
 coder_deep_after = 3
+coder_first = "deep"              # who writes the first program: "deep" or "fast"
 triage_model = ""                 # steps, routine or watch: one short call per request; empty = live_model
 verify_model = ""                 # checks "it is done" from the screen; empty = deliberate_model
 
