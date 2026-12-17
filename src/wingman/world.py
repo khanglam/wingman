@@ -99,6 +99,64 @@ def relocate(obs: Observation, el: "El") -> Element | None:
 
 MAX_GRID_CELLS = 40_000  # w.pixels samples coarser than one cell per point above this
 
+# Colours by name, by hue, saturation and value, so a shade or another colour space still counts: sRGB red, and the
+# same red read in the display's colour space as (234, 51, 35), are both "red". Hue bins in degrees.
+COLOR_NAMES = ("red", "orange", "yellow", "green", "cyan", "blue", "purple", "pink", "white", "black", "grey")
+COLOR_ALIASES = {"gray": "grey", "magenta": "purple", "violet": "purple"}
+_HUE_EDGES = (15, 40, 70, 170, 200, 260, 315, 345)
+_HUE_NAMES = (0, 1, 2, 3, 4, 5, 6, 7, 0)  # the bins between the edges, red again above 345
+DARK, PALE, BRIGHT = 51, 64, 217  # value below DARK: black; saturation below PALE: white (above BRIGHT) or grey
+_LUT = None  # name index for every colour at 5 bits per channel: a search is one table lookup per pixel
+
+
+def _classify(rgb):
+    """COLOR_NAMES index per pixel, computed from hue, saturation and value (numpy, any shape ... x 3)."""
+    import numpy as np
+
+    px = rgb.astype(np.int32)
+    r, g, b = px[..., 0], px[..., 1], px[..., 2]
+    mx, mn = px.max(axis=-1), px.min(axis=-1)
+    d = (mx - mn).astype(np.float32)
+    safe = np.where(d == 0, 1.0, d)
+    hue = np.where(mx == r, ((g - b) / safe) % 6, np.where(mx == g, (b - r) / safe + 2, (r - g) / safe + 4)) * 60
+    labels = np.asarray(_HUE_NAMES, dtype=np.uint8)[np.digitize(hue, _HUE_EDGES)]
+    sat = (mx - mn) * 255 // np.maximum(mx, 1)
+    labels = np.where(sat < PALE, np.where(mx > BRIGHT, 8, 10), labels).astype(np.uint8)
+    labels[mx < DARK] = 9
+    return labels
+
+
+def color_labels(rgb):
+    """One COLOR_NAMES index per pixel (numpy uint8 array), through a table of 32,768 colours made once."""
+    import numpy as np
+
+    global _LUT
+    if _LUT is None:
+        levels = np.arange(32, dtype=np.int32) * 8 + 4  # the middle of each 5-bit step
+        grid = np.stack(np.meshgrid(levels, levels, levels, indexing="ij"), axis=-1)
+        _LUT = _classify(grid).ravel()
+    q = rgb >> 3
+    return _LUT[(q[..., 0].astype(np.int32) << 10) | (q[..., 1].astype(np.int32) << 5) | q[..., 2]]
+
+
+def color_key(colors) -> str:
+    """A search's colour argument as one readable key: '"green"', '(0, 255, 0)', '"red" or (255, 18, 18)'."""
+    return " or ".join(f'"{c}"' if isinstance(c, str) else f"({', '.join(str(int(v)) for v in c)})"
+                       for c in _colors(colors))
+
+
+def _colors(colors) -> list:
+    if isinstance(colors, str) or (len(colors) == 3 and not isinstance(colors[0], (str, tuple, list))):
+        return [colors]
+    return list(colors)
+
+
+def _name_index(name: str) -> int:
+    key = COLOR_ALIASES.get(name.strip().lower(), name.strip().lower())
+    if key not in COLOR_NAMES:
+        raise ValueError(f"unknown colour {name!r}; use one of {', '.join(COLOR_NAMES)}, or (r, g, b)")
+    return COLOR_NAMES.index(key)
+
 
 class PixelGrid:
     """What w.pixels returns: a captured rectangle of the app's window, with searches in screen points.
@@ -106,15 +164,16 @@ class PixelGrid:
     The searches run in numpy inside Wingman (a few milliseconds for a 480x360 area, where a Python loop over
     tuples took tens), at full resolution. Nothing numpy is reachable from routine code: the array lives in an
     underscore slot the validator forbids, and every method returns plain ints, floats, tuples and lists. `rows`
-    (tuples of (r, g, b), one per point, coarser for big areas) is built only when asked for. Colours match within
-    `tol` per channel (default 60; captures are sRGB, within 3 of the page's colour as measured); every search
-    takes one colour or a list of colours, so "red here or red there" is one scan."""
+    (tuples of (r, g, b), one per point, coarser for big areas) is built only when asked for. A colour is a name
+    ("green": by hue, so any shade and colour space) or (r, g, b) matched within `tol` per channel (default 60;
+    captures are sRGB, within 3 of the page's colour as measured); every search takes one colour or a list, so
+    "red here or red there" is one scan. Each search is reported to `seen` (the World's pixel grounding)."""
 
-    __slots__ = ("x", "y", "step", "_rgb", "_scale", "_rows")
+    __slots__ = ("x", "y", "step", "_rgb", "_scale", "_rows", "_labels", "_seen")
 
-    def __init__(self, x: float, y: float, step: float, rgb, scale: float = 1.0):
+    def __init__(self, x: float, y: float, step: float, rgb, scale: float = 1.0, seen=None):
         self.x, self.y, self.step = float(x), float(y), float(step)
-        self._rgb, self._scale, self._rows = rgb, float(scale) or 1.0, None
+        self._rgb, self._scale, self._rows, self._labels, self._seen = rgb, float(scale) or 1.0, None, None, seen
 
     @property
     def _stride(self) -> int:
@@ -146,12 +205,19 @@ class PixelGrid:
     def _mask(self, colors, tol):
         import numpy as np
 
-        colors = [colors] if len(colors) == 3 and not isinstance(colors[0], (tuple, list)) else list(colors)
-        px = self._rgb.astype(np.int16)
-        mask = np.zeros(px.shape[:2], dtype=bool)
-        for c in colors:
+        mask = np.zeros(self._rgb.shape[:2], dtype=bool)
+        px = None
+        for c in _colors(colors):
+            if isinstance(c, str):
+                if self._labels is None:
+                    self._labels = color_labels(self._rgb)
+                mask |= self._labels == _name_index(c)
+                continue
+            px = self._rgb.astype(np.int16) if px is None else px
             r, g, b = (int(v) for v in c)
             mask |= (np.abs(px - np.array((r, g, b), dtype=np.int16)) <= int(tol)).all(axis=2)
+        if self._seen is not None:
+            self._seen(color_key(colors), bool(mask.any()))
         return mask
 
     def _point(self, iy: float, ix: float) -> tuple[float, float]:
@@ -292,6 +358,11 @@ class World:
         self.trace: list[str] = []  # what the skill did, for the log and for repairing a routine that failed
         self.notes: list[str] = []  # what the routine wrote down with w.note(): its own view, for a repair
         self.scores: list[tuple[float, str]] = []  # what it reported with w.score(): (value, what it counts)
+        # Pixel grounding: per colour argument, [searches, searches that matched]; and what the captured regions
+        # showed, by colour name (a sample of every capture).
+        self.pixel_searches: dict[str, list[int]] = {}
+        self.pixel_colors: dict[str, int] = {}
+        self.activity = {"clicks": 0, "keys": 0, "typed": 0}  # what the run did, for the verifier
         # Every label and value read during the run, in the order first seen: shows a repair which texts really
         # appeared on screen. Dicts, not sets, to keep that order.
         self.seen_labels: dict[str, None] = {}
@@ -490,6 +561,8 @@ class World:
             return False
         self.actions += 1
         self._unchanged_actions += 1
+        if kind == "key_down" and getattr(outcome, "ok", True):
+            self.activity["keys"] += 1
         self._tally_key(kind, keys)
         return getattr(outcome, "ok", True)
 
@@ -523,7 +596,43 @@ class World:
         step = max(1, math.ceil(math.sqrt(w * h / MAX_GRID_CELLS)))
         rgb = frame.region(x, y, w, h).copy()  # its own memory: the capture buffer is not ours to keep
         self._pixels_progress((x, y, w, h), hash(rgb[::4, ::4].tobytes()))
-        return PixelGrid(x, y, float(step), rgb, frame.scale)
+        self._tally_colors(rgb[::4, ::4])
+        return PixelGrid(x, y, float(step), rgb, frame.scale, seen=self._searched)
+
+    def _searched(self, key: str, matched: bool) -> None:
+        tally = self.pixel_searches.setdefault(key, [0, 0])
+        tally[0] += 1
+        tally[1] += matched
+
+    def _tally_colors(self, sample) -> None:
+        import numpy as np
+
+        if not sample.size:
+            return
+        counts = np.bincount(color_labels(sample).ravel(), minlength=len(COLOR_NAMES))
+        for name, n in zip(COLOR_NAMES, counts.tolist()):
+            if n:
+                self.pixel_colors[name] = self.pixel_colors.get(name, 0) + n
+
+    def pixel_report(self) -> str:
+        """The pixel equivalent of the text facts: what each colour search found, and what was really there."""
+        if not self.pixel_searches:
+            return ""
+        found = "; ".join(f"{key} matched {hit} of {n} times" for key, (n, hit) in self.pixel_searches.items())
+        total = sum(self.pixel_colors.values()) or 1
+        shown = sorted(self.pixel_colors.items(), key=lambda kv: -kv[1])[:5]
+        areas = ", ".join(f"{name} {100 * n / total:.0f} %" for name, n in shown)
+        shows = f"; what the captured regions mostly showed: {areas}" if areas else ""
+        return f"YOUR PIXEL SEARCHES: {found}{shows}"
+
+    def blind_searches(self, rounds: int = 20) -> list[str]:
+        """Colours searched for in at least `rounds` searches that never matched once."""
+        return [key for key, (n, hit) in self.pixel_searches.items() if n >= rounds and not hit]
+
+    def activity_line(self) -> str:
+        a = self.activity
+        return (f"the program pressed {a['keys']} keys, clicked {a['clicks']} times and typed {a['typed']} "
+                "characters")
 
     def _need_pixels(self):
         if self._pixels is None:
@@ -671,6 +780,14 @@ class World:
         outcome = self.runner.run(action, obs)
         self._unchanged_actions += 1
         self.actions += 1
+        if succeeded(outcome):
+            kind = action.kind
+            if kind in ("click", "double_click", "right_click", "click_at", "select", "adjust"):
+                self.activity["clicks"] += 1
+            elif kind in ("key", "key_down"):
+                self.activity["keys"] += 1
+            elif kind == "type":
+                self.activity["typed"] += len(action.text or "")
         self._baseline = obs
         self.trace.append(f"{action.describe()} -> {outcome}")
         if "DENIED" in outcome:

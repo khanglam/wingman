@@ -9,6 +9,7 @@ is not run again, and one that filters for texts not on the screen is sent back 
 
 from __future__ import annotations
 
+import inspect
 import re
 import time
 from dataclasses import dataclass, field
@@ -20,6 +21,7 @@ from wingman.routines import RoutineResult, run_routine
 from wingman.world import Halt, World
 
 SAME_PROGRAM = "You returned exactly the same program as before. It fails for the reason below. Change it."
+BLIND_ROUNDS = 20  # a colour searched for this many times without one match was not what the program steered by
 EARLY_SECONDS = 3.0  # a run that claims success this soon and is not confirmed stopped while things were going on
 TOO_EARLY = "the task is still in progress on screen; your program stopped too early"
 CUT_OFF = ("your reply was cut off at the token limit before the program was complete; write a shorter program "
@@ -87,6 +89,25 @@ def _usage(client) -> dict:
 
 def _name(client) -> str:
     return getattr(getattr(client, "profile", None), "name", "") or ""
+
+
+def blind(world: World) -> str:
+    """Why a run that says it finished cannot count, when it never once found a colour it kept searching for."""
+    keys = world.blind_searches(BLIND_ROUNDS)
+    if not keys:
+        return ""
+    counts = ", ".join(f"{k} ({world.pixel_searches[k][0]} searches)" for k in keys)
+    return (f"your program reported success, but it never saw {counts}: it could not have been steering by it. "
+            f"{world.pixel_report()}")
+
+
+def _verify(verify: Callable, world: World) -> str | None:
+    """verify() or verify(world): a checker may take the run's World (its activity, for the verifier)."""
+    try:
+        takes = len(inspect.signature(verify).parameters) > 0
+    except (TypeError, ValueError):
+        takes = False
+    return verify(world) if takes else verify()
 
 
 def same_program(a: str, b: str) -> bool:
@@ -236,8 +257,11 @@ def develop(coder, goal: str, new_world: Callable[[dict | None], World], attempt
             attempt.problem = r.error
             note(attempt, "stopped", world)
             return dev
-        if r.success:
-            still = verify() if verify is not None else None
+        unseen = blind(world) if r.success else ""
+        if unseen:
+            problem = unseen  # before the verifier is asked: it could not have been doing the task
+        elif r.success:
+            still = _verify(verify, world) if verify is not None else None
             if not still:
                 dev.success = True
                 note(attempt, "done", world)
@@ -250,8 +274,8 @@ def develop(coder, goal: str, new_world: Callable[[dict | None], World], attempt
         attempt.problem = problem
         trace, notes = world.trace, world.notes
         facts = "\n\n".join(f for f in (grounding.check(new, world.seen_labels, world.seen_values).report(),
-                                         loop_rate(world, r.seconds)) if f)
-        note(attempt, "done but not verified" if r.success else ended_as(r), world)
+                                         loop_rate(world, r.seconds), "" if unseen else world.pixel_report()) if f)
+        note(attempt, ("done but blind" if unseen else "done but not verified") if r.success else ended_as(r), world)
         log(f"⚠️  the routine failed: {problem}")
     settle()
     dev.problem = problem

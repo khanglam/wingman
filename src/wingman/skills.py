@@ -45,6 +45,7 @@ class Skill:
     memory: dict = field(default_factory=dict)   # kept between runs (World.memory)
     history: list = field(default_factory=list)  # routine: the last few replaced versions, for a rollback
     scores: list = field(default_factory=list)   # what its runs reported with w.score(): value, label, version, when
+    exact_only: bool = False  # a macro with specific values baked in: replayed only for the very request it came from
     runs: int = 0
     successes: int = 0
     fail_streak: int = 0
@@ -119,6 +120,14 @@ def snake(text: str, limit: int = 40) -> str:
     """A name as given, in snake_case (all its words kept, unlike slugify)."""
     name = "_".join(_WORD.findall(text.lower()))[:limit].strip("_")
     return name if name and name[0].isalpha() else f"skill_{name}".strip("_")
+
+
+_SPECIFIC = re.compile(r"\d|[\"“'][^\"”']+[\"”']")
+
+
+def has_specific_values(request: str) -> bool:
+    """The request names specific values (numbers, quoted text) that a replay would repeat."""
+    return bool(_SPECIFIC.search(request))
 
 
 def short_name(text: str, words: int = 5) -> str:
@@ -352,7 +361,7 @@ class SkillStore:
         words = _tokens(request)
         scored = []
         for skill in self.all():
-            if not skill.enabled:
+            if not skill.enabled or skill.exact_only:  # it would repeat its own values for another request
                 continue
             if this_app and app and skill.app and skill.app.lower() != app.lower() and not skill.starts_anywhere:
                 continue

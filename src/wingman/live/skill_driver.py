@@ -19,12 +19,13 @@ from typing import Callable
 
 from wingman import author, grounding
 from wingman.actions import Action
-from wingman.develop import develop, loop_rate
+from wingman.develop import blind, develop, loop_rate
 from wingman.perception import Observation
 from wingman.practice import Trial
 from wingman.routines import API_DOC
 from wingman.runner import resolve, succeeded
-from wingman.skills import Skill, SkillRunResult, SkillStore, parameterize, run_skill, short_name, slugify
+from wingman.skills import (Skill, SkillRunResult, SkillStore, has_specific_values, normalize, parameterize, run_skill,
+                            short_name, slugify)
 from wingman.world import Budget, Halt, World, fmt_duration, locator_for
 
 NO_CHANGE_MARK = " (but NOTHING changed"  # what the session appends to an action that changed nothing
@@ -109,6 +110,7 @@ class Task:
     extra_attempts: int = 0               # routine attempts granted after advice (real-time tasks)
     fast_fails: int = 0                   # failed fast-coder attempts in a row, toward the next deep attempt
     deep_off: bool = False                # the deep coder ran out of room once: no more deep attempts
+    activity: str = ""                    # what the last saved routine did (keys, clicks, typing), for the verifier
     prompt_cache: dict = field(default_factory=dict)  # app -> (lessons, skills) shown in its step prompts
     used_skills: list = field(default_factory=list)  # saved skills that ran (not one written in this task)
 
@@ -375,7 +377,7 @@ class SkillDriver:
         self.run_skill(skill.name, args, skill)
         if self.session._interrupted() or self.verifier is None or not task.skill_runs.get(skill.name, [False])[0]:
             return
-        verdict = self.verify(f"the skill {skill.name} did it")
+        verdict = self.verify(f"the skill {skill.name} did it", task.activity)
         if verdict["complete"]:
             self.session._end_task(f"✅ {verdict['evidence'] or 'done by ' + skill.name}")
         else:
@@ -383,9 +385,10 @@ class SkillDriver:
 
     # ------------------------------------------------------------------ is it really done?
 
-    def verify(self, claim: str) -> dict:
+    def verify(self, claim: str, activity: str = "") -> dict:
         """The deliberate model's verdict on a completion claim, from a fresh read of the screen. Without a
-        deliberate model (or if it fails) the claim stands, unverified."""
+        deliberate model (or if it fails) the claim stands, unverified. activity: what a program did (keys,
+        clicks, typing), so "the game ended" alone does not pass for "it played"."""
         sess, task = self.session, self._task()
         if self.verifier is None:
             return {"complete": True, "evidence": "", "missing": ""}
@@ -394,7 +397,7 @@ class SkillDriver:
             look = self.world()
             screen, app = look.describe(), look.app()
             verdict = author.verify_completion(self.verifier, task.goal or "; ".join(sess.requests[-1:]), screen,
-                                               sess.recent[task.recent_start:], claim, app)
+                                               sess.recent[task.recent_start:], claim, app, activity)
         except Halt:
             return {"complete": False, "evidence": "", "missing": "interrupted"}
         except Exception as e:  # noqa: BLE001 - cannot check: accept, but do not learn from it
@@ -472,6 +475,10 @@ class SkillDriver:
         if not skill.enabled:
             sess.recent.append(f"skill {name} -> not done: it is disabled after failing {skill.fail_streak} times")
             return 1
+        if skill.exact_only and normalize(skill.request) != normalize(self._task().goal):
+            sess.recent.append(f"skill {name} -> not done: it only repeats the exact request it was learned from "
+                               f"({skill.request!r}); do this one step by step")
+            return 1
         sess.check_covered()
         sess._status("acting", f"Running skill {skill.name}")
         keeps_memory = self.skills is not None and skill.kind == "routine"
@@ -498,6 +505,7 @@ class SkillDriver:
         task.skill_runs[skill.name] = [ok and result.success, secs + result.seconds]
         if world.scores:
             task.skill_scores[skill.name] = world.scores[-1]
+        task.activity = world.activity_line() if skill.kind == "routine" else ""
         line = f"ran skill {skill.name} -> {result.describe()}"
         sess.recent.append(line)
         sess.log(f"⚡ {line}  ({result.seconds:.1f}s, {result.actions} actions)")
@@ -517,7 +525,9 @@ class SkillDriver:
         try:
             result = run_skill(skill, {}, world)
             sess.recent.append(f"ran skill {skill.name} -> {result.describe()}")
-            verified = result.success and self.verify(f"the skill {skill.name} did it: {result.summary}")["complete"]
+            unseen = blind(world) if result.success else ""
+            verified = result.success and not unseen and self.verify(
+                f"the skill {skill.name} did it: {result.summary}", world.activity_line())["complete"]
             halted = result.halted or sess._interrupted()
             score, label = world.scores[-1] if world.scores else (None, "")
             if not halted:
@@ -538,9 +548,10 @@ class SkillDriver:
         finally:
             self.task = None
             sess._status("idle", "")
-        return Trial(verified, score, label, result.summary if result.success else result.reason, result.seconds,
-                     list(world.trace), list(world.notes), loop_rate(world, result.seconds, always=True), screen,
-                     app, halted)
+        summary = unseen or (result.summary if result.success else result.reason)
+        facts = "\n\n".join(f for f in (loop_rate(world, result.seconds, always=True), world.pixel_report()) if f)
+        return Trial(verified, score, label, summary, result.seconds, list(world.trace), list(world.notes), facts,
+                     screen, app, halted)
 
     def _repair_saved(self, skill: Skill, result: SkillRunResult, world: World) -> int:
         """A saved routine failed through its own fault (gave up, stalled, error, budget): repair it from its code
@@ -550,7 +561,8 @@ class SkillDriver:
         if (skill.kind != "routine" or result.success or result.halted or self.coder is None or self.skills is None
                 or result.ended not in ("gave up", "stalled", "budget", "error") or sess._interrupted()):
             return 0
-        facts = grounding.check(skill.code, world.seen_labels, world.seen_values).report()
+        facts = "\n\n".join(f for f in (grounding.check(skill.code, world.seen_labels, world.seen_values).report(),
+                                         world.pixel_report()) if f)
         evidence = {"problem": result.reason, "trace": list(world.trace), "notes": list(world.notes), "facts": facts}
         goal = skill.description or skill.request or task.goal
         if self.verifier is not None:
@@ -571,8 +583,8 @@ class SkillDriver:
         sess.log(f"🔧 the skill {skill.name} failed ({result.ended}): repairing it")
         verify = None
         if self.verifier is not None:
-            def verify():
-                verdict = self.verify("the repaired routine says it finished")
+            def verify(world):
+                verdict = self.verify("the repaired routine says it finished", world.activity_line())
                 return None if verdict["complete"] else verdict["missing"]
         dev = develop(self.coder, goal, lambda memory: self.world(memory=memory), left, code=skill.code,
                       problem=evidence["problem"], trace=evidence["trace"], notes=evidence["notes"], facts=facts,
@@ -714,8 +726,8 @@ class SkillDriver:
         sess.check_covered()
         verify = None
         if self.verifier is not None:
-            def verify():
-                verdict = self.verify("the routine says it finished")
+            def verify(world):
+                verdict = self.verify("the routine says it finished", world.activity_line())
                 return None if verdict["complete"] else verdict["missing"]
         dev = develop(self.coder, goal, lambda memory: self.world(memory=memory), left, code=code, problem=problem,
                       trace=trace, notes=notes, facts=facts, tried=sess.recent[task.recent_start:], lessons=lessons,
@@ -766,8 +778,8 @@ class SkillDriver:
             self.rethink(for_routine=True)
             world = dev.world
             advice = f"\nADVICE FROM A SECOND LOOK: {task.advice[0]}" if task.advice else ""
-            facts = grounding.check(dev.code, world.seen_labels, world.seen_values).report() if world and dev.code \
-                else ""
+            facts = "\n\n".join(f for f in (grounding.check(dev.code, world.seen_labels, world.seen_values).report(),
+                                             world.pixel_report()) if f) if world and dev.code else ""
             return self._routine_loop(goal, dev.code, f"{dev.problem}{advice}", world.trace if world else None,
                                       world.notes if world else None, facts)
         sess.record_event({"event": "ladder", "step": "stop", "why": task.routine_problem or dev.problem})
@@ -786,9 +798,14 @@ class SkillDriver:
         if not info["reusable"]:
             return
         steps, params = parameterize(task.steps, info["params"])
-        saved = self.skills.save(Skill(name=info["name"], kind="macro", description=info["description"], app=app,
-                                       request=request, params=params, steps=steps))
-        self.session.log(f"💾 saved skill {saved.signature()} (macro, {len(steps)} steps)")
+        # No parameters although the request names values (51 times 17): the steps replay exactly those values, so
+        # it is kept for this very request only, named after it, and never offered for other requests.
+        exact = not params and has_specific_values(request)
+        name = short_name(request, words=8) if exact else info["name"]
+        saved = self.skills.save(Skill(name=name, kind="macro", description=request if exact else info["description"],
+                                       app=app, request=request, params=params, steps=steps, exact_only=exact))
+        self.session.log(f"💾 saved skill {saved.signature()} (macro, {len(steps)} steps"
+                         + (", only for this exact request)" if exact else ")"))
 
     def _reflect(self, task: Task, outcome: str, history: list[str], success: bool) -> None:
         lessons = author.reflect(self.deliberate, task.goal, outcome, history)

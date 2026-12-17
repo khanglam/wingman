@@ -475,7 +475,7 @@ def run(w):
 
 def test_api_doc_and_author_prompt_cover_games_and_widgets():
     for line in ("w.select(el,", "w.adjust(el,", "w.key_down(", "w.window()", "w.pixel(x, y)", "w.pixels(x, y, w, h)",
-                 "(255, 0, 0)", "tol=60"):
+                 'grid.box("red")', "tol=60"):
         assert line in API_DOC, line
     from wingman import author
 

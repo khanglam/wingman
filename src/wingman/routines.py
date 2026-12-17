@@ -90,11 +90,12 @@ w.click_at(x, y)                     click at a screen point: uses your real cur
                                      no element (a canvas, a game board)
 w.window() -> (x, y, w, h)           the app's window, in the same screen points as el.x / el.y
 w.pixel(x, y) -> (r, g, b)           colour at a screen point, captured fresh on every call
-w.pixels(x, y, w, h) -> grid         grid.at(x, y) -> (r, g, b); grid.box(c) -> (x, y, w, h) or None;
-                                     grid.centroid(c) / grid.lowest(c) / grid.highest(c) -> (x, y) or None;
-                                     grid.count(c); grid.find_color(c) -> [(x, y), ...]. c = (r, g, b) or a list
-                                     of them. Colours are sRGB, as the page or app sets them (pure red is
-                                     (255, 0, 0)); they match within tol=60. Each search is one fast scan
+w.pixels(x, y, w, h) -> grid         grid.box("red") -> (x, y, w, h) or None; grid.centroid("green") /
+                                     grid.lowest(c) / grid.highest(c) -> (x, y) or None; grid.count(c);
+                                     grid.find_color(c) -> [(x, y), ...]; grid.at(x, y) -> (r, g, b).
+                                     c = a colour name (red, orange, yellow, green, cyan, blue, purple, pink,
+                                     white, black, grey: any shade counts), or (r, g, b) for an exact colour
+                                     (within tol=60), or a list of them. Each search is one fast scan
 Real-time loops (games): find the canvas and its position once, before the loop. In the loop read pixels every
 round, one search per colour, and elements rarely (the end text about once a second). Keys reach the app without
 clicking the canvas. Aim for 20-30 rounds a second: w.wait(0.03) to w.wait(0.05) per round.

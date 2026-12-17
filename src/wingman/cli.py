@@ -308,7 +308,7 @@ def cmd_skills(args) -> int:
         print("no skills yet: they are learned in `wingman live` from tasks that worked")
     for skill in skills:
         params = ", ".join(f"{k}={v!r}" for k, v in skill.params.items())
-        state = "" if skill.enabled else "  DISABLED"
+        state = ("" if skill.enabled else "  DISABLED") + ("  (this exact request only)" if skill.exact_only else "")
         print(f"{skill.name:<28} {skill.kind:<8} {skill.app or 'any app':<16} {skill.record():<20} {params}{state}")
     return 0
 
