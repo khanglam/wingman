@@ -981,3 +981,25 @@ a recognised win.
 
 Verdict: the original request now works on the original page, cold, in under a minute. A program that takes no
 action must not count as having done the task; that needs a rule in the engine, not a sentence in a prompt.
+
+### The everyday tasks across three seeds (3e2cbb2), real apps, cold: 9 of 9
+
+`wingman bench calc form textedit --repeats 3 --fresh`: different numbers, form values and text per seed.
+
+| Task | Seed 1 | Seed 2 | Seed 3 |
+|---|---|---|---|
+| calc | pass, 42 s (51 × 17) | pass, 65 s (62 × 54) | pass, 49 s (96 × 48) |
+| form | pass, 25 s | pass, 60 s, 2 submissions | pass, 40 s |
+| textedit | pass, 12 s | pass, 14 s | pass, 18 s |
+
+All nine verified and correct by ground truth. Not all by the short route:
+- calc seed 2: the step brain again pressed 5 twice for 54, cleared, and asked for a routine; the routine's
+  first version gave up on its own check, the repair got 3,348. The label cross-check did not engage: the model
+  wrote `{"action": "click", "element": 11}` with no label at all, although the prompt's example shows one.
+  Its own plan line said "Click 4, then Equals" on that same pass.
+- form seed 2 (which needs the newsletter box ticked): the step brain filled the fields and stopped short of
+  Submit; a routine finished it after the verifier rejected one attempt whose tick had not been applied.
+
+Verdict: the ladder makes these tasks come out right, at two to three times the time of a clean pass. The wrong
+element number is still the step brain's most common slip, and asking it to add the label as an extra field
+does not work because it leaves the field out.
