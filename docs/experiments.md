@@ -410,3 +410,28 @@ no foreground use.
 Verdict: the guard, not the model, was failing these. It also explains the earlier puzzle that no coder solved
 the medium opponent in simulation while qwen4-think beat it on the real page: programs that searched the game
 tree were being killed. The real-page rerun of tic-tac-toe is still to do.
+
+### Rerun of the two failed tasks after the fixes (a7224ec), real pages, Qwen4 defaults, cold
+
+| Task | Result | Whole task | What happened |
+|---|---|---|---|
+| tictactoe (medium) | **pass**: won the first game, 4 moves, 0 invalid clicks | 62 s | Triage: routine. One program, first attempt, 4.5 s run; the verifier confirmed "X wins" from the board and the status text. Saved as `play_tictactoe_until_win`. The regression from the line-count guard is gone. |
+| catch (canvas, 30 s game) | **fail** by the 50 % bar: caught 10, missed 19 (first game: 4 caught with the paddle idle) | 250 s | Attempt 1 ended at once (verifier: "score 0, 30 s remain"); attempt 2 gave up ("no Start button": it had become "Play again"); attempt 3 played a whole game from pixels with held arrow keys (14 key presses) and the verifier confirmed "Time up: caught 10, missed 19". Saved as `catch_falling_blocks_with_paddle`. |
+
+- **First time a model-written program played a real-time canvas game from pixels here**: reading the canvas, finding
+  red and green, holding keys. It more than doubled the idle score but is far from good.
+- Why it is weak, from its code: every loop round reads the Accessibility tree twice (`w.find` for the end text
+  and for the canvas element), then scans the pixel grid four times in Python (`find_color` twice for red, twice
+  for green). 30 actions and 14 key presses in 30 s suggest a few rounds per second, against the 36 per second
+  measured for a lean loop. Its control is also crude (aim at the lowest red, 12 px dead band).
+- It clicked the canvas once with the real cursor (`hid_click`) to focus it, which was unnecessary: keys sent to
+  the app reach the page.
+- Not clean: during this run another agent's checks launched Calculator and TextEdit and brought them to the front
+  (my scheduling), which may have covered the Chrome window for part of the game. Two screen captures took 30 s
+  each, at the time a second process (my doctor run and capture test) was trying to capture.
+- The verifier accepted the run because the request ("catch as many as you can until time is up") has no
+  threshold; the benchmark's 50 % bar is the harness's.
+
+Verdict: tic-tac-toe is fixed. Catch shows the whole chain works (triage, write, reject a false success, repair,
+play, verify, save) but the program is slow per round. Next: make pixel searches fast inside Wingman, tell
+authors to keep a real-time loop light, and let a saved routine be improved by practice against its own score.
