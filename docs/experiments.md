@@ -181,3 +181,14 @@ gets the texts that did appear.
 
 Verdict: Qwen4 with thinking "low" is the coder. Built-in profiles `qwen4` (thinking off) and `qwen4-think`
 (low) added. Not yet measured: Qwen4 as the step-by-step reactive brain with screenshots, and the harder tasks.
+
+### Reaction speed: Qwen4-written routines on the real bench pages (first attempt, no repair)
+
+| Task | Time to write | Run | Result (from the page's own reports) |
+|---|---|---|---|
+| reaction (click when "Wait" becomes "GO", 10 trials) | 27 s | 28.8 s, 11 actions | 10 of 10, **0 false starts, median 76 ms**, p90 82 ms, best 60 ms |
+| whack (click the TARGET square before it disappears, window 2000 → 250 ms) | 41 s | 24.6 s, 36 actions | **35 of 35 hits, 0 misses, 0 wrong clicks**, all 7 levels cleared including the 250 ms window, median reaction 117 ms |
+
+Verdict: a routine reacts in about 60–120 ms on real pages with real buttons (read through Accessibility, press
+through Accessibility), which a model deciding each step at 3–5 s could never do. These ran through a test script
+(one write, one run), not yet through the full engine with stall detection, verification and saving.
