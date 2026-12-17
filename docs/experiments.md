@@ -60,5 +60,10 @@ Hard (90 %) / Unbeatable (100 %, cannot be beaten, only drawn). Board = 9 HTML b
 | 2 | omni, one move per pass, Reset allowed | **won** game 1 (~3 s per move), did not notice, clicked occupied squares, reset, stopped by the loop guard |
 | 3 | qwen3-vl-fast | **won** in 3 moves (~3.5–4 s each), did not notice, clicked the locked board until the loop guard stopped it |
 
-Fix after runs 2–3: actions that change nothing on screen are now reported to the brain ("NOTHING on screen
-changed"), and the prompt tells it to finish when it sees a completion message.
+| 4 | qwen3-vl-fast + "nothing on screen changed" note | clicked occupied squares 38 times; the note was WRONG (a whole-screen 64x40 thumbnail missed one X appearing), so its correct moves were reported as no-ops; game was a draw and it never reset |
+| 5 | qwen3-vl-fast, no-op detection from Accessibility state | resets and replays correctly; **won** game 1 ("Player (X) has won!" in its element list) but ignored it 3 passes, lost game 2 playing squares in reading order |
+| 6 | qwen3-vl-fast + mandatory {"check", "complete"} line | ignored the check line entirely; played 5 games taking squares in reading order (no strategy), never won; passes slowed to 7–16 s because Chrome was in the background and the window-only capture is a fresh, larger image each pass |
+
+Verdict so far: the plumbing works (reads the board, presses squares through Accessibility with Chrome in the
+background, resets, detects no-ops), but Qwen3-VL 30B-A3B does not reason about the game state or act on a
+visible "won" message. Next: does Qwen3-VL 32B reason better at ~11 s per move?
