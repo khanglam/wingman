@@ -1,4 +1,4 @@
-"""wingman run "goal" | chat | listen | live | skills | apps | bench | doctor | models"""
+"""wingman run "goal" | chat | live | skills | apps | watch | bench | doctor | models"""
 
 from __future__ import annotations
 
@@ -32,8 +32,9 @@ def build_parser() -> argparse.ArgumentParser:
     _common(live)
     live.add_argument("--terminal", action="store_true", help="no panel: type in this terminal, hold the talk key "
                                                               "(right ⌥) to speak")
-    doc = sub.add_parser("doctor", help="check macOS permissions and model availability")
+    doc = sub.add_parser("doctor", help="is Wingman ready? permissions, models per role, memory, home, config")
     doc.add_argument("--config", type=Path)
+    doc.add_argument("--json", action="store_true", help="print the checks as JSON")
     mod = sub.add_parser("models", help="list model profiles and whether each is reachable")
     mod.add_argument("--config", type=Path)
     bench = sub.add_parser("bench", help="run benchmark tasks through the live engine and record the scores")
@@ -219,31 +220,16 @@ def cmd_live(args) -> int:
     return 0
 
 
-def cmd_doctor(args) -> int:
-    import Quartz
-    from ApplicationServices import AXIsProcessTrusted
+def cmd_doctor(args, probes=None) -> int:
+    import json
 
-    from wingman.control import Control
-    from wingman.models import check_reachable
+    from wingman.config import DEFAULT_CONFIG_PATH
+    from wingman.doctor import as_json, report, run_checks
 
-    ok = True
-
-    def line(good: bool, what: str, fix: str = "") -> None:
-        nonlocal ok
-        ok &= good
-        print(f"{'✅' if good else '❌'} {what}" + ("" if good else f"\n   → {fix}"))
-
-    fix_where = "System Settings → Privacy & Security → {} → enable your terminal app, then restart it"
-    line(bool(AXIsProcessTrusted()), "Accessibility (read UI, click, type)", fix_where.format("Accessibility"))
-    line(bool(Quartz.CGPreflightScreenCaptureAccess()), "Screen Recording (screenshots)", fix_where.format("Screen Recording"))
-    c = Control()
-    line(c.start(), "Input Monitoring (double-Esc to stop, pause on takeover)", fix_where.format("Input Monitoring"))
-    c.stop()
-    s = load_settings(args.config)
-    status = check_reachable(s.profile())
-    line(status == "ready" or status.startswith("API key"), f"default model {s.default_model}: {status}",
-         "pick another with --model, or fix the profile in your config")
-    return 0 if ok else 1
+    path = args.config or DEFAULT_CONFIG_PATH
+    checks = run_checks(load_settings(args.config), path, probes)
+    print(json.dumps(as_json(checks), indent=1) if args.json else report(checks))
+    return 0 if all(c.ok is not False for c in checks) else 1
 
 
 def cmd_models(args) -> int:

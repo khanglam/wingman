@@ -1,0 +1,136 @@
+"""`wingman doctor` with fake probes: one line per check with its fix, a verdict, and JSON for scripts."""
+
+import json
+from argparse import Namespace
+
+from wingman.config import ModelProfile, Settings
+from wingman.doctor import as_json, report, run_checks, verdict
+from wingman.skills import Skill, SkillStore
+
+GB = 1_000_000_000
+
+
+class FakeProbes:
+    def __init__(self, **kw):
+        self.values = {"accessibility": True, "screen_recording": True, "first_frame": "", "input_monitoring": True,
+                       "microphone": None, "chrome_automation": None, "ram": 64 * GB,
+                       "ollama": ("0.40.21", {"qwen4:35b-a3b-q4_K_M": 24 * GB,
+                                              "qwen3-vl:32b-instruct-q4_K_M": 21 * GB}),
+                       "keys": True}
+        self.values.update(kw)
+
+    def accessibility(self): return self.values["accessibility"]
+    def screen_recording(self): return self.values["screen_recording"]
+    def first_frame(self): return self.values["first_frame"]
+    def input_monitoring(self): return self.values["input_monitoring"]
+    def microphone(self): return self.values["microphone"]
+    def chrome_automation(self): return self.values["chrome_automation"]
+    def ollama(self, base_url): return self.values["ollama"]
+    def key_set(self, profile): return self.values["keys"]
+    def live_only_status(self, profile): return "downloaded (live only)"
+    def ram_bytes(self): return self.values["ram"]
+
+
+def settings(tmp_path, **roles):
+    s = Settings(home=tmp_path / "home")
+    s.models = {"qwen4": ModelProfile(name="qwen4", provider="ollama", model="qwen4:35b-a3b-q4_K_M"),
+                "qwen4-think": ModelProfile(name="qwen4-think", provider="ollama", model="qwen4:35b-a3b-q4_K_M",
+                                            think="low"),
+                "qwen3-vl": ModelProfile(name="qwen3-vl", provider="ollama", model="qwen3-vl:32b-instruct-q4_K_M"),
+                "claude": ModelProfile(name="claude", provider="anthropic", model="claude-opus-5-5",
+                                       api_key_env="ANTHROPIC_API_KEY")}
+    for k, v in roles.items():
+        setattr(s, k, v)
+    return s
+
+
+def by_name(checks, name):
+    return [c for c in checks if c.name == name]
+
+
+def test_everything_ready(tmp_path):
+    checks = run_checks(settings(tmp_path), tmp_path / "missing.toml", FakeProbes())
+    assert verdict(checks) == "ready"
+    text = report(checks)
+    assert "✅ Accessibility: read apps' elements, press, type" in text and "✅ Screen capture: a frame arrived" in text
+    assert "✅ role reactive: qwen4 (qwen4:35b-a3b-q4_K_M): pulled" in text
+    assert "✅ role coder: qwen4-think (qwen4:35b-a3b-q4_K_M): pulled" in text
+    assert "✅ Ollama: version 0.40.21 at http://localhost:11434" in text
+    assert "• Microphone: needed for voice only; status cannot be read without asking" in text
+    assert "Automation → your terminal app → Google Chrome" in text and "Memory" not in text  # one set of weights
+    assert "missing.toml does not exist: built-in defaults are used" in text
+    assert text.endswith("\nready")
+
+
+def test_a_missing_permission_says_where_to_fix_it(tmp_path):
+    checks = run_checks(settings(tmp_path), tmp_path / "c.toml", FakeProbes(input_monitoring=False))
+    [c] = by_name(checks, "Input Monitoring")
+    assert c.ok is False and "Privacy & Security → Input Monitoring → enable your terminal app" in c.line()
+    assert verdict(checks) == "1 thing to fix"
+    checks = run_checks(settings(tmp_path), tmp_path / "c.toml",
+                        FakeProbes(first_frame="no screen frames after 10s: RuntimeError: x"))
+    assert by_name(checks, "Screen capture")[0].ok is False
+    checks = run_checks(settings(tmp_path), tmp_path / "c.toml", FakeProbes(screen_recording=False))
+    assert not by_name(checks, "Screen capture") and verdict(checks) == "1 thing to fix"
+
+
+def test_ollama_down_old_or_a_model_not_pulled(tmp_path):
+    checks = run_checks(settings(tmp_path), tmp_path / "c.toml", FakeProbes(ollama=(None, {})))
+    assert by_name(checks, "Ollama")[0].fix == "start it: `ollama serve` (or open the Ollama app)"
+    assert "Ollama not answering" in by_name(checks, "role reactive")[0].detail
+    assert verdict(checks) == "6 things to fix"  # Ollama itself and the five roles on it
+    checks = run_checks(settings(tmp_path), tmp_path / "c.toml", FakeProbes(ollama=("0.39.0", {})))
+    ollama = by_name(checks, "Ollama")[0]
+    assert ollama.ok is None and "qwen4 was reported to need 0.40.21 or later" in ollama.detail
+    assert by_name(checks, "role coder")[0].fix == "ollama pull qwen4:35b-a3b-q4_K_M"
+
+
+def test_two_sets_of_weights_are_flagged_with_their_memory(tmp_path):
+    s = settings(tmp_path, coder_model="qwen3-vl")
+    [mem] = by_name(run_checks(s, tmp_path / "c.toml", FakeProbes()), "Memory")
+    assert mem.ok is None and "2 different models at once" in mem.detail and "45 GB of 64 GB RAM" in mem.detail
+    [mem] = by_name(run_checks(s, tmp_path / "c.toml", FakeProbes(ram=48 * GB)), "Memory")
+    assert mem.ok is False and "share weights" in mem.fix
+
+
+def test_hosted_roles_are_checked_by_their_key_without_a_call(tmp_path):
+    s = settings(tmp_path, verify_model="claude")
+    [verify] = by_name(run_checks(s, tmp_path / "c.toml", FakeProbes(keys=False)), "role verify")
+    assert verify.ok is False and "ANTHROPIC_API_KEY is not set" in verify.detail
+    assert verify.fix == "export ANTHROPIC_API_KEY=..."
+    [verify] = by_name(run_checks(s, tmp_path / "c.toml", FakeProbes()), "role verify")
+    assert verify.ok and "API key set (not called)" in verify.detail
+
+
+def test_home_counts_disabled_skills_and_stale_config(tmp_path):
+    s = settings(tmp_path)
+    store = SkillStore(s.home)
+    store.save(Skill(name="good", kind="macro", request="a"))
+    store.save(Skill(name="broken", kind="routine", request="b"))
+    for _ in range(3):
+        store.record_run("broken", False, 1.0)
+    config = tmp_path / "config.toml"
+    config.write_text('speed = "fast"\nmax_steps = 10\nconfirm = "risky"\n')
+    checks = run_checks(s, config, FakeProbes())
+    assert "2 skills, 0 lessons, 0 watchers, 0 capability records" in by_name(checks, "Home")[0].detail
+    assert by_name(checks, "Skills")[0].detail == "disabled after failing: broken"
+    notes = [c for c in by_name(checks, "Config") if c.ok is None]
+    assert notes and notes[0].detail.startswith("max_steps, speed no longer do anything")
+    assert verdict(checks) == "ready"  # notes, not errors
+    config.write_text("speed = \n")
+    assert by_name(run_checks(s, config, FakeProbes()), "Config")[0].ok is False
+
+
+def test_cli_prints_json_and_exits_with_the_verdict(tmp_path, capsys):
+    from wingman.cli import cmd_doctor
+
+    config = tmp_path / "config.toml"
+    config.write_text(f'home = "{tmp_path / "home"}"\n')
+    args = Namespace(config=config, json=True)
+    assert cmd_doctor(args, probes=FakeProbes()) == 0
+    data = json.loads(capsys.readouterr().out)
+    assert data["ready"] is True and data["verdict"] == "ready"
+    assert {"name", "ok", "detail", "fix", "section"} <= set(data["checks"][0])
+    assert cmd_doctor(Namespace(config=config, json=False), probes=FakeProbes(accessibility=False)) == 1
+    assert capsys.readouterr().out.strip().endswith("1 thing to fix")
+    assert as_json([])["ready"] is True
