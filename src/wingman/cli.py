@@ -415,13 +415,13 @@ def cmd_bench(args, make_agent=None, suite=None, log=print) -> int:
         task_id, seed = runs_by_request.get(request, ("run", 0))
         keep = keep_root / f"{len(kept_runs) + 1:02d}-{task_id}-seed{seed}"
         kept_runs.append(keep)
-        info = agent.run(request, timeout * args.timeout_scale, app="Google Chrome", keep=keep)
-        return {**info, "memory": "fresh" if args.fresh else "home"}
+        info = agent.run(request, timeout, app="Google Chrome", keep=keep)  # the harness already scaled it
+        return {**info, "memory": "fresh" if args.fresh else "home", "kept": str(keep)}
 
     try:
         results = (suite or run_suite)(task_ids, run_request, open_url=open_in_new_chrome_window, label=label,
                                        repeats=args.repeats, results_path=results_path,
-                                       close_page=close_chrome_windows_with, log=log)
+                                       close_page=close_chrome_windows_with, log=log, timeout_scale=args.timeout_scale)
     finally:
         agent.close()
         for home in cold_homes:

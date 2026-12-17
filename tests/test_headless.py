@@ -160,13 +160,13 @@ def bench_args(tmp_path, **kw):
 
 
 def fake_suite(record):
-    def suite(task_ids, run_request, open_url, label, repeats, results_path, close_page, log):
+    def suite(task_ids, run_request, open_url, label, repeats, results_path, close_page, log, timeout_scale=1.0):
         record.update(task_ids=task_ids, label=label, repeats=repeats, results_path=results_path,
-                      close_page=close_page)
+                      close_page=close_page, timeout_scale=timeout_scale)
         out = []
         for tid in task_ids:
             for _ in range(repeats):
-                info = run_request(f"do {tid}", 100)
+                info = run_request(f"do {tid}", 100 * timeout_scale)  # the harness scales, as the real one
                 out.append(BenchResult(tid, label, info["success"], {}, 1.0, "now", info=info))
         return out
     return suite
@@ -186,7 +186,9 @@ def test_bench_runs_every_supported_task_with_risky_actions_allowed(tmp_path, ca
     assert record["label"] == "qwen4+claude" and record["close_page"] is close_chrome_windows_with
     assert record["results_path"] == tmp_path / "bench" / "results.jsonl"
     assert agent.confirm("press Submit", "risky") is True and any("risky actions are allowed" in l for l in logs)
-    assert agent.calls[0] == ("do tictactoe", 200.0, "Google Chrome") and agent.closed
+    assert record["timeout_scale"] == 2.0
+    assert agent.calls[0] == ("do tictactoe", 200.0, "Google Chrome") and agent.closed  # scaled once, not twice
+    assert agent.kept[0].name.startswith("01-") and agent.kept[0].parent.parent == tmp_path / "bench" / "runs"
     assert agent.home is None and agent.settings.coder_model == "claude"
     assert "| tictactoe | qwen4+claude | 1/1 |" in capsys.readouterr().out
 

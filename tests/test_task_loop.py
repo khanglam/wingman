@@ -380,7 +380,7 @@ def test_bench_names_each_kept_run_and_says_where(tmp_path, capsys):
     assert sorted(set(runs.values())) == [("form", 1), ("form", 2), ("tictactoe-random", 1)]  # same text, seed 1
     config = tmp_path / "config.toml"
     config.write_text(f'home = "{tmp_path}"\n')
-    kept = []
+    kept, info_kept = [], []
 
     class Agent:
         def __init__(self, *a, **k):
@@ -399,17 +399,19 @@ def test_bench_names_each_kept_run_and_says_where(tmp_path, capsys):
         def close(self):
             pass
 
-    def suite(task_ids, run_request, open_url, label, repeats, results_path, close_page, log):
+    def suite(task_ids, run_request, open_url, label, repeats, results_path, close_page, log, timeout_scale=1.0):
         from wingman.bench.tasks import get_task
 
         task = get_task("form")
         info = run_request(task.request_text({**task.params, "seed": "1"}, task.expected(1)), 100)
+        info_kept.append(info["kept"])
         return [BenchResult("form", label, True, {}, 1.0, "now", info=info)]
 
     args = Namespace(tasks=["form"], model=None, deliberate=None, coder=None, repeats=1, label=None, fresh=True,
                      timeout_scale=1.0, table=False, compare=None, results=None, config=config, keep=None)
     cmd_bench(args, make_agent=Agent, suite=suite, log=lambda *_: None)
     assert kept[0].name == "01-form-seed1" and kept[0].parent.parent == tmp_path / "bench" / "runs"
+    assert info_kept == [str(kept[0])]  # each result records where its logs and routine attempts are
     assert f"runs kept in {kept[0].parent}" in capsys.readouterr().out
 
 
