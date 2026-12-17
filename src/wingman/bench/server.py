@@ -30,6 +30,13 @@ Report = dict
 Validator = Callable[[Report], "dict | None"]
 
 
+class _Server(ThreadingHTTPServer):
+    # The default listen backlog of 5 resets connections when a page reports a burst of events (a whack hit, the
+    # next target, a status...); Chrome then retries seconds later, or the report is lost.
+    request_queue_size = 256
+    daemon_threads = True
+
+
 def _order(r: Report) -> tuple[float, int]:
     return float(r.get("wall") or 0.0), int(r.get("seq") or 0)
 
@@ -41,8 +48,7 @@ class TaskServer:
         self._last_seen: dict[str, float] = {}
         self._validators: dict[str, Validator] = {}
         self._cond = threading.Condition()
-        self._httpd = ThreadingHTTPServer((host, port), _handler_for(self))
-        self._httpd.daemon_threads = True
+        self._httpd = _Server((host, port), _handler_for(self))
         self._thread: threading.Thread | None = None
 
     @property

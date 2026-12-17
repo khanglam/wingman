@@ -4,9 +4,12 @@ Whack-a-target benchmark page. Press Start; then one square at a time becomes th
 "Square N: TARGET"; others are "" / "Square N: empty") for a window that shrinks level by level.
 Params: run, task, seed, windows (comma list of ms per level, default 2000,1500,1000,700,500,350,250),
 per_level (targets per level, default 5).
-Reports: ready {windows, per_level, targets}, start, target {index, level, window_ms, cell},
+Reports: ready {windows, per_level, targets}, start {game}, target {index, level, window_ms, cell},
 hit {index, level, window_ms, rt_ms}, miss {index, level, window_ms}, wrong {index, cell},
-done {hits, misses, wrong, targets}. Squares are numbered 1-9 row by row in labels, 0-8 in reports.
+done {game, hits, misses, wrong, targets}. Squares are numbered 1-9 row by row in labels, 0-8 in reports.
+After a game the Start button reads "Play again" and starts a new game (game 1 uses `seed`, game N "seed/N").
+Status: before "Press Start to begin: 35 targets over 7 levels." · playing "Level L of 7 · Score H · Missed M" ·
+after "Game over: H hits, M misses, W wrong clicks".
 -->
 <html lang="en">
 <head>
@@ -28,7 +31,9 @@ done {hits, misses, wrong, targets}. Squares are numbered 1-9 row by row in labe
   "use strict";
   const windows = Bench.list("windows", Whack.DEFAULT_WINDOWS);
   const perLevel = Math.max(1, Math.round(Bench.num("per_level", 5)));
-  const state = Whack.create(Whack.makeSchedule(windows, perLevel, Bench.rng));
+  const rngFor = (game) => (game === 1 ? Bench.rng : Bench.makeRng(`${Bench.str("seed", "1")}/${game}`));
+  let game = 0;
+  let state = Whack.create(Whack.makeSchedule(windows, perLevel, Bench.rng));
   const total = state.schedule.length;
   const grid = document.getElementById("grid");
   const startBtn = document.getElementById("start");
@@ -51,7 +56,7 @@ done {hits, misses, wrong, targets}. Squares are numbered 1-9 row by row in labe
       b.className = on ? "target" : "";
       b.setAttribute("aria-label", `Square ${i + 1}: ${on ? "TARGET" : "empty"}`);
     });
-    if (!started) return;
+    if (!started && !state.over) return;
     const level = state.over ? state.schedule[total - 1].level : Whack.current(state).level;
     Bench.status(state.over
       ? `Game over: ${state.hits} hits, ${state.misses} misses, ${state.wrong} wrong clicks`
@@ -59,7 +64,10 @@ done {hits, misses, wrong, targets}. Squares are numbered 1-9 row by row in labe
   }
 
   function finish() {
-    Bench.report("done", { hits: state.hits, misses: state.misses, wrong: state.wrong, targets: total });
+    started = false;
+    startBtn.disabled = false;
+    startBtn.textContent = "Play again";
+    Bench.report("done", { game, hits: state.hits, misses: state.misses, wrong: state.wrong, targets: total });
   }
 
   function next() {
@@ -91,13 +99,16 @@ done {hits, misses, wrong, targets}. Squares are numbered 1-9 row by row in labe
 
   startBtn.addEventListener("click", () => {
     if (started) return;
+    game++;
+    if (game > 1) state = Whack.create(Whack.makeSchedule(windows, perLevel, rngFor(game)));
     started = true;
     startBtn.disabled = true;
-    Bench.report("start", {});
+    startBtn.textContent = "Start";
+    Bench.report("start", { game });
     next();
   });
   render();
-  Bench.status(`Ready: ${total} targets over ${windows.length} levels. Press Start.`);
+  Bench.status(`Press Start to begin: ${total} targets over ${windows.length} levels.`);
   Bench.report("ready", { windows, per_level: perLevel, targets: total });
 })();
 </script>

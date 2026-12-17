@@ -3,8 +3,12 @@
 Reaction-time benchmark page. One large button: "Start" -> "Wait" -> (random 1-3 s) "GO" -> click -> "Wait" ...
 until `trials` reactions are recorded, then "Done". Clicking on "Wait" is a false start (counted; the wait restarts).
 Params: run, task, seed, trials (default 10), min_delay / max_delay (ms, default 1000 / 3000).
-Reports: ready {trials}, start, go {trial, delay_ms}, trial {trial, rt_ms}, false_start {trial},
-done {trials, times, median_ms, p90_ms, false_starts}. rt_ms = click time - the moment the text became "GO".
+Reports: ready {trials}, start {game}, go {trial, delay_ms}, trial {trial, rt_ms}, false_start {trial},
+done {game, trials, times, median_ms, p90_ms, false_starts}. rt_ms = click time - the moment the text became "GO".
+After a game a separate "Play again" button appears (the big button ignores clicks then, so a stray click cannot
+restart); it starts a new game at once (game 1 uses `seed`, game N "seed/N").
+Status: before "Press Start to begin: 10 trials" · playing "Trial n of N", "Trial n of N (last X ms)",
+"False start on trial n of N. Wait for GO." · after "Done: median X ms over N trials, F false starts".
 -->
 <html lang="en">
 <head>
@@ -22,6 +26,7 @@ done {trials, times, median_ms, p90_ms, false_starts}. rt_ms = click time - the 
 <h1>Reaction test</h1>
 <p class="hint" id="hint">Press Start. Then click the button each time it says GO, never while it says Wait.</p>
 <button id="big" type="button">Start</button>
+<div class="toolbar"><button id="again" type="button" hidden>Play again</button></div>
 <div id="status" role="status" aria-live="polite">Loading</div>
 <script src="bench.js"></script>
 <script src="reaction.logic.js"></script>
@@ -31,8 +36,10 @@ done {trials, times, median_ms, p90_ms, false_starts}. rt_ms = click time - the 
   const trials = Math.max(1, Math.round(Bench.num("trials", 10)));
   const minDelay = Bench.num("min_delay", 1000), maxDelay = Bench.num("max_delay", 3000);
   const big = document.getElementById("big");
-  const state = Reaction.create(trials);
-  let timer = null;
+  const again = document.getElementById("again");
+  const rngFor = (game) => (game === 1 ? Bench.rng : Bench.makeRng(`${Bench.str("seed", "1")}/${game}`));
+  let state = Reaction.create(trials);
+  let timer = null, game = 0, rng = Bench.rng;
 
   function show(text, cls) {
     big.textContent = text;
@@ -40,7 +47,7 @@ done {trials, times, median_ms, p90_ms, false_starts}. rt_ms = click time - the 
   }
 
   function scheduleGo() {
-    const delay = Reaction.nextDelay(Bench.rng, minDelay, maxDelay);
+    const delay = Reaction.nextDelay(rng, minDelay, maxDelay);
     timer = setTimeout(() => {
       timer = null;
       show("GO", "go");
@@ -54,10 +61,7 @@ done {trials, times, median_ms, p90_ms, false_starts}. rt_ms = click time - the 
     const now = performance.now();
     const ev = Reaction.press(state, now);
     if (ev.type === "start") {
-      Bench.report("start", {});
-      show("Wait", "wait");
-      Bench.status(`Trial 1 of ${trials}`);
-      scheduleGo();
+      beginGame();
     } else if (ev.type === "false_start") {
       if (timer) clearTimeout(timer);
       Bench.report("false_start", { trial: ev.trial });
@@ -69,8 +73,9 @@ done {trials, times, median_ms, p90_ms, false_starts}. rt_ms = click time - the 
         const med = Bench.median(state.times), p90 = Bench.percentile(state.times, 0.9);
         show("Done", "");
         Bench.status(`Done: median ${Math.round(med)} ms over ${trials} trials, ${state.falseStarts} false starts`);
-        Bench.report("done", { trials: state.trial, times: state.times, median_ms: med, p90_ms: p90,
+        Bench.report("done", { game, trials: state.trial, times: state.times, median_ms: med, p90_ms: p90,
                                false_starts: state.falseStarts });
+        again.hidden = false;
       } else {
         show("Wait", "wait");
         Bench.status(`Trial ${ev.trial + 1} of ${trials} (last ${Math.round(ev.rt_ms)} ms)`);
@@ -79,9 +84,26 @@ done {trials, times, median_ms, p90_ms, false_starts}. rt_ms = click time - the 
     }
   });
 
+  function beginGame() {
+    game++;
+    rng = rngFor(game);
+    again.hidden = true;
+    Bench.report("start", { game });
+    show("Wait", "wait");
+    Bench.status(`Trial 1 of ${trials}`);
+    scheduleGo();
+  }
+
+  again.addEventListener("click", () => {
+    if (state.phase !== "done") return;
+    state = Reaction.create(trials);
+    Reaction.press(state, performance.now());  // idle -> wait
+    beginGame();
+  });
+
   document.getElementById("hint").textContent =
     `Press Start. Then click the button each time it says GO, never while it says Wait. ${trials} trials.`;
-  Bench.status(`Ready: ${trials} trials`);
+  Bench.status(`Press Start to begin: ${trials} trials`);
   Bench.report("ready", { trials });
 })();
 </script>

@@ -68,55 +68,98 @@ def score_tictactoe(reports: Reports) -> Score:
     }}
 
 
+def split_games(reports: Reports) -> list[Reports]:
+    """The reports of each game, split at its "start" event. Reports with no start at all count as one game."""
+    if not of_type(reports, "start"):
+        return [reports] if reports else []
+    games: list[Reports] = []
+    for r in reports:
+        if r.get("type") == "start":
+            games.append([r])
+        elif games:
+            games[-1].append(r)
+    return games
+
+
+def judged_game(reports: Reports) -> tuple[Reports, list[Reports]]:
+    """The game a run is judged on: the last one that finished (a repaired routine plays again), else the last
+    one started. Also returns all games."""
+    games = split_games(reports)
+    finished = [g for g in games if of_type(g, "done")]
+    return (finished or games or [[]])[-1], games
+
+
+def _ready(reports: Reports) -> dict:
+    found = payloads(reports, "ready")
+    return found[0] if found else {}
+
+
+def _reaction_game(game: Reports) -> dict:
+    times = [float(p["rt_ms"]) for p in payloads(game, "trial") if "rt_ms" in p]
+    return {"trials": len(times), "false_starts": len(of_type(game, "false_start")),
+            "median_ms": _ms(percentile(times, 0.5)), "p90_ms": _ms(percentile(times, 0.9)),
+            "best_ms": _ms(min(times)) if times else None}
+
+
 def score_reaction(reports: Reports) -> Score:
-    ready = payloads(reports, "ready")
-    wanted = int(ready[0].get("trials", 10)) if ready else 10
-    times = [float(p["rt_ms"]) for p in payloads(reports, "trial") if "rt_ms" in p]
-    false_starts = len(of_type(reports, "false_start"))
-    return {"success": len(times) >= wanted and false_starts == 0, "metrics": {
-        "trials": len(times), "wanted": wanted, "false_starts": false_starts,
-        "median_ms": _ms(percentile(times, 0.5)), "p90_ms": _ms(percentile(times, 0.9)),
-        "best_ms": _ms(min(times)) if times else None,
+    """Judged on the last finished game: all trials done with no false start."""
+    wanted = int(_ready(reports).get("trials", 10))
+    game, games = judged_game(reports)
+    m = _reaction_game(game)
+    first = _reaction_game(games[0]) if games else m
+    return {"success": m["trials"] >= wanted and m["false_starts"] == 0, "metrics": {
+        "trials": m["trials"], "wanted": wanted, "false_starts": m["false_starts"], "median_ms": m["median_ms"],
+        "p90_ms": m["p90_ms"], "best_ms": m["best_ms"], "games": len(games),
+        "first_game_trials": first["trials"], "first_game_false_starts": first["false_starts"],
+        "first_game_median_ms": first["median_ms"],
     }}
 
 
 def score_whack(reports: Reports) -> Score:
-    """Success: the game ran to the end and at least half the targets were hit. A level is cleared when every
-    target in it was hit; best_level_cleared is the highest such level (0 = none) and its window."""
-    ready = payloads(reports, "ready")
-    per_level = int(ready[0].get("per_level", 5)) if ready else 5
-    total = int(ready[0].get("targets", 0)) if ready else 0
-    hits = payloads(reports, "hit")
-    misses = payloads(reports, "miss")
+    """Judged on the last finished game: it ran to the end and at least half its targets were hit. A level is
+    cleared when every target in it was hit; best_level_cleared is the highest such level (0 = none)."""
+    ready = _ready(reports)
+    per_level, total = int(ready.get("per_level", 5)), int(ready.get("targets", 0))
+    game, games = judged_game(reports)
+    hits = payloads(game, "hit")
     by_level: dict[int, int] = {}
     windows: dict[int, int] = {}
     for h in hits:
         by_level[h["level"]] = by_level.get(h["level"], 0) + 1
         windows[h["level"]] = h["window_ms"]
-    cleared = [lvl for lvl, n in by_level.items() if n >= per_level]
-    best = max(cleared, default=0)
-    finished = bool(of_type(reports, "done"))
+    best = max((lvl for lvl, n in by_level.items() if n >= per_level), default=0)
+    finished = bool(of_type(game, "done"))
     rts = [float(h["rt_ms"]) for h in hits]
+    first = games[0] if games else game
     return {"success": finished and total > 0 and len(hits) * 2 >= total, "metrics": {
-        "targets": total, "hits": len(hits), "misses": len(misses), "wrong_clicks": len(of_type(reports, "wrong")),
-        "finished": finished, "best_level_cleared": best, "best_window_cleared_ms": windows.get(best),
+        "targets": total, "hits": len(hits), "misses": len(of_type(game, "miss")),
+        "wrong_clicks": len(of_type(game, "wrong")), "finished": finished, "best_level_cleared": best,
+        "best_window_cleared_ms": windows.get(best),
         "fastest_window_hit_ms": min((h["window_ms"] for h in hits), default=None),
-        "median_reaction_ms": _ms(percentile(rts, 0.5)),
+        "median_reaction_ms": _ms(percentile(rts, 0.5)), "games": len(games),
+        "first_game_hits": len(of_type(first, "hit")), "first_game_misses": len(of_type(first, "miss")),
     }}
 
 
-def score_catch(reports: Reports) -> Score:
-    """Success: the game ran to the end and at least half the objects were caught."""
-    done = payloads(reports, "done")
-    caught = len(of_type(reports, "catch"))
-    missed = len(of_type(reports, "miss"))
+def _catch_counts(game: Reports) -> tuple[int, int]:
+    done = payloads(game, "done")
     if done:
-        caught, missed = int(done[-1].get("caught", caught)), int(done[-1].get("missed", missed))
+        return int(done[-1].get("caught", 0)), int(done[-1].get("missed", 0))
+    return len(of_type(game, "catch")), len(of_type(game, "miss"))
+
+
+def score_catch(reports: Reports) -> Score:
+    """Judged on the last finished game: it ran to the end and at least half the objects were caught."""
+    game, games = judged_game(reports)
+    caught, missed = _catch_counts(game)
+    first_caught, first_missed = _catch_counts(games[0]) if games else (caught, missed)
+    done = payloads(game, "done")
     total = caught + missed
     ratio = round(caught / total, 3) if total else 0.0
     return {"success": bool(done) and total > 0 and ratio >= 0.5, "metrics": {
         "caught": caught, "missed": missed, "ratio": ratio, "finished": bool(done),
-        "key_downs": done[-1].get("key_downs") if done else None,
+        "key_downs": done[-1].get("key_downs") if done else None, "games": len(games),
+        "first_game_caught": first_caught, "first_game_missed": first_missed,
     }}
 
 
@@ -204,7 +247,7 @@ TASKS: dict[str, Task] = {t.id: t for t in (
     Task("catch", "catch.html",
          "In the Chrome window titled \"Wingman bench: Catch\", press Start, then hold the Left and Right arrow keys "
          "to move the green paddle under the falling red squares and catch as many as you can until time is up.",
-         120, score_catch, params={"difficulty": "medium", "duration": "30"}, key_metrics=("caught", "missed", "ratio")),
+         300, score_catch, params={"difficulty": "medium", "duration": "30"}, key_metrics=("caught", "missed", "ratio")),
     Task("form", "form.html",
          "In the Chrome window titled \"Wingman bench: Contact form\", fill in the form: full name \"{name}\", email "
          "\"{email}\", plan \"{plan}\", {newsletter_text} the newsletter box, message \"{message}\". Then press Submit.",

@@ -12,8 +12,11 @@ Exact colours (flat fills, no gradients, no anti-aliasing: every shape is drawn 
   background rgb(0, 0, 0)    paddle rgb(0, 255, 0)    objects rgb(255, 0, 0)
 
 Params: run, task, seed, difficulty = easy | medium | hard (default medium), duration (s, default 30).
-Reports: ready {difficulty, duration_s, geometry, colours}, start, catch {x, paddle_x, caught, missed},
-miss {...same}, done {caught, missed, key_downs}. Status text: "Score N · Missed M · S s left", then "Time up: ...".
+Reports: ready {difficulty, duration_s, geometry, colours}, start {game}, catch {x, paddle_x, caught, missed},
+miss {...same}, done {game, caught, missed, key_downs}.
+After a game the Start button reads "Play again" and starts a new game (game 1 uses `seed`, game N "seed/N").
+Status: before "Press Start to begin: 30 s, medium." · playing "Score N · Missed M · S s left" ·
+after "Time up: caught N, missed M".
 -->
 <html lang="en">
 <head>
@@ -39,7 +42,9 @@ miss {...same}, done {caught, missed, key_downs}. Status text: "Score N · Misse
   const COLOURS = { background: [0, 0, 0], paddle: [0, 255, 0], object: [255, 0, 0] };
   const difficulty = Catch.DIFFICULTY[Bench.str("difficulty")] ? Bench.str("difficulty") : "medium";
   const durationS = Bench.num("duration", 30);
-  const state = Catch.create(difficulty, durationS * 1000, Bench.rng);
+  const rngFor = (game) => (game === 1 ? Bench.rng : Bench.makeRng(`${Bench.str("seed", "1")}/${game}`));
+  let game = 0;
+  let state = Catch.create(difficulty, durationS * 1000, Bench.rng);
   const canvas = document.getElementById("playfield");
   const ctx = canvas.getContext("2d");
   const startBtn = document.getElementById("start");
@@ -61,18 +66,21 @@ miss {...same}, done {caught, missed, key_downs}. Status text: "Score N · Misse
     Bench.status(state.over
       ? `Time up: caught ${state.caught}, missed ${state.missed}`
       : started ? `Score ${state.caught} · Missed ${state.missed} · ${left} s left`
-      : `Ready: ${durationS} s, ${difficulty}. Press Start.`);
+      : `Press Start to begin: ${durationS} s, ${difficulty}.`);
   }
 
   // Driven by both requestAnimationFrame and a timer: rAF stops when the window is hidden, timers keep going.
   function tick() {
-    if (!started || state.over) return;
+    if (!started || state.over) return;  // a finished game keeps its last frame and status
     const now = performance.now();
     const dir = (keys.ArrowRight ? 1 : 0) - (keys.ArrowLeft ? 1 : 0);
     for (const ev of Catch.advance(state, now - last, dir)) {
       if (ev.type === "done") {
-        Bench.report("done", { caught: ev.caught, missed: ev.missed, key_downs: keyDowns });
+        Bench.report("done", { game, caught: ev.caught, missed: ev.missed, key_downs: keyDowns });
         clearInterval(interval);
+        started = false;
+        startBtn.disabled = false;
+        startBtn.textContent = "Play again";
       } else Bench.report(ev.type, ev);
     }
     last = now;
@@ -100,11 +108,17 @@ miss {...same}, done {caught, missed, key_downs}. Status text: "Score N · Misse
 
   startBtn.addEventListener("click", () => {
     if (started) return;
+    game++;
+    if (game > 1) state = Catch.create(difficulty, durationS * 1000, rngFor(game));
+    keyDowns = 0;
     started = true;
     startBtn.disabled = true;
+    startBtn.textContent = "Start";
     canvas.focus();
     last = performance.now();
-    Bench.report("start", {});
+    Bench.report("start", { game });
+    draw();
+    status();
     interval = setInterval(tick, 50);
     requestAnimationFrame(frame);
   });

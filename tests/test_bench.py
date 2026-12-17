@@ -551,3 +551,60 @@ def test_close_errors_are_logged_and_the_sweep_is_on_only_when_pages_are_closed(
     run_suite(["reaction"], lambda r, t: {}, FakePage(server), "x", results_path=tmp_path / "r.jsonl",
               server=server, idle_grace=0.1)
     assert len(swept) == 1
+
+
+# --- judging the last finished game ---
+
+def test_whack_is_judged_on_the_last_finished_game_and_shows_the_first():
+    ready = rep("ready", per_level=2, targets=4)
+    poor = [rep("start", game=1), rep("hit", level=1, window_ms=1000, rt_ms=900.0),
+            *[rep("miss", level=lv, window_ms=500) for lv in (1, 2, 2)], rep("done")]
+    perfect = [rep("start", game=2), *[rep("hit", level=lv, window_ms=w, rt_ms=200.0)
+                                       for lv, w in ((1, 1000), (1, 1000), (2, 500), (2, 500))], rep("done")]
+    s = score_whack([ready, *poor, *perfect])
+    m = s["metrics"]
+    assert s["success"] is True
+    assert (m["hits"], m["misses"], m["games"], m["first_game_hits"], m["first_game_misses"]) == (4, 0, 2, 1, 3)
+    assert m["best_level_cleared"] == 2
+    unfinished_third = [rep("start", game=3), rep("miss", level=1, window_ms=1000)]
+    assert score_whack([ready, *poor, *perfect, *unfinished_third])["metrics"]["hits"] == 4  # last FINISHED game
+    s = score_whack([ready, *perfect[:3]])  # only an unfinished game: judged on it, not a success
+    assert s["success"] is False and s["metrics"]["hits"] == 2 and s["metrics"]["games"] == 1
+
+
+def test_catch_is_judged_on_the_last_finished_game():
+    first = [rep("start", game=1), rep("catch"), rep("miss"), rep("done", caught=4, missed=25, key_downs=0)]
+    second = [rep("start", game=2), rep("catch"), rep("done", caught=20, missed=9, key_downs=40)]
+    s = score_catch([rep("ready"), *first, *second])
+    m = s["metrics"]
+    assert s["success"] is True and (m["caught"], m["missed"], m["key_downs"], m["games"]) == (20, 9, 40, 2)
+    assert (m["first_game_caught"], m["first_game_missed"]) == (4, 25)
+    assert score_catch([rep("ready"), *second, *first])["success"] is False
+    assert TASKS["catch"].timeout == 300
+
+
+def test_reaction_is_judged_on_the_last_finished_game():
+    sloppy = [rep("start", game=1), rep("false_start", trial=1), *[rep("trial", rt_ms=900.0)] * 3, rep("done")]
+    clean = [rep("start", game=2), *[rep("trial", rt_ms=float(t)) for t in (60, 50, 70)], rep("done")]
+    s = score_reaction([rep("ready", trials=3), *sloppy, *clean])
+    m = s["metrics"]
+    assert s["success"] is True and (m["false_starts"], m["median_ms"], m["games"]) == (0, 60.0, 2)
+    assert (m["first_game_false_starts"], m["first_game_median_ms"]) == (1, 900.0)
+    assert score_reaction([rep("ready", trials=3), *clean, *sloppy])["success"] is False
+
+
+def test_server_takes_a_burst_of_reports_without_resetting_connections(server):
+    errors = []
+
+    def one(i):
+        try:
+            post(server, {"run": "burst", "type": "e", "seq": i})
+        except Exception as e:  # noqa: BLE001 - collected and asserted below
+            errors.append(e)
+
+    threads = [threading.Thread(target=one, args=(i,)) for i in range(60)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    assert errors == [] and len(server.reports("burst")) == 60
