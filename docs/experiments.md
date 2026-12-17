@@ -926,3 +926,15 @@ median 50 ms, then 63 ms. Whack 35 of 35 both times.
 What this does not show: these are eight tasks on pages and apps built or chosen for the benchmark, one seed
 each, run cold. A warm run (saved skills reused), other seeds, practice, watchers, and a site the engine has
 never seen are not covered by this run.
+
+### Smoke tests of the ways in a user would actually use (debb975)
+
+- `wingman live` (the panel), started with an empty test home: "Ready · brain: qwen4 · hold Right ⌥ to talk"
+  within 25 s, the input pill with the microphone and menu on screen, no error in its log, stopped cleanly and
+  left no capture helper behind. Not tested: typing or speaking a request into the panel (that needs the real
+  keyboard), and the "Speak replies" menu item.
+- `wingman run "In Calculator, work out 12 times 9 and leave the result on the display."` from a shell, outside
+  the benchmark: exit code 0 in about 20 s; All Clear, 1, 2, Multiply, 9, Equals; the verifier confirmed the
+  display "108" and Last Expression "12 × 9" from a fresh read; a run folder was written under the home. My own
+  independent read of the display failed on a mistake in my script, so the 108 rests on the verifier's read.
+- `wingman doctor` from a second process while another Wingman was capturing: "a frame arrived", "ready".
