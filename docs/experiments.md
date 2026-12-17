@@ -192,3 +192,15 @@ Verdict: Qwen4 with thinking "low" is the coder. Built-in profiles `qwen4` (thin
 Verdict: a routine reacts in about 60–120 ms on real pages with real buttons (read through Accessibility, press
 through Accessibility), which a model deciding each step at 3–5 s could never do. These ran through a test script
 (one write, one run), not yet through the full engine with stall detection, verification and saving.
+
+### Full engine, real bench pages, Qwen4 in every role (cold)
+
+| Run | Task | Result |
+|---|---|---|
+| A | form | Clicked "Full name", typed the name, email, "Basic" and the message in four passes (3.4–4.7 s each), never pressed Submit, then claimed the request was complete. The engine accepted the claim, saved a macro skill and three lessons. The page reported 0 submissions ("Not sent yet"). **A false success was accepted and learned from.** |
+| B | tictactoe (medium opponent) | Waited, clicked the centre, then the task ended silently after a pass with no action (the opponent's turn), 20 s in. |
+
+Verdict: the routine path is strong (above); the step loop around it is not. Fixes in progress: completion must
+be confirmed by the deliberate model from on-screen evidence before a task ends or anything is learned; a pass
+with no action waits and looks again instead of ending the task; a request that is a loop or a game goes
+straight to a routine instead of 8 slow passes first.
