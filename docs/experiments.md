@@ -1082,3 +1082,21 @@ no such attribute; programs want to know whether a button is enabled), a fresh p
 stalled, an identical repair retried at a higher temperature, and then a repair that played: 28 caught, 1 missed.
 
 Three full cold runs on consecutive commits: 7 of 8, 8 of 8, 8 of 8. Catch in those: 28, 29 and 28 of 29.
+
+### Practice, first real run: the saved catch skill on the live page (78a4d17)
+
+`wingman practice catch_falling_blocks --rounds 3` with `score_from_screen = true`, on a copy of the home from
+the learning run (the skill had scored 27 and 23 of 29 there), against the bench catch page at medium speed.
+
+| Round | Current version (v1) | Candidate | Kept |
+|---|---|---|---|
+| 1 | 29 of 29 | "aim at the lowest red square, wider dead zone, check the end about once a second": 28 of 29 | v1 |
+| 2 | 29 of 29 | "wait 0.01 s instead of 0.03 s, check the end less often": 27 of 29 | v1 |
+
+It stopped after two rounds without a better version, as designed. The scores it read off the screen (29, 28,
+29, 27) match the page's own reports for the four games. So the mechanism works on a real page: each version
+is played and verified, the score comes from the screen, a candidate that scores lower is rejected, and the
+skill is left as it was.
+
+What it does not show: an improvement. The current version caught everything in both rounds, so there was
+nothing to gain at this speed.
