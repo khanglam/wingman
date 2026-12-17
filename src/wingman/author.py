@@ -23,6 +23,8 @@ ROUTINE_RULES = """Rules:
 - Only test for texts that are on the screen now or that the request tells you. Never guess the wording of a
   message you have not seen. If you do not know what a later message will say, detect the state from the
   elements instead (e.g. no squares with text "" left, three equal marks in a line).
+- A text on screen before you start may describe the idle state ("Press Start to begin"): never use it as the
+  sign that something is running. After your first action, read the screen again and base the loop on that.
 - Re-read the screen (w.find / w.look / w.has_text) after EVERY action. Never assume an action worked.
 - Decide every move from what the screen shows now. Element ids change between reads: find elements by role,
   text or position each time.
@@ -121,8 +123,24 @@ def screen_block(app: str, screen_text: str) -> str:
     return f"APP: {app or 'unknown'}\n{SCREEN_HEADER}\n{screen_text}"
 
 
+CHANGING = re.compile(r"\d|press .{1,30} to (begin|start)|\b(ready|loading|waiting|start|score|level|time|left)\b",
+                      re.IGNORECASE)
+
+
+def changing_texts(screen_text: str, limit: int = 8) -> list[str]:
+    """Texts on the screen that will probably change once things start: numbers, timers, scores, "Press ... to
+    begin". A program must not wait for them to stay as they are."""
+    texts = re.findall(r'(?:text|label|value)="([^"]+)"', screen_text)
+    out = [t for t in dict.fromkeys(texts) if CHANGING.search(t) and len(t) > 2]
+    return out[:limit]
+
+
 def write_routine_prompt(request: str, screen_text: str, app: str, tried: list[str], lessons: list[str]) -> str:
     parts = [f"REQUEST: {request}", screen_block(app, screen_text)]
+    changing = changing_texts(screen_text)
+    if changing:
+        parts.append("THESE TEXTS WILL PROBABLY CHANGE once you start (do not rely on them staying):\n"
+                     + "\n".join(f'- "{t}"' for t in changing))
     if lessons:
         parts.append("LESSONS FROM EARLIER:\n" + "\n".join(f"- {l}" for l in lessons))
     if tried:

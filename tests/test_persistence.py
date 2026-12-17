@@ -287,7 +287,7 @@ def test_whack_labels_follow_the_page_and_exact_text_tests_fail():
     clock = SimClock()
     game = Whack(seed=2, clock=clock)
     labels = [e.label for e in game.observe(False).elements if e.label.startswith("Square")]
-    assert labels[0] == "Square 1: empty" and game.observe(False).elements[-1].label.startswith("Ready: 35 targets")
+    assert labels[0] == "Square 1: empty" and game.observe(False).elements[-1].label == "Press Start to begin: 35 targets over 7 levels."
     exact = WHACK_FAST.replace('w.find(role="Button", text="TARGET")',
                                '[b for b in w.find(role="Button") if b.text == "TARGET"]')
     run_routine(exact, sim_world(game, clock))

@@ -196,7 +196,9 @@ class Whack:
     that shrinks level by level (5 targets per level). Like Chrome on the page, a square's label is
     "Square N: TARGET" or "Square N: empty". A click on another square is a wrong click; a target not clicked in
     its window is a miss. Reading the screen and clicking cost sim time, as they do for real, so speed matters.
-    Solved when the game is over and at least half the targets were hit."""
+    Before a game the status reads "Press Start to begin: ..."; after one the Start button reads "Play again" and
+    starts a new game with a new schedule (game N uses seed "seed/N", as on the page). Solved when the last
+    finished game hit at least half its targets."""
 
     name = "Google Chrome"
     pid = 44
@@ -205,25 +207,32 @@ class Whack:
 
     def __init__(self, seed: int = 3, clock: SimClock | None = None, per_level: int = 5,
                  windows: tuple[float, ...] = WHACK_WINDOWS):
-        rng = random.Random(seed)
+        self.seed, self.per_level = seed, per_level
         self.clock = clock or SimClock()
         self.windows = windows
+        self.games = 0
+        self.last_game: tuple[int, int, int] | None = None  # (hits, misses, wrong) of the last finished game
+        self._new_game(seed)
+        self.started = False
+        self.request = ("In the Chrome window titled \"Wingman bench: Whack\", press Start, then keep clicking the "
+                        "square that says TARGET before it disappears, until the game is over.")
+
+    def _new_game(self, seed) -> None:
+        rng = random.Random(seed)
         self.schedule = []
         prev = -1
-        for level, window in enumerate(windows, start=1):
-            for _ in range(per_level):
+        for level, window in enumerate(self.windows, start=1):
+            for _ in range(self.per_level):
                 cell = rng.randint(0, 8)
                 if cell == prev:
                     cell = (cell + 1 + rng.randint(0, 7)) % 9
                 prev = cell
                 self.schedule.append({"level": level, "window": window, "cell": cell, "gap": rng.uniform(0.3, 0.8)})
-        self.started = False
         self.i = 0
         self.shown_at: float | None = None
         self.next_at: float | None = None
         self.hits = self.misses = self.wrong = 0
-        self.request = ("In the Chrome window titled \"Wingman bench: Whack\", press Start, then keep clicking the "
-                        "square that says TARGET before it disappears, until the game is over.")
+        self._scored = False
 
     @property
     def total(self) -> int:
@@ -234,14 +243,21 @@ class Whack:
         return self.i >= self.total
 
     def solved(self) -> bool:
-        return self.over and self.hits * 2 >= self.total
+        return self.last_game is not None and self.last_game[0] * 2 >= self.total
 
     def unsolved(self) -> str:
         if not self.started:
             return "the game was never started"
-        if not self.over:
+        if self.last_game is None:
             return f"the game is not over: {self.hits} hits, {self.misses} misses so far"
-        return f"only {self.hits} of {self.total} targets hit ({self.wrong} wrong clicks)"
+        hits, misses, wrong = self.last_game
+        return f"only {hits} of {self.total} targets hit in the last game ({wrong} wrong clicks)"
+
+    def _finish(self) -> None:
+        if self.over and self.started and not self._scored:
+            self._scored = True
+            self.games += 1
+            self.last_game = (self.hits, self.misses, self.wrong)
 
     def _tick(self) -> None:
         """Let sim time act: show the next target after its gap, count a miss when its window runs out."""
@@ -256,6 +272,7 @@ class Whack:
                 return
             self.misses += 1
             self._advance(self.shown_at + t["window"])
+        self._finish()
 
     def _advance(self, at: float) -> None:
         self.i += 1
@@ -268,20 +285,24 @@ class Whack:
         self._tick()
         kind, index = ref
         if kind == "start":
-            if not self.started:
+            if self.started and self.over:  # "Play again"
+                self._new_game(f"{self.seed}/{self.games + 1}")
+                self.next_at = self.clock() + self.schedule[0]["gap"]
+            elif not self.started:
                 self.started = True
                 self.next_at = self.clock() + self.schedule[0]["gap"]
         elif self.started and not self.over:
             if self.shown_at is not None and index == self.schedule[self.i]["cell"]:
                 self.hits += 1
                 self._advance(self.clock())
+                self._finish()
             else:
                 self.wrong += 1
         return True
 
     def status(self) -> str:
         if not self.started:
-            return f"Ready: {self.total} targets over {len(self.windows)} levels. Press Start."
+            return f"Press Start to begin: {self.total} targets over {len(self.windows)} levels."
         if self.over:
             return f"Game over: {self.hits} hits, {self.misses} misses, {self.wrong} wrong clicks"
         level = self.schedule[self.i]["level"]
@@ -294,7 +315,8 @@ class Whack:
         els = [Element(1, "AXHeading", "Whack", "", 100, 40, 200, 30, interactive=False),
                Element(2, "AXStaticText", "Press Start, then click the square that says TARGET before it disappears.",
                        "", 100, 70, 400, 20, interactive=False),
-               Element(3, "AXButton", "Start", "", 100, 100, 80, 24, ref=("start", 0))]
+               Element(3, "AXButton", "Play again" if self.started and self.over else "Start", "", 100, 100, 80,
+                       24, ref=("start", 0))]
         for i in range(9):
             label = f"Square {i + 1}: {'TARGET' if i == target else 'empty'}"
             els.append(Element(len(els) + 1, "AXButton", label, "", 100 + 70 * (i % 3), 140 + 70 * (i // 3), 60, 60,

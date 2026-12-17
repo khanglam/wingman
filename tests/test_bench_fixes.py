@@ -1,6 +1,6 @@
-"""Fixes from the full real benchmark: role-aware pre-run grounding (the catch routine's "Ready"), one page per
-browser window, one reading of the screen per reply, replace-by-default typing, macros only from clean runs, and
-plain-text advice that knows why the routines failed. Fakes only."""
+"""Fixes from the full real benchmark: role-aware pre-run grounding, one page per browser window, one reading of the
+screen per reply, replace-by-default typing, macros only from clean runs, and plain-text advice that knows why
+the routines failed. Fakes only."""
 
 import json
 from pathlib import Path
@@ -14,7 +14,10 @@ from wingman.perception import Element, main_page
 from wingman.sims import SimClock
 from wingman.skills import SkillStore
 
-CATCH_ROUTINE = (Path(__file__).parent / "data" / "catch_ready_routine.py").read_text()  # kept from the real run
+# The catch routine kept from the real run. There the page's idle status really read "Ready: 30 s, medium. Press
+# Start.", so the routine was grounded; its mistake was treating that idle text as "the game is running". Here it
+# serves as a realistic program for a page whose status does not say "Ready".
+CATCH_ROUTINE = (Path(__file__).parent / "data" / "catch_ready_routine.py").read_text()
 
 
 def catch_page():
@@ -27,16 +30,16 @@ def catch_page():
     return app
 
 
-# ---------------------------------------------------------------- item 2: the "Ready" filter
+# ---------------------------------------------------------------- role-aware pre-run grounding
 
 
-def test_the_kept_catch_routine_is_sent_back_before_running():
+def test_a_find_filter_with_a_role_must_match_that_role_before_running():
     w = make_world(catch_page())
     w.look()
     problems = grounding.precheck(CATCH_ROUTINE, w.seen_labels, w.seen_values, "press Start ...", w.seen_roles)
     assert problems == ['line 16: w.find(role="StaticText", text="Ready") matches nothing on the screen now',
                         'line 52: w.find(role="StaticText", text="Ready") matches nothing on the screen now']
-    # what ran it before: without the role, "ready" was found in another element's text
+    # without the role, "ready" in another element's text (the link) would let it run
     assert grounding.precheck(CATCH_ROUTINE, w.seen_labels, w.seen_values, "press Start ...") == []
     coder = FakeModel([f"```python\n{CATCH_ROUTINE}```", "```python\ndef run(w):\n    w.fail('x')\n```"])
     dev = develop(coder, "press Start, then catch", lambda m: make_world(catch_page(), clock=SimClock(), memory=m), 2)
@@ -189,3 +192,67 @@ def test_advice_is_plain_text_and_gets_why_the_programs_failed():
     assert "no JSON" in author.RETHINK_SYSTEM
     long = author.rethink(FakeModel(lambda s, t: "A. " * 400), "r", "", [])
     assert len(long) <= 500
+
+
+# ---------------------------------------------------------------- idle texts, typing verified by the executor
+
+
+def test_the_write_prompt_names_texts_that_will_change_and_warns_about_idle_text():
+    screen = ('[1] StaticText text="Press Start to begin: 30 s, medium." x=1 y=1\n[2] Button text="Start" x=1 y=1\n'
+              '[3] Image text="Catch playfield" x=1 y=1\n[4] StaticText text="Score 0 · Missed 0" x=1 y=1')
+    assert author.changing_texts(screen) == ["Press Start to begin: 30 s, medium.", "Start", "Score 0 · Missed 0"]
+    prompt = author.write_routine_prompt("play catch", screen, "Chrome", [], [])
+    assert 'THESE TEXTS WILL PROBABLY CHANGE once you start' in prompt and '- "Score 0 · Missed 0"' in prompt
+    assert "never use it as the\n  sign that something is running" in author.WRITE_SYSTEM
+
+
+def test_the_typing_check_goes_by_the_executors_read_back_first():
+    from wingman.actions import Action
+    from wingman.lanes import BACKGROUND, Outcome
+    from wingman.perception import Observation
+    from wingman.runner import ActionRunner
+
+    field = Element(1, "AXTextField", "Email", "", 0, 0, 100, 20, ref="f")
+    reads = []
+
+    def observe(pid):
+        reads.append(pid)
+        return Observation("Chrome", [Element(1, "AXTextField", "Email", "stale", 0, 0, 100, 20)], pid=pid)
+
+    for verified, expected, read in ((True, "ok", False), (False, "typed, but the field still shows 'stale'", True),
+                                     (None, "typed, but the field still shows 'stale'", True)):
+        class Ex:
+            def execute(self, action, point, pid=None, ref=None):
+                return Outcome(True, "type", "ax_value", BACKGROUND, verified=verified)
+
+        runner = ActionRunner(Ex(), lambda d, r: True, "risky", None, log=lambda *_: None)
+        runner.sleep = lambda s: None
+        runner.check_typing_with(observe)
+        reads.clear()
+        out = runner.run(Action("type", text="ada@example.com", element=1), Observation("Chrome", [field], pid=7))
+        assert out == expected and bool(reads) == read, verified
+
+
+def test_the_whack_sim_matches_the_page_idle_text_play_again_and_last_game():
+    from wingman.runner import ActionRunner
+    from wingman.routines import run_routine
+    from wingman.sims import Whack
+    from wingman.world import Budget, World
+
+    clock = SimClock()
+    game = Whack(seed=2, clock=clock)
+    labels = [e.label for e in game.observe(False).elements]
+    assert "Press Start to begin: 35 targets over 7 levels." in labels and "Start" in labels
+    world = World(game, ActionRunner(game, lambda d, r: True, "never", None, log=lambda *_: None), pid=game.pid,
+                  budget=Budget(2000, 3600), clock=clock, sleep=clock.sleep, log=lambda *_: None)
+    fast = ('def run(w):\n    w.click(w.find(role="Button", text="Start")[0])\n'
+            '    while not w.has_text("Game over"):\n        t = w.find(role="Button", text="TARGET")\n'
+            '        if t:\n            w.click(t[0])\n    w.done("over")\n')
+    assert run_routine(fast, world).success and game.solved() and game.games == 1
+    assert "Play again" in [e.label for e in game.observe(False).elements]
+    first_schedule = [t["cell"] for t in game.schedule]
+    lazy = ('def run(w):\n    w.click(w.find(role="Button", text="Play again")[0])\n    w.wait(30)\n    w.wait(30)\n'
+            '    w.look()\n    w.done("x")\n')  # never clicks a target; the game runs out in about 50 s
+    run_routine(lazy, world)
+    assert [t["cell"] for t in game.schedule] != first_schedule  # game 2 has its own schedule
+    assert game.games == 2 and not game.solved() and "in the last game" in game.unsolved()

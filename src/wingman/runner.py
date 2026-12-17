@@ -129,21 +129,26 @@ class ActionRunner:
                      outcome: Outcome | None) -> str | None:
         """After typing into a field: does the field now show the text? A method can report success and type into
         nothing (or into another window); the brain and the no-change logic must hear the truth."""
-        if (self._observe is None or action.kind != "type" or target is None or not action.text
-                or target.role not in TEXT_INPUT_ROLES or target.role == "AXSecureTextField" or "\n" in action.text):
+        if (action.kind != "type" or target is None or not action.text or target.role not in TEXT_INPUT_ROLES
+                or target.role == "AXSecureTextField" or "\n" in action.text):
             return None
-        self.sleep(0.1)
-        try:
-            after = self._observe(obs.pid)
-        except Exception:  # noqa: BLE001 - cannot check: trust the executor
-            return None
-        twins = [e for e in after.elements if e.role == target.role and e.label == target.label]
-        if not twins:
-            return None  # the field is gone (a new page): nothing to compare
-        cx, cy = target.center
-        field = min(twins, key=lambda e: (e.center[0] - cx) ** 2 + (e.center[1] - cy) ** 2)
-        if " ".join(action.text.split()).lower() in " ".join(field.value.split()).lower():
-            return None
+        verified = getattr(outcome, "verified", None)
+        if verified is True:
+            return None  # the executor read the field back and it holds the text
+        field = None
+        if self._observe is not None:
+            self.sleep(0.1)
+            try:
+                after = self._observe(obs.pid)
+            except Exception:  # noqa: BLE001 - cannot read it: go by the executor's verdict
+                after = None
+            twins = [e for e in after.elements if e.role == target.role and e.label == target.label] if after else []
+            if twins:
+                cx, cy = target.center
+                field = min(twins, key=lambda e: (e.center[0] - cx) ** 2 + (e.center[1] - cy) ** 2)
+        if verified is None:
+            if field is None or " ".join(action.text.split()).lower() in " ".join(field.value.split()).lower():
+                return None  # nothing to compare (e.g. a new page), or it is there
         if outcome is not None and outcome.method and (bundle := outcome.bundle):
             driver = getattr(self.executor, "driver", None)
             if driver is not None:
@@ -151,6 +156,8 @@ class ActionRunner:
                 if self.capabilities is not None:
                     self.capabilities.merge([cap], {bundle: obs.app})
                     self._saved = self._snapshot()
+        if field is None:
+            return "typed, but the field does not show the text"
         shown = field.value if len(field.value) <= 60 else field.value[:59] + "…"
         return f"typed, but the field still shows {shown!r}"
 
