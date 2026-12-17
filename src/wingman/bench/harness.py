@@ -78,6 +78,8 @@ def run_task(task: Task, run_request: RunRequest, open_url: Callable[[str], None
              timeout_scale: float = 1.0) -> BenchResult:
     """`timeout_scale` multiplies the task's time limit, for both the agent and the harness's own wait."""
     timeout = task.timeout * timeout_scale
+    if task.native:
+        return _run_native(task, run_request, label, seed, timeout, log)
     run_id = uuid.uuid4().hex[:12]
     params = {**task.params, "seed": str(seed)}
     expected = task.expected(seed) if task.expected else None
@@ -119,6 +121,45 @@ def run_task(task: Task, run_request: RunRequest, open_url: Callable[[str], None
                 close_page(run_id)
             except Exception as e:  # noqa: BLE001 - the end-of-suite sweep tries again
                 log(f"⚠️  {task.id} [{run_id}] could not close its page: {e}")
+
+
+def _run_native(task: Task, run_request: RunRequest, label: str, seed: int, timeout: float,
+                log: Callable[[str], None]) -> BenchResult:
+    """A native-app task: set the app up, hand over the request, read the result from the app, clean up what
+    set-up created (always, also after an error)."""
+    expected = task.expected(seed) if task.expected else {}
+    request = task.request_text({"seed": str(seed)}, expected)
+    stamp = datetime.now(timezone.utc).isoformat(timespec="seconds")
+    run_id = uuid.uuid4().hex[:12]
+    result = BenchResult(task.id, label, False, {}, 0.0, stamp, run_id, seed, request)
+    ctx: dict = {"seed": seed, "expected": expected}
+    log(f"{task.id} [{run_id}] setting up {task.app}")
+    try:
+        try:
+            task.setup(ctx)
+        except Exception as e:  # noqa: BLE001 - a failed set-up is a failed run, not a crashed suite
+            result.error = f"setup raised {type(e).__name__}: {e}"
+            return result
+        t0 = time.time()
+        try:
+            result.info = dict(run_request(request, timeout) or {})
+            result.kept = str(result.info.get("kept") or "")
+        except Exception as e:  # noqa: BLE001
+            result.error = f"run_request raised {type(e).__name__}: {e}"
+        result.seconds = round(time.time() - t0, 3)
+        try:
+            scored = task.check(ctx)
+            result.success, result.metrics = bool(scored["success"]), dict(scored["metrics"])
+        except Exception as e:  # noqa: BLE001
+            result.error = (result.error + "; " if result.error else "") + f"check raised {type(e).__name__}: {e}"
+        log(f"{task.id} [{run_id}] success={result.success} seconds={result.seconds} {result.metrics}")
+        return result
+    finally:
+        try:
+            task.teardown(ctx)
+        except Exception as e:  # noqa: BLE001 - reported; never hides the result
+            log(f"⚠️  {task.id} [{run_id}] teardown failed: {e}")
+            result.error = (result.error + "; " if result.error else "") + f"teardown raised {e}"
 
 
 def run_suite(task_ids: Iterable[str], run_request: RunRequest,

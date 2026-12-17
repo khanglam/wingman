@@ -157,10 +157,13 @@ def test_form_expected_is_seeded_and_validation_normalises():
 
 def test_every_task_has_a_page_and_a_formattable_request():
     for task in TASKS.values():
-        assert (PAGES_DIR / task.page).is_file()
         params = {**task.params, "seed": "1"}
         text = task.request_text(params, task.expected(1) if task.expected else None)
-        assert "{" not in text and "Wingman bench" in text
+        assert "{" not in text
+        if task.native:
+            assert task.check and task.teardown and task.app != "Google Chrome" and task.app in text
+        else:
+            assert (PAGES_DIR / task.page).is_file() and "Wingman bench" in text and task.score
 
 
 # --- harness ---
@@ -608,3 +611,219 @@ def test_server_takes_a_burst_of_reports_without_resetting_connections(server):
     for t in threads:
         t.join()
     assert errors == [] and len(server.reports("burst")) == 60
+
+
+# --- native-app tasks (Calculator, TextEdit) ---
+
+from wingman.bench import native  # noqa: E402
+from wingman.bench.tasks import Task  # noqa: E402
+from wingman.perception import Element  # noqa: E402
+
+
+class FakeMac:
+    """Calculator and TextEdit as far as the native tasks see them."""
+
+    def __init__(self, calc_running=False, textedit_docs=None):
+        self.pids = {native.CALCULATOR: 11 if calc_running else None,
+                     native.TEXTEDIT: 22 if textedit_docs is not None else None}
+        self.display, self.expression = "123", "41 × 3"
+        self.docs = dict(textedit_docs or {})  # name -> text
+        self.events = []
+
+    def running_pid(self, bundle):
+        return self.pids[bundle]
+
+    def launch(self, bundle):
+        self.events.append(("launch", bundle))
+        self.pids[bundle] = 11 if bundle == native.CALCULATOR else 22
+        if bundle == native.CALCULATOR:
+            self.display, self.expression = "0", ""
+        else:
+            self.docs["Untitled"] = ""  # TextEdit opens one by itself
+
+    def activate(self, bundle):
+        self.events.append(("activate", bundle))
+
+    def quit(self, bundle):
+        self.events.append(("quit", bundle))
+        self.pids[bundle] = None
+
+    def elements(self, pid):
+        if pid != self.pids[native.CALCULATOR]:
+            return []
+        els = [Element(1, "AXStaticText", native.DISPLAY_LABEL, self.display, 0, 0, 10, 10, interactive=False)]
+        if self.expression:
+            els.insert(0, Element(2, "AXStaticText", native.EXPRESSION_LABEL, self.expression, 0, 0, 10, 10))
+        clear = "Clear" if self.display != "0" else "All Clear"
+        return els + [Element(3, "AXButton", clear, "", 0, 0, 10, 10)]
+
+    def press(self, el):
+        self.events.append(("press", el.label))
+        if el.label == "Clear":
+            self.display = "0"
+        elif el.label == "All Clear":
+            self.display, self.expression = "0", ""
+        return True
+
+    def osa(self, script, *args):
+        if script == native.NEW_DOCUMENT:
+            n, name = 1, "Untitled"
+            while name in self.docs:
+                n += 1
+                name = f"Untitled {n}"
+            self.docs[name] = ""
+            return name
+        if script == native.DOCUMENT_NAMES:
+            return "".join(f"{n}\n" for n in self.docs)
+        if script == native.DOCUMENT_TEXT:
+            if args[0] not in self.docs:
+                raise RuntimeError("osascript failed: Can't get document")
+            return self.docs[args[0]]
+        if script == native.CLOSE_DOCUMENT:
+            self.events.append(("close", args[0]))
+            return "1" if self.docs.pop(args[0], None) is not None else "0"
+        raise AssertionError(script)
+
+    def sleep(self, seconds):
+        pass
+
+
+@pytest.mark.parametrize("text, value", [("4,042", "4042"), ("4 042", "4042"), ("4042.0", "4042.0"), ("\u221212", "-12"),
+                                         ("1,347,333.33333333…", None), ("Error", None), (None, None)])
+def test_display_numbers_are_parsed(text, value):
+    got = native.parse_number(text)
+    assert (str(got) if got is not None else None) == value
+
+
+def test_calc_from_cold_clears_reads_and_quits_only_what_it_launched():
+    mac = FakeMac()
+    ctx = {"seed": 1, "expected": {"a": 47, "b": 86, "answer": 4042}}
+    native.calc_setup(ctx, mac)
+    assert ctx["launched"] and ctx["display_before"] == "0" and ("activate", native.CALCULATOR) in mac.events
+    mac.display, mac.expression = "4,042", "47 × 86"
+    s = native.calc_check(ctx, mac)
+    assert s["success"] and s["metrics"]["display"] == "4,042" and s["metrics"]["last_expression"] == "47 × 86"
+    mac.display = "4,042.0"
+    assert native.calc_check(ctx, mac)["success"]
+    native.calc_teardown(ctx, mac)
+    assert mac.events[-1] == ("quit", native.CALCULATOR)
+
+
+def test_calc_already_running_is_cleared_but_never_quit_and_a_wrong_answer_fails():
+    mac = FakeMac(calc_running=True)
+    ctx = {"seed": 1, "expected": {"a": 47, "b": 86, "answer": 4042}}
+    native.calc_setup(ctx, mac)
+    assert not ctx["launched"] and ("press", "Clear") in mac.events and mac.display == "0" and mac.expression == ""
+    mac.display = "4,128"
+    s = native.calc_check(ctx, mac)
+    assert not s["success"] and s["metrics"]["abs_error"] == 86.0
+    native.calc_teardown(ctx, mac)
+    assert ("quit", native.CALCULATOR) not in mac.events
+    mac.pids[native.CALCULATOR] = None  # the agent quit it
+    s = native.calc_check(ctx, mac)
+    assert not s["success"] and s["metrics"]["display"] is None and s["metrics"]["app_running"] is False
+
+
+def test_textedit_from_cold_owns_the_launch_document_and_quits_when_done():
+    mac = FakeMac()
+    ctx = {"seed": 1, "expected": {"line1": "Green river", "line2": "Quiet ocean"}}
+    native.textedit_setup(ctx, mac)
+    assert ctx["launched"] and ctx["created"] == ["Untitled", "Untitled 2"] and ctx["document"] == "Untitled 2"
+    mac.docs["Untitled 2"] = "Green river  \r\nQuiet ocean\n\n"
+    s = native.textedit_check(ctx, mac)
+    assert s["success"] and s["metrics"]["similarity"] == 1.0
+    native.textedit_teardown(ctx, mac)
+    assert mac.docs == {} and mac.events[-1] == ("quit", native.TEXTEDIT)
+
+
+def test_textedit_never_touches_the_users_documents_or_quits_their_textedit():
+    mac = FakeMac(textedit_docs={"Untitled": "my notes", "Report.rtf": "draft"})
+    ctx = {"seed": 1, "expected": {"line1": "Green river", "line2": "Quiet ocean"}}
+    native.textedit_setup(ctx, mac)
+    assert not ctx["launched"] and ctx["created"] == ["Untitled 2"]
+    mac.docs["Untitled 2"] = "Green river\nQuiet oce"
+    s = native.textedit_check(ctx, mac)
+    assert not s["success"] and 0.8 < s["metrics"]["similarity"] < 1
+    native.textedit_teardown(ctx, mac)
+    assert mac.docs == {"Untitled": "my notes", "Report.rtf": "draft"}
+    assert ("close", "Untitled") not in mac.events and ("quit", native.TEXTEDIT) not in mac.events
+
+
+def test_textedit_check_when_the_agent_closed_the_document():
+    mac = FakeMac(textedit_docs={})
+    ctx = {"seed": 1, "expected": {"line1": "a", "line2": "b"}}
+    native.textedit_setup(ctx, mac)
+    del mac.docs[ctx["document"]]
+    s = native.textedit_check(ctx, mac)
+    assert not s["success"] and s["metrics"]["document_found"] is False
+    native.textedit_teardown(ctx, mac)  # nothing left to close: no error
+
+
+def test_native_tasks_are_seeded_and_name_their_app():
+    assert native.calc_expected(4) == native.calc_expected(4) != native.calc_expected(5)
+    assert native.textedit_expected(4) == native.textedit_expected(4)
+    assert (TASKS["calc"].app, TASKS["textedit"].app, TASKS["tictactoe"].app) == ("Calculator", "TextEdit",
+                                                                                   "Google Chrome")
+    calc = TASKS["calc"].request_text({"seed": "1"}, native.calc_expected(1))
+    e = native.calc_expected(1)
+    assert calc == f"In Calculator, work out {e['a']} times {e['b']} and leave the result on the display."
+
+
+def native_task(events, setup=None, check=None):
+    def default_setup(ctx):
+        events.append(("setup", ctx["seed"], ctx["expected"]))
+        ctx["made"] = "doc"
+
+    def default_check(ctx):
+        events.append(("check", ctx.get("made")))
+        return {"success": True, "metrics": {"read": "4,042"}}
+
+    return Task("native-x", "", "Work out {a}.", 60, None, expected=lambda seed: {"a": seed * 10}, app="Calculator",
+                setup=setup or default_setup, check=check or default_check,
+                teardown=lambda ctx: events.append(("teardown", ctx.get("made"))))
+
+
+def test_harness_runs_native_tasks_setup_request_check_teardown(tmp_path, monkeypatch):
+    events, opened = [], []
+    monkeypatch.setitem(TASKS, "native-x", native_task(events))
+
+    def run_request(request, timeout):
+        events.append(("request", request, timeout))
+        return {"kept": "/k"}
+
+    [res] = run_suite(["native-x"], run_request, opened.append, "lbl", results_path=tmp_path / "r.jsonl", seed=3,
+                      timeout_scale=2)
+    assert opened == []  # no page, no server round trip
+    assert events == [("setup", 3, {"a": 30}), ("request", "Work out 30.", 120), ("check", "doc"),
+                      ("teardown", "doc")]
+    assert res.success and res.metrics == {"read": "4,042"} and res.kept == "/k" and res.request == "Work out 30."
+    assert json.loads((tmp_path / "r.jsonl").read_text())["task"] == "native-x"
+    assert "| native-x | lbl | 1/1 |" in render_table([res])
+
+
+def test_harness_native_failures_still_tear_down(tmp_path, monkeypatch):
+    events = []
+
+    def bad_setup(ctx):
+        ctx["made"] = "half"
+        raise RuntimeError("TextEdit did not start")
+
+    monkeypatch.setitem(TASKS, "native-x", native_task(events, setup=bad_setup))
+    [res] = run_suite(["native-x"], lambda r, t: events.append("request") or {}, lambda u: None, "x",
+                      results_path=tmp_path / "r.jsonl")
+    assert "setup raised RuntimeError: TextEdit did not start" in res.error and "request" not in events
+    assert events[-1] == ("teardown", "half")
+
+    events.clear()
+
+    def bad_check(ctx):
+        raise RuntimeError("cannot read")
+
+    monkeypatch.setitem(TASKS, "native-x", native_task(events, check=bad_check))
+
+    def crash(request, timeout):
+        raise OSError("agent died")
+
+    [res] = run_suite(["native-x"], crash, lambda u: None, "x", results_path=tmp_path / "r.jsonl")
+    assert "run_request raised OSError" in res.error and "check raised RuntimeError" in res.error
+    assert not res.success and events[-1] == ("teardown", "doc")

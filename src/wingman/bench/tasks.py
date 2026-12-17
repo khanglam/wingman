@@ -12,6 +12,8 @@ import random
 from dataclasses import dataclass, field
 from typing import Callable
 
+from wingman.bench import native
+
 Reports = list[dict]
 Score = dict
 
@@ -210,15 +212,26 @@ def score_form(reports: Reports) -> Score:
 @dataclass(frozen=True)
 class Task:
     id: str
-    page: str
+    page: str      # "" for a native-app task
     request: str  # str.format template over the params and the expected values
     timeout: float
-    score: Callable[[Reports], Score]
+    score: Callable[[Reports], Score] | None  # page tasks: from the page's reports
     finished: Callable[[Reports], bool] = has_type("done")
     params: dict[str, str] = field(default_factory=dict)
     expected: Callable[[int], dict] | None = None
     validate: Callable[[dict, dict], "dict | None"] | None = None
     key_metrics: tuple[str, ...] = ()
+    app: str = "Google Chrome"  # the app the agent works in
+    # Native-app tasks (no page): setup(ctx) puts the app in a known state and records in ctx what it created;
+    # check(ctx) reads the result from the app itself -> {"success", "metrics"}; teardown(ctx) closes only what
+    # setup created. ctx starts as {"seed": .., "expected": ..}.
+    setup: Callable[[dict], None] | None = None
+    check: Callable[[dict], Score] | None = None
+    teardown: Callable[[dict], None] | None = None
+
+    @property
+    def native(self) -> bool:
+        return self.setup is not None
 
     def request_text(self, params: dict, expected: dict | None = None) -> str:
         return self.request.format(**params, **(expected or {}))
@@ -253,6 +266,14 @@ TASKS: dict[str, Task] = {t.id: t for t in (
          "\"{email}\", plan \"{plan}\", {newsletter_text} the newsletter box, message \"{message}\". Then press Submit.",
          180, score_form, has_type("submit"), expected=form_expected, validate=form_validate,
          key_metrics=("fields_correct", "seconds_to_submit")),
+    Task("calc", "", "In Calculator, work out {a} times {b} and leave the result on the display.", 120, None,
+         expected=native.calc_expected, app="Calculator", setup=native.calc_setup, check=native.calc_check,
+         teardown=native.calc_teardown, key_metrics=("abs_error",)),
+    Task("textedit", "",
+         "In TextEdit, in the empty document in front, type these two lines exactly, each on its own line: "
+         "\"{line1}\" and \"{line2}\".", 180, None,
+         expected=native.textedit_expected, app="TextEdit", setup=native.textedit_setup,
+         check=native.textedit_check, teardown=native.textedit_teardown, key_metrics=("similarity",)),
 )}
 
 
