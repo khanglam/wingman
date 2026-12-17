@@ -86,11 +86,11 @@ class ModelClient(Protocol):
     last_usage: Usage | None
 
     def complete(self, system: str, text: str, image_jpeg: bytes | None = None, *, stable: str = "",
-                 temperature: float | None = None) -> str: ...
+                 temperature: float | None = None, max_tokens: int | None = None) -> str: ...
 
     def stream(self, system: str, text: str, image_jpeg: bytes | None = None,
                cancel: threading.Event | None = None, *, stable: str = "",
-               temperature: float | None = None) -> Iterator[str]: ...
+               temperature: float | None = None, max_tokens: int | None = None) -> Iterator[str]: ...
 
 
 class _HttpClient:
@@ -107,15 +107,17 @@ class _HttpClient:
         self._primed: tuple | None = None     # the (system, stable) prefix last read on its own (see _prefix_request)
 
     def complete(self, system: str, text: str, image_jpeg: bytes | None = None, *, stable: str = "",
-                 temperature: float | None = None) -> str:
-        return "".join(self.stream(system, text, image_jpeg, stable=stable, temperature=temperature))
+                 temperature: float | None = None, max_tokens: int | None = None) -> str:
+        return "".join(self.stream(system, text, image_jpeg, stable=stable, temperature=temperature,
+                                   max_tokens=max_tokens))
 
     def stream(self, system: str, text: str, image_jpeg: bytes | None = None,
                cancel: threading.Event | None = None, *, stable: str = "",
-               temperature: float | None = None) -> Iterator[str]:
+               temperature: float | None = None, max_tokens: int | None = None) -> Iterator[str]:
         """`stable` is text that comes before `text` and rarely changes between calls (empty: none).
-        `temperature` overrides the profile's for this call (None: the profile's), e.g. to vary a retry."""
-        url, payload = self._request(system, stable, text, image_jpeg, temperature)
+        `temperature` and `max_tokens` override the profile's for this call (None: the profile's), e.g. to vary a
+        retry or give a reply that was cut off more room."""
+        url, payload = self._request(system, stable, text, image_jpeg, temperature, max_tokens)
         usage = self.last_usage = Usage()
         state: dict = {}
         started = time.monotonic()
@@ -145,7 +147,7 @@ class _HttpClient:
 
     # Provider hooks.
     def _request(self, system: str, stable: str, text: str, image_jpeg: bytes | None,
-                 temperature: float | None = None) -> tuple[str, dict]:
+                 temperature: float | None = None, max_tokens: int | None = None) -> tuple[str, dict]:
         raise NotImplementedError
 
     def _prefix_request(self, system: str, stable: str) -> tuple[str, dict] | None:
@@ -279,7 +281,7 @@ def _error_message(body: str) -> tuple[str | None, str]:
 
 
 class OllamaClient(_HttpClient):
-    def _request(self, system, stable, text, image_jpeg, temperature=None):
+    def _request(self, system, stable, text, image_jpeg, temperature=None, max_tokens=None):
         p = self.profile
         user: dict = {"role": "user", "content": text}
         if image_jpeg is not None and p.vision:
@@ -292,7 +294,8 @@ class OllamaClient(_HttpClient):
             "messages": [*messages, user],
             "stream": True,
             "keep_alive": "30m",
-            "options": {**_sampling(p, temperature), "num_ctx": p.num_ctx, "num_predict": p.max_tokens},
+            "options": {**_sampling(p, temperature), "num_ctx": p.num_ctx,
+                        "num_predict": max_tokens or p.max_tokens},
         }
         if p.json_mode:
             payload["format"] = "json"
@@ -330,7 +333,7 @@ class OpenAICompatClient(_HttpClient):
                  "top_k", "repeat_penalty", "top_p", "presence_penalty")
     RENAMES = {"max_tokens": "max_completion_tokens"}
 
-    def _request(self, system, stable, text, image_jpeg, temperature=None):
+    def _request(self, system, stable, text, image_jpeg, temperature=None, max_tokens=None):
         p = self.profile
         content: list[dict] = [{"type": "text", "text": t} for t in (stable, text) if t]
         content = content or [{"type": "text", "text": ""}]
@@ -340,7 +343,7 @@ class OpenAICompatClient(_HttpClient):
             "model": p.model,
             "messages": [{"role": "system", "content": system}, {"role": "user", "content": content}],
             **_sampling(p, temperature),  # top_k and repeat_penalty are llama.cpp/LM Studio extensions
-            "max_tokens": p.max_tokens,
+            "max_tokens": max_tokens or p.max_tokens,
             "stream": True,
             "stream_options": {"include_usage": True},
         }
@@ -423,7 +426,7 @@ class OpenAICompatClient(_HttpClient):
 
 
 class AnthropicClient(_HttpClient):
-    def _request(self, system, stable, text, image_jpeg, temperature=None):  # no sampling settings: see below
+    def _request(self, system, stable, text, image_jpeg, temperature=None, max_tokens=None):  # no sampling: below
         p = self.profile
         # One cache breakpoint at the end of what repeats (the stable text, else the system prompt), so the
         # changing screenshot and text after it are never written to the cache. Below the model's minimum
@@ -437,7 +440,7 @@ class AnthropicClient(_HttpClient):
         # current models think adaptively by default and some reject any other setting; effort is the control.
         payload: dict = {
             "model": p.model,
-            "max_tokens": p.max_tokens,
+            "max_tokens": max_tokens or p.max_tokens,
             "system": [{"type": "text", "text": system, **({} if stable else mark)}],
             "messages": [{"role": "user", "content": content}],
             "stream": True,

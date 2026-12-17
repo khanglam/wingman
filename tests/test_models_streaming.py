@@ -481,3 +481,47 @@ def test_anthropic_never_sends_a_temperature_even_when_asked():
 
 def test_builtin_qwen4_think_has_room_to_think():
     assert BUILTIN_MODELS["qwen4-think"]["max_tokens"] == 12000  # the deep coder; judgment calls cap their own
+
+
+@pytest.mark.parametrize("provider", ["ollama", "openai"])
+def test_client_brain_passes_temperature_and_max_tokens_for_one_pass(provider):
+    from wingman.live.brains import ClientBrain
+
+    profile, _, _ = CASES[provider]
+    ok = ollama_ok if provider == "ollama" else (
+        lambda: httpx.Response(200, json={"choices": [{"message": {"content": "ok"}}]}))
+    seen, t = transport(ok(), ok())
+    brain = ClientBrain(make_client(profile, t))
+    list(brain.stream("s", "p", None, None, threading.Event(), temperature=0.7, max_tokens=1200))
+    list(brain.stream("s", "p", None, None, threading.Event()))
+    if provider == "ollama":
+        sent = [(b["options"]["temperature"], b["options"]["num_predict"]) for _, _, b in seen]
+    else:
+        sent = [(b["temperature"], b["max_tokens"]) for _, _, b in seen]
+    assert sent == [(0.7, 1200), (0.0, 600)]  # the next pass is back to the profile's values
+
+
+def test_anthropic_takes_a_per_call_max_tokens():
+    seen, t = transport(streamed(Gated([b"".join(claude_events("ok"))]), "text/event-stream"))
+    make_client(CLAUDE, t).complete("s", "u", max_tokens=32000)
+    assert seen[0][2]["max_tokens"] == 32000
+
+
+def test_client_brain_overrides_reach_a_client_that_only_has_complete():
+    from wingman.live.brains import ClientBrain
+
+    got = {}
+
+    class CompleteOnly:
+        profile = ModelProfile(name="f", provider="ollama", model="m")
+
+        def complete(self, system, text, image, **kw):
+            got.update(kw)
+            return "ok"
+
+    brain = ClientBrain(CompleteOnly())
+    assert list(brain.stream("s", "p", None, None, threading.Event(), temperature=0.5)) == ["ok"]
+    assert got == {"temperature": 0.5}
+    got.clear()
+    list(brain.stream("s", "p", None, None, threading.Event()))
+    assert got == {}  # nothing extra for old-style clients when no override is given
