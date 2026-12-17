@@ -36,7 +36,7 @@ def test_three_fast_attempts_then_one_deep_then_fast_again():
     logs, records = [], []
     dev = loop(fast, 6, deep=deep, deep_after=3, log=logs.append, record=records.append)
     assert [a.coder for a in dev.attempts] == ["fast", "fast", "fast", "deep", "fast", "fast"]
-    assert "🤖 fixing the routine (deep)" in logs
+    assert "🤖 writing a routine (deep) for: count to 2" in logs  # a fresh write, not a repair
     assert [(r["coder"], r["coder_model"]) for r in records][3] == ("deep", "deep")
     assert dev.fast_fails == 2 and not dev.deep_off  # carried to the next call in the same task
     first = loop(FakeModel(failing("x", 3), name="fast"), 1, deep=deep, deep_after=3, fast_fails=2)
@@ -123,4 +123,47 @@ def test_practice_asks_the_deep_coder_after_three_rounds_without_a_better_fast_c
     result = practice(store, "play", run, fast, rounds=4, patience=10, deep=deep, deep_after=3, log=lines.append)
     assert [r.coder for r in result.rounds] == ["fast", "fast", "fast", "deep"]
     assert result.rounds[3].kept and "deep" in store.get("play").code
-    assert any(line.startswith("🧪 candidate (deep): deep") for line in lines)
+    assert any(line.startswith("🧪 candidate (deep): a new program from the deep coder") for line in lines)
+    system, text = deep.prompts[0]
+    assert system == author.WRITE_SYSTEM and "already works and scores 5" in text  # a fresh write, short note
+
+
+# ---------------------------------------------------------------- the deep coder writes first, the fast one repairs
+
+
+def test_the_deep_coder_writes_the_first_program_and_the_fast_one_repairs():
+    fast, deep = FakeModel(failing("fast", 4), name="fast"), FakeModel(failing("deep", 2), name="deep")
+    dev = loop(fast, 6, deep=deep, deep_after=3, coder_first="deep")
+    assert [a.coder for a in dev.attempts] == ["deep", "fast", "fast", "fast", "deep", "fast"]
+    assert deep.prompts[0][0] == author.WRITE_SYSTEM and all(s == author.REPAIR_SYSTEM for s, _ in fast.prompts[:3])
+    again = deep.prompts[1][1]  # the second deep go: a fresh write with a short note, not the repair prompt
+    assert "YOUR PROGRAM:" not in again and "ABOUT YOUR LAST REPLY: earlier programs for this failed: " in again
+    note = again.split("ABOUT YOUR LAST REPLY: ")[1].split("\n\n")[0]
+    assert len(note) < 600 and "attempt 4: your program gave up" in note
+
+
+def test_a_deep_first_write_cut_off_hands_over_to_the_fast_coder():
+    class Deep:
+        profile = replace(FakeModel([]).profile, name="deep", think="low")
+        last_usage = None
+
+        def complete(self, system, text, image_jpeg=None):
+            self.last_usage = Usage(output_tokens=12000, finish="length")
+            return "```python\ndef run(w):\n    for i in range("
+
+    fast = FakeModel(failing("fast", 5), name="fast")
+    dev = loop(fast, 6, deep=Deep(), deep_after=3, coder_first="deep")
+    assert [a.coder for a in dev.attempts] == ["deep"] + ["fast"] * 5 and dev.deep_off
+    assert fast.prompts[0][0] == author.WRITE_SYSTEM  # nothing to repair yet: the fast coder writes
+
+
+def test_coder_first_is_a_setting_and_the_doctor_names_the_roles(tmp_path):
+    from wingman.config import load_settings
+
+    (tmp_path / "c.toml").write_text('coder_first = "fast"\n')
+    assert load_settings(tmp_path / "c.toml").coder_first == "fast"
+    (tmp_path / "bad.toml").write_text('coder_first = "slow"\n')
+    import pytest
+
+    with pytest.raises(ValueError, match="coder_first must be deep or fast"):
+        load_settings(tmp_path / "bad.toml")

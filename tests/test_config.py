@@ -7,7 +7,7 @@ def test_builtin_defaults_without_a_file(tmp_path):
     s = load_settings_from(tmp_path, "")
     assert s.default_model == "qwen4" and s.live_model == "qwen4"
     assert s.role_profile("deliberate").name == "qwen4-think" and s.role_profile("coder").name == "qwen4-code"
-    assert s.deep_coder_profile().name == "qwen4-think" and s.coder_deep_after == 3
+    assert s.deep_coder_profile().name == "qwen4-think" and s.coder_deep_after == 3 and s.coder_first == "deep"
     assert s.role_profile("triage").name == "qwen4" and s.role_profile("verify").name == "qwen4-think"
     assert set(s.models) == {"qwen4", "qwen4-think", "qwen4-code", "qwen3-vl-fast", "claude"}
     code = s.profile("qwen4-code")

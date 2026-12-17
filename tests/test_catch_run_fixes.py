@@ -170,7 +170,8 @@ def test_the_coder_is_told_up_front_when_a_request_runs_for_a_while():
                                         [], [])
     once = author.write_routine_prompt("fill in the contact form", "[1] Button text=\"Submit\"", "Chrome", [], [])
     assert author.RUNS_A_WHILE in lasts and author.RUNS_A_WHILE not in once
-    assert '"Play again"' in author.RUNS_A_WHILE and "never earlier" in author.RUNS_A_WHILE
+    assert "'Play again'" in author.RUNS_A_WHILE and "never earlier" in author.RUNS_A_WHILE
+    assert "use the first that exists" in author.RUNS_A_WHILE and "Game over" not in author.RUNS_A_WHILE
     assert author.RUNS_A_WHILE in author.repair_routine_prompt("keep clicking until it says done", "def run(w): pass",
                                                                "x", [], "")
 

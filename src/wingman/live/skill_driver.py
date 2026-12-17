@@ -591,6 +591,7 @@ class SkillDriver:
                       verify=verify, stop=sess._interrupted, log=sess.log, status=sess._status,
                       retry_temperature=self._s.retry_temperature, deep=self.coder_deep,
                       deep_after=self._s.coder_deep_after, fast_fails=task.fast_fails, deep_off=task.deep_off,
+                      coder_first=self._s.coder_first,
                       record=sess.record_event)
         task.fast_fails, task.deep_off = dev.fast_fails, dev.deep_off
         task.routine_attempts += len(dev.attempts)
@@ -734,6 +735,7 @@ class SkillDriver:
                       verify=verify, stop=sess._interrupted, log=sess.log, status=sess._status,
                       retry_temperature=self._s.retry_temperature, deep=self.coder_deep,
                       deep_after=self._s.coder_deep_after, fast_fails=task.fast_fails, deep_off=task.deep_off,
+                      coder_first=self._s.coder_first,
                       record=sess.record_event)
         task.fast_fails, task.deep_off = dev.fast_fails, dev.deep_off
         task.routine_attempts += len(dev.attempts)

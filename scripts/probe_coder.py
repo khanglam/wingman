@@ -32,7 +32,8 @@ def coder_profile(settings, name: str) -> ModelProfile:
     return replace(profile, json_mode=False, max_tokens=max(profile.max_tokens, 2048))
 
 
-def probe(client, task_id: str, seed: int, attempts: int, log=lambda _: None, deep=None, deep_after: int = 3) -> dict:
+def probe(client, task_id: str, seed: int, attempts: int, log=lambda _: None, deep=None, deep_after: int = 3,
+          first: str = "fast") -> dict:
     task = SIM_TASKS[task_id]
     clock = SimClock()
     sim = task.make(seed, clock)
@@ -46,7 +47,7 @@ def probe(client, task_id: str, seed: int, attempts: int, log=lambda _: None, de
 
     started = time.monotonic()
     dev = develop(client, sim.request, new_world, attempts, verify=lambda: None if sim.solved() else sim.unsolved(),
-                  log=log, deep=deep, deep_after=deep_after)
+                  log=log, deep=deep, deep_after=deep_after, coder_first=first)
     code = dev.code or ""
     finished, reached = dev.success, sim.solved()
     return {
@@ -68,6 +69,7 @@ def main() -> None:
     ap.add_argument("--attempts", type=int, help="write + repairs per run (default: settings.routine_attempts)")
     ap.add_argument("--deep", help='the deep coder (default: settings.coder_deep_model; "" = none)')
     ap.add_argument("--deep-after", type=int, help="failed fast attempts before a deep one (default: the settings)")
+    ap.add_argument("--first", choices=("deep", "fast"), help="who writes the first program (default: the settings)")
     ap.add_argument("-v", "--verbose", action="store_true", help="print each attempt's problem as it happens")
     args = ap.parse_args()
 
@@ -76,6 +78,7 @@ def main() -> None:
     deep_name = s.coder_deep_model if args.deep is None else args.deep
     deep = make_client(coder_profile(s, deep_name)) if deep_name else None
     deep_after = s.coder_deep_after if args.deep_after is None else args.deep_after
+    first = args.first or s.coder_first
     rows = []
     for name in args.models:
         client = make_client(coder_profile(s, name))
@@ -83,7 +86,7 @@ def main() -> None:
             for seed in args.seeds:
                 print(f"… {name} · {task_id} · seed {seed}", flush=True)
                 r = probe(client, task_id, seed, attempts, log=print if args.verbose else lambda _: None, deep=deep,
-                          deep_after=deep_after)
+                          deep_after=deep_after, first=first)
                 rows.append((name, r))
                 print(f"  {'SOLVED' if r['solved'] else 'not solved'}: finished={r['finished']} "
                       f"goal={r['goal_reached']} ended={r['ended']} in {r['attempts']} attempt(s) "

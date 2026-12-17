@@ -96,10 +96,12 @@ class Settings:
     default_model: str = "qwen4"
     live_model: str = "qwen4"           # the "reactive" role: decides each step while it watches the screen
     deliberate_model: str = "qwen4-think"  # the "deliberate" role: lessons, skill names, advice when stuck
-    coder_model: str = "qwen4-code"     # the "coder" role: writes routines, fast; empty = same as deliberate
-    coder_deep_model: str = "qwen4-think"  # the deep coder: one attempt after coder_deep_after failed fast ones
-                                        # in a row (empty = never)
+    coder_model: str = "qwen4-code"     # the fast coder: repairs routines (16 s, never overflows); empty = the
+                                        # deliberate model
+    coder_deep_model: str = "qwen4-think"  # the deep coder: writes a routine's first program, and a fresh one
+                                        # after coder_deep_after failed repairs in a row (empty = never)
     coder_deep_after: int = 3
+    coder_first: str = "deep"           # who writes the first program: "deep" (strategy right first time) or "fast"
     triage_model: str = ""              # steps or routine? one short call per request; empty = the reactive model
     verify_model: str = ""              # is it really done? empty = the deliberate model
     # Output caps for the short judgment calls, so a thinking profile cannot think for minutes on a yes/no.
@@ -180,6 +182,8 @@ class Settings:
             raise ValueError(f"vision must be auto, always or never, got {self.vision!r}")
         if self.uncover_target not in ("auto", "ask", "never"):
             raise ValueError(f"uncover_target must be auto, ask or never, got {self.uncover_target!r}")
+        if self.coder_first not in ("deep", "fast"):
+            raise ValueError(f"coder_first must be deep or fast, got {self.coder_first!r}")
         if self.confirm not in CONFIRM_MODES:
             raise ValueError(f"confirm must be one of {CONFIRM_MODES}, got {self.confirm!r}")
         self.profile()

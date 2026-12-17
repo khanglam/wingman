@@ -84,14 +84,24 @@ def _fmt(value: float | None) -> str:
     return "no score" if value is None else f"{value:g}"
 
 
+def _fresh_note(score: float | None, tried: list[str]) -> str:
+    """What a fresh write for practice is told, in a few hundred characters."""
+    note = (f"a program for this already works and scores {_fmt(score)}; write one that scores higher and calls "
+            "w.score(number, \"what it counts\") before w.done(). Each run starts where the last one ended: press the "
+            "start button yourself.")
+    if tried:
+        note += " Changes that did not help: " + "; ".join(tried[-3:])
+    return note[:600]
+
+
 def practice(store: SkillStore, name: str, run: Callable[[Skill], Trial], coder, *, rounds: int = 5,
              request: str = "", confirm_runs: int = 1, margin: float = 0.0, patience: int = 2, deep=None,
              deep_after: int = 3, log: Callable[[str], None] = print,
              record: Callable[[dict], None] = lambda _: None) -> PracticeResult:
     """Up to `rounds` rounds on the routine `name`. `run` runs one version (a Skill with that code) through the
     engine and reports the Trial; `record` gets one dict per candidate, for the run log. Candidates come from
-    `coder`, and from `deep` once after `deep_after` rounds in a row whose fast candidate was not kept (as in
-    develop: a deep reply cut off at its limit ends deep candidates)."""
+    `coder` (a change to the current program), and from `deep` after `deep_after` rounds in a row whose candidate
+    was not kept, as a fresh write (as in develop: a deep reply cut off at its limit ends deep candidates)."""
     skill = store.get(name)
     if skill is None:
         raise ValueError(f"no skill named {name!r}")
@@ -133,9 +143,13 @@ def practice(store: SkillStore, name: str, run: Callable[[Skill], Trial], coder,
         use_deep = not deep_off and deep_after > 0 and fast_fails >= deep_after
         client, rnd.coder = (deep, "deep") if use_deep else (coder, "fast")
         try:
-            code, change = author.improve_routine(
-                client, goal, skill.code, score_history(store.get(name) or skill, dates=False), last.describe(),
-                last.facts, last.trace, last.notes, last.screen, last.app, tried)
+            if use_deep:  # a fresh write: the big improve prompt is what makes a thinking coder overflow
+                code = author.write_routine(client, goal, last.screen, last.app, note=_fresh_note(old, tried))
+                change = "a new program from the deep coder"
+            else:
+                code, change = author.improve_routine(
+                    client, goal, skill.code, score_history(store.get(name) or skill, dates=False),
+                    last.describe(), last.facts, last.trace, last.notes, last.screen, last.app, tried)
         except author.AuthorError as e:
             code, change, rnd.problem = "", "", str(e)
         except Exception as e:  # noqa: BLE001 - a model failure ends practice, not the caller

@@ -56,8 +56,8 @@ def test_everything_ready(tmp_path):
     text = report(checks)
     assert "✅ Accessibility: read apps' elements, press, type" in text and "✅ Screen capture: a frame arrived" in text
     assert "✅ role reactive: qwen4 (qwen4:35b-a3b-q4_K_M): pulled" in text
-    assert "✅ role coder: qwen4-code (qwen4:35b-a3b-q4_K_M): pulled" in text
-    assert "✅ role coder (deep): qwen4-think (qwen4:35b-a3b-q4_K_M): pulled" in text
+    assert "✅ role coder (repairs): qwen4-code (qwen4:35b-a3b-q4_K_M): pulled" in text
+    assert "✅ role coder (first programs): qwen4-think (qwen4:35b-a3b-q4_K_M): pulled" in text
     assert "✅ Ollama: version 0.40.21 at http://localhost:11434" in text
     assert "• Microphone: needed for voice only; status cannot be read without asking" in text
     assert "Automation → your terminal app → Google Chrome" in text and "Memory" not in text  # one set of weights
@@ -85,7 +85,7 @@ def test_ollama_down_old_or_a_model_not_pulled(tmp_path):
     checks = run_checks(settings(tmp_path), tmp_path / "c.toml", FakeProbes(ollama=("0.39.0", {})))
     ollama = by_name(checks, "Ollama")[0]
     assert ollama.ok is None and "qwen4 was reported to need 0.40.21 or later" in ollama.detail
-    assert by_name(checks, "role coder")[0].fix == "ollama pull qwen4:35b-a3b-q4_K_M"
+    assert by_name(checks, "role coder (repairs)")[0].fix == "ollama pull qwen4:35b-a3b-q4_K_M"
 
 
 def test_two_sets_of_weights_are_flagged_with_their_memory(tmp_path):

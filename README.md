@@ -51,8 +51,8 @@ tried (pressing a disabled button through Accessibility reports success and does
 | Role | Does | Default |
 |---|---|---|
 | reactive (`live_model`) | decides each step while it watches | `qwen4` (thinking off) |
-| coder (`coder_model`) | writes and repairs routines, fast | `qwen4-code` (thinking off, temperature 0.7, top_p 0.8, presence_penalty 1.5) |
-| deep coder (`coder_deep_model`) | one attempt after `coder_deep_after` (3) failed fast ones in a row | `qwen4-think` (thinking "low", temperature 0) |
+| deep coder (`coder_deep_model`) | writes a routine's first program, and a fresh one after `coder_deep_after` (3) failed repairs in a row | `qwen4-think` (thinking "low", temperature 0) |
+| coder (`coder_model`) | repairs routines, fast | `qwen4-code` (thinking off, temperature 0.7, top_p 0.8, presence_penalty 1.5) |
 | deliberate (`deliberate_model`) | lessons, skill names, advice when stuck | `qwen4-think` |
 | verify (`verify_model`) | checks "it is done" from the screen | the deliberate model |
 | triage (`triage_model`) | steps, routine or watch, one short call per request | the reactive model |
@@ -60,13 +60,13 @@ tried (pressing a disabled button through Accessibility reports success and does
 All Qwen4 profiles are the same weights (`qwen4:35b-a3b-q4_K_M` in Ollama), so only one model is loaded. Other
 built-in profiles: `qwen3-vl-fast` and `claude` (`wingman models` lists them and whether each is reachable).
 
-Why two coders (`docs/experiments.md`, "The coder's sampling settings" and "Coder without thinking"): on simulated
-tasks a fast attempt takes 5-22 s and a thinking one 40-140 s. Thinking gets logic-heavy programs (tic-tac-toe)
-right at the first attempt; the fast coder needs several tries there but solved the real-time catch game that the
-thinking coder did not (8 of 10 simulated runs against 8 of 9). A thinking repair spent about 20,000 characters
-thinking before its code, and above temperature 0 it overflowed its token limit with no code at all, so a
-thinking coder is never retried at a higher temperature; a deep attempt cut off at its limit ends deep attempts
-for that task. The judgment calls cap their own output (`verify_max_tokens`, `deliberate_max_tokens`,
+Why two coders, in this order (`docs/experiments.md`, "The coder's sampling settings", "Coder without thinking"
+and "Full benchmark on the two-speed coder, fast first"): on simulated tasks a fast attempt takes 5-22 s and a thinking one 40-140 s.
+Thinking gets programs that need strategy (tic-tac-toe) right at the first attempt, so it writes the first
+program (`coder_first = "deep"`). A thinking repair spent about 20,000 characters thinking before its code and
+overflowed its token limit, so repairs go to the fast coder, and when the deep coder gets another go it writes
+afresh from the request, the screen and a short note of what went wrong. A deep write cut off at its limit hands
+over to the fast coder for the rest of the task, and a thinking coder is never retried at a higher temperature. The judgment calls cap their own output (`verify_max_tokens`, `deliberate_max_tokens`,
 `triage_max_tokens`).
 
 To try another model, add a profile to `~/.config/wingman/config.toml` (see `config.example.toml`; a file only

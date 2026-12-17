@@ -156,14 +156,22 @@ def changing_texts(screen_text: str, limit: int = 8) -> list[str]:
 
 LASTS = re.compile(r"\b(game|play|playing|until|timer|countdown|keep|as many|as long as|rounds?|levels?)\b",
                    re.IGNORECASE)
-RUNS_A_WHILE = ('THIS RUNS FOR A WHILE: stay in your loop until the screen shows it has ended (a final score, "Game '
-                'over", a finished state), never earlier. A start button may read "Start" before the first round and '
-                '"Play again", "Restart" or "New game" after one: use whichever is on screen.')
+START_NAMES = ("Start", "Play again", "Restart", "New game")  # what a start button may read before and after a round
+RUNS_A_WHILE = ("THIS RUNS FOR A WHILE: stay in your loop until the screen shows it has ended (a final score, a "
+                "finished state), never earlier. A start button may be named differently before and after a round: "
+                "try the names in order and use the first that exists:\n"
+                f"    buttons = [b for n in {START_NAMES!r} for b in w.find(role=\"Button\", text=n)]")
 
 
 def runs_a_while(request: str) -> bool:
     """The request describes something that goes on for a while: a game, a timer, "until ..."."""
     return bool(LASTS.search(request))
+
+
+def suggested_texts(request: str) -> list[str]:
+    """Texts the prompt for this request offers the coder as possibilities: the pre-run checks must not hold them
+    against the program, as they do not hold the request's own texts against it."""
+    return list(START_NAMES) if runs_a_while(request) else []
 
 
 def write_routine_prompt(request: str, screen_text: str, app: str, tried: list[str], lessons: list[str],
