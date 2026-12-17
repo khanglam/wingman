@@ -522,3 +522,65 @@ def test_a_field_that_cannot_be_focused_is_never_typed_into_blindly():
     o = Driver(fb).run("type", fb.inspect(7, "field", None), text="hi")
     assert o.method == "ax_value" and o.verified is False  # reported, not retried by typing somewhere else
     assert not any(c[0] == "type" for c in fb.calls)
+
+
+# --- disabled, read-only, dialog: refuse, never fall back to the real cursor ---
+
+def test_a_disabled_button_is_refused_without_pressing_or_taking_the_cursor():
+    fb = FakeBackend(button(enabled=False))
+    seen = []
+    o = Driver(fb, on_foreground=lambda k, m: seen.append(m)).run("click", fb.inspect(7, None, (10, 10)))
+    assert (o.ok, o.refused) == (False, "disabled")
+    assert o.detail == "that button is disabled right now; wait until it is enabled, or do something else"
+    assert fb.calls == [] and seen == []
+
+
+def test_enabled_unknown_or_non_control_roles_are_not_refused():
+    fb = FakeBackend(button(enabled=None))
+    assert Driver(fb).run("click", fb.inspect(7, None, (1, 1))).method == "ax_press"
+    canvas = button(role="AXImage", actions=(), size=(480, 360), enabled=False)  # not a control: still clickable
+    fb = FakeBackend(canvas)
+    assert Driver(fb).run("click", fb.inspect(7, None, (1, 1))).method == "hid_click"
+
+
+def test_a_learned_real_click_does_not_make_buttons_use_the_cursor():
+    fb = FakeBackend(button(role="AXImage", actions=("AXShowMenu",), size=(480, 360)))
+    d = Driver(fb)
+    assert d.run("click", fb.inspect(7, None, (5, 5))).method == "hid_click"  # the canvas
+    fb.target = button()
+    assert d.run("click", fb.inspect(7, None, (5, 5))).method == "ax_press"  # the Start button
+
+
+@pytest.mark.parametrize("append", [False, True])
+def test_a_read_only_field_is_refused_in_both_type_modes(append):
+    fb = FakeBackend(field(value="fixed", value_settable=False))
+    o = Driver(fb).run("type", fb.inspect(7, "field", None), text="new", append=append)
+    assert (o.ok, o.refused, o.detail) == (False, "read-only", "that field is read-only; its text cannot be changed")
+    assert fb.calls == []
+
+
+def test_a_disabled_field_select_and_slider_are_refused():
+    fb = FakeBackend(field(value="x", enabled=False))
+    assert MacExecutor(backend=fb).set_text("field", "y", pid=7).refused == "disabled"
+    fb = FakeBackend(button(role="AXPopUpButton", web=True, enabled=False))
+    o = Driver(fb).select_option(fb.inspect(7, "sel", None), "B")
+    assert o.refused == "disabled" and o.detail.startswith("that menu is disabled") and fb.calls == []
+    fb = FakeBackend(button(role="AXSlider", actions=("AXIncrement",), enabled=False))
+    assert Driver(fb).adjust(fb.inspect(7, "s", None), 1).refused == "disabled"
+
+
+def test_an_element_under_a_dialog_sheet_is_refused():
+    fb = FakeBackend(button(under_sheet=True))
+    o = Driver(fb).run("click", fb.inspect(7, None, (1, 1)))
+    assert (o.refused, o.detail) == ("dialog", "a dialog is open over that window; answer or close the dialog first")
+    assert fb.calls == []
+
+
+def test_executor_raises_with_the_refusal_text_for_the_runner():
+    from wingman.lanes import Refused
+
+    ex = MacExecutor(backend=FakeBackend(button(enabled=False)))
+    with pytest.raises(Refused) as info:
+        ex.execute(Action("click", element=1), (1, 1), pid=7, ref="btn")
+    assert str(info.value) == "that button is disabled right now; wait until it is enabled, or do something else"
+    assert info.value.outcome.refused == "disabled" and isinstance(info.value, RuntimeError)

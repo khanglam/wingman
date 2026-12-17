@@ -635,3 +635,45 @@ Same request as the bench task, through `wingman run` with watchers on and a tes
 Verdict: three attempts are too few for a real-time routine (the one success earlier also needed all three),
 and when they run out the engine should not fall back to stepping on a real-time task, should not accept a
 watch nobody asked for as a result, and should not take the cursor for a disabled button.
+
+### Disabled, read-only and covered elements: refuse, never use the real cursor (2026-12-17)
+
+Why: in a real catch-page run, the brain clicked the disabled "Start" button while the game ran, and the click went
+through the foreground lane (hid_click) several times. Test page with disabled controls (own Chrome process,
+window covered) and a new TextEdit document:
+
+| Element | AXEnabled | AXPress returns | Page handler ran | AXValue settable | Driver before | Driver now |
+|---|---|---|---|---|---|---|
+| `<button disabled>` | false | 0 (success) | no | - | ax_press, "ok" (silent no-op) | refused "disabled" |
+| `<button aria-disabled="true">` | false | 0 | **yes** (aria-disabled is advisory) | - | ax_press | refused "disabled" |
+| `<div role=button aria-disabled="true">` | false | 0 | yes | - | ax_press | refused "disabled" |
+| `<input disabled>` | false | - | - | false | ax_value, "ok", value unchanged | refused "disabled" |
+| `<input readonly>` | true | - | - | false | ax_value, "ok", value unchanged | refused "read-only" |
+| `<textarea readonly>` | true | - | - | false | ax_value, "ok", value unchanged | refused "read-only" |
+| `<select disabled>` | false | - | - | - | type_select, "ok", value unchanged | refused "disabled" |
+| enabled button / input / textarea / select / range | true | 0 | yes | input, textarea, select, range: true | unchanged | unchanged |
+| TextEdit "document actions" menu button (greyed) | false | 0 | - | - | - | refused "disabled" |
+| TextEdit text view, font-size combo box | none / true | - | - | true | unchanged | unchanged |
+
+A disabled button alone never reached the foreground lane in this test. What did it in the run: the per-app
+memory had learned `hid_click` for (Chrome, click) from a canvas click and then put it first for every click in
+Chrome. Reproduced with the fake backend: canvas click → hid_click, then a plain button → hid_click. A learned
+preference now reorders background methods only.
+
+Rules now, before any method is tried:
+- AXEnabled false on a control role means "disabled", refused. Not checked on images, groups and text, so a
+  canvas cannot block clicks.
+- A text field whose AXValue is not settable means "read-only", refused for replace and append alike.
+- An element in a window with an open sheet, outside the sheet, means "dialog", refused. This one is a guard only:
+  no sheet could be opened on a background TextEdit to measure it, because Save and Page Setup are disabled
+  while the app is inactive.
+
+Refused actions return Outcome(ok=False, refused=...). MacExecutor.execute raises lanes.Refused, whose message is
+the sentence for the model:
+- `that button is disabled right now; wait until it is enabled, or do something else` ("button" follows the role:
+  field, text area, menu, checkbox, link, ...)
+- `that field is read-only; its text cannot be changed`
+- `a dialog is open over that window; answer or close the dialog first`
+
+Falling through to a real click is still the plan when the element has no press action at all (a canvas, a game
+board).

@@ -63,6 +63,16 @@ FOREGROUND_METHODS = {"hid_click", "hid_keys", "hid_wheel", "hid_select_all"}
 # when one does not read back right the next one simply sets the content again.
 REPLACE_METHODS = ["ax_value", "select_all_keys", "hid_select_all"]
 VERIFY_S = 0.3
+# Roles whose AXEnabled means "can be used now". Others (text, groups, images) are not checked: a canvas or a
+# static text inside a button must not block a click.
+CONTROL_ROLES = {"AXButton", "AXPopUpButton", "AXMenuButton", "AXCheckBox", "AXRadioButton", "AXLink", "AXMenuItem",
+                 "AXTab", "AXTabButton", "AXSlider", "AXIncrementor", "AXDisclosureTriangle", "AXColorWell",
+                 "AXComboBox", "AXTextField", "AXTextArea", "AXSearchField", "AXSecureTextField"}
+NOUNS = {"AXButton": "button", "AXPopUpButton": "menu", "AXMenuButton": "menu button", "AXCheckBox": "checkbox",
+         "AXRadioButton": "option", "AXLink": "link", "AXMenuItem": "menu item", "AXSlider": "slider",
+         "AXComboBox": "field", "AXTextField": "field", "AXTextArea": "text area", "AXSearchField": "search field",
+         "AXSecureTextField": "field"}
+ELEMENT_KINDS = {"click", "double_click", "right_click", "type", "select", "adjust"}
 
 
 @dataclass
@@ -79,6 +89,9 @@ class Target:
     value: str | None = None
     web: bool = False  # inside a browser page (has an AXWebArea ancestor)
     frontmost: bool = False
+    enabled: bool | None = None  # AXEnabled; None when the element does not say
+    value_settable: bool | None = None  # text fields: False when read-only or disabled
+    under_sheet: bool = False  # its window has a sheet (dialog) open and the element is not in it
 
 
 @dataclass
@@ -93,11 +106,22 @@ class Outcome:
     # type/set_text: did the field read back equal to the text? None = could not tell (Chrome's Accessibility
     # values lag or freeze for a covered window, secure fields cannot be read, append mode has nothing to check)
     verified: bool | None = None
+    refused: str = ""  # why nothing was tried: "disabled", "read-only" or "dialog" (wait or do something else)
 
     @property
     def took_over(self) -> bool:
         """True when the real cursor or keyboard focus was used."""
         return self.lane == FOREGROUND
+
+
+class Refused(RuntimeError):
+    """Raised by MacExecutor.execute for an action that was deliberately not attempted (Outcome.refused set):
+    the element is disabled, read-only, or under a dialog. Not an error to retry: wait or do something else.
+    str() is the sentence for the model, e.g. "that button is disabled right now; ..."."""
+
+    def __init__(self, outcome: "Outcome"):
+        super().__init__(outcome.detail)
+        self.outcome = outcome
 
 
 @dataclass
@@ -173,11 +197,32 @@ def applicable(method: str, kind: str, t: Target, text: str = "", mods: tuple[st
     return method in ("hid_keys", "hid_wheel")
 
 
+def refusal(kind: str, t: Target, text: str = "", append: bool = False) -> Outcome | None:
+    """An action that must not be attempted at all, least of all with the real cursor: the element is disabled,
+    a text field is read-only, or a dialog sheet covers it. Measured: AXPress on a disabled web button reports
+    success and does nothing, and before this the driver could fall back to clicking it with your cursor."""
+    if t.ref is None or kind not in ELEMENT_KINDS:
+        return None
+    noun = NOUNS.get(t.role, "element")
+    if t.enabled is False and t.role in CONTROL_ROLES:
+        return Outcome(False, kind, detail=f"that {noun} is disabled right now; wait until it is enabled, or do "
+                       "something else", bundle=t.bundle, refused="disabled")
+    if kind == "type" and t.role in TEXT_ROLES and t.value_settable is False:
+        return Outcome(False, kind, detail=f"that {noun} is read-only; its text cannot be changed",
+                       bundle=t.bundle, refused="read-only")
+    if t.under_sheet:
+        return Outcome(False, kind, detail="a dialog is open over that window; answer or close the dialog first",
+                       bundle=t.bundle, refused="dialog")
+    return None
+
+
 def plan(kind: str, t: Target, text: str = "", mods: tuple[str, ...] = (), avoid: set[str] | frozenset = frozenset(),
          prefer: str | None = None) -> list[str]:
-    """The methods to try for `kind` on `t`, in order. `avoid`/`prefer` come from what was learned about the app."""
+    """The methods to try for `kind` on `t`, in order. `avoid`/`prefer` come from what was learned about the app.
+    A learned preference only reorders background methods: a canvas click that needed the real cursor must not
+    make every later click in that app use it."""
     methods = [m for m in PLANS.get(kind, []) if m not in avoid and applicable(m, kind, t, text, mods)]
-    if prefer in methods:
+    if prefer in methods and lane_of(prefer) == BACKGROUND:
         methods.remove(prefer)
         methods.insert(0, prefer)
     return methods
@@ -284,6 +329,8 @@ class Driver:
 
     def run(self, kind: str, t: Target, text: str = "", keys: str = "", dy: int = 0, button: str = "left",
             count: int = 1, only: tuple[str, ...] | None = None, append: bool = False) -> Outcome:
+        if (refused := refusal(kind, t, text, append)) is not None:
+            return refused
         if kind == "type" and not append and replaceable(t, text):
             return self.set_text(t, text)
         mods: tuple[str, ...] = ()
@@ -323,6 +370,8 @@ class Driver:
         """Make the field's content equal `text` (append=False), whatever it held before, so typing the same
         thing twice leaves it there once. A trailing newline is a Return pressed after the content is set.
         append=True, secure fields and multi-line text for a one-line field keep the keystroke behaviour."""
+        if (refused := refusal("type", t, text, append)) is not None:
+            return refused
         if append or not replaceable(t, text):
             return self.run("type", t, text=text, append=True)
         body, enter = (text[:-1], True) if text.endswith("\n") else (text, False)
@@ -330,7 +379,7 @@ class Driver:
         methods = [m for m in REPLACE_METHODS if m not in self.avoid.get((t.bundle, "type"), set())]
         if t.pid is None:
             methods = [m for m in methods if m != "select_all_keys"]
-        if known is not None and known.method in methods:
+        if known is not None and known.method in methods and lane_of(known.method) == BACKGROUND:
             methods.remove(known.method)
             methods.insert(0, known.method)
         tried: list[str] = []
@@ -506,6 +555,8 @@ class Driver:
         not in the Accessibility tree while closed). Native pop-up button: open it and press the matching item."""
         if t.ref is None:
             return Outcome(False, "select", detail="no element", bundle=t.bundle)
+        if (refused := refusal("select", t)) is not None:
+            return refused
         if t.web:
             if not self.b.make_key_target(t):
                 return Outcome(False, "select", detail="could not focus the <select> without activating the app",
@@ -546,6 +597,8 @@ class Driver:
 
     def adjust(self, t: Target, steps: int) -> Outcome:
         """Sliders, steppers, range inputs: AXIncrement / AXDecrement `steps` times (negative = down)."""
+        if (refused := refusal("adjust", t)) is not None:
+            return refused
         action = "AXIncrement" if steps > 0 else "AXDecrement"
         if t.ref is None or action not in t.actions:
             return Outcome(False, "adjust", detail=f"element has no {action}", bundle=t.bundle)

@@ -21,7 +21,7 @@ import unicodedata
 from contextlib import contextmanager
 
 from wingman.actions import Action
-from wingman.lanes import BACKGROUND, Capability, Driver, Outcome, Target
+from wingman.lanes import BACKGROUND, TEXT_ROLES, Capability, Driver, Outcome, Refused, Target
 
 WINGMAN_TAG = 0x57494E47  # "WING"
 
@@ -105,6 +105,16 @@ class MacBackend:
         value = _ax(t.ref, "AXValue")
         t.value = value if isinstance(value, str) else None
         t.web = _ancestor(t.ref, lambda e: _ax(e, "AXRole") == "AXWebArea") is not None
+        enabled = _ax(t.ref, "AXEnabled")
+        t.enabled = enabled if isinstance(enabled, bool) else None
+        if t.role in TEXT_ROLES:
+            from ApplicationServices import AXUIElementIsAttributeSettable
+
+            err, settable = AXUIElementIsAttributeSettable(t.ref, "AXValue", None)
+            t.value_settable = bool(settable) if err == 0 else None
+        window = _ax(t.ref, "AXWindow")
+        sheets = [c for c in (_ax(window, "AXChildren") or []) if _ax(c, "AXRole") == "AXSheet"] if window else []
+        t.under_sheet = bool(sheets) and _ancestor(t.ref, lambda e: any(e == s for s in sheets)) is None
         return t
 
     # --- Accessibility ---
@@ -327,6 +337,8 @@ class MacExecutor:
                                       count=2 if k == "double_click" else 1,
                                       append=bool(getattr(action, "append", False)))
             self.last_outcome = outcome
+            if outcome.refused:
+                raise Refused(outcome)
             if not outcome.ok:
                 raise RuntimeError(f"could not {k}: {outcome.detail}")
             return outcome
