@@ -32,7 +32,7 @@ class ModelProfile:
     timeout: float = 180.0
     json_mode: bool = True
     num_ctx: int = 16384
-    think: bool | None = None
+    think: bool | str | None = None  # False = off; "low" / "medium" / "high" where the model supports levels
     coord_scale: int = 0  # 0 = the model gives screenshot pixels; 1000 = a 0-1000 grid (Qwen-VL models)
     effort: str | None = None   # Anthropic output_config.effort / OpenAI reasoning_effort: low, medium, high, ...
     fallbacks: str | list | None = None  # Anthropic server-side refusal fallbacks: "default" or [{model = ...}]
@@ -64,6 +64,11 @@ class ModelProfile:
 # Only brains that proved good enough to be worth picking (see docs/experiments.md). Others can be added in
 # ~/.config/wingman/config.toml (any Ollama / OpenAI-compatible / Anthropic model, or provider "mlx-omni").
 BUILTIN_MODELS: dict[str, dict] = {
+    # Qwen4-35B-A3B, measured on this M3 Max: 79-86 tok/s. Thinking off for step-by-step speed; "low" for writing
+    # routines (48 s for a 65-line program that won on the real page at the first attempt).
+    "qwen4": {"provider": "ollama", "model": "qwen4:35b-a3b-q4_K_M", "vision": True, "think": False},
+    "qwen4-think": {"provider": "ollama", "model": "qwen4:35b-a3b-q4_K_M", "vision": True, "think": "low",
+                    "max_tokens": 4000},
     "qwen3-vl-fast": {"provider": "ollama", "model": "qwen3-vl:30b-a3b-instruct-q4_K_M", "vision": True,
                       "coord_scale": 1000},
     "qwen3-vl": {"provider": "ollama", "model": "qwen3-vl:32b-instruct-q4_K_M", "vision": True, "coord_scale": 1000},
@@ -81,12 +86,16 @@ class Settings:
     coder_model: str = ""               # the "coder" role: writes routines; empty = same as deliberate
     automate_after: int = 8             # passes on one request before the coder is asked to write a routine
     routine_attempts: int = 3           # write + repair tries per routine
-    skill_max_actions: int = 400        # budget for one run of a saved skill
-    skill_max_seconds: float = 900.0
+    rethinks: int = 2                   # times per request the deliberate model is asked for advice when stuck
+    # A task runs until it is done or you stop it; what ends it early is lack of progress, not a count.
+    stall_actions: int = 30             # a skill stops after this many actions in a row change nothing on screen
+    stall_seconds: float = 600.0        # ... or when the screen has not changed for this long (0 = never)
+    skill_max_actions: int = 100_000    # safety valves for one run of a skill (0 = unlimited)
+    skill_max_seconds: float = 8 * 3600.0
     live_fps: float = 4.0
     live_screenshot_width: int = 768  # 1.2 s to first action vs 2.0 s at 1280 (measured, M3 Max)
     live_max_batch: int = 3
-    live_max_steps: int = 30
+    live_max_steps: int = 0             # passes per request (0 = unlimited; stalls are caught by the loop guard)
     max_steps: int = 40
     speed: str = "balanced"
     confirm: str = "risky"

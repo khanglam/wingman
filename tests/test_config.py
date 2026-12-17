@@ -6,7 +6,7 @@ from wingman.config import load_settings
 def test_builtin_defaults_without_a_file(tmp_path):
     s = load_settings_from(tmp_path, "")
     assert s.default_model == "qwen3-vl-fast" and s.live_model == "qwen3-vl-fast"
-    assert set(s.models) == {"qwen3-vl-fast", "qwen3-vl", "claude"}
+    assert set(s.models) == {"qwen4", "qwen4-think", "qwen3-vl-fast", "qwen3-vl", "claude"}
     assert s.profile().provider == "ollama"
     assert s.profile().base_url == "http://localhost:11434"
     assert s.profile("claude").api_key_env == "ANTHROPIC_API_KEY"

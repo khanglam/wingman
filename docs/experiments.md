@@ -165,3 +165,19 @@ to a routine all work on the real page. What fails is the end of the game: the m
 result messages, and a routine that waits forever or clicks a finished board was never stopped and repaired.
 Next: stall detection for routines that stop making progress (with or without actions), so the repair loop
 gets the texts that did appear.
+
+## Qwen4-35B-A3B (`qwen4:35b-a3b-q4_K_M`, Ollama 0.40.21, this M3 Max)
+
+- Speed, text only, warm: 79–86 tokens/s (45-token prompt read in 0.22 s). Thinking off and "low" were the same on
+  a trivial prompt.
+- With thinking left at the model's default, the routine reply held no program (the 2,500-token limit was
+  spent before any code). With `think: "low"` and a 4,000-token limit it works.
+- Coder, real bench page (tictactoe-random), first attempt, no repair: wrote a 65-line program in 48 s that parses
+  the squares from their names, wins or blocks when it can, prefers the centre and corners, detects the end of a
+  game from the board itself (not from a guessed message), starts a new game after a loss or a full board, and
+  gives up with a reason if the page stops responding. Run: **won the first game in 2.2 s with 3 clicks, 0 invalid
+  clicks**; the page's own report confirmed the win.
+- Same task with qwen3-vl-fast as coder: 3.5 s to write, guessed "You win", lost and hung (above).
+
+Verdict: Qwen4 with thinking "low" is the coder. Built-in profiles `qwen4` (thinking off) and `qwen4-think`
+(low) added. Not yet measured: Qwen4 as the step-by-step reactive brain with screenshots, and the harder tasks.
