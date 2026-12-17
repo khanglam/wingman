@@ -482,7 +482,7 @@ w.texts() -> list of str             every text on screen
 w.window() -> (x, y, w, h)           the app's window, in the same screen points as el.x / el.y
 w.pixel(x, y) -> (r, g, b)           colour at a screen point
 w.pixels(x, y, w, h) -> grid         grid.at(x, y) -> (r, g, b); grid.find_color((r, g, b)) -> [(x, y), ...];
-                                     grid.box((r, g, b)) -> (x, y, w, h) or None (colours match within tol=40)
+                                     grid.box((r, g, b)) -> (x, y, w, h) or None (colours match within tol=60)
 w.memory                             a dict kept between calls (e.g. the value seen last time, to spot a change)
 w.note("what I see")                 write down what you observe
 w.app() -> name of the app;  w.describe() -> the screen as text, one element per line
