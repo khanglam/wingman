@@ -27,6 +27,7 @@ learn = true
 # keep_runs = 50              # run logs kept under <home>/runs, one folder per task (0 = none)
 # live_max_batch = 6           # actions per reply (it stops early when the screen changes under it)
 # retry_temperature = 0.7      # the coder returned the same program: it is asked once more at this temperature
+# practice_confirm_runs = 2    # runs of each version per practice round, compared on average
 # practice_margin = 0.0       # `wingman practice` keeps a new version only if it scores more than this above the old one
 # score_from_screen = false   # practice: when a routine reports no score, the verifier may read one number off the final screen
 
