@@ -223,3 +223,16 @@ straight to a routine instead of 8 slow passes first.
 
 Next: print every element's state literally (empty value, checked or unchecked, current choice), order the prompt
 so the unchanging part is cached, and skip the screenshot when the element list is rich.
+
+### Full engine after persistence + lanes wiring (161f411), real pages, Qwen4 in every role, cold, routine after 2 passes
+
+| Task | Result (page's own reports) | Whole task | Notes |
+|---|---|---|---|
+| reaction | **success**: 10 of 10, 0 false starts, median 74 ms | 80 s | 17 s first pass (model load), then a routine was written and ran in 21 s. p90 is 3.4 s because one trial was clicked by the slow step loop before the routine existed. Skill saved. |
+| tictactoe (medium opponent) | **success**: won the first game, 4 moves, 0 invalid clicks | 213 s | Triage is not built yet but the first pass went straight to a routine. First program had a syntax error ("'(' was never closed", probably a cut-off reply), two repairs, then a 3.2 s winning run. Almost all the time was writing. Skill saved. |
+| whack | **failed the score**: 13 hits, 22 misses | 58 s | The step loop pressed Start, so the game ran for ~40 s while the routine was being written: 19 targets were missed before it started. Once running it hit 13 of the last 16 (median 177 ms). |
+
+Verdict: end to end through the engine, with a local model only, two of three tasks pass and all three produce a
+saved skill. The remaining loss is ordering: a real-time task must not be started by the step loop before its
+routine exists. Triage (routine first for loops and games) addresses that; writing time (40–150 s) is now the
+largest cost of a first run.
