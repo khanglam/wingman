@@ -489,16 +489,27 @@ class LiveSession:
         self._want_full = self.task_active
 
     def _watch(self, item: Watch) -> int:
-        """Set up a watcher in the background and end the task with a line saying what is being watched."""
+        """Set up a watcher in the background, only when you asked to be told or to react to something later. It
+        ends the task only when that is all you asked; something to do now still has to be done."""
         if self.watchers is None or self.skills.coder is None:
             self.recent.append("watch -> not done: watching is not set up here (it needs a coder model)")
             return 1
+        asked, only = self.skills.watch_asked()
+        if not asked:
+            self.log(f"   (no watcher: nobody asked to be told about {item.when!r})")
+            self.recent.append("watch -> not done: the user did not ask to be told about something later; do what "
+                               "they asked now")
+            return 1
         from wingman.live.watching import create_in_background
 
-        task = self.skills._task()
-        task.method, task.learnable = "watch", False
         create_in_background(self, self.watchers, self.skills.coder, item.when, item.then, self._last_app)
         said = f"I'll keep an eye out for: {item.when}" + (f", and then {item.then}" if item.then else "")
+        if not only:
+            self.log(f"👀 {said}")
+            self.recent.append(f"watch -> set up ({item.when}); the rest of the request still has to be done now")
+            return 1
+        task = self.skills._task()
+        task.method, task.learnable = "watch", False
         self._end_task(f"✅ {said}")  # spoken too, when spoken replies are on
         return 0
 

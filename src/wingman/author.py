@@ -124,7 +124,10 @@ Reply with one JSON object and nothing else:
 
 TRIAGE_SYSTEM = """Classify a computer task. Reply with one JSON object: {"kind": "steps", "reason": "..."}
 "steps": a few distinct actions (fill in a form, open a page, send a message, change a setting).
-"routine": a loop, a game, a reaction test, "until", "keep doing", "every time", or many similar items."""
+"routine": a loop, a game, a reaction test, "until", "keep doing", "every time", or many similar items.
+"watch": the user asks to be told, or to have something done, when something happens later ("tell me when the
+download finishes", "when a new email arrives, open it"). Doing something now is never "watch"."""
+TRIAGE_KINDS = ("steps", "routine", "watch")
 
 
 class AuthorError(RuntimeError):
@@ -364,13 +367,13 @@ def _strings_in(data) -> list[str]:
 
 
 def triage(client, request: str) -> tuple[str, str]:
-    """("steps" | "routine", reason). Anything unclear is "steps"."""
+    """("steps" | "routine" | "watch", reason). Anything unclear is "steps"."""
     reply = client.complete(TRIAGE_SYSTEM, f"TASK: {request}")
     reply = re.sub(r"<think>.*?</think>", "", reply, flags=re.DOTALL)
     data = _loose_json(reply)
     kind = str(data.get("kind") or "").strip().lower()
-    if kind not in ("steps", "routine"):
-        words = re.findall(r"\b(steps|routine)\b", reply.lower())
+    if kind not in TRIAGE_KINDS:
+        words = re.findall(r"\b(steps|routine|watch)\b", reply.lower())
         kind = words[0] if len(set(words)) == 1 else "steps"
     reason = " ".join(str(data.get("reason") or "").split())[:160]
     return kind, reason

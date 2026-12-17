@@ -103,6 +103,7 @@ class Task:
     routine_problem: str = ""             # why the last routine attempt failed, for advice when stuck
     unclean: str = ""                     # why its steps are not a clean demonstration to save as a macro
     triaged: bool = False
+    kinds: dict = field(default_factory=dict)  # request text -> its triage: steps, routine or watch
     prompt_cache: dict = field(default_factory=dict)  # app -> (lessons, skills) shown in its step prompts
     used_skills: list = field(default_factory=list)  # saved skills that ran (not one written in this task)
 
@@ -427,13 +428,29 @@ class SkillDriver:
         routine instead of spending slow passes first; "steps" (or any doubt) steps as usual."""
         task = self._task()
         task.triaged = True
+        task.kinds[task.goal] = kind = self._classify(task.goal)
+        return kind
+
+    def _classify(self, request: str) -> str:
         try:
-            kind, reason = author.triage(self.triager, task.goal)
+            kind, reason = author.triage(self.triager, request)
         except Exception as e:  # noqa: BLE001 - no triage: step as usual
             self.session.log(f"(skipped triage: {e})")
             return "steps"
         self.session.log(f"🧭 {kind}" + (f": {reason}" if reason else ""))
         return kind
+
+    def watch_asked(self) -> tuple[bool, bool]:
+        """(a request of this task asks to be told or to react when something happens later, every request does).
+        Each request is triaged once; the brain's wish to watch decides nothing."""
+        task = self._task()
+        if self.triager is None:
+            return False, False
+        for request in task.requests:  # each on its own: "do X, and tell me when Y" is not only a watch
+            if request not in task.kinds:
+                task.kinds[request] = self._classify(request)
+        verdicts = [task.kinds[r] for r in task.requests]
+        return "watch" in verdicts, bool(verdicts) and all(v == "watch" for v in verdicts)
 
     def run_skill(self, name: str, args: dict, skill: Skill | None = None) -> int:
         """Run a saved skill; its outcome goes into `recent` in words. Returns the actions it took."""
