@@ -14,6 +14,8 @@ live_max_steps = 0        # passes per request; 0 = until done or stuck
 confirm = "risky"         # risky | all | never
 speak = false             # speak short replies aloud
 learn = true
+# practice_margin = 0.0       # `wingman practice` keeps a new version only if it scores more than this above the old one
+# score_from_screen = false   # practice: when a routine reports no score, the verifier may read one number off the final screen
 
 # Override a built-in profile: only the keys you change.
 [models.qwen4-think]
