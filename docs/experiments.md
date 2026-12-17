@@ -677,3 +677,27 @@ the sentence for the model:
 
 Falling through to a real click is still the plan when the element has no press action at all (a canvas, a game
 board).
+
+## The coder's sampling settings (simulated catch, raw Ollama calls, 8,000-token limit)
+
+Wingman has been calling every model at temperature 0 with no other sampling setting. The probe on the simulated
+catch game showed a first program that stopped early, then three repair replies in a row cut off at the token
+limit, about two minutes each, yielding nothing.
+
+| Call | Thinking | Sampling | Seconds | Ended | Output tokens | Thinking (chars) | Program |
+|---|---|---|---|---|---|---|---|
+| first write | low | temperature 0 (as today) | 59 | stop | 3,805 | 11,172 | 72 lines |
+| first write | off | temperature 0 | 102 | **cut off** | 8,000 | 0 | 831 lines of runaway output |
+| repair | low | temperature 0 (as today) | 95 | stop | 6,385 | 20,328 | 91 lines |
+| repair | low | temperature 1.0, top_p 0.95 (the model card's thinking settings) | 140 | **cut off** | 8,000 | 30,952 | none |
+| repair | low | temperature 0.6, top_p 0.95 | 125 | **cut off** | 8,000 | 30,198 | none |
+| repair | off | temperature 0.7, top_p 0.8, presence_penalty 1.5 (the card's non-thinking settings) | **16** | stop | 874 | 0 | 89 lines |
+
+- "Low" thinking is not low on a repair: about 20,000 characters of thinking before 3,000 of code, and any
+  temperature above 0 pushed it past the limit with no code at all. The retry at temperature 0.7 added
+  yesterday for a repeated program would therefore burn two minutes and return nothing when the coder is the
+  thinking profile.
+- With thinking off, temperature 0 ran away (831 lines), but the model card's non-thinking sampling gave a
+  complete program in 16 s.
+- Not yet known: whether programs written without thinking are as good. Earlier, thinking off at temperature 0
+  solved 4 of 8 simulated runs against 6 of 8 with thinking; that comparison used the setting that runs away.
