@@ -17,7 +17,7 @@ from typing import Callable
 
 from wingman import author, grounding
 from wingman.models import was_cut_off
-from wingman.routines import RoutineResult, run_routine
+from wingman.routines import RoutineResult, drop_provided_imports, run_routine
 from wingman.world import Halt, World
 
 SAME_PROGRAM = "You returned exactly the same program as before. It fails for the reason below. Change it."
@@ -41,6 +41,7 @@ class Attempt:
     problem: str = ""
     usage: dict = field(default_factory=dict)  # the coder call's finish, tokens and seconds, as its client reports
     coder: str = "fast"  # which coder wrote it: "fast" or "deep"
+    dropped: list = field(default_factory=list)  # imports of what a routine already has, removed before running
 
 
 @dataclass
@@ -147,6 +148,7 @@ def develop(coder, goal: str, new_world: Callable[[dict | None], World], attempt
                 "actions": r.actions if r else 0, "seconds": round(r.seconds, 2) if r else 0.0,
                 "model_seconds": round(attempt.model_seconds, 2), "notes": list(world.notes[-10:]) if world else [],
                 "coder": attempt.coder, "coder_model": _name(deep if attempt.coder == "deep" else coder),
+                "dropped_imports": attempt.dropped,
                 **attempt.usage})
 
     def ask(client, temperature: float | None = None, fresh: bool = False) -> str:
@@ -229,7 +231,10 @@ def develop(coder, goal: str, new_world: Callable[[dict | None], World], attempt
             note(dev.attempts[-1], "no program")
             problem = f"{failed}. Reply with one ```python block that defines def run(w):"
             continue
-        attempt = Attempt(new, seconds, usage=usage, coder=which)
+        new, dropped = drop_provided_imports(new)
+        if dropped:
+            log(f"   (dropped {', '.join(dropped)}: already available to a routine)")
+        attempt = Attempt(new, seconds, usage=usage, coder=which, dropped=dropped)
         dev.attempts.append(attempt)
         insists = warned_now and previous is not None and same_program(new, previous)
         warned_now = False

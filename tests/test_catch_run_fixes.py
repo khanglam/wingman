@@ -253,3 +253,21 @@ def test_wingman_run_prints_the_run_folder_when_it_did_not_succeed(tmp_path, mon
     monkeypatch.setattr("wingman.live.console.Console.run_one", lambda self, request: {"success": False})
     assert cli.main(["run", "play", "catch", "--config", str(tmp_path / "c.toml")]) == 1
     assert "run log: " in capsys.readouterr().out and "20261217-101500-play-catch" in Engine.session.run_dir.name
+
+
+def test_the_pre_run_check_does_not_hold_the_guidances_own_button_names_against_a_program():
+    from wingman.develop import develop
+    from wingman.routines import validate
+    from wingman.sims import SimClock, TicTacToe
+
+    from fakes import make_world
+
+    game = TicTacToe(seed=3)
+    clock = SimClock()
+    restart = ('```python\ndef run(w):\n    again = w.find(role="Button", text="Play again") or '
+               'w.find(role="Button", text="New game")\n    w.done("ok")\n```')
+    dev = develop(FakeModel([restart]), "play tic tac toe as X until you win a game",
+                  lambda memory: make_world(game, clock=clock, memory=memory), 1)
+    assert dev.attempts[0].result is not None  # it ran: "Play again" is a name the guidance itself offered
+    pattern = author.RUNS_A_WHILE.split("exists:\n")[1]
+    validate(f"def run(w):\n{pattern}\n    w.done('x')\n")  # the line the guidance shows is a valid routine line

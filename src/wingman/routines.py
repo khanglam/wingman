@@ -167,6 +167,47 @@ def extract_code(reply: str) -> str:
     return code.strip() + "\n"
 
 
+# What the namespace already provides, per module (restricted_namespace): imports of these are dropped, not refused.
+PROVIDED = {
+    "math": {n for n in dir(math) if not n.startswith("_")} - {"factorial", "comb", "perm"},
+    "random": {"random", "choice", "randint", "shuffle", "sample", "uniform", "randrange"},
+    "re": {"search", "match", "fullmatch", "findall", "sub", "split", "IGNORECASE", "I"},
+    "itertools": {"product", "permutations", "combinations", "chain", "islice", "groupby", "accumulate"},
+    "collections": {"Counter", "defaultdict", "deque"},
+    "time": {"sleep", "time", "monotonic"},
+}
+
+
+def drop_provided_imports(code: str) -> tuple[str, list[str]]:
+    """(code, what was dropped): `import random`, `from collections import Counter` and the like name what the
+    routine already has, so they are removed (or turned into a plain assignment for an alias) instead of refusing
+    the program. Any other import is left for validate() to refuse. Line numbers stay as they were."""
+    try:
+        tree = ast.parse(code)
+    except SyntaxError:
+        return code, []
+    lines, dropped = code.split("\n"), []
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            if not all(a.name in PROVIDED for a in node.names):
+                continue
+            new = [f"{a.asname} = {a.name}" for a in node.names if a.asname and a.asname != a.name]
+        elif isinstance(node, ast.ImportFrom):
+            names = PROVIDED.get(node.module or "", set())
+            if node.level or not all(a.name in names for a in node.names):
+                continue
+            new = [f"{a.asname or a.name} = {node.module}.{a.name}" for a in node.names]
+        else:
+            continue
+        first, last = node.lineno - 1, node.end_lineno - 1
+        indent = lines[first][:len(lines[first]) - len(lines[first].lstrip())]
+        dropped.append(" ".join(" ".join(lines[first:last + 1]).split()))
+        lines[first] = indent + ("; ".join(new) if new else "pass")
+        for i in range(first + 1, last + 1):
+            lines[i] = ""
+    return "\n".join(lines), dropped
+
+
 def validate(code: str) -> ast.Module:
     if len(code) > MAX_CODE_CHARS:
         raise RoutineError(f"routine is too long ({len(code)} characters, limit {MAX_CODE_CHARS})")
@@ -410,6 +451,9 @@ def run_routine(code: str, world: World, compute_seconds: float | None = None) -
     def result(success: bool, summary: str, error: str = "", halted: bool = False) -> RoutineResult:
         return RoutineResult(success, summary, error, halted, world.actions, world.clock() - started)
 
+    code, dropped = drop_provided_imports(code)
+    for line in dropped:
+        world.trace.append(f"dropped {line!r}: already available")
     try:
         tree = validate(code)
     except RoutineError as e:
