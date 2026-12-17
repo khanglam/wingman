@@ -79,8 +79,9 @@ class HeadlessAgent:
             from wingman.live.screen_stream import ScreenStream
 
             screen = ScreenStream(fps=settings.live_fps).start()
-            if screen.wait_first_frame() is None:
-                raise HeadlessError("no screen frames (Screen Recording permission?)")
+            problem = first_frame_problem(screen)
+            if problem:
+                raise HeadlessError(problem)
         if observer is None:
             from wingman.perception import MacObserver
 
@@ -233,6 +234,28 @@ def _write_attempts(keep: Path) -> None:
         header += [f"# actions: {a.get('actions', 0)}, seconds: {a.get('seconds', 0)}, "
                    f"model seconds: {a.get('model_seconds', 0)}"]
         (folder / f"attempt-{i:02d}.py").write_text("\n".join(header) + "\n\n" + (a.get("code") or "") + "\n")
+
+
+def first_frame_problem(screen, timeout: float = 10.0, permitted=None) -> str:
+    """"" once the screen stream delivers a frame (waiting twice), else why it did not, in words: the capture's own
+    error, and the Screen Recording permission only when macOS says it is really off."""
+    for _ in range(2):  # a transient failure at startup has been seen twice in a row, then never again
+        if screen.wait_first_frame(timeout) is not None:
+            return ""
+    cause = getattr(screen, "last_error", "") or "the capture call returned nothing in time"
+    message = f"no screen frames after {2 * timeout:.0f}s: {cause}"
+    if not (permitted or _screen_recording_permitted)():
+        message += " (Screen Recording is off for this app: System Settings → Privacy & Security → Screen Recording)"
+    return message
+
+
+def _screen_recording_permitted() -> bool:
+    try:
+        import Quartz
+
+        return bool(Quartz.CGPreflightScreenCaptureAccess())
+    except Exception:  # noqa: BLE001 - cannot tell: do not blame the permission
+        return True
 
 
 def _real_frontmost() -> tuple[str, int | None]:

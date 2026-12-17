@@ -219,3 +219,23 @@ def test_bench_rejects_unknown_tasks_and_prints_table_and_compare(tmp_path, caps
     assert "| form | a | 1/1 |" in capsys.readouterr().out
     assert cmd_bench(bench_args(tmp_path, compare=["a", "b"])) == 0
     assert "fields_correct 5 -> 4" in capsys.readouterr().out
+
+
+def test_no_screen_frames_says_why_and_blames_the_permission_only_when_it_is_off():
+    from wingman.live.headless import first_frame_problem
+
+    class Screen:
+        def __init__(self, frames, error=""):
+            self.frames, self.last_error, self.waits = list(frames), error, []
+
+        def wait_first_frame(self, timeout=10.0):
+            self.waits.append(timeout)
+            return self.frames.pop(0) if self.frames else None
+
+    assert first_frame_problem(Screen([None, "frame"]), timeout=1, permitted=lambda: True) == ""  # retried once
+    s = Screen([], error="RuntimeError: CGWindowListCreateImage returned NULL")
+    assert first_frame_problem(s, timeout=10, permitted=lambda: True) == \
+        "no screen frames after 20s: RuntimeError: CGWindowListCreateImage returned NULL"
+    assert s.waits == [10, 10]
+    msg = first_frame_problem(Screen([]), timeout=10, permitted=lambda: False)
+    assert msg.startswith("no screen frames after 20s: the capture call returned nothing in time (Screen Recording is off")

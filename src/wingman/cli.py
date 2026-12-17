@@ -191,6 +191,7 @@ def cmd_live(args) -> int:
     from wingman.etiquette import ForegroundPolicy, UncoverPolicy, mac_executor
     from wingman.executor import DryRunExecutor
     from wingman.live.brains import make_brain
+    from wingman.live.headless import first_frame_problem
     from wingman.live.protocol import reactive_profile
     from wingman.live.ptt import PushToTalk
     from wingman.live.screen_stream import ScreenStream
@@ -221,8 +222,9 @@ def cmd_live(args) -> int:
     runner = ActionRunner(executor, confirm, s.confirm, host_app_pid(), capabilities=CapabilityStore(s.home))
     uncover = UncoverPolicy(s.uncover_target, ask=confirm, foreground=foreground)
     screen = ScreenStream(fps=s.live_fps).start()
-    if screen.wait_first_frame() is None:
-        print("wingman: no screen frames (Screen Recording permission?)", file=sys.stderr)
+    problem = first_frame_problem(screen)
+    if problem:
+        print(f"wingman: {problem}", file=sys.stderr)
         return 2
     (s.home / "live").mkdir(parents=True, exist_ok=True)
     run_log = RunLog(s.home / "live" / f"{time.strftime('%Y%m%d-%H%M%S')}.jsonl")
