@@ -39,7 +39,8 @@ from wingman.live.protocol import (EARLY_SAFE_KINDS, SCREEN_REPLACING_KINDS, Aut
 from wingman.live.screen_stream import ScreenStream
 from wingman.live.skill_driver import SkillDriver
 from wingman.memory import RunLog
-from wingman.perception import Element, Geometry, Observation, draw_marks, resize_to_width
+from wingman.perception import (CHOICE_ROLES, TEXT_INPUT_ROLES, Element, Geometry, Observation, draw_marks,
+                                resize_to_width)
 from wingman.runner import ActionRunner, resolve, succeeded
 from wingman.runs import run_dir, write_attempts
 from wingman.world import Halt
@@ -394,6 +395,8 @@ class LiveSession:
         look = asked = checked = False
         done_here: dict = {}  # actions already run in this reply -> the app's state before they ran
         plan_said = ""  # the plan this reply's check line wrote, for the bare-number safety net
+        failed, dropped = "", 0  # why an action of this reply was not carried out; the later ones not run
+        said = ""  # what it said to you (a say line), as opposed to asking with ask_user
         last_check = None  # this reply's check line
         last_target = None  # the element the last action of this reply went to, as planned
         wait_enabled = False  # it pressed a disabled control: wait for the screen to change before looking again
@@ -412,6 +415,9 @@ class LiveSession:
                     self.log(f"⏹  stopped mid-thought: {self._interrupt_reason()}")
                     break
                 item = parse_line(line)
+                if failed:  # one action was not carried out: everything after it in this reply rested on it
+                    dropped += isinstance(item, (Action, Invalid, Unknown, SkillCall, Automate, Watch))
+                    continue
                 if isinstance(item, Heard):
                     if not self.brain.hears_audio:
                         continue  # it was given your words as text; an echo adds nothing
@@ -441,9 +447,11 @@ class LiveSession:
                         break
                 elif isinstance(item, Invalid):
                     self.recent.append(f"{item.kind} -> not done: {item.error}")
+                    failed = item.error
                 elif isinstance(item, Unknown):
                     self.recent.append(f"{item.name} -> not done: that is not an action here (type into a field "
                                        "replaces what is in it)")
+                    failed = f"{item.name} is not an action here"
                 elif isinstance(item, Look):
                     look = not early
                     self._full_next = look and item.full
@@ -456,6 +464,7 @@ class LiveSession:
                     self.log(f"💬 {item.text}")
                     self.say(item.text)
                     asked = True
+                    said = item.text
                 elif isinstance(item, Action):
                     if early and item.kind not in EARLY_SAFE_KINDS:
                         break  # wait for the user to finish before doing anything that matters
@@ -483,7 +492,8 @@ class LiveSession:
                     if why_not:
                         self.recent.append(f"{item.kind} -> not done: {why_not}")
                         self.log(f"   (not done: {why_not})")
-                        break  # the rest of the reply may rest on the same misreading
+                        failed = why_not
+                        continue
                     if executed:  # the rest of the reply was planned on `obs`: go on only while that still holds
                         why, view = _batch_broken(item, obs, self.observer.observe(vision=False, pid=self.target_pid),
                                                   last_target)
@@ -528,9 +538,10 @@ class LiveSession:
                             done = True
                         break
                     self.log(f"▶ {said}  ({at:.1f}s)" + ("" if outcome == "ok" else f"  → {outcome}"))
-                    if refused:
+                    if not succeeded(outcome):
                         wait_enabled = refused == "disabled"
-                        break  # the rest was planned on that action working
+                        failed = outcome
+                        continue
                     if item.kind in SCREEN_REPLACING_KINDS:
                         break  # the rest of the batch was planned against a screen that is now gone
         except Exception as e:  # noqa: BLE001 - a failed pass must not kill the session
@@ -543,6 +554,10 @@ class LiveSession:
             self._record(early, started, first_line_at, executed, heard, done, raw, locals().get("prompt"),
                          ctx.token_estimate(system), stable_changed)
 
+        if dropped:
+            note = f"dropped {dropped} later action{'s' if dropped > 1 else ''}: they were planned on that one working"
+            self.log(f"   ({note})")
+            self.recent.append(f"(not run) {note}")
         self._consume_inputs(early, heard)
         if not early:
             self._after_reply(obs, last_check, executed or done or pending is not None or look or asked)
@@ -567,6 +582,13 @@ class LiveSession:
             self._retried_after_heard = False
             if look:
                 self._want_full = True  # it asked to see the screen: that is not doing nothing
+                return
+            if said and _claims_done(said, self.skills._task().goal):
+                # "The form has been submitted": a completion claim, checked like one, not a turn handed to you
+                if self._claim_complete(said, nothing_done=not self._task_actions):
+                    return
+                self._run_pending(REJECTED)
+                self._want_full = self.task_active and not self._interrupted()
                 return
             if asked:
                 self._end_task("💬 waiting for your answer")
@@ -866,45 +888,18 @@ class LiveSession:
         """The brain's reply. The stable part of the prompt goes separately when the brain takes it, so it is read
         once and later passes resume from it (qwen4: first text 5.3 s -> 2.1 s, measured); else all as one text.
         After a reply with no action line the retry is sampled warmer (the reactive profile does not think, so
-        retry_temperature is safe), and after a reply cut off at the output cap it gets twice the room."""
-        if (self.nudge or self._cut) and (direct := self._direct_stream(system, ctx, image)) is not None:
-            return direct
+        retry_temperature is safe), and after a reply cut off at the output cap it gets twice the room: per call,
+        for a brain that takes temperature / max_tokens."""
+        kwargs = {}
+        params = _params(self.brain.stream)
+        if self.nudge and "temperature" in params and not self.brain.profile.think:
+            kwargs["temperature"] = self.s.retry_temperature
+        if self._cut and "max_tokens" in params:
+            kwargs["max_tokens"] = max(self.brain.profile.max_tokens, 1) * 2
         stable = ctx.stable_text()
         if stable and _takes_stable(self.brain.stream):
-            return self.brain.stream(system, ctx.volatile_text(), image, audio, self.cancel, stable=stable)
-        return self.brain.stream(system, ctx.render(), image, audio, self.cancel)
-
-    def _direct_stream(self, system: str, ctx, image):
-        """The brain's own client called with this pass's temperature and output cap, when it takes them (the brain
-        wrapper passes neither); None to use the brain as usual."""
-        client = getattr(self.brain, "client", None)
-        stream = getattr(client, "stream", None)
-        try:
-            params = inspect.signature(stream).parameters if stream is not None else {}
-        except (TypeError, ValueError):
-            params = {}
-        if "temperature" not in params or "cancel" not in params:
-            return None
-        from dataclasses import replace
-
-        from wingman.perception import to_jpeg
-
-        temperature = self.s.retry_temperature if self.nudge and not client.profile.think else None
-        profile = client.profile
-        if self._cut:
-            client.profile = replace(profile, max_tokens=max(profile.max_tokens, 1) * 2)
-        stable = ctx.stable_text()
-        kwargs = {"stable": stable} if stable and "stable" in params else {}
-        text = ctx.volatile_text() if kwargs else ctx.render()
-
-        def run():
-            try:
-                yield from stream(system, text, to_jpeg(image) if image is not None else None, self.cancel,
-                                  temperature=temperature, **kwargs)
-            finally:
-                client.profile = profile
-
-        return run()
+            return self.brain.stream(system, ctx.volatile_text(), image, audio, self.cancel, stable=stable, **kwargs)
+        return self.brain.stream(system, ctx.render(), image, audio, self.cancel, **kwargs)
 
     def _record(self, early, started, first_line_at, executed, heard, done, raw, prompt=None, tokens=None,
                 stable_changed=None) -> None:
@@ -917,6 +912,13 @@ class LiveSession:
                                 "output_tokens": getattr(usage, "output_tokens", None),
                                 "finish": getattr(usage, "finish", None), "nudged": bool(self.nudge),
                                 "stable_changed": stable_changed})
+
+
+def _params(fn) -> set[str]:
+    try:
+        return set(inspect.signature(fn).parameters)
+    except (TypeError, ValueError):
+        return set()
 
 
 def _takes_stable(stream) -> bool:
@@ -982,8 +984,14 @@ def _shows_text(el: Element, label: str) -> bool:
     return any(t.lower() == want for t in _texts_of(el))
 
 
-def _labelled(obs: Observation, label: str) -> list[Element]:
-    """The elements a label names: exact text first, then any case, then a text that starts with it."""
+# What each kind of action can act on: a label resolves to those first, so a form's caption and its field, which
+# share a text, resolve to the field without asking for a number.
+ACTS_ON = {"type": TEXT_INPUT_ROLES, "select": CHOICE_ROLES | {"AXComboBox", "AXList", "AXMenuButton"},
+           "adjust": {"AXSlider", "AXIncrementor"}}
+
+
+def _matching(obs: Observation, label: str) -> list[Element]:
+    """The elements whose text matches a label: exact first, then any case, then a text that starts with it."""
     want = " ".join(label.split())
     named = [(e, _texts_of(e)) for e in obs.elements]
     for match in (lambda t: t == want, lambda t: t.lower() == want.lower(),
@@ -994,6 +1002,39 @@ def _labelled(obs: Observation, label: str) -> list[Element]:
     return []
 
 
+def _captioned(obs: Observation, caption: Element, roles: set) -> Element | None:
+    """The control a caption names when the control has no label of its own: on the same row to its right, or
+    directly below it, nearest first."""
+    cx, cy = caption.center
+    best, best_d = None, None
+    for e in obs.elements:
+        if e.role not in roles or e.label.strip():
+            continue
+        ex, ey = e.center
+        same_row = abs(ey - cy) <= max(caption.h, e.h) / 2 and e.x >= caption.x
+        below = 0 <= e.y - (caption.y + caption.h) <= 60 and e.x < caption.x + caption.w and caption.x < e.x + e.w
+        if same_row or below:
+            d = (ex - cx) ** 2 + (ey - cy) ** 2
+            if best_d is None or d < best_d:
+                best, best_d = e, d
+    return best
+
+
+def _labelled(obs: Observation, label: str, kind: str = "click") -> list[Element]:
+    """The elements a label names for this kind of action: those it can act on (fields for type, pop-ups for
+    select, pressable elements for a click) before anything else; through a caption to an unlabelled control."""
+    hits = _matching(obs, label)
+    roles = ACTS_ON.get(kind)
+    if roles is None:  # click and its kin: pressable before static text
+        pressable = [e for e in hits if e.interactive]
+        return pressable or hits
+    fitting = [e for e in hits if e.role in roles]
+    if fitting:
+        return fitting
+    through = [c for c in (_captioned(obs, h, roles) for h in hits) if c is not None]
+    return list({c.id: c for c in through}.values()) or hits
+
+
 def _by_label(item: Action, obs: Observation) -> tuple[str, str]:
     """Point at a target by its text ("label"), the number only where text cannot do it: small models confuse
     neighbouring numbers. Returns (a note for WHAT YOU DID when the number was overruled, why it was not done);
@@ -1001,7 +1042,7 @@ def _by_label(item: Action, obs: Observation) -> tuple[str, str]:
     if not item.label or item.kind not in POINTER_KINDS | {"type", "select", "adjust"}:
         return "", ""
     named = obs.element(item.element) if item.element is not None else None
-    hits = _labelled(obs, item.label)
+    hits = _labelled(obs, item.label, item.kind)
     if named is not None and any(e.id == named.id for e in hits):
         return "", ""  # the number agrees with the label, or picks one of several that show it
     was = f'element {item.element} is "{(_texts_of(named) or [""])[0][:40]}"' if named is not None else ""
@@ -1021,6 +1062,15 @@ def _by_label(item: Action, obs: Observation) -> tuple[str, str]:
 # click / press / tap / choose, only when exactly one element shows it, only for the reply's first action.
 PLAN_TARGET = re.compile(r"\b(?:click|press|tap|choose)\s+(?:on\s+)?(?:the\s+)?[\"'“‘]?([A-Za-z0-9]+)[\"'”’]?"
                          r"(?=[\s,.;:!]|$)", re.IGNORECASE)
+
+
+QUESTION = re.compile(r"^\s*(what|which|who|whom|whose|where|when|why|how|is|are|was|were|does|do|did|can|could|"
+                      r"will|would|should|tell me|show me|find out)\b", re.IGNORECASE)
+
+
+def _claims_done(said: str, request: str) -> bool:
+    """A say line that reports the work as done rather than asking something or answering your question."""
+    return "?" not in said and not request.strip().endswith("?") and not QUESTION.match(request)
 
 
 def _plan_element(obs: Observation, plan: str) -> Element | None:
@@ -1084,8 +1134,8 @@ def _batch_broken(item: Action, planned: Observation, view: Observation, last_ta
     if last_target is not None and _found(view, last_target) is None:
         return "the last action changed what it acted on", view
     if item.element is not None:
-        target = planned.element(item.element)
-        if target is None or _found(view, target) is None:
+        target = planned.element(item.element)  # None: never on screen, which the runner reports as not done
+        if target is not None and _found(view, target) is None:
             return f"[{item.element}] is no longer where it was", view
     return "", view
 

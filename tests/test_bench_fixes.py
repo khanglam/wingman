@@ -91,8 +91,8 @@ def test_a_second_check_line_ends_the_reply(tmp_path):
 def test_a_repeated_action_in_one_reply_is_dropped_and_unknown_actions_are_reported(tmp_path):
     app = form_app()
     sess, brain, logs = live_session(tmp_path, [
-        [{"action": "triple_click", "element": 1}, {"action": "type", "text": "Hi", "element": 1},
-         {"action": "type", "text": "Hi", "element": 1}],
+        [{"action": "type", "text": "Hi", "element": 1}, {"action": "type", "text": "Hi", "element": 1},
+         {"action": "triple_click", "element": 1}],
         [{"action": "done", "summary": "x", "success": False}]], app)
     sess.submit_text("say hi")
     run_until_idle(sess)

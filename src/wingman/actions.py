@@ -165,8 +165,8 @@ def parse_action(raw: str) -> Action:
         a.text = data["text"]
         a.append = data.get("append") is True
     elif kind == "select":
-        if a.element is None or not isinstance(data.get("text"), str) or not data["text"].strip():
-            raise ActionParseError('select needs "element" and the option\'s "text"')
+        if (a.element is None and not a.label) or not isinstance(data.get("text"), str) or not data["text"].strip():
+            raise ActionParseError('select needs "label" (or "element") and the option\'s "text"')
         a.text = data["text"]
     elif kind == "key":
         if not data.get("keys"):
