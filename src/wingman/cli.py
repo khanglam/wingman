@@ -1,0 +1,279 @@
+"""wingman run "goal" | wingman chat | wingman listen | wingman doctor | wingman models"""
+
+from __future__ import annotations
+
+import argparse
+import queue
+import sys
+from pathlib import Path
+
+from wingman.config import CONFIRM_MODES, SPEEDS, Settings, load_settings
+
+
+def _common(p: argparse.ArgumentParser) -> None:
+    p.add_argument("-m", "--model", help="model profile to use (see: wingman models)")
+    p.add_argument("--config", type=Path, help="TOML config file (default ~/.config/wingman/config.toml)")
+    p.add_argument("--max-steps", type=int)
+    p.add_argument("--speed", choices=list(SPEEDS), help="pause after each action: deliberate 1s, balanced 0.5s, fast 0.2s")
+    p.add_argument("--confirm", choices=CONFIRM_MODES, help="which actions need your OK (default: risky)")
+    p.add_argument("--dry-run", action="store_true", help="decide but don't act: print what it would do")
+    p.add_argument("--no-learn", action="store_true", help="don't read or write lessons")
+
+
+def build_parser() -> argparse.ArgumentParser:
+    ap = argparse.ArgumentParser(prog="wingman", description="A local, model-agnostic computer-use agent for macOS.")
+    sub = ap.add_subparsers(dest="cmd", required=True)
+    run = sub.add_parser("run", help="do one task and exit")
+    run.add_argument("goal", nargs="+")
+    _common(run)
+    run.add_argument("--voice", action="store_true", help="steer the run by voice")
+    chat = sub.add_parser("chat", help="type goals one after another; /model to switch models")
+    _common(chat)
+    chat.add_argument("--voice", action="store_true", help="steer runs by voice")
+    listen = sub.add_parser("listen", help="hands-free: speak goals and steer by voice")
+    _common(listen)
+    live = sub.add_parser("live", help="Skydive-style live session: talk (or type) and it works while you watch")
+    _common(live)
+    live.add_argument("--terminal", action="store_true", help="no panel: type in this terminal, hold right ⌥ to talk")
+    live.add_argument("--say", action="store_true", help="speak replies aloud (terminal mode)")
+    doc = sub.add_parser("doctor", help="check macOS permissions and model availability")
+    doc.add_argument("--config", type=Path)
+    mod = sub.add_parser("models", help="list model profiles and whether each is reachable")
+    mod.add_argument("--config", type=Path)
+    return ap
+
+
+def _settings(args) -> Settings:
+    s = load_settings(args.config)
+    for attr in ("max_steps", "speed", "confirm"):
+        if getattr(args, attr, None) is not None:
+            setattr(s, attr, getattr(args, attr))
+    if getattr(args, "no_learn", False) or getattr(args, "dry_run", False):
+        s.learn = False  # a dry run never changes the screen, so its "lessons" would be wrong
+    if getattr(args, "model", None):
+        s.profile(args.model)
+        s.default_model = args.model
+    s.validate()
+    return s
+
+
+def _build_agent(s: Settings, args, updates: queue.Queue, ask):
+    from wingman.agent import Agent
+    from wingman.control import Control
+    from wingman.executor import DryRunExecutor, MacExecutor
+    from wingman.memory import Memory
+    from wingman.perception import MacObserver, host_app_pid
+    from wingman.safety import ask_dialog
+
+    control = Control()
+    if not control.start():
+        print("⚠️  Input watcher is off (grant Input Monitoring to your terminal): double-Esc and mouse takeover "
+              "won't work. Ctrl+C in this terminal still stops a run.")
+    executor = DryRunExecutor() if args.dry_run else MacExecutor(on_acting=control.mark_acting)
+    agent = Agent(
+        settings=s,
+        observer=MacObserver(s.screenshot_width, s.max_elements),
+        executor=executor,
+        control=control,
+        memory=Memory(s.home),
+        confirm=control.confirm_via(ask_dialog),
+        ask=ask,
+        updates=updates,
+        host_pid=host_app_pid(),
+    )
+    return agent, control
+
+
+def _start_voice(s: Settings, control, heard: queue.Queue):
+    from wingman.voice import VoiceListener
+
+    v = VoiceListener(on_text=heard.put, on_stop=control.killed.set, on_pause=control.paused.set, model=s.voice_model)
+    v.start()
+    return v
+
+
+def cmd_run(args) -> int:
+    s = _settings(args)
+    heard: queue.Queue = queue.Queue()
+    agent, control = _build_agent(s, args, heard, ask=input)
+    if args.voice:
+        _start_voice(s, control, heard)
+    return 0 if agent.run(" ".join(args.goal)).success else 1
+
+
+def cmd_chat(args) -> int:
+    s = _settings(args)
+    heard: queue.Queue = queue.Queue()
+    agent, control = _build_agent(s, args, heard, ask=input)
+    if args.voice:
+        _start_voice(s, control, heard)
+    print(f"Wingman chat · model: {agent.model_name} · /model NAME, /models, /quit · double-Esc stops a run")
+    while True:
+        try:
+            line = input("\nwingman> ").strip()
+        except (EOFError, KeyboardInterrupt):
+            print()
+            return 0
+        if not line:
+            continue
+        if line in ("/quit", "/q", "/exit"):
+            return 0
+        if line == "/models":
+            print(", ".join(sorted(s.models)) + f"   (current: {agent.model_name})")
+            continue
+        if line.startswith("/model"):
+            try:
+                agent.switch_model(line.removeprefix("/model").strip())
+            except KeyError as e:
+                print(e)
+            continue
+        agent.run(line)
+
+
+def cmd_listen(args) -> int:
+    from wingman.voice import say
+
+    s = _settings(args)
+    heard: queue.Queue = queue.Queue()
+
+    def ask(prompt: str) -> str:
+        say(prompt.strip("❓> \n").split("\n")[0])
+        try:
+            return heard.get(timeout=45)
+        except queue.Empty:
+            return input(prompt)
+
+    agent, control = _build_agent(s, args, heard, ask=ask)
+    _start_voice(s, control, heard)
+    print(f"Wingman listening · model: {agent.model_name} · say a task · Ctrl+C to quit")
+    try:
+        while True:
+            goal = heard.get()
+            result = agent.run(goal)
+            say(result.summary)
+    except KeyboardInterrupt:
+        print()
+        return 0
+
+
+def cmd_live(args) -> int:
+    import threading
+    import time
+
+    from wingman.control import Control
+    from wingman.executor import DryRunExecutor, MacExecutor
+    from wingman.live.brains import make_brain
+    from wingman.live.ptt import PushToTalk
+    from wingman.live.screen_stream import ScreenStream
+    from wingman.live.session import LiveSession
+    from wingman.memory import RunLog
+    from wingman.perception import MacObserver, host_app_pid
+    from wingman.runner import ActionRunner
+    from wingman.safety import ask_dialog
+
+    s = _settings(args)
+    if not args.terminal:
+        from wingman.live.app import run_panel_app
+
+        return run_panel_app(s, args.model, args.dry_run)
+    profile = s.profile(args.model or s.live_model)
+    brain = make_brain(profile)
+    if hasattr(brain, "load"):
+        brain.load()
+
+    control = Control(moves_pause=False)
+    if not control.start():
+        print("⚠️  Input watcher is off (grant Input Monitoring): double-Esc and takeover-pause won't work.")
+    executor = DryRunExecutor() if args.dry_run else MacExecutor(on_acting=control.mark_acting)
+    runner = ActionRunner(executor, control.confirm_via(ask_dialog), s.confirm, host_app_pid())
+    screen = ScreenStream(fps=s.live_fps).start()
+    if screen.wait_first_frame() is None:
+        print("wingman: no screen frames (Screen Recording permission?)", file=sys.stderr)
+        return 2
+    (s.home / "live").mkdir(parents=True, exist_ok=True)
+    run_log = RunLog(s.home / "live" / f"{time.strftime('%Y%m%d-%H%M%S')}.jsonl")
+    say = None
+    if args.say:
+        from wingman.voice import say
+
+    session = LiveSession(s, brain, screen, MacObserver(s.screenshot_width, s.max_elements), runner, control,
+                          say=say, run_log=run_log)
+    if brain.hears_audio:
+        ptt = PushToTalk(session.on_speech_start, session.on_speech_partial, session.on_speech_end)
+        control.on_talk_key = lambda down: ptt.press() if down else ptt.release()
+
+    stop = threading.Event()
+
+    def read_keyboard() -> None:
+        while not stop.is_set():
+            try:
+                line = input()
+            except EOFError:
+                return  # no keyboard (e.g. stdin closed): keep running on voice; Ctrl+C still quits
+            if line.strip() in ("/quit", "/q", "/exit"):
+                stop.set()
+            elif line.strip():
+                session.submit_text(line.strip())
+            else:
+                session.resume()
+
+    threading.Thread(target=read_keyboard, name="wingman-keyboard", daemon=True).start()
+    hearing = "hold right ⌥ to talk, or type" if brain.hears_audio else "type"
+    print(f"Wingman live · brain: {profile.name} ({profile.model}) · {hearing} · Esc Esc stops a task · "
+          f"move the mouse to take over, Enter to resume · /quit")
+    try:
+        session.run_forever(stop)
+    except KeyboardInterrupt:
+        print()
+    finally:
+        screen.stop()
+        control.stop()
+    return 0
+
+
+def cmd_doctor(args) -> int:
+    import Quartz
+    from ApplicationServices import AXIsProcessTrusted
+
+    from wingman.control import Control
+    from wingman.models import check_reachable
+
+    ok = True
+
+    def line(good: bool, what: str, fix: str = "") -> None:
+        nonlocal ok
+        ok &= good
+        print(f"{'✅' if good else '❌'} {what}" + ("" if good else f"\n   → {fix}"))
+
+    fix_where = "System Settings → Privacy & Security → {} → enable your terminal app, then restart it"
+    line(bool(AXIsProcessTrusted()), "Accessibility (read UI, click, type)", fix_where.format("Accessibility"))
+    line(bool(Quartz.CGPreflightScreenCaptureAccess()), "Screen Recording (screenshots)", fix_where.format("Screen Recording"))
+    c = Control()
+    line(c.start(), "Input Monitoring (double-Esc to stop, pause on takeover)", fix_where.format("Input Monitoring"))
+    c.stop()
+    s = load_settings(args.config)
+    status = check_reachable(s.profile())
+    line(status == "ready" or status.startswith("API key"), f"default model {s.default_model}: {status}",
+         "pick another with --model, or fix the profile in your config")
+    return 0 if ok else 1
+
+
+def cmd_models(args) -> int:
+    from wingman.models import check_reachable
+
+    s = load_settings(args.config)
+    for name, p in sorted(s.models.items()):
+        mark = "*" if name == s.default_model else " "
+        kind = "vision" if p.vision else "text-only"
+        print(f"{mark} {name:<12} {p.provider:<9} {p.model:<22} {kind:<9}  {check_reachable(p)}")
+    return 0
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = build_parser().parse_args(argv)
+    try:
+        return {"run": cmd_run, "chat": cmd_chat, "listen": cmd_listen, "live": cmd_live, "doctor": cmd_doctor,
+                "models": cmd_models}[args.cmd](args)
+    except (KeyError, ValueError, FileNotFoundError, RuntimeError) as e:
+        print(f"wingman: {e}", file=sys.stderr)
+        return 2

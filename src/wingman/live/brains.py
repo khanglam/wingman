@@ -1,0 +1,92 @@
+"""Live brains: models that stream their answer token by token and can be cancelled mid-sentence.
+
+- OmniMLXBrain: Qwen3-Omni (or another audio+vision model) running locally on the Apple GPU through mlx-vlm.
+  It hears your voice directly; no transcription step.
+- ClientBrain:  wraps any step-mode profile (Ollama, OpenAI-compatible, Anthropic). It cannot hear, so live
+  mode feeds it typed input only. Useful for comparing brains, not for voice.
+"""
+
+from __future__ import annotations
+
+import threading
+import time
+from typing import Iterator, Protocol
+
+import numpy as np
+from PIL import Image
+
+from wingman.config import ModelProfile
+
+
+class LiveBrain(Protocol):
+    profile: ModelProfile
+    hears_audio: bool
+
+    def stream(self, system: str, prompt: str, image: Image.Image | None, audio: np.ndarray | None,
+               cancel: threading.Event) -> Iterator[str]: ...
+
+
+class OmniMLXBrain:
+    hears_audio = True
+
+    def __init__(self, profile: ModelProfile, log=print):
+        self.profile = profile
+        self.log = log
+        self._model = None
+        self._processor = None
+        self._lock = threading.Lock()
+
+    def load(self) -> None:
+        if self._model is not None:
+            return
+        from mlx_vlm import load
+
+        started = time.monotonic()
+        self.log(f"🧠 loading {self.profile.model} ...")
+        self._model, self._processor = load(self.profile.model)
+        if hasattr(self._model, "disable_talker"):
+            self._model.disable_talker()  # we only need text out; the speech generator costs memory and time
+        self.log(f"🧠 ready in {time.monotonic() - started:.0f}s")
+
+    def stream(self, system: str, prompt: str, image: Image.Image | None, audio: np.ndarray | None,
+               cancel: threading.Event) -> Iterator[str]:
+        from mlx_vlm import apply_chat_template, stream_generate
+
+        self.load()
+        images = [image] if image is not None else None
+        audios = [audio] if audio is not None else None
+        messages = [{"role": "system", "content": system}, {"role": "user", "content": prompt}]
+        formatted = apply_chat_template(self._processor, self._model.config, messages,
+                                        num_images=len(images or []), num_audios=len(audios or []))
+        with self._lock:  # one generation at a time on the GPU
+            for result in stream_generate(self._model, self._processor, formatted, image=images, audio=audios,
+                                          max_tokens=self.profile.max_tokens, temperature=self.profile.temperature):
+                if cancel.is_set():
+                    return
+                if result.text:
+                    yield result.text
+
+
+class ClientBrain:
+    """A non-streaming step-mode model used as a live brain: the whole reply arrives at once."""
+
+    hears_audio = False
+
+    def __init__(self, client):
+        self.client = client
+        self.profile = client.profile
+
+    def stream(self, system, prompt, image, audio, cancel) -> Iterator[str]:
+        from wingman.perception import to_jpeg
+
+        text = self.client.complete(system, prompt, to_jpeg(image) if image is not None else None)
+        if not cancel.is_set():
+            yield text
+
+
+def make_brain(profile: ModelProfile, log=print) -> LiveBrain:
+    if profile.provider == "mlx-omni":
+        return OmniMLXBrain(profile, log)
+    from wingman.models import make_client
+
+    return ClientBrain(make_client(profile))

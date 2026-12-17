@@ -1,0 +1,41 @@
+[project]
+name = "wingman"
+version = "0.1.0"
+description = "A local, model-agnostic computer-use agent for macOS: it sees your screen, clicks and types, and you can interrupt it at any time."
+readme = "README.md"
+requires-python = ">=3.11"
+dependencies = [
+    "httpx>=0.27",
+    "numpy>=1.26",
+    "pillow>=10.1",
+    "pyobjc-framework-Quartz>=10.3",
+    "pyobjc-framework-ApplicationServices>=10.3",
+    "pyobjc-framework-Cocoa>=10.3",
+]
+
+[project.optional-dependencies]
+voice = [
+    "numpy>=1.26",
+    "sounddevice>=0.4.6",
+    "mlx-whisper>=0.4",
+]
+local-omni = [
+    "mlx-vlm>=0.8.5",
+    "sounddevice>=0.4.6",
+]
+
+[project.scripts]
+wingman = "wingman.cli:main"
+
+[dependency-groups]
+dev = ["pytest>=8"]
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/wingman"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

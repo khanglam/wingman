@@ -1,0 +1,132 @@
+"""What the live brain is told, and how its streamed output becomes actions while it is still being written.
+
+The brain writes JSON Lines: one object per line. Each line is parsed and executed as soon as its newline
+arrives, so the first action runs while the model is still writing the second.
+"""
+
+from __future__ import annotations
+
+import json
+from dataclasses import dataclass, field
+from typing import Iterable, Iterator
+
+from wingman.actions import Action, ActionParseError, parse_action
+
+LIVE_SYSTEM = """You are Wingman, a live assistant that operates this Mac for the user while they watch.
+You see the current screen{vision_note} and a numbered list of on-screen UI elements. {audio_note}
+
+Write ONE JSON object per line, no other text. Each line is executed the moment you finish it.
+First, if there is new speech from the user, write what they said:
+{{"heard": "<their words>"}}
+Then the next actions, in order. Write only actions you can do without seeing their result first
+(at most {max_batch}). You will see the screen again right after they run.
+
+{{"action": "click", "element": 12}}
+{{"action": "click", "x": 640, "y": 300}}{coord_note}
+{{"action": "double_click", "element": 5}}
+{{"action": "right_click", "element": 5}}
+{{"action": "type", "text": "hello", "element": 3}}   ("element" optional: clicked first; "\\n" = Return)
+{{"action": "key", "keys": "cmd+n"}}   (return, esc, tab, space, delete, arrows, cmd/shift/alt/ctrl+<key>)
+{{"action": "scroll", "dy": -5}}   (negative = down)
+{{"action": "open_app", "app": "Notes"}}
+{{"action": "open_url", "url": "https://example.com"}}
+{{"action": "wait", "seconds": 1}}
+{{"action": "say", "text": "short reply to the user"}}   (answers, or a question if you are stuck)
+{{"action": "done", "summary": "what you did", "success": true}}
+
+Rules:
+- Prefer element ids, keyboard shortcuts and open_app/open_url. Check the screen confirms your last actions worked.
+- The newest thing the user said always wins. If they correct you, follow the correction.
+- Add "risky": true to anything hard to undo (send, delete, buy, submit, post).
+- Never type passwords or payment details.
+- When the user's request is complete, write a done line. If there is nothing to do, write nothing."""
+
+EARLY_SAFE_KINDS = {"open_app", "open_url", "wait"}  # allowed while the user is still talking (plus "say")
+SCREEN_REPLACING_KINDS = {"open_app", "open_url"}   # what comes after these must be planned on the new screen
+
+
+def live_system_prompt(vision: bool, hears_audio: bool, coord_scale: int, max_batch: int) -> str:
+    if not vision:
+        coord_note = "   (needs a screenshot: you have none, use element ids)"
+    elif coord_scale:
+        coord_note = f"   (x, y on a 0-{coord_scale} grid over the screenshot)"
+    else:
+        coord_note = "   (x, y = screenshot pixels)"
+    return LIVE_SYSTEM.format(
+        vision_note=", with element ids drawn on it" if vision else " as a list of elements",
+        audio_note=("You also hear the user's newest speech as audio." if hears_audio
+                    else "The user's newest words are given as text."),
+        coord_note=coord_note,
+        max_batch=max_batch,
+    )
+
+
+@dataclass
+class LiveContext:
+    requests: list[str] = field(default_factory=list)  # what the user asked, oldest first (text)
+    recent: list[str] = field(default_factory=list)    # what Wingman did recently, with outcomes
+    app: str = ""
+    elements: list[str] = field(default_factory=list)
+    new_speech_text: str | None = None  # typed input, or speech for brains that cannot hear
+    new_speech_audio: bool = False      # the user's newest speech is attached as audio
+    speech_in_progress: bool = False
+    screen_size: tuple[int, int] | None = None
+
+    def render(self) -> str:
+        parts = []
+        if self.requests:
+            parts.append("WHAT THE USER ASKED (oldest first):\n" + "\n".join(f"- {r}" for r in self.requests[-8:]))
+        if self.new_speech_text:
+            parts.append(f"NEW FROM THE USER: {self.new_speech_text}")
+        if self.new_speech_audio and not self.speech_in_progress:
+            parts.append('NEW SPEECH FROM THE USER IS ATTACHED AS AUDIO. Your first line must be {"heard": "<their exact words>"}.')
+        if self.speech_in_progress:
+            parts.append("The user is STILL SPEAKING. Only open_app / open_url / wait / say for now, if clearly useful.")
+        parts.append(f"FRONTMOST APP: {self.app or 'unknown'}")
+        parts.append("UI ELEMENTS:\n" + ("\n".join(self.elements) if self.elements else "(none readable)"))
+        if self.screen_size:
+            parts.append(f"SCREENSHOT: {self.screen_size[0]}x{self.screen_size[1]} px")
+        parts.append("RECENTLY DONE:\n" + ("\n".join(self.recent[-10:]) if self.recent else "(nothing yet)"))
+        return "\n\n".join(parts)
+
+
+@dataclass
+class Heard:
+    text: str
+
+
+@dataclass
+class Say:
+    text: str
+
+
+def lines(chunks: Iterable[str]) -> Iterator[str]:
+    """Reassemble streamed text chunks into complete lines, yielding each as soon as its newline arrives."""
+    buf = ""
+    for chunk in chunks:
+        buf += chunk
+        while "\n" in buf:
+            line, buf = buf.split("\n", 1)
+            if line.strip():
+                yield line.strip()
+    if buf.strip():
+        yield buf.strip()
+
+
+def parse_line(line: str) -> Action | Heard | Say | None:
+    """One streamed line -> an action, a transcript, a reply to the user, or None (noise, fences, prose)."""
+    line = line.strip().strip(",")
+    if not line.startswith("{"):
+        return None
+    try:
+        data = json.loads(line)
+    except json.JSONDecodeError:
+        return None
+    if isinstance(data, dict) and "heard" in data and "action" not in data:
+        return Heard(str(data["heard"]).strip())
+    if isinstance(data, dict) and data.get("action") == "say":
+        return Say(str(data.get("text", "")).strip())
+    try:
+        return parse_action(line)
+    except ActionParseError:
+        return None
