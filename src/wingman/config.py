@@ -95,6 +95,7 @@ class Settings:
     verify_model: str = ""              # is it really done? empty = the deliberate model
     automate_after: int = 8             # passes on one request before the coder is asked to write a routine
     routine_attempts: int = 3           # write + repair tries per routine
+    retry_temperature: float = 0.7      # the coder returned the same program: it is asked once more at this
     rethinks: int = 2                   # times per request the deliberate model is asked for advice when stuck
     # A task runs until it is done or you stop it; what ends it early is lack of progress, not a count.
     stall_actions: int = 8              # a skill stops after this many actions in a row change nothing on screen
@@ -109,7 +110,7 @@ class Settings:
     skill_max_seconds: float = 8 * 3600.0
     live_fps: float = 4.0
     live_screenshot_width: int = 768  # 1.2 s to first action vs 2.0 s at 1280 (measured, M3 Max)
-    live_max_batch: int = 3
+    live_max_batch: int = 6             # actions per reply (it stops early when the screen changes under it)
     live_max_steps: int = 0             # passes per request (0 = unlimited; stalls are caught by the loop guard)
     vision: str = "auto"                # screenshots for the live brain: "auto" = only when the element list is
                                         # poor, an action changed nothing, or it asks; "always"; "never"

@@ -99,7 +99,7 @@ def test_a_repeated_action_in_one_reply_is_dropped_and_unknown_actions_are_repor
     assert app.log == [("type", "Message", "Hi")]
     assert "triple_click -> not done: that is not an action here" in brain.calls[1]["prompt"]
     assert any("dropped a repeat in the same reply" in l for l in logs)
-    assert "a second check line ends the reply, and an action is never repeated" in brain.calls[0]["system"]
+    assert "A second check line ends the reply. Repeat an action only on purpose." in brain.calls[0]["system"]
 
 
 # ---------------------------------------------------------------- item 4: typing replaces

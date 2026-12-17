@@ -550,6 +550,7 @@ class SkillDriver:
         dev = develop(self.coder, goal, lambda memory: self.world(memory=memory), left, code=skill.code,
                       problem=evidence["problem"], trace=evidence["trace"], notes=evidence["notes"], facts=facts,
                       verify=verify, stop=sess._interrupted, log=sess.log, status=sess._status,
+                      retry_temperature=self._s.retry_temperature,
                       record=sess.record_event)
         task.routine_attempts += len(dev.attempts)
         task.actions += dev.actions
@@ -683,6 +684,7 @@ class SkillDriver:
         dev = develop(self.coder, goal, lambda memory: self.world(memory=memory), left, code=code, problem=problem,
                       trace=trace, notes=notes, facts=facts, tried=sess.recent[task.recent_start:], lessons=lessons,
                       verify=verify, stop=sess._interrupted, log=sess.log, status=sess._status,
+                      retry_temperature=self._s.retry_temperature,
                       record=sess.record_event)
         task.routine_attempts += len(dev.attempts)
         task.actions += dev.actions

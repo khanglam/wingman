@@ -23,7 +23,7 @@ def test_the_system_prompt_is_small_and_keeps_the_rules_real_runs_needed():
     full = live_system_prompt(True, False, 1000, 3, True, True, True)
     assert len(full) // 4 <= 520 and len(live_system_prompt(False, False, 0, 3)) // 4 <= 430  # was ~1050
     for rule in ("never type anything the user did not say", "Do exactly what was asked", '"check"', "First:",
-                 "a second check line ends the reply", "never repeated", "Stop when the screen shows it is done",
+                 "A second check line ends the reply", "Repeat an action only on purpose", "targets stay put", "Stop when the screen shows it is done",
                  'replaces what is in it; add "append": true', 'value="" means EMPTY', '"risky": true'):
         assert rule in full, rule
     bare = live_system_prompt(False, False, 0, 3)
@@ -55,7 +55,7 @@ def test_caps_on_controls_and_static_text():
 
 def test_recent_lessons_and_skills_are_capped():
     text = context(bench_form()).render()
-    recent = text.split("RECENTLY DONE:\n")[1].splitlines()
+    recent = text.split("WHAT YOU DID (most recent last):\n")[1].splitlines()
     assert len(recent) == 6 and recent[0].startswith("[Google Chrome] Typing “some text number 6")
     assert text.count("- (Google Chrome) Lesson") == 4 and text.count("- skill_") == 4
 
@@ -74,7 +74,7 @@ def test_before_and_after_on_the_fixtures():
     form, native = context(bench_form()).token_estimate(system), context(native_app()).token_estimate(system)
     assert form["total"] <= 1150 and native["total"] <= 1450  # were ~1920 and ~2350 (system ~1050, 150 elements)
     assert form["system"] == len(system) // 4
-    assert set(form) == {"stable", "new", "screen", "elements", "recent", "system", "total"}
+    assert set(form) == {"stable", "new", "screen", "elements", "recent", "plan", "system", "total"}
 
 
 def test_each_pass_logs_its_size(tmp_path):

@@ -41,7 +41,7 @@ def test_the_stable_part_goes_separately_and_does_not_change_within_a_task(tmp_p
     assert len(set(stables)) == 1 and "WHAT THE USER ASKED (oldest first):\n- count to two" in stables[0]
     assert "LESSONS FROM EARLIER:\n- (Counter) Add increases the count" in stables[0]
     assert "SKILLS YOU KNOW:\n- count_up(): count up by clicking Add [macro, new]" in stables[0]
-    assert "UI ELEMENTS" not in stables[0] and "RECENTLY DONE" not in stables[0]
+    assert "UI ELEMENTS" not in stables[0] and "WHAT YOU DID" not in stables[0]
     passes = [json.loads(l) for l in (tmp_path / "run.jsonl").read_text().splitlines() if '"pass"' in l]
     assert [p["stable_changed"] for p in passes] == [True, False, False, False]
 

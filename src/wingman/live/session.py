@@ -35,8 +35,8 @@ from wingman.live.protocol import (EARLY_SAFE_KINDS, SCREEN_REPLACING_KINDS, Aut
                                    Say, SkillCall, Unknown, Watch, lines, live_system_prompt, parse_line, step_elements)
 from wingman.live.screen_stream import ScreenStream
 from wingman.live.skill_driver import SkillDriver
-from wingman.perception import Geometry, Observation, draw_marks, resize_to_width
-from wingman.runner import ActionRunner
+from wingman.perception import Element, Geometry, Observation, draw_marks, resize_to_width
+from wingman.runner import ActionRunner, resolve
 
 MAX_PENDING_AUDIO_S = 30.0
 
@@ -55,6 +55,7 @@ class LiveSession:
         # The app Wingman is working in. It keeps working there (reading it through Accessibility and capturing
         # its window) even if you switch to another app meanwhile.
         self.target_pid: int | None = None
+        self.plan = ""  # the rest of the brain's plan, from its last check line ("then 7, then Equals")
         self.s = settings
         self.brain = brain
         self.screen = screen
@@ -265,6 +266,7 @@ class LiveSession:
         self.aim()  # the app you were looking at when you asked
         self._task_actions = 0
         self._retried_after_heard = False
+        self.plan = ""  # planned for what you said before
         self.control.reset()  # a new instruction resumes from a takeover pause
         self._paused_announced = False
         self.task_active = True
@@ -301,7 +303,7 @@ class LiveSession:
             new_speech_audio=audio is not None,
             speech_in_progress=early,
             screen_size=(obs.geometry.image_w, obs.geometry.image_h) if obs.geometry else None,
-            lessons=lessons, skills=skills, advice=advice,
+            lessons=lessons, skills=skills, advice=advice, plan=self.plan,
         )
         profile = self.brain.profile
         system = live_system_prompt(profile.vision, self.brain.hears_audio, profile.coord_scale,
@@ -313,7 +315,8 @@ class LiveSession:
         executed, heard, done = 0, False, False
         pending = None  # a skill, a routine or a repair to run once the stream is closed
         look = asked = checked = False
-        done_here: set = set()  # actions already run in this reply: a repeat is dropped
+        done_here: dict = {}  # actions already run in this reply -> the app's state before they ran
+        last_target = None  # the element the last action of this reply went to, as planned
         last_action_at = started
         raw: list[str] = []
         stable = ctx.stable_text()
@@ -343,6 +346,7 @@ class LiveSession:
                     checked = True
                     if not early:
                         self.skills.checked(item.text)
+                        self.plan = item.next
                     if item.complete and not early and (self._task_actions or executed or self.steps):
                         if self._claim_complete(item.text):
                             done = True
@@ -386,11 +390,20 @@ class LiveSession:
                         break
                     if executed >= self.s.live_max_batch:
                         break
+                    if executed:  # the rest of the reply was planned on `obs`: go on only while that still holds
+                        why, view = _batch_broken(item, obs, self.observer.observe(vision=False, pid=self.target_pid),
+                                                  last_target)
+                        if why:
+                            self.log(f"   (stopped the reply there: {why}; looking again)")
+                            break
+                    else:
+                        view = obs
                     same = (item.kind, item.element, item.x, item.y, item.text, item.keys, item.app, item.url, item.dy)
-                    if same in done_here:
+                    if same in done_here and (item.kind in IDEMPOTENT_KINDS or done_here[same] == _state(view)):
                         self.log(f"   (dropped a repeat in the same reply: {item.describe()})")
                         continue
-                    done_here.add(same)
+                    done_here[same] = _state(view)  # pressed again on purpose only once this has changed
+                    last_target = resolve(item, obs)[0]
                     if self.control.takeover_pauses and not self.control.wait_user_idle():
                         self.control.paused.set()  # you kept moving the mouse: treat it as taking over
                         break
@@ -690,6 +703,7 @@ class LiveSession:
             self._status("done" if message.startswith("✅") else "stopped", message.lstrip("✅🛑 "))
         self.task_active = False
         self._want_full = self._want_early = False
+        self.plan = ""
         self.pending_audio, self.partial_audio, self.typed = [], None, []
         self.runner.release_keys()
         self.skills.finish(message.startswith("✅"), message)
@@ -758,6 +772,56 @@ def friendly(action: Action, obs: Observation) -> str:
 
 
 NO_CHANGE = " (but NOTHING changed"
+# A reply carries several actions while the screen they were planned on still holds: before each further action
+# the app is read again (the cheap Accessibility read) and the reply stops when the last action changed the element
+# it acted on (a square became "X"), when this action's target is gone or has moved, or when something dialog-like
+# appeared. A dialog brings a title, a message and a button or two; a key press or a typed field adds none, so more
+# than DIALOG_NEW_ELEMENTS elements appearing or going counts as a new screen.
+DIALOG_ROLES = {"AXSheet", "AXDialog", "AXSystemDialog", "AXPopover"}
+DIALOG_NEW_ELEMENTS = 3
+STAYS_PUT = 4.0  # points: a target found again farther than this from where it was has moved
+INPUT_ROLES = {"AXTextField", "AXTextArea", "AXComboBox", "AXSearchField", "AXPopUpButton", "AXCheckBox",
+               "AXRadioButton", "AXSlider"}
+IDEMPOTENT_KINDS = {"type", "select"}  # doing these twice with the same text changes nothing: a repeat is dropped
+
+
+def _state(obs: Observation) -> tuple:
+    return tuple((e.role, e.label, e.value) for e in obs.elements)
+
+
+def _shows(el: Element) -> str:
+    """What identifies an element by its text: its label, or its value where the value is not something the user
+    sets (an input's value changes when it is typed into, a square's when it is played)."""
+    return el.label or ("" if el.role in INPUT_ROLES else el.value)
+
+
+def _found(view: Observation, el: Element) -> Element | None:
+    """`el` (from the planning read) on a newer read: same role and text, at the same place. Twins without text
+    (empty squares) shift order as they fill in, so place decides, not order or id."""
+    cx, cy = el.center
+    twins = [e for e in view.elements if e.role == el.role and _shows(e) == _shows(el)]
+    near = min(twins, key=lambda e: (e.center[0] - cx) ** 2 + (e.center[1] - cy) ** 2, default=None)
+    if near is None or abs(near.center[0] - cx) > STAYS_PUT or abs(near.center[1] - cy) > STAYS_PUT:
+        return None
+    return near
+
+
+def _batch_broken(item: Action, planned: Observation, view: Observation, last_target: Element | None
+                  ) -> tuple[str, Observation]:
+    """Why the next action of a reply must wait for a fresh look ("" if it can go ahead), and the read it was
+    judged on."""
+    appeared = {e.role for e in view.elements} - {e.role for e in planned.elements}
+    if appeared & DIALOG_ROLES or abs(len(view.elements) - len(planned.elements)) > DIALOG_NEW_ELEMENTS:
+        return "something new appeared on screen", view
+    if last_target is not None and _found(view, last_target) is None:
+        return "the last action changed what it acted on", view
+    if item.element is not None:
+        target = planned.element(item.element)
+        if target is None or _found(view, target) is None:
+            return f"[{item.element}] is no longer where it was", view
+    return "", view
+
+
 RETHINK = object()  # pending work after a pass: ask the deliberate model for advice
 REJECTED = object()  # pending work after a pass: the brain's "done" was not confirmed
 

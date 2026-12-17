@@ -15,10 +15,13 @@ from dataclasses import dataclass, field
 from typing import Callable
 
 from wingman import author, grounding
+from wingman.models import was_cut_off
 from wingman.routines import RoutineResult, run_routine
 from wingman.world import Halt, World
 
 SAME_PROGRAM = "You returned exactly the same program as before. It fails for the reason below. Change it."
+CUT_OFF = ("your reply was cut off at the token limit before the program was complete; write a shorter program "
+           "(under 60 lines)")
 
 
 def ended_as(r: RoutineResult | None) -> str:
@@ -32,6 +35,7 @@ class Attempt:
     model_seconds: float
     result: RoutineResult | None = None  # None: it was not run
     problem: str = ""
+    usage: dict = field(default_factory=dict)  # the coder call's finish, tokens and seconds, as its client reports
 
 
 @dataclass
@@ -67,6 +71,15 @@ def loop_rate(world: World, seconds: float, always: bool = False) -> str:
             "one pixel search per colour per round)")
 
 
+def _usage(client) -> dict:
+    """The last call's finish, tokens and seconds, for the run log (nothing for clients that do not report)."""
+    u = getattr(client, "last_usage", None)
+    if u is None:
+        return {}
+    return {"finish": u.finish, "input_tokens": u.input_tokens, "output_tokens": u.output_tokens,
+            "call_seconds": round(u.total_s, 2)}
+
+
 def same_program(a: str, b: str) -> bool:
     return re.sub(r"\s+", "", a) == re.sub(r"\s+", "", b)
 
@@ -75,12 +88,14 @@ def develop(coder, goal: str, new_world: Callable[[dict | None], World], attempt
             problem: str = "", trace: list[str] | None = None, notes: list[str] | None = None, facts: str = "",
             tried: list[str] | None = None, lessons: list[str] | None = None,
             verify: Callable[[], str | None] | None = None, stop: Callable[[], bool] = lambda: False,
+            retry_temperature: float | None = 0.7,
             log: Callable[[str], None] = lambda _: None,
             status: Callable[[str, str], None] = lambda state, detail: None,
             record: Callable[[dict], None] = lambda _: None) -> Development:
-    """Up to `attempts` model calls. With `code` and `problem`, start by repairing that program. `verify` checks a
-    routine that says it finished: None if the request is really done, else what is still wrong. `record` gets
-    one dict per attempt (code, how it ended, problem, facts), for the run log."""
+    """Up to `attempts` attempts. With `code` and `problem`, start by repairing that program. `verify` checks a
+    routine that says it finished: None if the request is really done, else what is still wrong. A program
+    returned unchanged is asked for once more within the attempt, at `retry_temperature` (None: never). `record`
+    gets one dict per attempt (code, how it ended, problem, facts, the coder call's usage), for the run log."""
     dev = Development(code=code)
     previous, trace, notes = code, list(trace or []), list(notes or [])
     warned = warned_now = False  # warned_now: the last reply was sent back with a warning
@@ -90,7 +105,15 @@ def develop(coder, goal: str, new_world: Callable[[dict | None], World], attempt
         record({"event": "routine_attempt", "goal": goal, "attempt": len(dev.attempts), "code": attempt.code,
                 "ended": ended, "problem": attempt.problem, "facts": facts, "summary": r.summary if r else "",
                 "actions": r.actions if r else 0, "seconds": round(r.seconds, 2) if r else 0.0,
-                "model_seconds": round(attempt.model_seconds, 2), "notes": list(world.notes[-10:]) if world else []})
+                "model_seconds": round(attempt.model_seconds, 2), "notes": list(world.notes[-10:]) if world else [],
+                **attempt.usage})
+
+    def ask(temperature: float | None = None) -> str:
+        if previous is not None:
+            return author.repair_routine(coder, goal, previous, problem, trace, screen, app, notes, facts,
+                                         temperature=temperature)
+        return author.write_routine(coder, goal, screen, app, tried or [], lessons or [], note=problem,
+                                    temperature=temperature)
 
     for _ in range(attempts):
         if stop():
@@ -106,20 +129,33 @@ def develop(coder, goal: str, new_world: Callable[[dict | None], World], attempt
         status("thinking", "fixing the routine" if repairing else "writing a routine")
         log("🤖 fixing the routine" if repairing else f"🤖 writing a routine for: {goal}")
         started = time.monotonic()
+        new, failed = "", ""
         try:
-            if repairing:
-                new = author.repair_routine(coder, goal, previous, problem, trace, screen, app, notes, facts)
-            else:
-                new = author.write_routine(coder, goal, screen, app, tried or [], lessons or [])
+            new = ask()
+            if (previous is not None and same_program(new, previous) and not warned_now and not was_cut_off(coder)
+                    and retry_temperature is not None):
+                log("🎲 the same program again: asking once more, less predictably")
+                problem = problem if problem.startswith(SAME_PROGRAM) else f"{SAME_PROGRAM}\n{problem}"
+                new = ask(retry_temperature)
         except author.AuthorError as e:
-            dev.attempts.append(Attempt("", time.monotonic() - started, problem=str(e)))
-            note(dev.attempts[-1], "no program")
-            problem = f"{e}. Reply with one ```python block that defines def run(w):"
-            continue
+            failed = str(e)
         except Exception as e:  # noqa: BLE001 - a model failure ends this, not the caller
-            dev.problem = f"the coder model did not answer ({e})"
-            return dev
-        attempt = Attempt(new, time.monotonic() - started)
+            if not was_cut_off(coder):  # a reply cut off before any text raises too: that one is retried
+                dev.problem = f"the coder model did not answer ({e})"
+                return dev
+        seconds, usage = time.monotonic() - started, _usage(coder)
+        if was_cut_off(coder):
+            dev.attempts.append(Attempt(new, seconds, problem=CUT_OFF, usage=usage))
+            note(dev.attempts[-1], "cut off")
+            log("⚠️  the coder's reply was cut off at its token limit: asking for a shorter program")
+            problem = CUT_OFF  # with no program to repair, the next write is told so
+            continue
+        if failed:
+            dev.attempts.append(Attempt("", seconds, problem=failed, usage=usage))
+            note(dev.attempts[-1], "no program")
+            problem = f"{failed}. Reply with one ```python block that defines def run(w):"
+            continue
+        attempt = Attempt(new, seconds, usage=usage)
         dev.attempts.append(attempt)
         insists = warned_now and previous is not None and same_program(new, previous)
         warned_now = False

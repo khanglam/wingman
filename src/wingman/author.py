@@ -8,6 +8,7 @@ the exact reply format; every parser accepts the usual sloppiness (fences, <thin
 
 from __future__ import annotations
 
+import inspect
 import json
 import re
 from dataclasses import replace
@@ -149,7 +150,8 @@ def changing_texts(screen_text: str, limit: int = 8) -> list[str]:
     return out[:limit]
 
 
-def write_routine_prompt(request: str, screen_text: str, app: str, tried: list[str], lessons: list[str]) -> str:
+def write_routine_prompt(request: str, screen_text: str, app: str, tried: list[str], lessons: list[str],
+                         note: str = "") -> str:
     parts = [f"REQUEST: {request}", screen_block(app, screen_text)]
     changing = changing_texts(screen_text)
     if changing:
@@ -159,6 +161,8 @@ def write_routine_prompt(request: str, screen_text: str, app: str, tried: list[s
         parts.append("LESSONS FROM EARLIER:\n" + "\n".join(f"- {l}" for l in lessons))
     if tried:
         parts.append("ALREADY TRIED, step by step (it did not finish the request):\n" + "\n".join(tried[-15:]))
+    if note:
+        parts.append(f"ABOUT YOUR LAST REPLY: {note}")
     parts.append("Write the program.")
     return "\n\n".join(parts)
 
@@ -186,16 +190,34 @@ def _code_from(reply: str) -> str:
     return code
 
 
+def _takes_temperature(complete) -> bool:
+    try:
+        params = inspect.signature(complete).parameters.values()
+    except (TypeError, ValueError):
+        return False
+    return any(p.name == "temperature" or p.kind is p.VAR_KEYWORD for p in params)
+
+
+def complete(client, system: str, text: str, temperature: float | None = None) -> str:
+    """client.complete, at another temperature than the profile's when asked and the client takes one."""
+    if temperature is not None and _takes_temperature(client.complete):
+        return client.complete(system, text, temperature=temperature)
+    return client.complete(system, text)
+
+
 def write_routine(client, request: str, screen_text: str, app: str = "", tried: list[str] | None = None,
-                  lessons: list[str] | None = None) -> str:
-    reply = client.complete(WRITE_SYSTEM, write_routine_prompt(request, screen_text, app, tried or [], lessons or []))
+                  lessons: list[str] | None = None, note: str = "", temperature: float | None = None) -> str:
+    """note: what was wrong with the last reply, when there was no program to repair (it was cut off)."""
+    reply = complete(client, WRITE_SYSTEM, write_routine_prompt(request, screen_text, app, tried or [], lessons or [],
+                                                                note), temperature)
     return _code_from(reply)
 
 
 def repair_routine(client, request: str, code: str, problem: str, trace: list[str], screen_text: str,
-                   app: str = "", notes: list[str] | None = None, grounding: str = "") -> str:
-    reply = client.complete(REPAIR_SYSTEM, repair_routine_prompt(request, code, problem, trace, screen_text, app,
-                                                                 notes, grounding))
+                   app: str = "", notes: list[str] | None = None, grounding: str = "",
+                   temperature: float | None = None) -> str:
+    reply = complete(client, REPAIR_SYSTEM, repair_routine_prompt(request, code, problem, trace, screen_text, app,
+                                                                  notes, grounding), temperature)
     return _code_from(reply)
 
 

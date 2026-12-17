@@ -284,6 +284,9 @@ def _write_attempts(keep: Path) -> None:
         header += [f"# {line}" for line in str(a.get("facts") or "").splitlines()]
         header += [f"# actions: {a.get('actions', 0)}, seconds: {a.get('seconds', 0)}, "
                    f"model seconds: {a.get('model_seconds', 0)}"]
+        if a.get("finish") is not None or a.get("output_tokens") is not None:
+            header += [f"# coder call: finish {a.get('finish')}, tokens in {a.get('input_tokens')} / out "
+                       f"{a.get('output_tokens')}, {a.get('call_seconds')} s"]
         (folder / f"attempt-{i:02d}.py").write_text("\n".join(header) + "\n\n" + (a.get("code") or "") + "\n")
 
 

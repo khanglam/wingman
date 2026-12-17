@@ -475,7 +475,7 @@ def test_the_prompt_puts_what_stays_the_same_first():
                       new_speech_text="and submit", lessons=["l1"], skills=["s1"], advice=["a1"])
     text = ctx.render()
     order = [text.index(k) for k in ("WHAT THE USER ASKED", "LESSONS FROM EARLIER", "SKILLS YOU KNOW", "ADVICE",
-                                     "NEW FROM THE USER", "FRONTMOST APP", "UI ELEMENTS", "RECENTLY DONE")]
+                                     "NEW FROM THE USER", "FRONTMOST APP", "UI ELEMENTS", "WHAT YOU DID")]
     assert order == sorted(order)
     p = live_system_prompt(True, False, 1000, 3)
     assert '{"action": "look"}' in p and 'value="" means EMPTY' in p and "No explanations" in p

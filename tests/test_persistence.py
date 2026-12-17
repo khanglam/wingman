@@ -145,13 +145,14 @@ def test_without_a_deliberate_model_the_old_stop_stays(tmp_path):
 def test_automate_comes_first_and_a_routine_out_of_tries_leads_to_advice(tmp_path):
     app, count = counter_app()
     gives_up = fence("def run(w):\n    w.fail('I do not know what to do')")
-    coder = FakeModel([gives_up, gives_up + "\n", fence("def run(w):\n    w.fail('still no idea')")], name="coder")
+    coder = FakeModel([gives_up, gives_up + "\n", gives_up, fence("def run(w):\n    w.fail('still no idea')")],
+                      name="coder")  # the second attempt returns the same program twice
     deliberate = FakeModel(lambda s, t: "Press Add until the count says 9." if "stuck" in s else '{"lessons": []}')
     passes = circling(3) + [[{"action": "click", "element": 1}], [COMPLETE]]
     sess, brain, logs = live_session(tmp_path, passes, app, coder=coder, deliberate=deliberate, routine_attempts=3)
     sess.submit_text("count to nine")
     run_until_idle(sess)
-    assert len(coder.prompts) == 3 and "ran a routine -> failed after 3 tries" in brain.calls[3]["prompt"]
+    assert len(coder.prompts) == 4 and "ran a routine -> failed after 3 tries" in brain.calls[3]["prompt"]
     assert "ADVICE (you were stuck; follow this now):\n- Press Add until the count says 9." in brain.calls[3]["prompt"]
     assert not sess.task_active and count["n"] == 1
 

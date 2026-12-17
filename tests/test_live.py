@@ -40,7 +40,7 @@ def test_parse_line_kinds():
 
 def test_system_prompt_variants():
     p = live_system_prompt(vision=True, hears_audio=True, coord_scale=1000, max_batch=3)
-    assert "hear the user's newest speech as audio" in p and "0-1000 grid" in p and "at most 3" in p
+    assert "hear the user's newest speech as audio" in p and "0-1000 grid" in p and "up to 3 actions" in p
     assert "given as text" in live_system_prompt(False, False, 0, 2)
 
 

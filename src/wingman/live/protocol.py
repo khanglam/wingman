@@ -22,10 +22,10 @@ You get their request and the app's elements: [id] Role text="..."; inputs show 
 (value="" means EMPTY); checkboxes say checked or unchecked; greyed ones say disabled.{vision_note} {audio_note}
 
 Reply with JSON lines only. No explanations and no thoughts.
-{heard_rule}First: {{"check": "<what the screen shows, against the request>", "complete": false}}
+{heard_rule}First: {{"check": "<the screen, against the request>", "complete": false, "next": "<rest of your plan>"}}
 "complete": true ONLY when the screen shows the request is fully done; then write nothing else.
-Then at most {max_batch} actions you can do without seeing their result; you look again after them.
-One reply is one look: a second check line ends the reply, and an action is never repeated in it.
+Then up to {max_batch} actions whose targets stay put (keypad keys, form fields); it stops early if the screen
+changes, and you look again. A second check line ends the reply. Repeat an action only on purpose.
 
 {{"action": "click", "element": 12}}   (also double_click, right_click{coord_note})
 {{"action": "type", "element": 3, "text": "hi"}}   (replaces what is in it; add "append": true to add to it)
@@ -47,8 +47,9 @@ AUTOMATE_ACTION = """
 {"action": "automate", "goal": "<the request>"}   (a loop or a game: a program does it fast)"""
 
 EARLY_SAFE_KINDS = {"open_app", "open_url", "wait"}  # allowed while the user is still talking (plus "say")
-# What comes after these must be planned on the screen they produce, so a batch ends right after one.
-SCREEN_REPLACING_KINDS = {"open_app", "open_url", "click", "double_click", "right_click"}
+# What comes after these must be planned on the screen they produce, so a batch ends right after one. Other
+# actions go on while their targets stay put (live/session.py checks before each one).
+SCREEN_REPLACING_KINDS = {"open_app", "open_url"}
 
 
 def live_system_prompt(vision: bool, hears_audio: bool, coord_scale: int, max_batch: int, skills: bool = False,
@@ -89,6 +90,7 @@ class LiveContext:
     lessons: list[str] = field(default_factory=list)  # learned in earlier runs in this app
     skills: list[str] = field(default_factory=list)   # saved skills that may fit, one line each
     advice: list[str] = field(default_factory=list)   # a second opinion on what to do differently, when stuck
+    plan: str = ""                                     # the rest of its plan, from its last check line
 
     def render(self) -> str:
         return "\n\n".join(p for p in self.parts().values() if p)
@@ -120,7 +122,8 @@ class LiveContext:
         recent = [_short(r, RECENT_CHARS) for r in self.recent[-STEP_RECENT:]]
         return {"stable": "\n\n".join(stable), "new": "\n\n".join(new), "screen": "\n\n".join(screen),
                 "elements": "UI ELEMENTS:\n" + ("\n".join(self.elements) if self.elements else "(none readable)"),
-                "recent": "RECENTLY DONE:\n" + ("\n".join(recent) if recent else "(nothing yet)")}
+                "recent": "WHAT YOU DID (most recent last):\n" + ("\n".join(recent) if recent else "(nothing yet)"),
+                "plan": f"YOUR PLAN FROM THE LAST LOOK: {_short(self.plan, 200)}" if self.plan else ""}
 
     def stable_text(self) -> str:
         return self.parts()["stable"]
@@ -152,6 +155,7 @@ class Say:
 class Check:
     text: str
     complete: bool
+    next: str = ""  # the rest of its plan
 
 
 @dataclass
@@ -258,7 +262,8 @@ def parse_line(line: str) -> Action | Heard | Say | Check | SkillCall | Automate
     if isinstance(data, dict) and "heard" in data and "action" not in data:
         return Heard(str(data["heard"]).strip())
     if isinstance(data, dict) and "check" in data and "action" not in data:
-        return Check(str(data["check"]).strip(), data.get("complete") is True)
+        return Check(str(data["check"]).strip(), data.get("complete") is True,
+                     " ".join(str(data.get("next") or "").split())[:200])
     if isinstance(data, dict) and data.get("action") == "say":
         return Say(str(data.get("text", "")).strip())
     if isinstance(data, dict) and data.get("action") == "skill" and data.get("name"):

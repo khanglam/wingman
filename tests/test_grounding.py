@@ -161,11 +161,11 @@ def test_a_repair_gets_the_give_up_line_the_texts_that_never_appeared_notes_and_
 def test_the_same_program_returned_is_not_run_again():
     app, state = counter()
     bad = fence('def run(w):\n    w.fail("stuck")\n')
-    coder = FakeModel([bad, bad.replace("    ", "  "), GOOD])
+    coder = FakeModel([bad, bad.replace("    ", "  "), bad, GOOD])  # the same again even when asked once more
     dev = loop(app, coder)
     assert dev.success and len(dev.attempts) == 3
     assert dev.attempts[1].result is None and dev.attempts[1].problem == "the same program was returned again"
-    assert coder.prompts[2][1].count(SAME_PROGRAM) == 1
+    assert coder.prompts[2][1].count(SAME_PROGRAM) == 1 and coder.prompts[3][1].count(SAME_PROGRAM) == 1
 
 
 def test_a_filter_for_a_text_not_on_screen_is_sent_back_before_running():
@@ -231,7 +231,7 @@ def test_probe_reports_solved_from_the_sim_not_the_routine():
     liar = fence('def run(w):\n    w.done("found it")')
     r = probe.probe(FakeModel([liar, fence(PAGINATION_ROUTINE.format(target=target))]), "pagination", 1, 3)
     assert r["solved"] and r["attempts"] == 2 and r["lines"] == 10 and len(r["model_seconds"]) == 2
-    r = probe.probe(FakeModel([liar] * 3), "pagination", 1, 3)
+    r = probe.probe(FakeModel([liar] * 5), "pagination", 1, 3)  # attempts 2 and 3 each ask twice
     assert not r["solved"] and "no row was opened" in r["problem"]
     r = probe.probe(FakeModel([fence(TIC_TAC_TOE_ROUTINE)] * 2), "tictactoe-random", 4, 3)
     assert r["solved"] and r["attempts"] == 2  # warned once about "X wins", then the same program ran
