@@ -1213,3 +1213,83 @@ def test_the_engine_pins_the_task_window_on_the_driver_for_every_path_and_lets_g
     assert {c[2] for c in fb.calls if c[0] == "landing"} == {10}  # checked against the task's window, both
     e._end_task("✅ done")
     assert driver.task_window is None
+
+
+# --- real keys and the real wheel get the same check as a real click, just before each is posted
+
+
+def _driver_over(target):
+    from test_lanes import SEEN, FakeBackend
+
+    from wingman.lanes import Driver
+
+    fb = FakeBackend(target)
+    d = Driver(fb)
+    d.watcher = SEEN
+    return d, fb
+
+
+def _posted(fb) -> list:
+    return [c for c in fb.calls if c[0] in ("hid_wheel", "hid_click") or c[0] in ("key", "type") and c[1] is None]
+
+
+def test_real_keys_go_only_to_the_tasks_window_with_him_quiet():
+    from wingman.lanes import Target
+
+    d, fb = _driver_over(Target(pid=7))
+    d.set_task_window(10)
+    fb.keyed = ("another window has the keyboard, not the window I am working in, so I did not press keys", "")
+    for kind, kw in (("key", {"keys": "space"}), ("type", {"text": "hi"}), ("key_down", {"keys": "w"})):
+        out = d.run(kind, fb.inspect(7, None, None), only=("hid_keys",), **kw)
+        assert out.refused == "covered" and "another window has the keyboard" in out.detail, kind
+    assert _posted(fb) == [] and {c[2] for c in fb.calls if c[0] == "key_landing"} == {10}
+    fb.keyed = ("", "")
+    d.last_moment = lambda stage="": "you used the mouse or keyboard, so I did not press keys" \
+        if stage == "press" else ""
+    out = d.run("key", fb.inspect(7, None, None), keys="space", only=("hid_keys",))
+    assert out.refused == "active" and _posted(fb) == []  # he started typing after the lane was entered
+    d.last_moment = None
+    assert d.run("key", fb.inspect(7, None, None), keys="space", only=("hid_keys",)).ok
+    assert [c[3] for c in _posted(fb)] == [True, False]
+
+
+def test_the_real_wheel_scrolls_only_where_the_tasks_window_is_on_top_with_him_quiet():
+    from wingman.lanes import Target
+
+    d, fb = _driver_over(Target(pid=7, point=(5, 5)))
+    fb.results["scroll_focus"] = None
+    d.set_task_window(10)
+    fb.landed = ("another window is on top at that point (Slack), so I did not click", "")
+    out = d.scroll(fb.inspect(7, None, (5, 5)), -3)
+    assert out.refused == "covered" and "Slack" in out.detail and "did not scroll" in out.detail
+    assert _posted(fb) == [] and [c[2] for c in fb.calls if c[0] == "landing"] == [10]
+    fb.landed = ("", "")
+    d.last_moment = lambda stage="": "you used the mouse or keyboard" if stage == "press" else ""
+    assert d.scroll(fb.inspect(7, None, (5, 5)), -3).refused == "active" and _posted(fb) == []
+    d.last_moment = None
+    assert d.scroll(fb.inspect(7, None, (5, 5)), -3).ok
+
+
+def test_the_key_window_check_reads_the_front_app_and_its_focused_window(monkeypatch):
+    from wingman import executor, perception
+    from wingman.executor import MacBackend
+    from wingman.lanes import Target
+
+    focused = {"n": 11}
+    monkeypatch.setattr(executor, "AXApp", lambda pid: "app")
+    monkeypatch.setattr(executor, "_ax", lambda el, attr: "focused" if attr == "AXFocusedWindow" else None)
+    monkeypatch.setattr(perception, "window_number", lambda w: focused["n"] if w == "focused" else None)
+    monkeypatch.setattr(perception, "frontmost_app", lambda: ("Terminal", 99))
+    b, t = MacBackend(), Target(pid=7)
+    assert "another app has the keyboard" in b.key_landing(t, 10)[0]  # an app-only activation did not take
+    monkeypatch.setattr(perception, "frontmost_app", lambda: ("Google Chrome", 7))
+    assert "another window has the keyboard" in b.key_landing(t, 10)[0]  # the app's other window is key
+    focused["n"] = None
+    assert "cannot tell" in b.key_landing(t, 10)[0]
+    focused["n"] = 10
+    assert b.key_landing(t, 10) == ("", "")
+    monkeypatch.setattr(own_windows, "windows_of", lambda pid: 2)
+    assert "more than one window" in b.key_landing(t, None)[0]
+    monkeypatch.setattr(own_windows, "windows_of", lambda pid: 1)
+    why, unchecked = b.key_landing(t, None)
+    assert why == "" and "not checked" in unchecked

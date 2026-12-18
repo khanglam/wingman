@@ -185,6 +185,7 @@ class Backend(Protocol):
     def scroll_focus(self, target: Target): ...
     def hid_click(self, point: tuple[float, float], button: str, count: int, check=None) -> None: ...
     def landing(self, point: tuple[float, float], t: Target, window: int | None = None) -> tuple[str, str]: ...
+    def key_landing(self, t: Target, window: int | None = None) -> tuple[str, str]: ...
     def hid_wheel(self, point: tuple[float, float] | None, dy: int) -> None: ...
     def foreground(self, t: Target): ...  # context manager: activate, then restore cursor and front app
     def popup_items(self, ref, wait: float = 1.0) -> list[tuple[str, object]]: ...
@@ -355,6 +356,8 @@ class Driver:
         # MacExecutor always sets it, refusing everything when it was given no watcher.
         self.watcher: Callable[[float], str] | None = None
         self._since: float | None = None  # when the foreground action under way began
+        self._target: Target | None = None  # ... and its target
+        self._noted: set[str] = set()  # what its checks could not check, said once per action
 
     def set_task_window(self, number: int | None) -> None:
         """The window the task works in (CGWindowID), from the task: every real click must land in it (Backend.landing).
@@ -370,12 +373,12 @@ class Driver:
     def _foreground(self, t: Target, since: float):
         if self.on_enter_foreground is not None:
             self.on_enter_foreground()
-        self._since = since
+        self._since, self._target, self._noted = since, t, set()
         try:
             with self.b.foreground(t):
                 yield
         finally:
-            self._since = None
+            self._since, self._target = None, None
             if self.on_exit_foreground is not None:
                 self.on_exit_foreground()
 
@@ -406,12 +409,34 @@ class Driver:
         self.b.type_chars(pid, text)
 
     def _before_key(self) -> None:
-        """Just before the real keyboard posts: his input can be seen."""
+        """Just before the real keyboard posts a press, the same check as a real click's: the caller's rule
+        (last_moment: he is using the mouse or keyboard), his input can be seen, and the task's window is the one
+        with the keyboard (Backend.key_landing: the target app in front, its focused window the task's window)."""
+        if self.last_moment is not None and (why := self.last_moment("press")):
+            raise Yielded(why)
         self._watch(self._since)
+        t = self._target or Target()
+        why, unchecked = self.b.key_landing(t, self.task_window)
+        if why:
+            raise Yielded(why, "covered")
+        self._note_once(unchecked)
 
     def _before_wheel(self, t: Target) -> None:
-        """Just before each real wheel step (it moves his pointer first): his input can be seen."""
+        """Just before each real wheel step (it moves his pointer to the point first), the same check as a real
+        click's: the caller's rule, his input can be seen, and the task's window is the topmost window at the point
+        (Backend.landing)."""
+        if self.last_moment is not None and (why := self.last_moment("press")):
+            raise Yielded(why)
         self._watch(self._since)
+        why, unchecked = self.b.landing(t.point, t, self.task_window)
+        if why:
+            raise Yielded(why.replace("so I did not click", "so I did not scroll"), "covered")
+        self._note_once(unchecked)
+
+    def _note_once(self, unchecked: str) -> None:
+        if unchecked and unchecked not in self._noted:
+            self._noted.add(unchecked)
+            self.on_note(unchecked)
 
     # --- per-app capability memory (the store lives elsewhere) ---
 

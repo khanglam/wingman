@@ -83,6 +83,16 @@ def landing_in(infos, point: tuple[float, float], own_pid: int, passive=frozense
     return "", "only Wingman's own windows were checked at the click point (the target app is not known)"
 
 
+def windows_of(pid: int) -> int:
+    """How many ordinary (layer 0) windows app `pid` has on screen now. Raises when the list cannot be read."""
+    import Quartz
+
+    infos = Quartz.CGWindowListCopyWindowInfo(Quartz.kCGWindowListOptionOnScreenOnly, Quartz.kCGNullWindowID)
+    if infos is None:
+        raise RuntimeError("the window list could not be read")
+    return sum(1 for i in infos if i.get("kCGWindowOwnerPID") == pid and not i.get("kCGWindowLayer", 0))
+
+
 def landing(point: tuple[float, float], window: int | None = None, pid: int | None = None) -> tuple[str, str]:
     """landing_in on the window list now. Raises when it cannot be read (the caller refuses the click: it cannot
     tell)."""

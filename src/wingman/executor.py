@@ -445,6 +445,33 @@ class MacBackend:
         except Exception:  # noqa: BLE001 - cannot tell: no click
             return "I cannot read which window is on top at that point, so I did not click", ""
 
+    def key_landing(self, t: Target, window: int | None = None) -> tuple[str, str]:
+        """(why real keys posted now would not go to the task's window, "" if they would; what was not checked). They
+        go to the frontmost app's focused window: that must be the target app, and its focused window the task's
+        window (window: lanes.Driver.task_window). With the task's window not known, an app with more than one window
+        is refused (which one has the keyboard cannot be matched to the task). Anything unreadable refuses."""
+        from wingman.live import own_windows
+        from wingman.perception import frontmost_app, window_number
+
+        try:
+            if t.pid is None or frontmost_app()[1] != t.pid:
+                return "another app has the keyboard, not the one I am working in, so I did not press keys", ""
+            if window is not None:
+                focused = window_number(_ax(AXApp(t.pid), "AXFocusedWindow"))
+                if focused is None:
+                    return "I cannot tell which window has the keyboard, so I did not press keys", ""
+                if focused != int(window):
+                    return ("another window has the keyboard, not the window I am working in, so I did not press "
+                            "keys"), ""
+                return "", ""
+            if own_windows.windows_of(t.pid) > 1:
+                return ("the app has more than one window and I do not know which one I am working in, so I did not "
+                        "press keys"), ""
+            return "", ("whether the keys go to the window the task works in was not checked (its number is not "
+                        "known); the app has one window")
+        except Exception:  # noqa: BLE001 - cannot tell: no keys
+            return "I cannot tell which window has the keyboard, so I did not press keys", ""
+
     def hid_wheel(self, point: tuple[float, float] | None, dy: int) -> None:
         """A real scroll wheel event of dy lines (negative = down). Sent in pixels (WHEEL_PX_PER_LINE per line):
         line events are flipped by the "natural scrolling" setting, pixel events are not (measured: with it on,

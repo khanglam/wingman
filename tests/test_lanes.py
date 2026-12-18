@@ -120,6 +120,12 @@ class FakeBackend:
         self.calls.append(("landing", point, window))
         return self.landed
 
+    keyed = ("", "")  # (why real keys would not go to the task's window, what was not checked)
+
+    def key_landing(self, t, window=None):
+        self.calls.append(("key_landing", t.pid, window))
+        return self.keyed
+
     def hid_wheel(self, point, dy):
         self.calls.append(("hid_wheel", point, dy, self.in_foreground))
         if not self.at_end:
