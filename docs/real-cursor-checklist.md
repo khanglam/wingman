@@ -88,13 +88,32 @@ the operator has to make sure of.
   the Reactive model's prompt offers; with neither, no key at all. Any other key from a model, and a "press" with
   nothing to press, is dropped ("not the set key"), logged once per run and counted.
 
-## Not yet verified on a real machine
+## Watched checks before the first real run
 
-The checks below were written and tested only with fakes. Check them once, watching, before relying on a hands-off
-run:
+Everything above was written and tested with fakes only (no window server, no event tap, no Accessibility, no
+model). These cannot be checked that way. Do each once, watching, with him told first, before relying on a
+hands-off run, and write what was seen in the log:
 
-- the panel and the marker's pill are found under a click point, and the marker's mark (click-through) is not;
-- the focused window's number comes back from Accessibility (otherwise the title fallback is in use);
-- gesture events reach the input watcher (pinch on the trackpad during a run gives the cursor back);
-- a click by Wingman does not give the cursor back by itself (no untagged event of its own away from the click
-  point or the pointer's home), and a small real move during the click does give it back.
+1. **The window list's order and contents.** At a point inside the target Chrome window, the topmost window that
+   `own_windows.landing` finds is that window, by the number the frames pinned; no invisible overlay of another
+   app (menu-bar tools, window managers, screen-recording indicators) comes first and refuses every click.
+2. **Wingman's windows under a point.** The panel and a Wingman dialog refuse a click; the marker's mark, the capture
+   anchor and the pill without its stop button let it through; the pill with its stop button refuses it. During the
+   panel's click-through (a text-brain click), the panel lets it through.
+3. **A notification banner over the point** refuses the click (banner shown with notifications on, for this check).
+4. **Window numbers from Accessibility.** The focused window's number (keys) and the number of the window of the
+   element under a click point (text brain, skills) come back; otherwise the log says title-only matching or that
+   the app's top window was not checked.
+5. **The tap's state.** With Input Monitoring off for the app, a run refuses the cursor and pauses with its line.
+   With it on, a forced tap timeout (a long stall of the main thread) gives the cursor back with the watcher line.
+6. **His input during a click.** A small real move or a trackpad pinch during a Wingman click gives the cursor back;
+   Wingman's own click does not give it back by itself (no untagged event of its own away from the click point or
+   the pointer's home); a move during a click leaves his pointer where he put it (it is not put back).
+7. **The pointer location after a move.** After Wingman's move, the pointer reads back at the click point within
+   1 point (the put-back rule depends on it), on a Retina and a non-Retina display.
+8. **The frame check before the move.** Activating the app and raising its window does not by itself read as a
+   change around the click point (a click that should go through is not called off as "the window changed").
+9. **Tabs.** In the watched window, a new tab and another tab selected each stop the keys and pause the run with
+   one line; a page whose title only changes a counter keeps getting keys.
+10. **The stall line** appears when a model shown the whole window keeps deciding late on a page with a running
+    clock, and the run otherwise carries on as before.
