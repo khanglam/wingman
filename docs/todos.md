@@ -1,12 +1,129 @@
 # To do
 
-Open bugs and ideas from real runs. Runs are in `~/.wingman/runs/<folder>`; line numbers are `agent.log`'s.
+The working checklist. Order follows `docs/handoff.md` section 6. Tick a box only when the work is committed, the
+suite is green and, for code, a fresh reviewer has read it from the code. Evidence for each bug and idea is in the
+details sections below. Runs are in `~/.wingman/runs/<folder>`; line numbers are `agent.log`'s.
+
+Marks: `[ ]` open · `[~]` in progress · `[x]` done · `[!]` blocked or waiting on Khang.
 Terms: macro (recorded inputs, replayed) · script (a program with logic) · controller (a script run as a closed loop)
 · skill (any of these, saved) · tool (a function the model calls) · trigger ("when X, do Y", checked by the engine) ·
 Reactive Model (fast, answers the current frame) · Planner Model (slow, goals, progress, memory, escalation).
-Format: **Seen** (date, run) · **Evidence** (a log line or two) · **Cause** · **Fix** · **Status**.
 
-## Bugs
+## 0. This machine (M5, 32 GB)
+
+- [~] Install `mlx-vlm`; download Holo-3.1-4B and LFM2.5-VL-450M
+- [~] Restore a `qwen3-vl` profile so the roles resolve here (the config names one the code dropped)
+- [~] Measure Planner fit: qwen3-vl:30b alone, beside Holo, and one smaller candidate; choose from the numbers
+- [~] Re-run the offline reaction and pointing tests; results in `eval/results/`
+- [ ] Live reaction page per Reactive Model, background keys (Holo, LFM, hosted); cost recorded
+- [ ] Try OpenRouter's free and cheap vision models (connection is not inspected here)
+- [!] Chrome Automation permission for the terminal (Khang clicks Allow once)
+
+## 1. S2: one engine
+
+Stage 1, the engine replaces the old loop:
+- [~] Finish the engine from the draft; rewrite the lost part (task state, element reader, helpers, `attach_engine`)
+- [~] Switch app, headless, tests, fakes and scripts to it; rename the inputs queue
+- [~] Delete `session.py`; suite green
+- [ ] Independent review of stage 1; merge to local main
+- [ ] Re-check the old-loop bugs against the engine: B1, B4, B5, B9, and the three in handoff section 6 (passes that
+      think and do nothing, a missing screenshot costing a pass, losing the target window after he takes over)
+
+Stage 2, the S1 review items:
+- [ ] Cloud frames: none sent while he is typing or a secure field is active; fields read from the captured window;
+      say when nothing can be masked
+- [ ] Guard on his pages armed for every task
+- [ ] Models closed after a task
+- [ ] Back off and stop a failing model
+- [ ] Cost per task; tighter cap accounting
+- [ ] Per-model instruction wording (checked on the real model, numbers recorded)
+- [ ] `runner.stop` and `runner.notice` wired, so a human-verification refusal ends the task
+
+Stage 3, before any real-cursor run (handoff section 7):
+- [ ] Real-cursor clicks cannot land on Wingman's own windows
+- [ ] No race between the engine's "is he active" check and the old etiquette code (no click after 5 s)
+- [ ] The first decision of a run is covered by the stale-decision check
+- [ ] Dropped decisions are logged; the bench counts dropped presses
+- [ ] Key-target check matches more than the window title
+- [ ] The engine forces the configured key
+- [ ] His pointer events are not lost around a Wingman click; trackpad gestures seen
+- [ ] Independent review of stages 2 and 3; merge to local main
+- [ ] Measure first-action and speech latency against the base commit
+
+## 2. Panel (Track B)
+
+- [ ] Merge `wip/face-panel` on top of S2; suite green
+- [ ] Fix: the demonstration read-back shows labelled as the planner
+- [ ] Screenshots of every panel state for Khang; consistency pass over wording and layout
+- [!] Khang looks at it on a real screen
+
+## 3. S3: the Planner as supervisor
+
+- [ ] Verification of "done"
+- [ ] Help sequence: cloud advice, cloud drives a few steps, then one plain line to Khang and wait
+- [ ] `decide.py` wired in; its real-model set run three times, spread reported
+- [ ] Answers about itself from engine facts (E2)
+- [ ] Script and controller authoring (E6): dry run on recorded frames, supervised trial, saved after a verified success
+- [ ] Self-check of the Reactive Model's instruction on captured frames before a live phase
+
+## 4. S4
+
+- [ ] Automatic choice between models per situation, logged and shown
+- [ ] The grind game as the test of improvement across script versions
+
+## 5. Restructure and stability
+
+- [ ] No source file over about 800 lines
+- [ ] README as a product guide; fold what is still true from `docs/handoff.md` into it and delete the handoff
+- [ ] Stability pass: state between tasks, stop during every kind of call, resources released, corrupt data files
+      at startup, every user-visible message in plain words
+- [ ] Eval kit (`wip/eval-kit`): adjust the three tests that compared against trimmed raw results; merge
+
+## 6. Acceptance ladder on real sites
+
+The model decides every time; the site's own score is the result. State on every number whether marks and frame
+gating were on. Real cursor only after section 1 stage 3 is reviewed.
+
+- [ ] Reaction time, humanbenchmark.com
+- [ ] Aim Trainer
+- [ ] Sequence or Visual Memory
+- [ ] Chimp Test
+- [ ] A turn-based game against a computer
+- [ ] The grind game
+- [ ] A real RPG: reach a character, talk, accept a quest (stretch: walk a 3D world)
+
+## 7. After that
+
+- [ ] Narrated demonstrations (hold the talk key and speak while acting)
+- [ ] Triggers (E1) and controllers for real-time games
+- [ ] Naming a dialog's own buttons in demonstrations; replayable clicks on drawn boards
+- [ ] Chat mode; better voices; search in the log
+- [ ] App bundle (`wip/app-bundle`)
+- [ ] E3 live streaming model · E4 fast yes/no model · E5 six timings per action
+
+## Open bugs
+
+- [ ] B1 Two monitors: displays left of or above the main one unverified
+- [ ] B2 The advisor's whole-screen view sends the main display (default to the target window)
+- [ ] B4 A failed window capture silently becomes the whole screen
+- [ ] B5 The repeat guard misses loops whose steps vary
+- [ ] B7 The same label on two elements costs a pass each time
+- [ ] B8 `open_url` without a scheme fails
+- [ ] B9 Coordinate clicks without a screenshot waste a pass
+- [ ] B10 Junk lessons from text that was always on screen
+- [ ] B11 Rotating ads count as page changes
+- [ ] From run `163031`: the `look` loop (61 looks); Finder or Terminal left in front
+- [x] B3 Chrome autocomplete saved typing methods as broken (Track C)
+- [x] B6 Clicked an unlabeled link, then a Cloudflare check (Track C)
+
+## Khang's decisions
+
+- [!] Which RPG the final test uses
+- [!] Whether engine-drawn marks and frame gating are allowed on acceptance runs
+- [!] Whether to run `make app` (it creates a keychain on the machine)
+- [!] Whether to keep the live-mode cursor rule once he has seen it
+
+## Bug details
 
 ### High
 
@@ -88,7 +205,7 @@ Format: **Seen** (date, run) · **Evidence** (a log line or two) · **Cause** ·
 - Seen: 2026-12-17 · `175909:104` `removed "/BestBuy_2026_F2_Headline_GiftReadyDeals"` after the scout's click
 - Fix: ignore changes in ad frames, or changes that happen without any action. · Status: open.
 
-## Enhancements
+## Enhancement details
 
 **E1. Triggers: "when X is seen, do Y", armed by the model, checked by the engine at frame rate**
 - Evidence: reaction test 158 ms with a script (`175909:131`); 4,823–21,361 ms with today's step loop, 2–4 s per pass
