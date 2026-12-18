@@ -248,11 +248,12 @@ class _HttpClient:
             usage.total_s = time.monotonic() - started
             with box["lock"]:
                 box["busy"] -= 1
-                close = box["stale"] and box["busy"] == 0
-            if close:
-                self._swap_pool()
+                old = self._swap_locked() if box["stale"] and box["busy"] == 0 else None
+            _close(old)
             if ticket is not None:
-                ledger.settle(ticket, usage, answered=bool(seen.get("answered")))
+                # answered: the server took the request; a call cut short by a cancel before its headers may have
+                # been read by the provider all the same, so it is charged its estimate too
+                ledger.settle(ticket, usage, answered=bool(seen.get("answered")) or error is None)
                 if not self.own_backoff and not (cancel is not None and cancel.is_set() and error is None):
                     health.after(self, error)
 
@@ -265,16 +266,14 @@ class _HttpClient:
             if box["busy"]:
                 box["stale"] = True
                 return
-        self._swap_pool()
+            old = self._swap_locked()
+        _close(old)
 
-    def _swap_pool(self) -> None:
+    def _swap_locked(self) -> httpx.Client:
+        """A fresh pool in place of the old one (the box's lock held, no call in flight); the old one to close."""
         box = self._box
-        with box["lock"]:
-            old, box["http"], box["stale"] = box["http"], box["make"](), False
-        try:
-            old.close()
-        except Exception:  # noqa: BLE001 - closing is best-effort
-            pass
+        old, box["http"], box["stale"] = box["http"], box["make"](), False
+        return old
 
     def _prime(self, system: str, stable: str, cancel: threading.Event | None) -> None:
         if not stable or self._primed == (system, stable):
@@ -753,6 +752,15 @@ class AnthropicClient(_HttpClient):
             usage.input_tokens = u["input_tokens"] + usage.cache_write_tokens + usage.cache_read_tokens
         if u.get("output_tokens") is not None:
             usage.output_tokens = u["output_tokens"]
+
+
+def _close(pool) -> None:
+    if pool is None:
+        return
+    try:
+        pool.close()
+    except Exception:  # noqa: BLE001 - closing is best-effort
+        pass
 
 
 def _with_max_tokens(profile: ModelProfile, max_tokens: int) -> ModelProfile:

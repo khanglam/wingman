@@ -181,10 +181,14 @@ class OpenAIReactive(RequestBrain):
     def warm(self) -> None:
         """Check the connection, then open and warm as many connections as requests may be in flight (a cold first
         call costs a TLS handshake: measured here, not paid in a timed phase)."""
+        from wingman.live.spend import CapReached
+
         self.check_connection()
         self.profile.api_key()  # no key: a plain error now, not on the first frame
         client = self.client()
         errors: list[str] = []
+        capped: list[CapReached] = []
+        self.warm_usage, self.warm_seconds = [], []  # this warming's (it is done again after each task)
 
         def one() -> None:
             t = time.monotonic()
@@ -192,6 +196,8 @@ class OpenAIReactive(RequestBrain):
                 "".join(client.stream("Reply with one word.", "Say ok.", max_tokens=1))
                 self.warm_usage.append(client.last_usage)
                 self.warm_seconds.append(time.monotonic() - t)
+            except CapReached as e:  # a spend cap: not a failure to start, the task pauses with its line
+                capped.append(e)
             except Exception as e:  # noqa: BLE001
                 errors.append(str(e))
 
@@ -200,6 +206,8 @@ class OpenAIReactive(RequestBrain):
             th.start()
         for th in threads:
             th.join()
+        if capped and not self.warm_usage:
+            raise capped[0]
         if errors and not self.warm_usage:
             raise RuntimeError(errors[0])
 

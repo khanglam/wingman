@@ -218,3 +218,35 @@ def test_wingman_run_prints_the_tasks_spend_in_one_line(tmp_path, monkeypatch, c
     assert cli.cmd_run(args) == 0
     out = capsys.readouterr().out.splitlines()
     assert "hosted spend: $0.012 (text brain gpt-x $0.012 ×2) · today $1.50" in out
+
+
+def test_warming_a_cloud_reactive_model_at_a_cap_pauses_instead_of_failing_to_start():
+    from wingman.live import reactive
+
+    class Capped:
+        profile = None
+
+        def stream(self, *a, **k):
+            raise CapReached("⏸  Paused: hosted models reached the hourly cap ($5.00: $5.00 spent).", "hourly")
+            yield
+
+    brain = reactive.OpenAIReactive(client=Capped(), tls_inspected=lambda host: False)
+    brain.warm_usage.append("from an earlier task")
+    brain.profile.api_key = lambda: "x"
+    with pytest.raises(CapReached):
+        brain.warm()  # the earlier warming does not hide this one's refusal
+    e, app, logs, _ = engine(ColourBrain())
+    with_task(e)
+    e._spend_pause("⏸  Paused: hosted models reached the hourly cap ($5.00: $5.00 spent).")
+    assert e.control.paused.is_set() and e.task_active
+
+
+def test_a_run_whose_call_the_ledger_refused_stops_at_the_cap_even_when_the_estimates_differ():
+    e, app, logs, _ = engine(cloud_brain())
+    st = _TaskState("g", 42, "Chrome", time.monotonic(), run=7, brain=e.reactive)
+    from wingman.live.brains import BrainEvent, Observation
+
+    line = "⏸  Paused: hosted models reached the hourly cap ($5.00: $4.99 spent in the last hour)."
+    e._handle(st, BrainEvent("say", Observation("g", run=7), error=f"CapReached: {line}", halt="spend cap"))
+    assert st.errors_row == 0  # not the model failing
+    assert e._stop_reason(st, lambda: "") == "budget" and e._budget_line == line

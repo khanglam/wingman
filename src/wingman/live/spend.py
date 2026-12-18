@@ -44,6 +44,7 @@ START_OUTPUT_TOKENS = 16
 DEFAULT_PRICES = (15.0, 75.0)
 IMAGE_TOKENS = 1600         # an image whose size cannot be read: about a 1568 px screenshot
 FILE_NAME = "spend.json"
+OTHERS_S = 5.0              # another Wingman process's spend is read again this often before a call
 BUCKET_S = 30.0             # the record keeps a run's last hour in buckets this long (a small file at 8 calls a second)
 HOURLY_CAP, SOFT_TARGET, DAILY_CAP = 5.00, 0.50, 10.00
 
@@ -119,7 +120,7 @@ class Spend:
         self.tokens_in = 0
         self.tokens_out = 0
         self.tokens_cached = 0
-        self.worst = 0.0         # the most one call has cost
+        self._worst: dict[str, float] = {}   # the most one call of each model has cost
         self._log: deque = deque()   # (when, cost) of this process's calls in the last hour, wall clock
         self.day = _today(self.started)
         self.own_day = 0.0           # this process's spend today
@@ -127,6 +128,7 @@ class Spend:
         # last hour and their spend today. Each run keeps its own entry there (_save), so none is counted twice.
         self._others_hour: list[tuple[float, float]] = []
         self._others_day = 0.0
+        self._others_at = self.started
         self._run_id = f"{os.getpid()}-{os.urandom(4).hex()}"
         self.broken = ""         # the line, when the record cannot be read: every hosted call is refused
         self._broken_sig = None
@@ -201,7 +203,8 @@ class Spend:
     def reserve(self, profile=None) -> float:
         """The most one call of `profile` may cost before its size is known: the start estimate with its whole output
         cap, or the dearest call so far."""
-        return max(self.worst, self.estimate(START_INPUT_TOKENS, self._out_cap(profile), profile))
+        model = str(getattr(profile if profile is not None else self.profile, "model", "") or "")
+        return max(self._worst.get(model, 0.0), self.estimate(START_INPUT_TOKENS, self._out_cap(profile), profile))
 
     # ------------------------------------------------------------------ admitting and charging
 
@@ -210,6 +213,7 @@ class Spend:
         or refuse it with CapReached when that could pass a hard cap."""
         amount = self.estimate(input_tokens, self._out_cap(profile), profile)
         with self._lock:
+            self._refresh_others()
             self._roll()
             line, cap = self._blocked(amount)
             if line:
@@ -226,19 +230,19 @@ class Spend:
     def settle(self, ticket: Ticket, usage, answered: bool = True) -> float:
         """A call ended; its reservation goes. answered: the server took the request (else it refused it or was never
         reached: no charge)."""
-        with self._lock:
-            self._reserved.pop(ticket.id, None)
         if not answered:
+            with self._lock:
+                self._reserved.pop(ticket.id, None)
             self._tell("spend")
             return 0.0
-        return self._charge(usage, ticket.input_tokens, ticket.profile, ticket.role)
+        return self._charge(usage, ticket.input_tokens, ticket.profile, ticket.role, ticket.id)
 
     def charge(self, usage, request_tokens: int = 0, profile=None, role: str = "") -> float:
         """Meter one call that was not admitted here (a brain that reports its own usage): from its usage, or (none
         came back) an estimate from its request size, never $0."""
         return self._charge(usage, request_tokens or START_INPUT_TOKENS, profile, role)
 
-    def _charge(self, usage, input_estimate: int, profile, role: str) -> float:
+    def _charge(self, usage, input_estimate: int, profile, role: str, ticket: int | None = None) -> float:
         from wingman.models import Usage, cost_usd
 
         profile = profile if profile is not None else self.profile
@@ -257,7 +261,8 @@ class Spend:
                 pass
         model = str(getattr(profile, "model", "") or getattr(profile, "name", "") or "?")
         role = role or str(getattr(profile, "name", "") or "hosted call")
-        with self._lock:
+        with self._lock:  # the reservation goes as the charge comes, so no admit in between sees neither
+            self._reserved.pop(ticket, None)
             now = self.clock()
             self._roll(now)
             self.total += cost
@@ -267,7 +272,7 @@ class Spend:
             self.tokens_in += filled.input_tokens or 0
             self.tokens_out += filled.output_tokens or 0
             self.tokens_cached += filled.cache_read_tokens or 0
-            self.worst = max(self.worst, cost)
+            self._worst[model] = max(self._worst.get(model, 0.0), cost)
             b = self._task.setdefault((role, model), {"role": role, "model": model, "cost": 0.0, "calls": 0,
                                                       "estimated": 0})
             b["cost"] += cost
@@ -422,6 +427,26 @@ class Spend:
                                                      for x in hour):
                 raise ValueError("a run's last hour in it is not a list of calls")
         return data
+
+    def _refresh_others(self) -> None:
+        """Before a call is admitted: what other Wingman processes spent, read again at most every OTHERS_S."""
+        now = self.clock()
+        if self.path is None or self.broken or now - self._others_at < OTHERS_S:
+            return
+        self._others_at = now
+        try:
+            self.path.stat()
+            with self._locked():
+                data = self._read()
+        except FileNotFoundError:
+            return
+        except ValueError as e:
+            self._fail_closed(str(e))
+            return
+        except OSError as e:
+            self._fail_closed(f"its lock cannot be taken: {e.strerror or e}")
+            return
+        self._others(data, now)
 
     def _others(self, data: dict | None, now: float) -> dict:
         """The other runs in the record, and what they add up to now (their calls in the last hour, today's total)."""

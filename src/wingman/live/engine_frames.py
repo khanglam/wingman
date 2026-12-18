@@ -262,8 +262,10 @@ class FramesLoop:
                             seconds=round(max(event.decided - event.obs.sent, 0.0), 3), conclusion=event.raw,
                             first_token_s=None if event.first_token is None else
                             round(event.first_token - event.obs.sent, 3), error=event.error[:300]))
-        if event.halt == "spend cap":  # the ledger refused the call before it was sent: not the model failing
-            return                      # (the run stops at the cap: _stop_reason)
+        if event.halt == "spend cap":  # the ledger refused the call before it was sent: not the model failing;
+            self._capped_run = st.run  # the run stops at the cap with its line (_stop_reason, _summary)
+            self._budget_line = event.error.partition(": ")[2] or event.error
+            return
         if event.error:
             st.errors += 1
             st.errors_row += 1

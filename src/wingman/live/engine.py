@@ -56,6 +56,9 @@ from wingman.runner import ActionRunner
 from wingman.world import Halt
 
 
+SAID_FRESH_S = 60.0  # a cap's line said this recently is not said again when the task pauses on it
+
+
 @dataclass
 class Knobs:
     """A Reactive model's settings (config.Settings reactive_*)."""
@@ -318,7 +321,9 @@ class Engine(Inputs, FramesLoop, LooksLoop, TaskSession):
         self._budget_at = 0.0          # when the last Budget event was published
         self._budget_state = ""        # ... and the state it said
         self._budget_line = ""         # why a cloud Reactive model's run stopped at a cap
-        self._spend_said: set[str] = set()  # plain spend lines said since the task began or you said resume
+        self._capped_run = -1          # the run in which the ledger refused one of its calls
+        self._said_lock = threading.Lock()
+        self._spend_said: dict[str, float] = {}  # spend lines said (by cap) since the task began or a resume: when
         self.last_spend: dict = {"cost": 0.0, "by": [], "day": 0.0}  # the last ended task's hosted spend
         self.guidance, self.guidance_version = "", 0
         self._guidance_lock = threading.Lock()
@@ -428,14 +433,20 @@ class Engine(Inputs, FramesLoop, LooksLoop, TaskSession):
 
     def _say_spend(self, line: str) -> None:
         key = ledgers.cap_of(line)  # a cap is said once, however its amounts move
-        if key in self._spend_said:
-            return
-        self._spend_said.add(key)
+        with self._said_lock:
+            if key in self._spend_said:
+                return
+            self._spend_said[key] = self.clock()
         self.log(line)
 
     def _spend_pause(self, line: str) -> None:
         """A hard cap stopped the acting model's next call: the task pauses with that one line (said once); resume
         tries again (the cap is only ever raised by you, in Settings)."""
+        if not self.control.paused.is_set():  # a new pause says its line, unless it was just said (a helper's
+            key = ledgers.cap_of(line)          # refusal a minute or more ago does not count)
+            with self._said_lock:
+                if self.clock() - self._spend_said.get(key, self.clock()) > SAID_FRESH_S:
+                    self._spend_said.pop(key, None)
         self._say_spend(line)
         self.record_event({"event": "paused", "why": "spend cap", "line": line})
         self._status("paused", "a spend cap is reached")
@@ -449,7 +460,8 @@ class Engine(Inputs, FramesLoop, LooksLoop, TaskSession):
         again, and a line still true may be said again once."""
         from wingman import models
 
-        self._spend_said.clear()
+        with self._said_lock:
+            self._spend_said.clear()
         if self.spend.broken:
             self.spend.reload()
         models.health.resume()
@@ -702,6 +714,9 @@ class Engine(Inputs, FramesLoop, LooksLoop, TaskSession):
         try:
             why = self.run(self._goal, self.target_pid, app=app_name_for(self.target_pid) or "",
                            title=self.target_title, brain=brain)
+        except CapReached as e:  # warming it at a spend cap: the task pauses with the cap's line
+            self._spend_pause(str(e))
+            return
         except Exception as e:  # noqa: BLE001 - a brain that cannot start ends the task with the reason
             self._end_task(f"🛑 the reactive model could not start: {e}")
             return
@@ -857,7 +872,7 @@ class Engine(Inputs, FramesLoop, LooksLoop, TaskSession):
         if self.k.max_actions and st.actions >= self.k.max_actions:
             return "actions"
         brain = st.brain or self.reactive
-        if brain.cloud and self._spend_blocked(brain):
+        if brain.cloud and (self._capped_run == st.run or self._spend_blocked(brain)):
             return "budget"
         if self._cursor_back(st):
             return "cursor"
