@@ -252,6 +252,7 @@ class WorkingWindow:
     loaded: set = field(default_factory=set)     # numbers of windows it made where its own page has loaded (D7)
     task_tabs: list = field(default_factory=list)  # elements of the tabs that are the task's (D5)
     strip_seen: set = field(default_factory=set)   # numbers of windows whose tab strip was located (D7)
+    own_load: dict = field(default_factory=dict)   # number -> a tab of his was seen there when open_url's page loaded
     active: bool = False  # a task is running: a read with no process named is refused (D8)
     blank_titles: dict = field(default_factory=dict)  # number -> its front tab's title at the first read (D7)
     key_window: tuple | None = None  # (pid, number) of the window with the keyboard at the last read that could tell
@@ -261,6 +262,13 @@ class WorkingWindow:
         self.task_tab = (position, ref)
         if ref is not None and not any(r == ref for r in self.task_tabs):
             self.task_tabs.append(ref)
+
+    def page_loaded(self, number: int | None) -> None:
+        """open_url's page loaded in window `number`: in a window the task made, its next read takes every tab there
+        for the task's unless a tab of his had been seen in it by now (browsers.load_in may set the URL of its blank
+        tab, whose element the browser then replaces, or add a tab, while he uses the computer)."""
+        if number is not None and number in self.made:
+            self.own_load[number] = bool(self.his_tabs) if number == self.number else True
 
     def is_task_tab(self, position: int, ref) -> bool:
         if ref is not None:
@@ -324,6 +332,10 @@ class PinnedObserver:
             return read
         ww.strip_seen.add(n)
         front = next(((i, e) for i, e in enumerate(tabs) if e.value == "1"), None)
+        if ww.own_load.pop(n, True) is False:  # the first read after its own page loaded in a window it made with
+            ww.his_tabs = []                   # no tab of his ever seen there: every tab now is the task's
+            for i, e in enumerate(tabs):
+                ww.own_tab(i, e.ref)
         if ww.his_tabs is None:  # its first read: every tab but the one in front (the page he pointed at) is his
             ww.his_tabs = [(i, e.ref) for i, e in enumerate(tabs) if e.value != "1"]
             if front is not None:

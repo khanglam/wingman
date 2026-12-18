@@ -1798,3 +1798,38 @@ def test_two_apps_in_one_task_get_their_own_windows_and_going_back_finds_its_pag
     assert "Example Domain heading" in brain.calls[3]["prompt"]  # its own window, its page still loaded
     assert "YOU ARE WORKING IN: Google Chrome" in brain.calls[3]["prompt"]
     assert sess.working.pid == chrome.pid and sess.working.number == 2
+
+
+@pytest.mark.parametrize("new_tab", [False, True])
+def test_the_first_read_after_its_page_loads_in_the_window_it_made_takes_every_tab_there_for_its_own(tmp_path,
+                                                                                                      new_tab):
+    """Real run (step brain): browsers.load_in put the page in the made window, Chrome's tab element there was a new
+    one (or load_in added a tab), he was using the computer meanwhile, and the first read took the front tab for one
+    of his: "One of your own tabs is in front ... I cannot find my tab", the task ended. No tab of his was ever seen
+    in that window, so every tab at the first read after its own load is the task's."""
+    from wingman.executor import Opened
+    from wingman.perception import Element as El
+
+    chrome = _his_chrome()
+    base = chrome.execute
+
+    def execute(action, point, pid=None, ref=None):
+        out = base(action, point, pid, ref)
+        if action.kind == "open_url":  # load_in: the page in the window the task made, not in his (focused or not)
+            w = chrome.wins[2]
+            page = TabRef("Example Domain")
+            w["tabs"] = (w["tabs"] if new_tab else []) + [page]
+            w["selected"] = page
+            w["els"] = [El(0, "AXHeading", "Example Domain heading", "", 20, 40, 200, 20)]
+            sess.control.last_user_input = time.monotonic() + 10  # he was using the computer meanwhile
+            return Opened(True, "open_url", "loaded in the task's own window", receiver=chrome.pid,
+                          window="Example Domain", number=2)
+        return out
+
+    chrome.execute = execute
+    sess, brain, logs = multi_session(tmp_path, [[{"action": "look"}], [{"action": "done", "summary": "ok", "success": True}]], chrome)
+    run(sess, "go to example.com and find the price")
+    assert not any("One of your own tabs" in line for line in logs)
+    assert not sess.working.his_tab_in_front and sess.working.number == 2
+    assert any("Example Domain heading" in c["prompt"] for c in brain.calls)
+    assert [t.title for t in chrome.wins[1]["tabs"]] == ["Inbox - Gmail", "Bank - Statement"]
