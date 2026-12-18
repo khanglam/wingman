@@ -678,8 +678,7 @@ class PlaceParts(YoursParts):
         if only is not None:
             new, windows = [], [w for w in windows if w.number == only]
         if len(new) > 1:
-            focused = self._focused(pid)
-            new = [focused] if focused in new else []
+            return None  # several new windows: which one is the task's cannot be told (_find_new_place says so)
         browser = self._is_browser(pid)
         for number in new or [w.number for w in windows if browser]:
             if not browser:
@@ -696,6 +695,15 @@ class PlaceParts(YoursParts):
             if number in new and not tabs:
                 return number, None, []
         return None
+
+    def _new_windows(self, pid: int, before: dict) -> list:
+        """Numbers of the app's on-screen windows that were not there at `before` ([]: nothing known from before)."""
+        if "windows" not in before:
+            return []
+        try:
+            return [w.number for w in self.desktop.windows(pid) if w.on_screen and w.number not in before["windows"]]
+        except Exception:  # noqa: BLE001
+            return []
 
     def _app_choice(self, bundle: str, app: str, key: str, question: str, chose: list | None = None) -> bool:
         """What he said for this app (memory.CapabilityStore, per app under the home folder), asked once through the
@@ -740,14 +748,22 @@ class PlaceParts(YoursParts):
         if found is None and self._input_waiting():
             self._stopped_waiting("for my new window or tab")
             return
-        if found is not None and self._his_input_since(before):
-            self._ask_for_a_window(f"You used the keyboard or mouse while I opened my window in {app}, so I cannot "
-                                   "tell the new window is mine and I did not use it. Say resume to work in the window "
+        # a window that was not there before its own command and is there now is the task's, whatever he did
+        # meanwhile (he normally uses the Mac while it works); a new tab in a window that was there may be his (D5)
+        new_window = found is not None and "windows" in before and found[0] not in before["windows"]
+        if found is not None and not new_window and self._his_input_since(before):
+            self._ask_for_a_window(f"You used the keyboard or mouse while I opened my tab in {app}, so I cannot "
+                                   "tell the new tab is mine and I did not use it. Say resume to work in the window "
                                    "in front, or say which window to use.", "waiting for a window of its own")
             return
         if found is None and opened is not None and opened.number is not None and pid is not None \
                 and opened.receiver == pid and self._on_screen(pid, opened.number):
             self.work_in_opened(opened.number, opened.window)  # the window open_url saw showing the page
+            return
+        if found is None and pid is not None and len(self._new_windows(pid, before)) > 1:
+            self._ask_for_a_window(f"Several new windows appeared in {app}, so I cannot tell which one is mine and I "
+                                   "did not use any. Click the one to use and say resume.",
+                                   "waiting for a window of its own")
             return
         if found is None:
             self._ask_for_a_window(f"I asked {app} for a new window or tab of my own and none appeared, so I did not "
