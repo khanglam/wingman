@@ -273,6 +273,9 @@ class Advisor:
         self._clients: dict = {}
         self._lock = threading.Lock()
         self.suggested = False  # "an advisor could help here" was said in this session
+        # The key was refused (HTTP 401/403): (the line said, the provider, a fingerprint of the refused key). The
+        # advisor stays off for the session unless a different key is saved.
+        self._refused: tuple[str, str, str] | None = None
 
     def choice(self) -> Choice:
         s = self.s
@@ -290,6 +293,11 @@ class Advisor:
         if not spec:
             return Choice(None, when, view, MISSING)
         profile = profile_for(spec, s)
+        if self._refused is not None and profile is not None:
+            line, provider, fingerprint = self._refused
+            if provider == (profile.key_provider or profile.provider) and fingerprint == _fingerprint(profile):
+                return Choice(None, when, view, line, chose_none=True)  # said once, when it was refused
+            self._refused = None  # another key, or another provider: try it
         if profile is None:
             return Choice(None, when, view, f"the advisor {spec!r} is not a cloud model with image input; "
                                             "pick one in Settings")
@@ -329,8 +337,18 @@ class Advisor:
             if key not in self._clients:
                 from wingman.models import make_client
 
-                self._clients[key] = (self._factory or make_client)(profile)
+                self._clients[key] = _AuthWatch((self._factory or make_client)(profile), self, profile)
             return self._clients[key]
+
+    def refused(self, profile: ModelProfile, status: int) -> str:
+        """The provider did not accept the key: the advisor is off for the rest of the session (no retry at every
+        stuck moment). Returns the one line to say."""
+        from wingman.models import provider_label
+
+        line = (f"The advisor is off for this session: {provider_label(profile)} did not accept the key (HTTP "
+                f"{status}). Check it in Settings ▸ API keys.")
+        self._refused = (line, profile.key_provider or profile.provider, _fingerprint(profile))
+        return line
 
     # ------------------------------------------------------------------ the screenshot
 
@@ -346,6 +364,50 @@ class Advisor:
         if marks and obs is not None:
             small = draw_marks(small, obs.elements, geo)
         return small, geo, what, masked
+
+
+def _fingerprint(profile: ModelProfile) -> str:
+    """A short hash of the key the profile uses now ("" without one): tells a new key from the refused one."""
+    import hashlib
+
+    try:
+        key = profile.api_key() or ""
+    except RuntimeError:
+        key = ""
+    return hashlib.sha256(key.encode()).hexdigest()[:16] if key else ""
+
+
+class _AuthWatch:
+    """An advisor client that turns a refused key (HTTP 401/403) into the advisor switching itself off."""
+
+    def __init__(self, inner, advisor: Advisor, profile: ModelProfile):
+        self._inner, self._advisor, self._profile = inner, advisor, profile
+
+    def __getattr__(self, name):
+        return getattr(self._inner, name)
+
+    def _check(self, e: Exception):
+        from wingman.models import ModelError
+
+        if getattr(e, "status", 0) in (401, 403):
+            return ModelError(self._advisor.refused(self._profile, e.status), e.status)
+        return None
+
+    def complete(self, *args, **kwargs) -> str:
+        try:
+            return self._inner.complete(*args, **kwargs)
+        except Exception as e:
+            if (off := self._check(e)) is not None:
+                raise off from e
+            raise
+
+    def stream(self, *args, **kwargs):
+        try:
+            yield from self._inner.stream(*args, **kwargs)
+        except Exception as e:
+            if (off := self._check(e)) is not None:
+                raise off from e
+            raise
 
 
 def advice_prompt(request: str, goal: str, app: str, title: str, tried: list[str], check: str, failures: str,

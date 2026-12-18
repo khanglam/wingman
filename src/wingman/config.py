@@ -90,14 +90,17 @@ class ModelProfile:
         return not (self.provider == "ollama" and is_cloud_tag(self.model))
 
     def api_key(self) -> str | None:
-        """The key from the environment variable, else the one saved in Settings (the Keychain)."""
+        """The key saved in Settings (the Keychain) first, so what was set there is what is used; else the environment
+        variable."""
         if not self.api_key_env and self.key_provider is None:
             return None
-        key = os.environ.get(self.api_key_env) if self.api_key_env else None
-        if not key and self.key_provider is not None:
+        key = None
+        if self.key_provider is not None:
             from wingman import secrets
 
-            key = secrets.get(self.key_provider)
+            key = secrets.get(self.key_provider)  # the Keychain, then the provider's own variable
+        if not key and self.api_key_env:
+            key = os.environ.get(self.api_key_env)
         if not key:
             where = f"the {self.api_key_env} environment variable or " if self.api_key_env else ""
             raise RuntimeError(f"model profile {self.name!r} needs an API key: {where}a key saved in Settings")

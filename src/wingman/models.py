@@ -60,10 +60,14 @@ def thinking_of(client) -> str:
 
 
 class ModelError(RuntimeError):
-    def __init__(self, message: object = ""):
+    """A model call that failed, in words with any key hidden. `status`: the HTTP status when the server answered
+    with an error (401/403: the key was not accepted), else 0."""
+
+    def __init__(self, message: object = "", status: int = 0):
         from wingman.secrets import redact
 
         super().__init__(redact(str(message)))
+        self.status = status
 
 
 TRANSIENT = {408, 409, 429, 500, 502, 503, 504, 529}
@@ -278,8 +282,9 @@ class _HttpClient:
                 continue
             if not self._heal(r.status_code, body, payload):
                 if self.profile.local:
-                    raise ModelError(f"{self.profile.name}: HTTP {r.status_code} from {url}: {body[:500]}")
-                raise ModelError(plain_http_error(self.profile, r.status_code, body, url))
+                    raise ModelError(f"{self.profile.name}: HTTP {r.status_code} from {url}: {body[:500]}",
+                                     r.status_code)
+                raise ModelError(plain_http_error(self.profile, r.status_code, body, url), r.status_code)
         raise ModelError(f"{self.profile.name}: {url} kept rejecting the request's parameters")
 
     @staticmethod
@@ -665,7 +670,9 @@ def check_reachable(profile: ModelProfile, transport: httpx.BaseTransport | None
                               headers={"Authorization": f"Bearer {key}"} if key else {})
                 if r.status_code == 200:
                     return "ready (model found, no tokens spent; the key is checked on the first call)"
-                return f"HTTP {r.status_code}: {r.text[:100]}"
+                from wingman.secrets import redact
+
+                return f"HTTP {r.status_code}: {redact(r.text)[:100]}"
             if profile.provider == "ollama":
                 names = {m["name"] for m in http.get(f"{base}/api/tags").json().get("models", [])}
                 if profile.model in names or f"{profile.model}:latest" in names:
