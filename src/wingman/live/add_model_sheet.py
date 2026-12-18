@@ -92,7 +92,7 @@ class AddModelSheet(NSObject):
         self.bar.setHidden_(True)
         view.addSubview_(self.bar)
         f.y += 16
-        self.list_button = f.button("List models", "list", "listModels:", CTRL_X + CTRL_W - 110, 110)
+        f.button("List models", "list", "listModels:", CTRL_X + CTRL_W - 110, 110)
         f.y += 32
         self.list_note = self._note(f, "")
         self._label(f, "Name")

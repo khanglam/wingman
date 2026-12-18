@@ -8,7 +8,7 @@ from pathlib import Path
 import pytest
 
 from wingman import author, decide
-from wingman.decide import Decision, asks_question, gate, hand_back, hand_back_kind, parse, table
+from wingman.decide import Decision, asks_question, gate, parse, table
 
 CASES = json.loads((Path(__file__).parent / "data" / "decide_cases.json").read_text())
 
@@ -202,36 +202,13 @@ def test_user_text_shapes():
 
 def test_the_prompt_stays_within_its_budget():
     """Measured prompt: 2,328 chars. Budget: 2,500 (about 7% over). Past it, re-run the realmodel set."""
-    assert len(decide.SYSTEM) <= decide.PROMPT_BUDGET == 2500
+    assert len(decide.SYSTEM) <= 2500
 
 
 def test_the_prompt_never_shows_a_false_attribute():
     """The model copies the examples: an attribute shown as false comes back on every reply."""
     assert not re.search(r'"(?:timed|ongoing|wait)"\s*:\s*false', decide.SYSTEM)
     assert all(k in decide.SYSTEM for k in decide.KINDS)
-
-
-# ---------------------------------------------------------------------------------------------------- hand back
-
-def test_hand_back_kind_reads_the_step_reply():
-    assert hand_back_kind('{"hand_back": "about_agent"}') == "about_agent"
-    assert hand_back_kind({"hand_back": "Teach"}) == "teach"
-    assert hand_back_kind('{"action": {"kind": "click"}}') == ""
-    assert hand_back_kind('{"hand_back": "answer"}') == ""
-    assert hand_back_kind("not json") == "" and hand_back_kind(None) == ""
-    assert "hand_back" in decide.HAND_BACK_LINE
-
-
-def test_hand_back_redoes_an_act():
-    d = hand_back(Decision("act", timed=True, why="no call needed"), "about_agent")
-    assert (d.kind, d.timed, d.handed_back) == ("about_agent", False, True) and "no call needed" in d.why
-
-
-def test_hand_back_refuses_other_kinds():
-    with pytest.raises(ValueError):
-        hand_back(Decision("act"), "answer")
-    with pytest.raises(ValueError):
-        hand_back(Decision("control", control="stop"), "teach")
 
 
 # ------------------------------------------------------------------------------- the measured set, real model

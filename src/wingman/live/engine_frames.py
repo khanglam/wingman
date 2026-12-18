@@ -559,15 +559,6 @@ class FramesLoop:
             return True
         return False
 
-    def _run_decision(self, st, a: Action, read: Read) -> str:
-        """A decision acted on through the runner. A run with no task (st.hosted False: only tests drive one; src
-        runs the loop inside a task) is the one path the gate does not refuse for having no task (yours.py)."""
-        bare, self._bare_run = self._bare_run, not st.hosted
-        try:
-            return self.runner.run(a, read)
-        finally:
-            self._bare_run = bare
-
     def _act(self, st, a: Action, event: BrainEvent, entry: dict) -> None:
         pid, app, brain = st.pid, st.app, st.brain or self.reactive
         read = (st.elements.latest_read() if st.elements is not None else None) or Read(app=app, elements=[], pid=pid)
@@ -590,7 +581,7 @@ class FramesLoop:
                 if a.kind == "key" and not a.keys:
                     a.keys = self._task_key(st)
                 read.geometry = frame.geometry if frame is not None else None
-                outcome = self._run_decision(st, a, read)
+                outcome = self.runner.run(a, read)
                 entry["acting"], entry["acted"] = acting, self.clock()
         except BaseException as e:  # every ActionStart gets its ActionEnd (docs/events.md): a Halt too
             outcome = f"error: {e}"
@@ -722,7 +713,7 @@ class FramesLoop:
                 return "not done: no point to click"
             a = Action("click_at", x=a.x, y=a.y)
         if mode == "dry_run":
-            return self._run_decision(st, a, read)
+            return self.runner.run(a, read)
         driver = getattr(self.runner.executor, "driver", None)
         if driver is None or not hasattr(driver, "set_task_window"):  # nothing would check where the click lands
             return "not done: this executor cannot check where a click with your cursor would land"
@@ -776,7 +767,7 @@ class FramesLoop:
             driver.set_task_window(watched)  # no working window to follow: the watched window is the task's
         try:
             with self.foreground.only_if(blocked) if self.foreground is not None else nullcontext():
-                outcome = self._run_decision(st, a, read)
+                outcome = self.runner.run(a, read)
         finally:
             self.runner.real_cursor_lane(False)
             driver.last_moment = None

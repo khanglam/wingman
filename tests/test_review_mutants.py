@@ -196,7 +196,6 @@ def test_nothing_is_read_with_no_process_named_once_a_task_is_active(tmp_path):
 
 def test_remember_naming_no_place_is_for_every_app_and_reads_nothing_of_the_page_in_front(tmp_path):
     sess, app, logs = _chrome_session(tmp_path)
-    sess.window_context = lambda pid: ("Google Chrome", "B", "https://www.example.com/x")
     noted = []
     sess.skills._noted = lambda app_, site, lesson, text, *a: noted.append((app_, site))
     assert sess.skills.remember("remember to use the search box")

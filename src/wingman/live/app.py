@@ -75,7 +75,6 @@ def run_panel_app(s: Settings, model: str | None, dry_run: bool, confirm_flag: s
     renderers.subscribe(panel.event)
     renderers.subscribe(log_file)
     speaker = Speaker(say or s.speak or prefs.speak_replies)
-    panel._speak_replies = speaker.enabled
 
     def log(line: str) -> None:
         print(line, flush=True)

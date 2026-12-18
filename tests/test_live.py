@@ -110,9 +110,6 @@ class Recorder:
     def execute(self, action, point, pid=None, ref=None):
         self.calls.append((action.kind, point))
 
-    def press_element(self, ref):
-        return False
-
 
 def session(passes, *, control=None, confirm=True, host_pid=None, max_steps=30):
     s = Settings(home=None, live_max_steps=max_steps)

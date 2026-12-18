@@ -333,9 +333,6 @@ class Spend:
             span = max(20.0, min(RATE_WINDOW_S, now - self.started))
             return sum(c for t, c in self._log if now - t <= span) * 3600 / span
 
-    def mean_call(self) -> float:
-        return self.total / self.calls if self.calls else 0.0
-
     def reserved(self) -> float:
         with self._lock:
             return sum(t.amount for t in self._reserved.values())

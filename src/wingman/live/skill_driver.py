@@ -232,7 +232,6 @@ class SkillDriver:
         self.last_score: dict | None = None
         self._triage_app = ""  # the app triage last saw
         self.previous = ""  # the last request and how it ended, for reading a follow-up ("try again")
-        self.last_learned: list[str] = []  # what the last finished task taught (Learned.lines), for display
         self.last_noted = ""  # "Noted for <site>: ..." for the last thing you said that became a lesson
         self.notes_only = 0   # requests that were only a note (remember): taken up and ended with no task
 
@@ -2039,7 +2038,6 @@ class SkillDriver:
         for lesson_id, then in run_then(run):
             store.add_evidence(lesson_id, then)
         learned = store.learn(run, phrase, same)
-        self.last_learned = learned.lines()
         if learned.added or learned.confirmed or learned.retired:
             self.session.record_event({"event": "lessons", "run": run.run, "app": run.app, "site": run.site,
                                        "added": [l.text for l in learned.added],

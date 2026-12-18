@@ -396,7 +396,6 @@ class Engine(Inputs, FramesLoop, LooksLoop, TaskSession, WorkingWindowParts, Pla
         self.can_ask = True       # someone can answer a question (`wingman run` piped: no; console.Console sets it)
         self.unanswered = False   # the task ended on a question nobody could answer (`wingman run` exits 2)
         self._goal = ""
-        self._model_said: tuple | None = None
         self._sup = None  # the Planner supervising this task's Reactive runs (supervise.py)
         self._phase_keys: tuple = ()  # a real-time phase's named keys, the only keys it may press (handoff.py)
         if reactive is not None:
@@ -655,14 +654,6 @@ class Engine(Inputs, FramesLoop, LooksLoop, TaskSession, WorkingWindowParts, Pla
     def resume(self) -> None:
         """Carry on with the current request after a takeover pause."""
         self.inputs.put(("resume", None))
-
-    def guide(self, line: str) -> int:
-        """Set the one guidance line for a Reactive model (single writer: the supervisor). Picked up at the next
-        frame boundary."""
-        with self._guidance_lock:
-            self.guidance, self.guidance_version = " ".join(line.split()), self.guidance_version + 1
-        self.events(ev.Guidance(text=self.guidance, source="engine"))
-        return self.guidance_version
 
     @property
     def plan(self) -> str:

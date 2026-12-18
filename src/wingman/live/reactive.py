@@ -72,9 +72,6 @@ def context(obs: Observation) -> str:
     return "\n".join(lines)
 
 
-POINTING = ("element", "pixel_mark", "grounding")  # how an answer names a place (the pointing track decides)
-
-
 def point_of(text: str, frame: Frame | None, mode: str = "grounding",
              marks: list | None = None) -> tuple[float, float] | int | None:
     """Where an answer says to click, the one place that reads it. Modes:
@@ -290,12 +287,10 @@ class LocalReactive(RequestBrain):
         self.max_tokens = 16 if clicks else max_tokens
         self.model = self.processor = self.tok = None
         self._prefix: tuple | None = None   # (prefix token ids, cache)
-        self.load_seconds = 0.0
 
     def warm(self) -> None:
         from PIL import Image
 
-        t = time.monotonic()
         # Offline before anything of Hugging Face is imported (it reads the switch at import), and the model loaded
         # from its folder in the cache, never by its repo name: load(repo) asks huggingface.co about the repo.
         os.environ["HF_HUB_OFFLINE"] = "1"
@@ -314,7 +309,6 @@ class LocalReactive(RequestBrain):
         blank = Image.new("RGB", (256, 160), (200, 200, 200))
         for _ in range(2):  # compile the kernels and fill the instruction's cache
             self._generate("Warm up. Reply with exactly one word: `wait`.", "", blank)
-        self.load_seconds = time.monotonic() - t
 
     def decide(self, obs: Observation) -> BrainEvent:
         text, first = self._generate(instruction(obs.goal, self.key, self.clicks, self.keys), context(obs),
