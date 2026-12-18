@@ -11,3 +11,9 @@ vulture cannot parse `actions.py:41` as written (a `# type:` comment); the count
 
 Real scenarios: `uv run python eval/golden.py LABEL` (see `--list`). Wickvale baseline = bench labels frozen-1/2/3:
 242 s $0.63 win, 156 s $0.72 win, cut off at 320 s $0.87. The other scenarios: not run yet (daily spend cap reached).
+
+Models pinned for before and after: `config.toml` here is a copy of the live config used for the baseline (and for
+frozen-1/2/3): Planner openai/gpt-6.3-astra via OpenRouter in every role, Holo local as the fast model, cursor
+fallback, confirm never, cloud_pictures always. `prefs.json` is a snapshot of Settings, which Wingman applies on top of
+any config file. eval/golden.py passes `--config` with this file and stops if Settings differ from the snapshot
+(spend caps excepted).

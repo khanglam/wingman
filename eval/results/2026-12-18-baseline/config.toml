@@ -1,0 +1,23 @@
+# Set 2026-12-18 at Khang's request: full access.
+# Planner: GPT 6.3 Astra (hosted). Fast model: Holo, on this Mac. The earlier local-only file is kept beside this
+# one. Pinned copy for the 2026-12-18 cleanup before/after. See config.example.toml in the repo for every other setting.
+
+default_model = "astra"
+live_model = "astra"
+deliberate_model = "astra"
+coder_model = "astra"
+coder_deep_model = "astra"
+
+cursor = "fallback"                 # your cursor and keyboard when nothing else works (Esc Esc stops it)
+reactive_real_cursor = true         # the fast model may click with your cursor
+confirm = "never"                   # no question before risky buttons (Send, Delete, Pay, Replace)
+ask_before_changing_yours = false   # no question before changing a window of yours
+cloud_pictures = "always"           # pictures of any window it works in may go to the hosted Planner
+
+[models.astra]
+provider = "openrouter"             # billed through OpenRouter, so all hosted spend is in one place
+model = "openai/gpt-6.3-astra"
+vision = true
+input_usd_per_mtok = 8.0
+output_usd_per_mtok = 40.0
+cached_input_usd_per_mtok = 0.40

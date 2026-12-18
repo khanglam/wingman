@@ -6,6 +6,9 @@ It drives the real desktop (and, for the reaction test, the real cursor). Tell K
     uv run python eval/golden.py LABEL calc wiki    # only these scenarios
     uv run python eval/golden.py --list
 
+Models are pinned: every run gets --config results/2026-12-18-baseline/config.toml, and it stops if Settings
+(~/.wingman/prefs.json, applied on top of any config) differ from the snapshot there, spend caps excepted.
+
 Each scenario's numbers come from the run folders Wingman writes during it (~/.wingman/runs/*/run.jsonl):
 the outcome from e:task_end, hosted calls from e:call with cloud true, cost from the last e:budget task_cost.
 """
@@ -23,6 +26,17 @@ from typing import Callable
 
 RUNS = Path.home() / ".wingman" / "runs"
 OUT = Path(__file__).parent / "results"
+PIN = OUT / "2026-12-18-baseline"  # the same models before and after: config.toml passed as --config, Settings checked
+CONFIG = ["--config", str(PIN / "config.toml")]
+
+
+def settings_drift() -> list[str]:
+    """Settings (prefs.json) apply on top of any config file, so a change there would leak into one side."""
+    def load(path: Path) -> dict:
+        d = json.loads(path.read_text()) if path.exists() else {}
+        return {k: v for k, v in d.items() if not k.startswith("spend_")}
+    pinned, live = load(PIN / "prefs.json"), load(Path.home() / ".wingman" / "prefs.json")
+    return sorted(k for k in pinned.keys() | live.keys() if pinned.get(k) != live.get(k))
 
 
 def textedit_text() -> str:
@@ -50,7 +64,7 @@ class Scenario:
 
 
 def wm(goal: str, *flags: str) -> list[str]:
-    return ["uv", "run", "wingman", "run", *flags, goal]
+    return ["uv", "run", "wingman", "run", *CONFIG, *flags, goal]
 
 
 CALC = "Open Calculator and work out 128 plus 256."
@@ -68,8 +82,8 @@ SCENARIOS = [
     Scenario("reaction", wm("Do the reaction time test on humanbenchmark.com/tests/reactiontime five times and tell me "
                             "the average.", "--brain", "fast", "--reactive-model", "holo"), timeout=150,
              check=lambda msg: "ms" in msg.lower()),
-    Scenario("vale-1", ["uv", "run", "wingman", "bench", "vale", "--repeats", "1"], timeout=320),
-    Scenario("vale-2", ["uv", "run", "wingman", "bench", "vale", "--repeats", "1"], timeout=320),
+    Scenario("vale-1", ["uv", "run", "wingman", "bench", "vale", "--repeats", "1", *CONFIG], timeout=320),
+    Scenario("vale-2", ["uv", "run", "wingman", "bench", "vale", "--repeats", "1", *CONFIG], timeout=320),
 ]
 
 
@@ -155,6 +169,9 @@ def main(argv: list[str]) -> int:
         print("\n".join(f"{s.key}: {' '.join(s.argv)}" for s in SCENARIOS))
         return 0
     label, only = argv[0], set(argv[1:])
+    if drift := settings_drift():
+        print(f"Settings differ from the pinned snapshot ({', '.join(drift)}): not a like-for-like run.")
+        return 1
     rows = []
     for s in SCENARIOS:
         if only and s.key not in only:
