@@ -160,13 +160,18 @@ class MacBrowsers:
 
 
 def open_in(browsers, url: str, pid: int | None, background: bool, clock: Callable[[], float] = time.monotonic,
-            sleep: Callable[[float], None] = time.sleep, timeout: float = SHOWN_TIMEOUT) -> tuple[int, Win, str]:
+            sleep: Callable[[float], None] = time.sleep, timeout: float = SHOWN_TIMEOUT
+            ) -> tuple[int | None, Win | None, str]:
     """Open `url` and find where it went: (process, the new window or the window with the new tab, how it was
-    opened). With `pid` a browser (the task's working browser), it goes to that process only, in a new tab.
-    Otherwise it opens as `open` does, and the process with a new window or tab showing it is the one found. Raises
-    when no new tab or window shows it in time: nothing is guessed, and a tab that was there before is never used."""
+    opened). With `pid` a browser (the task's working browser), a web page goes to that process only, in a new tab.
+    Otherwise it opens as `open` does, in the app macOS opens it with. Success is a tab or window that this action
+    made (new_windows), whatever address it ends up on (a site may send you on: gmail.com to mail.google.com); its
+    address is recorded as seen. A web page that no new tab or window shows in time raises: nothing is guessed, and a
+    tab that was there before is never used. An address for another app (mailto:) that shows no new window is
+    reported as handed to that app: (None, None, how)."""
     url = with_scheme(url)
-    sent = pid is not None and is_web(url) and browsers.is_browser(pid)
+    web = is_web(url)
+    sent = pid is not None and web and browsers.is_browser(pid)
     candidates = (lambda: [pid]) if sent else (lambda: browsers.handlers(url))
     before = {p: browsers.shown(p) for p in candidates()}
     if sent:
@@ -178,10 +183,20 @@ def open_in(browsers, url: str, pid: int | None, background: bool, clock: Callab
     deadline = clock() + timeout
     while True:
         late = clock() >= deadline
-        for p in candidates():
-            for w in new_windows(before.get(p), browsers.shown(p)):
-                if same_page(w.address, url):
-                    return p, w, how
+        found = [(p, w) for p in candidates() for w in new_windows(before.get(p), browsers.shown(p))]
+        if found:
+            p, w = next(((p, w) for p, w in found if same_page(w.address, url)), found[0])
+            if w.address or late or not web:  # a new tab's address may take a moment to be readable
+                return p, w, how
         if late:
+            if not web and not found:
+                return None, None, f"handed {url} to {_app_words(candidates())}; no new window of it was seen"
             raise RuntimeError(f"{how} {url}, but no new tab or window showed it within {timeout:.0f}s")
         sleep(0.2)
+
+
+def _app_words(pids: list[int]) -> str:
+    from wingman.perception import app_name_for
+
+    name = next((n for n in (app_name_for(p) for p in pids) if n), "")
+    return name or "the app macOS opens it with"

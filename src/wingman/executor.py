@@ -617,8 +617,9 @@ class MacExecutor:
             from wingman.browsers import open_in
 
             receiver, win, how = open_in(self.browsers, action.url or "", pid, self.driver.background_only)
-            self.last_outcome = Opened(True, k, how, BACKGROUND, receiver=receiver, window=win.title,
-                                       number=win.number, address=win.address)
+            self.last_outcome = Opened(True, k, how, BACKGROUND, receiver=receiver,
+                                       window=win.title if win else "", number=win.number if win else None,
+                                       address=win.address if win else "")
             return self.last_outcome
         elif k == "wait":
             time.sleep(action.seconds or 1)

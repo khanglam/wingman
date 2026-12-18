@@ -171,7 +171,7 @@ def test_the_engine_works_where_the_page_was_seen_and_stays_put_when_it_was_not(
         run_until_idle(sess)
         assert sess.target_pid == expected
         if receiver is None:  # never a process guessed from the app's name or the one in front
-            assert any("no window could be seen showing example.com: still working in" in l for l in logs)
+            assert any("no new window could be seen showing example.com: still working in" in l for l in logs)
         else:
             assert sum(l.startswith("🎯 working in") for l in logs) == 2  # at the start, and where the page went
 
@@ -191,3 +191,73 @@ def test_a_browser_that_starts_with_its_windows_restored_is_not_taken_on_its_add
     tick, sleep = clock()
     with pytest.raises(RuntimeError, match="no new tab or window showed it"):
         open_in(browsers, "https://example.com", None, background=True, clock=tick, sleep=sleep)
+
+
+def test_a_page_that_sends_you_on_to_another_site_still_opened_and_its_final_address_is_recorded():
+    """gmail.com goes on to mail.google.com, twitter.com to x.com: matching the address failed every time after 8 s
+    although the page had opened, and the model's retry opened duplicates (UAT review, item 3). Success is the new tab
+    the action made; the address it ends up on is recorded."""
+    for asked, lands in (("gmail.com", "https://mail.google.com/mail/u/0/#inbox"), ("twitter.com", "https://x.com/home")):
+        browsers = FakeBrowsers({TEST: [["Example Domain", "https://example.com/"]]})
+        opened = browsers._new_tab
+        browsers._new_tab = lambda pid, url, lands=lands, opened=opened: opened(pid, lands)
+        tick, sleep = clock()
+        pid, win, _ = open_in(browsers, asked, TEST, background=True, clock=tick, sleep=sleep)
+        assert (pid, win.address, win.tabs) == (TEST, lands, 2) and tick() < 1
+
+
+def test_a_new_tab_whose_address_is_not_readable_yet_is_waited_for_then_used_as_it_is():
+    browsers = FakeBrowsers({TEST: [["Example Domain", "https://example.com/"]]})
+    opened = browsers._new_tab
+    browsers._new_tab = lambda pid, url: opened(pid, "")  # loading: no address yet, and it never comes
+    tick, sleep = clock()
+    pid, win, _ = open_in(browsers, "example.org", TEST, background=True, clock=tick, sleep=sleep)
+    assert (pid, win.address, win.tabs) == (TEST, "", 2) and tick() >= 8
+
+
+def test_of_two_new_tabs_the_one_showing_the_page_is_taken():
+    browsers = FakeBrowsers({TEST: [["one", "https://example.com/"]], HIS: [["two", "https://reddit.com/"]]})
+    browsers.handlers = lambda url: [HIS, TEST]
+
+    def two(pid, url):  # his own new tab elsewhere appears too, first in the list
+        browsers.windows[HIS][0].update(title="his new tab", address="https://news.example.net/", tabs=2, tab=1)
+        browsers.windows[TEST][0].update(title="the page", address=url, tabs=2, tab=2)
+
+    browsers._new_tab = two
+    tick, sleep = clock()
+    pid, win, _ = open_in(browsers, "https://humanbenchmark.com", None, background=True, clock=tick, sleep=sleep)
+    assert (pid, win.title) == (TEST, "the page")
+
+
+def test_an_address_for_another_app_is_handed_to_it_and_its_new_window_is_where_the_task_goes():
+    MAIL = 501
+    browsers = FakeBrowsers({MAIL: [["Inbox", ""]]}, browsers=(HIS, TEST))
+    browsers.handlers = lambda url: [MAIL]
+    browsers._new_tab = browsers.new_window  # Mail shows a new message window
+    tick, sleep = clock()
+    pid, win, how = open_in(browsers, "mailto:someone@example.com", TEST, background=True, clock=tick, sleep=sleep)
+    assert browsers.sent == [] and browsers.opened == [("mailto:someone@example.com", True)]
+    assert (pid, win.title, how) == (MAIL, "page at mailto:someone@example.com", "opened")
+    browsers = FakeBrowsers({MAIL: [["Inbox", ""]]})
+    browsers.handlers = lambda url: [MAIL]
+    browsers._new_tab = lambda pid, url: None  # it took it, and showed nothing new
+    tick, sleep = clock()
+    assert open_in(browsers, "mailto:someone@example.com", None, background=True, clock=tick, sleep=sleep) == (
+        None, None, "handed mailto:someone@example.com to the app macOS opens it with; no new window of it was seen")
+
+
+def test_an_address_handed_to_another_app_leaves_the_task_where_it_was_and_says_so(tmp_path):
+    from fakes import FakeApp, live_session, run_until_idle
+
+    class Chrome(FakeApp):
+        def execute(self, action, point, pid=None, ref=None):
+            super().execute(action, point, pid, ref)
+            return Opened(True, "open_url", "handed mailto:a@b.c to Mail; no new window of it was seen")
+
+    app = Chrome(name="Google Chrome", pid=HIS)
+    sess, brain, logs = live_session(tmp_path, [[{"action": "open_url", "url": "mailto:a@b.c"}],
+                                                [{"action": "done", "summary": "handed"}]], app)
+    sess.submit_text("write to a@b.c")
+    run_until_idle(sess)
+    assert sess.target_pid == HIS
+    assert any("(handed mailto:a@b.c to Mail; no new window of it was seen: still working in" in l for l in logs)
