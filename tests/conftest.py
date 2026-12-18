@@ -2,6 +2,16 @@ import pytest
 
 
 @pytest.fixture(autouse=True)
+def _no_real_window_list(monkeypatch):
+    """No test reads the window server for the real-cursor checks: no Wingman window is under any click point, by
+    default (a test that needs one sets it on its engine)."""
+    from wingman.live import own_windows
+
+    monkeypatch.setattr(own_windows, "own_window_at", lambda point: "")
+    yield
+
+
+@pytest.fixture(autouse=True)
 def _no_real_keychain():
     """No test reads or writes the real login Keychain: every one starts with an empty fake."""
     from wingman import secrets

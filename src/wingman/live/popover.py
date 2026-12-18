@@ -212,9 +212,10 @@ class Popover(NSObject):
         self.anchor.setHasShadow_(False)
         self.anchor.setCollectionBehavior_((1 << 0) | (1 << 8))
         self.anchor.orderFrontRegardless()
-        from wingman.live import screen_stream
+        from wingman.live import own_windows, screen_stream
 
         screen_stream.OWN_UI_ANCHOR = int(self.anchor.windowNumber())
+        own_windows.PASSIVE.add(int(self.anchor.windowNumber()))  # never takes a click: not in the way of one
         self.status_item = NSStatusBar.systemStatusBar().statusItemWithLength_(NSVariableStatusItemLength)
         button = self.status_item.button()
         button.setImage_(menu_bar_image())

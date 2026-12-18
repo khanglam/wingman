@@ -10,6 +10,7 @@ import time
 from wingman.actions import Action
 from wingman.live import change
 from wingman.live import events as ev
+from wingman.live import own_windows
 from wingman.live.brains import BrainEvent, Frame, Observation
 from wingman.live.engine_parts import (AUTH_FAILURE, CURSOR_QUIET_S, ERRORS_BACKOFF, ERRORS_STOP, GATING_HEARTBEAT_S,
                                        IDLE_AFTER_S, SETTLE_S, TIMED_WINDOW_S, TYPED_QUIET_S, _cause, _pct, _said,
@@ -420,6 +421,8 @@ class FramesLoop:
                 self._status("waiting", "for you to stop using the mouse")
             return "not done: waiting for you to stop using the mouse and keyboard"
         st.cursor_waiting = False
+        if mode != "dry_run" and (why := self._on_own_window(st, (float(a.x), float(a.y)))):
+            return f"not done: {why}"
         if st.cursor_at is None and mode != "dry_run":
             self.log(f"🖱 Using your cursor for clicks in {read.app or 'this window'}: move the mouse or press a key "
                      "to take it back")
@@ -435,6 +438,26 @@ class FramesLoop:
         if mode != "dry_run":
             st.cursor_at = self.clock()  # Wingman's own events are tagged: anything after this is you
         return outcome
+
+    def own_window_at(self, point: tuple[float, float]) -> str:
+        """Which of Wingman's own windows is on screen at `point` now (own_windows.py); a seam for tests."""
+        return own_windows.own_window_at(point)
+
+    def _on_own_window(self, st, point: tuple[float, float]) -> str:
+        """Why a click with your cursor at `point` must not happen because it would land on one of Wingman's own
+        windows (or that cannot be told), "" if it may. Checked at click time; said once per run and reason."""
+        try:
+            name = self.own_window_at(point)
+        except Exception:  # noqa: BLE001 - cannot tell: no click
+            why = "I cannot tell whether that point is on Wingman's own window, so I did not click"
+        else:
+            if not name:
+                return ""
+            why = f"that point is on Wingman's own window ({name}), so I did not click; move it off the app"
+        if st.own_refused != why:
+            st.own_refused = why
+            self.log(f"🖱 {why}")
+        return why
 
     def _give_back(self, st, why: str) -> None:
         self.cursor_revoked = True

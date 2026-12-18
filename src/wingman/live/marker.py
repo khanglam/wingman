@@ -25,6 +25,7 @@ from AppKit import (NSApplication, NSBackingStoreBuffered, NSColor, NSEvent, NSM
                     NSTimer)
 
 from wingman.live import drawing as d
+from wingman.live import own_windows
 from wingman.live.drawing import SEMIBOLD, KeyablePanel, Tap, canvas, font
 from wingman.live.timeline import Marker, glide, marker_spot
 
@@ -125,6 +126,7 @@ class MarkerOverlay(NSObject):
     def _build(self):
         self.mark_win = self._panel(MARK_BOX, MARK_BOX)
         self.mark_win.setIgnoresMouseEvents_(True)  # never takes a click
+        own_windows.PASSIVE.add(int(self.mark_win.windowNumber()))  # so a click under the mark is not refused
         self.mark_view = canvas(NSMakeRect(0, 0, MARK_BOX, MARK_BOX), self._paint_mark)
         self.mark_win.setContentView_(self.mark_view)
         self.pill_win = self._panel(120, PILL_H)

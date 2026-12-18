@@ -91,6 +91,7 @@ class _TaskState:
     handled_ts: float = -1e9         # capture time of the newest frame whose reply was handled
     drops: dict = field(default_factory=dict)   # replies not acted on, by reason
     key_refused: str = ""
+    own_refused: str = ""            # a click with your cursor refused: it was on Wingman's own window (said once)
 
     def latency(self) -> float:
         recent = self.latencies[-10:]
