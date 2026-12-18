@@ -103,7 +103,7 @@ gating were on. Real cursor only after section 1 stage 3 is reviewed.
 
 ## UAT: ordinary requests, as a user would type them
 
-Run after each stage lands (first round after S2 stage 1 and section 0). `wingman run` for most scenarios, the live
+Grading is in `docs/uat.md`. Run after each stage lands (first round after S2 stage 1 and section 0). `wingman run` for most scenarios, the live
 panel driven by keystrokes and screenshots for panel behaviour. Harmless tasks only: no logins, purchases or messages.
 Results in `eval/results/<date>-uat/`; each failure becomes a bug below with its run folder.
 
