@@ -232,7 +232,7 @@ def test_render_table_and_compare():
                r("reaction", "b", True, 12.0, median_ms=180.0, p90_ms=220.0, false_starts=0),
                r("form", "b", True, 40.0, fields_correct=5, seconds_to_submit=38.5)]
     table = render_table(results)
-    assert "| reaction | a | 1/2 | 0/2 | 25 | median_ms 460, p90_ms 650, false_starts 1 |" in table
+    assert "| reaction | a | 1/2 | 0/2 | 25 | median_ms 460, p90_ms 650, false_starts 1, dropped_presses - |" in table
     assert "| form | b | 1/1 | 0/1 | 40 |" in table
     cmp = compare(results, "a", "b")
     assert "| reaction | 1/2 | 1/1 | 25 | 12 | median_ms 460 -> 180" in cmp

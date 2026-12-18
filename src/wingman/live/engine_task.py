@@ -278,6 +278,21 @@ class TaskSession:
         self.record_event({"event": "target", "app": name, "title": self.target_title, "pid": self.target_pid})
         self.events(ev.Target(app=name, window=self.target_title, pid=self.target_pid, why=why))
         self.skills.set_target(where, name)
+        try:  # the window it works in from now on: the target app's focused window, announced just now
+            number = self.focused_window_id(self.target_pid) if self.target_pid is not None else None
+        except Exception:  # noqa: BLE001 - not known: a real click then refuses an app with two windows there
+            number = None
+        self.pin_task_window(number)
+
+    def pin_task_window(self, number: int | None) -> None:
+        """The window the task works in, by number (CGWindowID). Every click with the real cursor must land in it, on
+        every path (the text brain, skills, controllers; lanes.Driver.set_task_window). The one place it is set: the
+        engine calls it when it announces the target (and with None at the end of the task); a caller that knows the
+        task's window better (a pinned working window) calls it with that number."""
+        self.task_window = number
+        driver = getattr(getattr(self.runner, "executor", None), "driver", None)
+        if driver is not None and hasattr(driver, "set_task_window"):
+            driver.set_task_window(number)
 
     def _app_name(self) -> str:
         """The target app's name: from the window list, else the app last read, else the app in front."""
@@ -548,6 +563,7 @@ class TaskSession:
         self.typed = []
         self.runner.release_keys()
         self._forget_click()
+        self.pin_task_window(None)
         if self.keep_awake is not None:
             self.keep_awake.release()
         self._paused_at = None

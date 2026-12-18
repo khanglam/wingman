@@ -264,3 +264,23 @@ def test_bench_passes_prints_where_each_pass_went(tmp_path, capsys):
     assert out[0].endswith("run.jsonl") and "1st action" in out[1]
     assert out[2].split()[:4] == ["1", "0.07", "0.90", "1.40"] and "1500/60" in out[2]
     assert out[3].split()[3] == "-" and out[4].startswith(" med")
+
+
+def test_a_run_reports_the_presses_dropped_in_its_own_runs_only(tmp_path):
+    app = FakeApp(name="Google Chrome", pid=42)
+    a, _ = agent(tmp_path, [[{"action": "done", "summary": "ok"}]], app)
+    sess = a.session
+    submit = sess.submit_text
+
+    def with_drops(text):  # the drops the engine counted: an earlier request's run, and this request's
+        sess.drops_by_run[sess._run_no] = {"key": {"other run": 4}}
+        sess.drops_by_run[sess._run_no + 1] = {"key": {"changed": 2, "old": 1}, "click_at": {"stale": 1}}
+        submit(text)
+
+    sess.submit_text = with_drops
+    try:
+        result = a.run("do it", timeout=10)
+    finally:
+        a.close()
+    assert result["dropped_presses"] == 3
+    assert result["dropped_actions"] == {"key": {"changed": 2, "old": 1}, "click_at": {"stale": 1}}

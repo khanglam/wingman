@@ -5,8 +5,11 @@ do does not matter. Two policies cover the rest:
 
 - ForegroundPolicy: before the agent takes the real cursor/keyboard (a click on a canvas, a double click), it
   waits for a quiet moment if you were just typing or moving the mouse (up to a few seconds, then it goes ahead
-  and says so), announces it, and for a short while afterwards treats your input as taking over: you move the
-  mouse, the skill pauses instead of wrestling with you. Background-lane work never arms this.
+  and says so; not for a Reactive model's clicks, whose caller decides alone: only_if), announces it, and for a
+  short while afterwards treats your input as taking over: you move the mouse, the skill pauses instead of
+  wrestling with you. Background-lane work never arms this. All of this needs the input watcher: with it off, or
+  switched off by macOS during the action, nothing uses the real cursor or keyboard at all (lanes.Driver.watcher,
+  wired here by mac_executor), so it never goes ahead without seeing you.
 - UncoverPolicy: Chrome stops painting a fully covered window and builds no page tree for pages loaded while
   covered (docs/experiments.md), so the agent would act on a stale picture. Before working in such a window it
   brings it forward once per task ("auto", the default: correctness beats non-interference), asks ("ask"), or
@@ -16,7 +19,10 @@ do does not matter. Two policies cover the rest:
 from __future__ import annotations
 
 import time
+from contextlib import contextmanager
 from typing import Callable
+
+from wingman.lanes import Yielded
 
 UNCOVER_MODES = ("auto", "ask", "never")
 
@@ -33,14 +39,28 @@ class ForegroundPolicy:
         self.status: Callable[[str, str], None] = lambda state, detail: None
         self.where: Callable[[], str] = lambda: ""  # the window it is about to act in (set by the session)
         self._last_used = float("-inf")
+        self._only_if: Callable[[], str] | None = None
+
+    @contextmanager
+    def only_if(self, blocked: Callable[[], str]):
+        """While inside: the caller decides. Just before the cursor or keyboard is used, blocked() says why not
+        ("" if it may) and a reason calls the action off (lanes.Yielded); nothing waits for a quiet moment and
+        nothing goes ahead anyway. The Reactive model's clicks with your cursor (one authority: the engine's rule,
+        live/engine_frames.py _cursor_click)."""
+        before, self._only_if = self._only_if, blocked
+        try:
+            yield
+        finally:
+            self._only_if = before
 
     def attach(self, log: Callable[[str], None], status: Callable[[str, str], None]) -> None:
         self.log, self.status = log, status
 
     def wait_for_quiet(self) -> bool:
-        """Wait until you have been idle for `quiet` seconds. False if you kept going for `max_wait` seconds."""
+        """Wait until you have been idle for `quiet` seconds. False if you kept going for `max_wait` seconds. A moment
+        the input watcher was switched off by macOS is not idle: what you did then was not seen."""
         deadline = self.clock() + self.max_wait
-        while self.control.user_quiet_for() < self.quiet:
+        while min(self.control.user_quiet_for(), time.monotonic() - getattr(self.control, "lost_at", 0.0)) < self.quiet:
             if self.control.killed.is_set() or self.control.paused.is_set():
                 return True  # a stop is coming anyway; don't hold it up
             if self.clock() >= deadline:
@@ -50,11 +70,13 @@ class ForegroundPolicy:
 
     def before_foreground(self, kind: str, method: str) -> None:
         """The executor's on_foreground hook: called just before the real cursor or keyboard is used."""
+        if self._only_if is not None and (why := self._only_if()):
+            raise Yielded(why)
         stretch = self.clock() - self._last_used < self.guard  # already announced in this stretch
         if not stretch:
             where = self.where()
             place = f' in "{where}"' if where else ""
-            if self.wait_for_quiet():
+            if self._only_if is not None or self.wait_for_quiet():
                 self.log(f"✋ using your cursor/keyboard for a moment{place} ({kind}: {method})")
             else:
                 self.log(f"✋ you kept working; using your cursor/keyboard anyway for one {kind}{place} ({method})")
@@ -68,7 +90,8 @@ def mac_executor(control, foreground: ForegroundPolicy):
     """The real executor, wired to the input watcher (its events are not you) and to the foreground policy."""
     from wingman.executor import MacExecutor
 
-    return MacExecutor(on_acting=control.mark_acting, on_foreground=foreground.before_foreground)
+    return MacExecutor(on_acting=control.mark_acting, on_foreground=foreground.before_foreground,
+                       watcher=control.unobserved)
 
 
 class UncoverPolicy:

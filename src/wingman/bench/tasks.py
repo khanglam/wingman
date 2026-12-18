@@ -284,7 +284,7 @@ TASKS: dict[str, Task] = {t.id: t for t in (
     Task("reaction", "reaction.html",
          "In the Chrome window titled \"Wingman bench: Reaction\", press Start, then click the big button every time "
          "it says GO, as fast as you can, and never while it says Wait, until all {trials} trials are done.",
-         420, score_reaction, params={"trials": "10"}, key_metrics=("median_ms", "p90_ms", "false_starts")),
+         420, score_reaction, params={"trials": "10"}, key_metrics=("median_ms", "p90_ms", "false_starts", "dropped_presses")),
     Task("form", "form.html",
          "In the Chrome window titled \"Wingman bench: Contact form\", fill in the form: full name \"{name}\", email "
          "\"{email}\", plan \"{plan}\", {newsletter_text} the newsletter box, message \"{message}\". Then press Submit.",
