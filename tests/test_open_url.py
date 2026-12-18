@@ -411,11 +411,13 @@ def test_a_stop_ends_the_send_and_the_wait_and_a_page_that_arrives_late_is_used_
         open_in(browsers, "example.org", TEST, background=True, clock=tick, sleep=sleep, stopped=stop.is_set,
                 late=late)
     assert time.monotonic() - began < 0.5 and (TEST, "https://example.org") in late
-    browsers._new_tab(TEST, "https://example.org")  # the event arrives after all: a stray tab
     browsers.send = real_send
+    open_in(browsers, "example.net", TEST, background=True, clock=tick, sleep=sleep, late=late)  # another page
+    browsers.windows[TEST].append(browsers._win("Example Domain", "https://example.org/"))  # it arrives: a stray
+    sent = len(browsers.sent)
     pid, win, how = open_in(browsers, "example.org", TEST, background=True, clock=tick, sleep=sleep, late=late)
-    assert (pid, win.tabs, how) == (TEST, 2, "it had opened after the last try") and late == {}
-    assert len(browsers.sent) == 1  # not sent again: no duplicate tab
+    assert (pid, win.address, how) == (TEST, "https://example.org/", "it had opened after the last try")
+    assert late == {} and len(browsers.sent) == sent  # not sent again: no duplicate tab
 
     browsers = FakeBrowsers({TEST: [["Example Domain", "https://example.com/"]]})
     browsers._new_tab = lambda pid, url: None

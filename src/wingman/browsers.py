@@ -258,6 +258,7 @@ def open_in(browsers, url: str, pid: int | None, background: bool, clock: Callab
     late = {} if late is None else late
     if sent and (pid, url) in late:  # sent before and given up on: did it arrive after all?
         arrived, _ = new_windows(late[(pid, url)], browsers.shown(pid), url)
+        arrived = [w for w in arrived if same_page(w.address, url)]  # not a tab another page of the task opened since
         if arrived:
             del late[(pid, url)]
             return pid, arrived[0], "it had opened after the last try"
