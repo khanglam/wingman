@@ -265,7 +265,8 @@ class MacObserver:
         counts = {"interactive": 0, "text": 0}
 
         def visit(el, depth: int, bucket: list, in_page: bool = False) -> None:
-            if depth > 40:
+            if depth > 40:  # deeper than any read goes: what is below (a password field too) is not in it
+                self._cut = True
                 return
             if time.monotonic() > deadline:
                 self._cut = True

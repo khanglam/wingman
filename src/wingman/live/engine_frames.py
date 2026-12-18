@@ -19,6 +19,16 @@ from wingman.perception import Observation as Read
 from wingman.runner import succeeded
 
 
+def _secure_why(secure_input_pid) -> str:
+    """Why nothing may leave the Mac for secure input ("" when none is on): any process holding it, or it cannot be
+    told."""
+    try:
+        holder = secure_input_pid()
+    except Exception:  # noqa: BLE001 - cannot tell: nothing is sent
+        return "cannot tell whether a password is being typed"
+    return "secure input is on (a password is being typed, or an app such as Terminal keeps it on)" if holder else ""
+
+
 class FramesLoop:
     """Engine methods for a brain that is shown frames (source "frames")."""
 
@@ -51,6 +61,10 @@ class FramesLoop:
         under the request rate and the overlap, and (a cloud brain) private."""
         shot = st.frames.next(st.last_shot, 0.05)
         if shot is None:
+            gone = self._working_gone() if st.hosted else ""
+            if gone:  # closed or minimised: said, and it waits (paused); never another window by itself
+                self._ask_about_window(gone)
+                return None
             if not getattr(st.frames, "visible", True):
                 self._idle(st, "the window is not on screen")
             return None
@@ -168,17 +182,17 @@ class FramesLoop:
 
     def _private_ok(self, st: "_TaskState", fresh: bool) -> bool:
         """A cloud brain is sent a frame only when nothing private can be in it: a fresh, whole read of the window
-        it captures (to black out password fields; `fresh` is taken with the mask, _Elements.snapshot), the working
-        app not holding secure input, and none of your typing in the last TYPED_QUIET_S (a password being typed may
-        not be in a field it can find). macOS's global secure-input flag is not the test: Terminal's Secure Keyboard
-        Entry keeps it on with no password field."""
+        it captures (to black out password fields; `fresh` is taken with the mask, _Elements.snapshot), no process
+        holding secure input (a password is being typed somewhere; Terminal's Secure Keyboard Entry also keeps it on,
+        and then nothing is sent either), and none of your typing in the last TYPED_QUIET_S (a password being typed
+        may not be in a field it can find)."""
         why = ""
         elements = st.elements
         typed = getattr(self.control, "last_typed", None)
         if elements is None or not fresh:
             why = "cannot read the window it captures to black out password fields"
-        elif st.pid is not None and self.secure_input_pid() == st.pid:
-            why = "this app is taking a password (secure input is on in it)"
+        elif (secure := _secure_why(self.secure_input_pid)):
+            why = secure
         elif typed is not None and time.monotonic() - typed < TYPED_QUIET_S:
             why = "you are typing"
         if why:

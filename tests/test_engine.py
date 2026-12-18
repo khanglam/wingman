@@ -859,7 +859,7 @@ def test_a_cloud_brain_is_sent_nothing_while_the_working_app_holds_secure_input(
     e.secure_input_pid = lambda: 42  # the watched app is taking a password
     t = time.monotonic()
     e.run("g", 42, title="Reaction - Google Chrome", should_stop=lambda: "t" if time.monotonic() - t > 0.3 else "")
-    assert not brain.seen and any("secure input is on in it" in line for line in logs)
+    assert not brain.seen and any("secure input is on" in line for line in logs)
 
 
 def test_a_look_whose_read_fails_still_writes_its_timing():
@@ -1168,6 +1168,13 @@ def _screen():
     return SimpleNamespace(image=Image.new("RGB", (800, 600), (10, 200, 10)), points_w=800, points_h=600)
 
 
+def _fp():
+    """The print taken right after the look's read: the window shows those pixels still."""
+    from wingman.live import change
+
+    return change.fingerprint(Image.new("RGB", (400, 300), (250, 250, 250)))
+
+
 def _pixel(img, read, x, y):
     ix, iy = read.geometry.to_image(x, y)
     return img.getpixel((int(ix), int(iy)))
@@ -1175,7 +1182,7 @@ def _pixel(img, read, x, y):
 
 def test_a_cloud_text_brain_gets_the_window_with_its_password_fields_blacked_out(tmp_path):
     sess, logs, read = _text_session(tmp_path)
-    img = sess.text.picture(read, _screen())
+    img = sess.text.picture(read, _screen(), _fp())
     assert img is not None and _pixel(img, read, 200, 110) == (0, 0, 0)  # the password field
     assert _pixel(img, read, 300, 270) != (0, 0, 0)
 
@@ -1183,7 +1190,7 @@ def test_a_cloud_text_brain_gets_the_window_with_its_password_fields_blacked_out
 def test_a_cloud_text_brain_is_never_sent_the_whole_screen(tmp_path):
     sess, logs, read = _text_session(tmp_path)
     sess._grab_window = lambda pid: None  # the window cannot be captured
-    assert sess.text.picture(read, _screen()) is None
+    assert sess.text.picture(read, _screen(), _fp()) is None
     assert logs[-1] == "🔒 not sending this window to cloudy: the window could not be captured, and the whole " \
                        "screen is never sent"
 
@@ -1191,16 +1198,16 @@ def test_a_cloud_text_brain_is_never_sent_the_whole_screen(tmp_path):
 def test_a_cloud_text_brain_is_sent_nothing_while_you_type_or_the_app_holds_secure_input(tmp_path):
     sess, logs, read = _text_session(tmp_path)
     sess.control.last_typed = time.monotonic()
-    assert sess.text.picture(read, _screen()) is None and logs[-1].endswith("you are typing")
+    assert sess.text.picture(read, _screen(), _fp()) is None and logs[-1].endswith("you are typing")
     sess.control.last_typed = None
     sess.secure_input_pid = lambda: 7
-    assert sess.text.picture(read, _screen()) is None and logs[-1].endswith("secure input is on in it)")
+    assert sess.text.picture(read, _screen(), _fp()) is None and "secure input is on" in logs[-1]
 
 
 def test_a_cloud_text_brain_is_sent_nothing_masked_from_a_read_of_another_window(tmp_path):
     sess, logs, read = _text_session(tmp_path)
     sess.window_frame = lambda pid: (700, 50, 400, 300)  # the focused window (read) is not the front one captured
-    assert sess.text.picture(read, _screen()) is None
+    assert sess.text.picture(read, _screen(), _fp()) is None
     assert logs[-1].endswith("cannot read the window it captures to black out password fields")
 
 

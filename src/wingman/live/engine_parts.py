@@ -271,21 +271,26 @@ def _focused_title(pid: int) -> str | None:
 
 _TAGS: dict = {}       # base url -> (when read, the local Ollama's /api/tags)
 TAGS_KEEP_S = 10.0
+TAGS_MAX = 8           # base urls kept at most
 
 
 def ollama_tag(base_url: str, model: str):
     """The tag `model` is in the Ollama at `base_url` (a model_list.Available: its `cloud` says whether it runs on
     ollama.com), or None when it has no such tag. Raises when the list cannot be read. The list is read at most every
-    TAGS_KEEP_S."""
+    TAGS_KEEP_S. A base url ending in /v1 (Ollama's OpenAI-compatible path) is read at its root."""
     import time
 
     from wingman import model_list
 
+    base_url = re.sub(r"/v1/?$", "", (base_url or "").rstrip("/"))
     at, tags = _TAGS.get(base_url, (-1e9, None))
     if tags is None or time.monotonic() - at > TAGS_KEEP_S:
         tags, why = model_list.available("ollama", base_url)
         if why:
             raise RuntimeError(why)
+        _TAGS.pop(base_url, None)
+        while len(_TAGS) >= TAGS_MAX:
+            _TAGS.pop(next(iter(_TAGS)))  # the oldest read first
         _TAGS[base_url] = (time.monotonic(), tags)
     return next((m for m in tags if m.id in (model, f"{model}:latest")), None)
 

@@ -142,18 +142,19 @@ class TextBrain:
             return True
         return poor(read, e.s.vision_min_elements)
 
-    def picture(self, read: Read, frame):
+    def picture(self, read: Read, frame, fp=None):
         """The working window (never the whole screen while it can be captured) with the element ids drawn on it;
         sets read.geometry. Made by the engine's one picture function (picture_for), by the rules for where this
         model runs: for one that leaves the Mac, only the working window, its password fields masked from a read of
         that window taken with the capture, nothing while you are typing or the app holds secure input (said in one
-        plain line, and the look goes without a screenshot). A local model gets the whole-screen frame only when
+        plain line, and the look goes without a screenshot); fp: the print of a capture taken right after the read
+        (the look's), so a page that moved since is read again. A local model gets the whole-screen frame only when
         the window cannot be captured, and then it says so."""
         e = self.e
         own = getattr(self.client, "screenshot", None)
         if own is not None:  # the advisor driving: its own picture, by the same function
             return own(read)
-        picture = e.picture_for(self.profile, read=read)
+        picture = e.picture_for(self.profile, read=read, fp=fp)
         if picture is not None:
             img = resize_to_width(picture.image, e.s.live_screenshot_width)
             g = picture.geometry

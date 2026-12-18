@@ -9,7 +9,7 @@ task is established (and pinned again only when the target is announced: _announ
   appeared since (the task's own, or a title that is both his and the task's: never refused on a mere collision).
 - One function (Engine.picture_for) makes every picture that may go to a model that leaves the Mac: only the working
   window, its password fields masked from a read of that same window taken with the capture, nothing while he is
-  typing or the app holds secure input. Whether a picture leaves is decided by where the receiving model runs.
+  typing or any process holds secure input. Whether a picture leaves is decided by where the receiving model runs.
 """
 
 from __future__ import annotations
@@ -83,6 +83,23 @@ class MacDesktop:
         if str(_ax(window, "AXDocument") or ""):
             return "document"
         return "document" if _typed_text_in(window, 8) else ""
+
+    def off_screen(self, pid: int, number: int) -> str:
+        """Why a window Quartz lists as not on screen is not: "minimised" (AXMinimized), "hidden" (its app is
+        hidden), "space" (neither: on another Space), "" when it cannot be told."""
+        from AppKit import NSRunningApplication
+        from ApplicationServices import AXUIElementCreateApplication
+
+        from wingman.perception import _ax, ax_window_number
+
+        app = NSRunningApplication.runningApplicationWithProcessIdentifier_(pid)
+        if app is not None and app.isHidden():
+            return "hidden"
+        window = next((w for w in _ax(AXUIElementCreateApplication(pid), "AXWindows") or []
+                       if ax_window_number(w, pid) == number), None)
+        if window is None:
+            return ""  # Accessibility lists only the current Space's windows of some apps: cannot tell
+        return "minimised" if _ax(window, "AXMinimized") else "space"
 
     def capture(self, pid: int, number: int) -> tuple[Image.Image, tuple] | None:
         """That window's pixels and (x, y, w, h), even when covered; None when it is not on screen or cannot be
@@ -388,7 +405,12 @@ class WorkingWindowParts:
         if info is None:
             return "was closed"
         if not info.on_screen:
-            return "is minimised or hidden"
+            try:
+                how = self.desktop.off_screen(ww.pid, ww.number)
+            except Exception:  # noqa: BLE001 - cannot tell which
+                how = ""
+            return {"minimised": "is minimised", "hidden": "is hidden (its app is hidden)",
+                    "space": "is on another Space"}.get(how, "is minimised, hidden or on another Space")
         return ""
 
     def _ask_about_window(self, why: str) -> None:
@@ -483,14 +505,15 @@ class WorkingWindowParts:
 
     # --- the one picture function
 
-    def picture_for(self, profile, view: str = "window", read: Read | None = None) -> Picture | None:
+    def picture_for(self, profile, view: str = "window", read: Read | None = None, fp=None) -> Picture | None:
         """A capture of the working window for the model `profile`. For a model whose input leaves the Mac
-        (leaves_mac): only the working window, never the whole screen; nothing while he is typing or the app holds
-        secure input; its password fields masked from a read of that same window taken with the capture (the
+        (leaves_mac): only the working window, never the whole screen; nothing while he is typing or any process
+        holds secure input; its password fields masked from a read of that same window taken with the capture (the
         window's number checked at the read and at the capture); a plain line when nothing in it can be masked;
         None, with one plain line, when any of that cannot be done. A local model gets the window as captured (or
-        the whole main display for view "screen"). read: a read of the window just taken (a look's), used for the
-        mask; else one is taken here, right before the capture."""
+        the whole main display for view "screen"). read: a read of the window just taken (a look's), with fp the
+        print (change.fingerprint) of a capture taken right after it: used for the mask only while the capture
+        shows those same pixels; else a read is taken here, between two captures that must agree."""
         cloud = self.leaves_mac(profile)
         name = getattr(profile, "name", "") or getattr(profile, "model", "") or "the model"
         pid = read.pid if read is not None and read.pid is not None else self.target_pid
@@ -511,16 +534,24 @@ class WorkingWindowParts:
         why = self._private_now(pid)
         if why:
             return self._withhold(name, why)
-        if read is None:  # a read of the working window, taken with the capture (a look's own read is one)
+        shot = self._grab_window(pid)
+        if shot is None:
+            return self._withhold(name, "the window could not be captured, and the whole screen is never sent")
+        if read is not None and not _same_pixels(fp, shot[0]):
+            read = None  # the window changed since that read (a page scrolled): its fields may be elsewhere now
+        if read is None:  # a read of the working window, and a capture after it showing the pixels before it
             try:
                 read = self.observer.observe(vision=False, pid=pid)
             except Exception:  # noqa: BLE001 - nothing it can be masked from
                 return self._withhold(name, "cannot read the window it captures to black out password fields")
+            after = self._grab_window(pid)
+            if after is None or tuple(after[1]) != tuple(shot[1]) or not _same_pixels(
+                    _print(shot[0]), after[0]):
+                return self._withhold(name, "the window changed while it was read, so a password field may be "
+                                            "missed")
+            shot = after
         if read.cut_short:
             return self._withhold(name, "the read of the window was cut short, so a password field may be missed")
-        shot = self._grab_window(pid)
-        if shot is None:
-            return self._withhold(name, "the window could not be captured, and the whole screen is never sent")
         img, box = shot
         if not self._read_is_of(read, box):
             return self._withhold(name, "cannot read the window it captures to black out password fields")
@@ -562,23 +593,34 @@ class WorkingWindowParts:
 
     def _private_now(self, pid: int) -> str:
         """Why nothing of the window may leave the Mac now ("" when it may): he is typing (a password being typed may
-        not be in a field it can find), or the app holds secure input."""
+        not be in a field it can find), or any process holds secure input."""
+        from wingman.live.engine_frames import _secure_why
         from wingman.live.engine_parts import TYPED_QUIET_S
 
         typed = getattr(self.control, "last_typed", None)
         if typed is not None and time.monotonic() - typed < TYPED_QUIET_S:
             return "you are typing"
-        try:
-            secure = self.secure_input_pid()
-        except Exception:  # noqa: BLE001 - cannot tell: nothing is sent
-            return "cannot tell whether this app is taking a password"
-        return "this app is taking a password (secure input is on in it)" if secure == pid else ""
+        return _secure_why(self.secure_input_pid)
 
     def _withhold(self, name: str, why: str) -> None:
         if self._pictures_said.get(name) != why:
             self._pictures_said[name] = why
             self.log(f"🔒 not sending this window to {name}: {why}")
         return None
+
+
+def _print(image):
+    from wingman.live import change
+
+    return change.fingerprint(image)
+
+
+def _same_pixels(fp, image) -> bool:
+    """A capture shows the pixels of print `fp` (none moved); False when it cannot be told."""
+    from wingman.live import change
+
+    moved = change.moving(fp, _print(image))
+    return moved is not None and not moved.any()
 
 
 def _inside(box: tuple, x: float, y: float) -> bool:

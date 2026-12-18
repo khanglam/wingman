@@ -379,9 +379,9 @@ class Engine(Inputs, FramesLoop, LooksLoop, TaskSession, WorkingWindowParts):
         only when its profile says so (settings_model.leaves_mac) and, for a model on this Mac's Ollama, that Ollama's
         tag list shows the tag on disk and not as a cloud tag (`ollama cp glm-4.6:cloud myglm` keeps the cloud
         relay under a local-looking name). A list that cannot be read, a tag that is not there, or a profile that
-        cannot say: it leaves the Mac."""
+        cannot say (none given): it leaves the Mac."""
         if profile is None:
-            return False
+            return True
         key = (getattr(profile, "name", ""), getattr(profile, "provider", ""), getattr(profile, "base_url", ""),
                getattr(profile, "model", ""))
         if key not in self._cloud_of:
@@ -395,8 +395,8 @@ class Engine(Inputs, FramesLoop, LooksLoop, TaskSession, WorkingWindowParts):
 
             if leaves_mac(profile):
                 return True
-            if profile.provider != "ollama":
-                return False  # another server on this Mac (a localhost URL): local
+            if profile.provider != "ollama":  # another server on a localhost URL may relay to a cloud API: local
+                return not getattr(profile, "on_this_mac", False)  # only when its profile is marked so
             tag = engine_parts.ollama_tag(profile.base_url, profile.model)
         except Exception:  # noqa: BLE001 - cannot tell where it runs
             return True

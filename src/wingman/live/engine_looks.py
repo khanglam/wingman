@@ -104,7 +104,7 @@ class LooksLoop:
         self._last_app = read.app
         changed = self._note_if_nothing_changed(read, seen)
         self._acted_keys = []  # what this look's reply does (the effect above was of the last reply's)
-        image = self.text.picture(read, frame) if self.text.wants_picture(read, changed) else None
+        image = self.text.picture(read, frame, seen) if self.text.wants_picture(read, changed) else None
         self.skills.on_look(read)  # a long task's tracker takes its own picture, for its own model (picture_for)
         self.skills.commit_batch(changed)
         if changed is not None:

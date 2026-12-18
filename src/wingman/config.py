@@ -61,6 +61,9 @@ class ModelProfile:
     # The live text brain's reply is started with this text (the assistant turn prefilled; the model continues it),
     # put back in front of the streamed text before it is parsed. Ollama only. "" = none.
     live_prefill: str = ""
+    # A server on a localhost URL that is not Ollama (an MLX or llama.cpp server) counts as running on this Mac only
+    # with this mark: a localhost proxy to a cloud API looks the same from here.
+    on_this_mac: bool = False
 
     def __post_init__(self) -> None:
         if self.provider not in PROVIDERS:

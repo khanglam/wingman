@@ -37,8 +37,12 @@ def test_a_tag_list_that_cannot_be_read_means_the_model_leaves_the_mac(tmp_path,
     monkeypatch.setattr(engine_parts, "ollama_tag", unreadable)
     assert sess.leaves_mac(LOCAL) is True
     assert sess.leaves_mac(ModelProfile(name="c", provider="anthropic", model="x")) is True
+    # another server on a localhost URL may be a proxy to a cloud API: local only when its profile is marked so
     assert sess.leaves_mac(ModelProfile(name="mlx", provider="openai", model="m", base_url="http://localhost:8080/v1")) \
-        is False  # another server on this Mac: its profile says local and there is no tag list to read
+        is True
+    assert sess.leaves_mac(ModelProfile(name="mlx2", provider="openai", model="m", base_url="http://localhost:8080/v1",
+                                        on_this_mac=True)) is False
+    assert sess.leaves_mac(None) is True  # no profile to say where it runs
 
 
 def test_where_a_model_runs_is_worked_out_again_for_every_task(tmp_path, monkeypatch):
@@ -165,6 +169,9 @@ class Desk:
     def content(self, pid, number):
         return self.app.wins[number]["kind"]
 
+    def off_screen(self, pid, number):
+        return self.app.wins[number].get("off", "minimised")
+
 
 class Titles:
     """perception.MacWindows over a Windows app: Accessibility titles, the focused window first."""
@@ -252,7 +259,17 @@ def test_a_minimised_working_window_is_said_too(tmp_path):
     sess, brain, logs = session(tmp_path, [[{"action": "wait", "seconds": 0.1}]] * 2, app)
     brain.on_pass = lambda n: app.wins[1].update(on=False)
     run(sess, "press Start on the reaction page")
-    assert len(brain.calls) == 1 and any("is minimised or hidden" in line for line in logs)
+    assert len(brain.calls) == 1 and any("(“Reaction”) is minimised." in line for line in logs)
+
+
+def test_a_working_window_on_another_space_is_said_as_such_not_as_minimised(tmp_path):
+    app = Windows()
+    app.window(1, "Reaction", page=[("AXButton", "Start", "")])
+    sess, brain, logs = session(tmp_path, [[{"action": "wait", "seconds": 0.1}]] * 2, app)
+    brain.on_pass = lambda n: app.wins[1].update(on=False, off="space")
+    run(sess, "press Start on the reaction page")
+    assert any("(“Reaction”) is on another Space." in line for line in logs)
+    assert not any("minimised" in line for line in logs)
 
 
 def test_resume_after_the_window_closed_pins_the_window_in_front_and_announces_it(tmp_path):
@@ -401,7 +418,7 @@ def test_a_picture_for_a_cloud_model_is_the_pinned_window_masked_from_a_read_tak
     sess, app, logs = _picture_session(tmp_path)
     app.focus = 2  # he is in his other window now
     picture = sess.picture_for(CLOUD)
-    assert picture is not None and sess.desktop.captured == [1] and app.reads[-1] == 1
+    assert picture is not None and set(sess.desktop.captured) == {1} and app.reads[-1] == 1
     assert picture.masked == 1 and _black_at(picture, 80, 50) and not _black_at(picture, 80, 110)
 
 
@@ -416,17 +433,26 @@ def test_a_cloud_model_never_gets_the_whole_screen_nor_anything_while_he_types_o
     assert sess.picture_for(CLOUD) is None and logs[-1].endswith("you are typing")
     sess.control.last_typed = None
     sess.secure_input_pid = lambda: app.pid
-    assert sess.picture_for(CLOUD) is None and logs[-1].endswith("secure input is on in it)")
+    assert sess.picture_for(CLOUD) is None and "secure input is on" in logs[-1]
+    logs.clear()
+    sess._pictures_said.clear()
+    sess.secure_input_pid = lambda: 4242  # another process holds it (a password typed in another app)
+    assert sess.picture_for(CLOUD) is None and "secure input is on" in logs[-1]
+    sess.secure_input_pid = lambda: (_ for _ in ()).throw(OSError("unreadable"))
+    assert sess.picture_for(CLOUD) is None
 
 
 def test_a_cloud_picture_is_withheld_when_the_read_is_not_of_the_captured_window_or_was_cut_short(tmp_path):
+    from wingman.live import change
+
     sess, app, logs = _picture_session(tmp_path)
+    fp = change.fingerprint(sess.desktop.capture(app.pid, 1)[0])  # the pixels did not change since the read
     other = app.observe(False, app.pid, window=2)
-    assert sess.picture_for(CLOUD, read=other) is None  # a read of window 2, a capture of window 1
+    assert sess.picture_for(CLOUD, read=other, fp=fp) is None  # a read of window 2, a capture of window 1
     assert logs[-1].endswith("cannot read the window it captures to black out password fields")
     cut = app.observe(False, app.pid, window=1)
     cut.cut_short = True
-    assert sess.picture_for(CLOUD, read=cut) is None and "cut short" in logs[-1]
+    assert sess.picture_for(CLOUD, read=cut, fp=fp) is None and "cut short" in logs[-1]
     del app.wins[1]
     assert sess.picture_for(CLOUD) is None
 
@@ -669,3 +695,101 @@ def test_an_engine_given_a_desktop_reads_and_captures_by_the_pinned_number_itsel
     e._announce_target()
     app.focus = 2
     assert e.observer.observe(False, app.pid).window == 1 and e._grab_window(app.pid)[1] == (0, 0, 800, 600)
+
+
+# ---------------------------------------------------------------- review 4: cloud pictures
+
+
+def test_a_looks_read_is_used_for_the_mask_only_while_the_capture_shows_the_pixels_it_was_taken_with(tmp_path):
+    """F7: the look's read is a moment old; a page that scrolled since has its password field elsewhere. A capture
+    that differs from the print taken with the read means a new read, between two captures that agree."""
+    from wingman.live import change
+
+    sess, app, logs = _picture_session(tmp_path)
+    stale = app.observe(False, app.pid, window=1)
+    stale.elements[0].y += 300  # where the field was before the page scrolled
+    old_print = change.fingerprint(Image.new("RGB", (800, 600), (10, 10, 10)))
+    reads = len(app.reads)
+    picture = sess.picture_for(CLOUD, read=stale, fp=old_print)
+    assert picture is not None and len(app.reads) == reads + 1  # read again
+    assert _black_at(picture, 80, 50) and picture.read is not stale
+
+    shades = iter([(250, 250, 250), (10, 10, 10)] * 5)  # it keeps changing while it is read
+    real = sess.desktop.capture
+    sess.desktop.capture = lambda pid, n: (Image.new("RGB", (800, 600), next(shades)), real(pid, n)[1])
+    assert sess.picture_for(CLOUD) is None and "changed while it was read" in logs[-1]
+
+
+def test_an_ollama_base_url_ending_in_v1_reads_the_tag_list_at_its_root_and_the_cache_is_bounded(monkeypatch):
+    from wingman import model_list
+
+    monkeypatch.undo()  # the real reader, with model_list's own seam faked
+    asked = []
+    monkeypatch.setattr(model_list, "available", lambda kind, base: (asked.append(base), ([Available("a:latest")], ""))[1])
+    engine_parts._TAGS.clear()
+    assert engine_parts.ollama_tag("http://localhost:11434/v1", "a") is not None
+    assert asked == ["http://localhost:11434"]
+    for i in range(engine_parts.TAGS_MAX + 5):
+        engine_parts.ollama_tag(f"http://localhost:{1000 + i}", "a")
+    assert len(engine_parts._TAGS) <= engine_parts.TAGS_MAX
+
+
+def test_the_tag_list_is_read_again_once_it_is_older_than_a_few_seconds(monkeypatch):
+    import time as clock
+
+    from wingman import model_list
+
+    monkeypatch.undo()
+    now = {"t": 1000.0}
+    monkeypatch.setattr(clock, "monotonic", lambda: now["t"])
+    reads = []
+    monkeypatch.setattr(model_list, "available", lambda kind, base: (reads.append(1), ([Available("a")], ""))[1])
+    engine_parts._TAGS.clear()
+    engine_parts.ollama_tag("http://localhost:11434", "a")
+    engine_parts.ollama_tag("http://localhost:11434", "a")
+    assert len(reads) == 1
+    now["t"] += engine_parts.TAGS_KEEP_S + 1
+    engine_parts.ollama_tag("http://localhost:11434", "a")
+    assert len(reads) == 2
+
+
+def _frame_state(cloud, frames, elements=None):
+    from types import SimpleNamespace
+
+    return SimpleNamespace(frames=frames, last_shot=0.0, frame_count=0, diff=SimpleNamespace(update=lambda s: True,
+                           shown=lambda: None), brain=SimpleNamespace(cloud=cloud, watch=None, name="b",
+                           provider="p"), acted_at=None, settling=False, changed_since_ask=False, title="Sign in",
+                           elements=elements, hosted=True, idle="", private="", empty_said=False)
+
+
+def test_a_cloud_reactive_brains_frame_is_masked_from_a_read_taken_with_it_a_local_ones_from_the_last(tmp_path):
+    """Surviving mutant rwc_not_used: the cloud path must take its read with the capture (_read_with_capture)."""
+    from types import SimpleNamespace
+
+    from wingman.live.frames import Shot
+
+    sess, app, logs = _picture_session(tmp_path)
+    white = Image.new("RGB", (200, 100), (255, 255, 255))
+    frames = SimpleNamespace(next=lambda after, timeout: Shot(white, 0, 0, 200, 100, 1.0, 1.0, number=1))
+    with_capture, snapshots = [], []
+    sess._read_with_capture = lambda st, shot, window, box, number: (with_capture.append(1), (True, []))[1]
+    els = SimpleNamespace(snapshot=lambda *a: (snapshots.append(1), (True, []))[1])
+    sess._panel = lambda st, force=False: None
+    sess._may_ask = lambda st: True
+    sess._private_ok = lambda st, fresh: True
+    sess._observation = lambda st, shot, masked: "obs"
+    sess.k.gating = False
+    assert sess._next_frame(_frame_state(True, frames, els)) == "obs" and with_capture == [1] and snapshots == []
+    assert sess._next_frame(_frame_state(False, frames, els)) == "obs" and with_capture == [1] and snapshots == [1]
+
+
+def test_the_reactive_path_says_when_the_working_window_closed_and_waits(tmp_path):
+    """F13: frames stop when the working window closes; the Reactive path said nothing and idled forever."""
+    from types import SimpleNamespace
+
+    sess, app, logs = _picture_session(tmp_path)
+    sess.task_active = True
+    del app.wins[1]
+    st = _frame_state(False, SimpleNamespace(next=lambda after, timeout: None, visible=False))
+    assert sess._next_frame(st) is None
+    assert sess.control.paused.is_set() and any("(“Sign in”) was closed" in line for line in logs)
