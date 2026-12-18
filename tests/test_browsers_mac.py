@@ -101,3 +101,73 @@ def test_permission_is_read_without_asking_unless_asked(monkeypatch, real_browse
     calls.clear()
     MacBrowsers().permission(3177, ask=True)
     assert calls[1] == ("determine", _code("GURL"), _code("GURL"), 1)
+
+
+class _El:
+    def __init__(self, role, children=(), **attrs):
+        self.attrs = {"AXRole": role, "AXChildren": list(children), **attrs}
+
+
+def test_shown_reads_each_windows_number_title_address_tab_count_and_front_tab(monkeypatch, real_browser_code):
+    from wingman import perception
+
+    tabs = [_El("AXRadioButton", AXValue=0), _El("AXRadioButton", AXValue=1), _El("AXRadioButton", AXValue=0)]
+    strip = _El("AXTabGroup", [*tabs, _El("AXButton", AXTitle="New Tab")])
+    chrome_area = _El("AXWebArea", AXURL="https://mail.google.com/mail/u/0")
+    chrome = _El("AXWindow", [_El("AXGroup", [strip]), _El("AXGroup", [_El("AXGroup", [chrome_area])])],
+                 AXTitle="Inbox - Gmail", number=4101)
+    single_area = _El("AXWebArea", AXURL="https://example.com/")
+    single = _El("AXWindow", [_El("AXScrollArea", [single_area])], AXTitle="Example Domain", number=4102)
+    blank = _El("AXWindow", [], AXTitle="", number=None)
+    app = _El("AXApplication", AXWindows=[chrome, single, blank])
+    monkeypatch.setattr(perception, "_app_element", lambda pid, deadline=None: app if pid == 3177 else None)
+    monkeypatch.setattr(perception, "_ax", lambda el, attr: el.attrs.get(attr) if el is not None else None)
+    monkeypatch.setattr(perception, "_timed", lambda el, deadline=None: el)
+    monkeypatch.setattr(perception, "_url_of", lambda area: area.attrs["AXURL"])
+    monkeypatch.setattr(perception, "window_number", lambda window: window.attrs["number"])
+    assert MacBrowsers().shown(3177) == [Win(4101, "Inbox - Gmail", "https://mail.google.com/mail/u/0", 3, tabs[1]),
+                                         Win(4102, "Example Domain", "https://example.com/", 1, single_area),
+                                         Win(None, "", "", 1, None)]
+
+
+def test_is_browser_is_any_app_macos_offers_for_a_web_address(monkeypatch, real_browser_code):
+    class Path:
+        def __init__(self, p):
+            self.p = p
+
+        def path(self):
+            return self.p
+
+    apps = {3177: types.SimpleNamespace(bundleURL=lambda: Path("/Applications/Google Chrome.app")),
+            42: types.SimpleNamespace(bundleURL=lambda: Path("/System/Applications/TextEdit.app")),
+            7: types.SimpleNamespace(bundleURL=lambda: None)}
+    asked = []
+
+    class Workspace:
+        @staticmethod
+        def sharedWorkspace():
+            return Workspace
+
+        @staticmethod
+        def URLsForApplicationsToOpenURL_(url):
+            asked.append(url)
+            return [Path("/Applications/Safari.app"), Path("/Applications/Google Chrome.app")]
+
+    fake = types.SimpleNamespace(
+        NSURL=types.SimpleNamespace(URLWithString_=lambda s: s), NSWorkspace=Workspace,
+        NSRunningApplication=types.SimpleNamespace(runningApplicationWithProcessIdentifier_=apps.get))
+    monkeypatch.setitem(sys.modules, "AppKit", fake)
+    b = MacBrowsers()
+    assert (b.is_browser(3177), b.is_browser(42), b.is_browser(7), b.is_browser(99)) == (True, False, False, False)
+    assert set(asked) == {"https://a.b"}
+
+
+def test_open_runs_open_and_in_background_mode_with_g(monkeypatch, real_browser_code):
+    import subprocess
+
+    ran = []
+    monkeypatch.setattr(subprocess, "run", lambda cmd, **kw: ran.append((cmd, kw)))
+    MacBrowsers().open("mailto:a@b.c", background=True)
+    MacBrowsers().open("https://example.com", background=False)
+    assert [c for c, _ in ran] == [["open", "-g", "mailto:a@b.c"], ["open", "https://example.com"]]
+    assert all(kw.get("check") for _, kw in ran)  # a failed `open` is an error, not silence

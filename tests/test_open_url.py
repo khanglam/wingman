@@ -471,3 +471,27 @@ def test_the_engine_works_in_the_window_the_page_appeared_in_not_the_one_with_fo
     assert (sess.target_pid, sess.target_title, sess.task_window) == (TEST, "Gmail", 777)
     assert pins[-1] == 777 and any(l == "🎯 working in the new tab: Gmail" for l in logs)
     run_until_idle(sess)
+
+
+def test_the_engine_never_moves_into_wingmans_own_process(tmp_path):
+    """A page whose receiver is Wingman itself (its own process, or the app hosting it) is never where the task
+    goes (engine_task._retarget)."""
+    import os
+
+    from fakes import FakeApp, live_session, run_until_idle
+
+    for own in (os.getpid(), 5150):
+        class Chrome(FakeApp):
+            def execute(self, action, point, pid=None, ref=None, own=own):
+                super().execute(action, point, pid, ref)
+                if action.kind == "open_url":
+                    return Opened(True, "open_url", "opened", receiver=own, window="Wingman", number=9)
+
+        app = Chrome(name="Google Chrome", pid=HIS)
+        sess, brain, logs = live_session(tmp_path, [[{"action": "open_url", "url": "example.com"}],
+                                                    [{"action": "done", "summary": "x"}]], app)
+        sess.runner.host_pid = 5150
+        sess.submit_text("show me example.com")
+        run_until_idle(sess)
+        assert sess.target_pid == HIS
+        assert any("no new window could be seen showing example.com: still working in" in l for l in logs)
