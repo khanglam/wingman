@@ -250,6 +250,27 @@ def _focused_title(pid: int) -> str | None:
     return None if window is None else str(_ax(window, "AXTitle") or "")
 
 
+_TAGS: dict = {}       # base url -> (when read, the local Ollama's /api/tags)
+TAGS_KEEP_S = 10.0
+
+
+def ollama_tag(base_url: str, model: str):
+    """The tag `model` is in the Ollama at `base_url` (a model_list.Available: its `cloud` says whether it runs on
+    ollama.com), or None when it has no such tag. Raises when the list cannot be read. The list is read at most every
+    TAGS_KEEP_S."""
+    import time
+
+    from wingman import model_list
+
+    at, tags = _TAGS.get(base_url, (-1e9, None))
+    if tags is None or time.monotonic() - at > TAGS_KEEP_S:
+        tags, why = model_list.available("ollama", base_url)
+        if why:
+            raise RuntimeError(why)
+        _TAGS[base_url] = (time.monotonic(), tags)
+    return next((m for m in tags if m.id in (model, f"{model}:latest")), None)
+
+
 def _secure_input_pid() -> int | None:
     """The process holding secure keyboard input (a password field it shows), from the login session's dictionary;
     None when no app holds it or it cannot be read."""

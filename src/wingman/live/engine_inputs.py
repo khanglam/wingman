@@ -101,6 +101,7 @@ class Inputs:
         self.text.new_instruction()  # planned for what you said before
         if not was_active:
             self._goal = text
+            self._cloud_of = {}  # where each model runs is read again: a tag renamed meanwhile counts from now
             self.task_no += 1
             self.events.task = self.task_no
             self.text.new_task()

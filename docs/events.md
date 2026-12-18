@@ -38,7 +38,8 @@ Rules the engine keeps:
   refusal before input is an `action_end` with `ok: false` and its cause).
 - `model` before the first `call` or action of a task; again on a switch, with the reason.
 - `call` for every model call the engine or the Planner side (`live/skill_driver.py` today) makes; the cloud flag
-  is computed once per model from its profile (a localhost server counts as local).
+  is computed once per model and task from its profile and, for an Ollama model, this Mac's Ollama tag list (a
+  localhost server counts as local; a list that cannot be read, or a tag not there, counts as cloud).
 - Records from parts that do not publish yet (long-task checkpoints, demonstrations, the ladder's advice) are
   turned into events by `events.from_legacy` as they are recorded.
 

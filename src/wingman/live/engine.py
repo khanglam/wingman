@@ -214,8 +214,7 @@ class Engine(Inputs, FramesLoop, LooksLoop, TaskSession):
         self.on_event = on_event or (lambda record: None)
         self.on_detail: Callable[[str], None] = lambda line: None  # detail lines as they are written (tests)
         self.events = ev.Stream(sink, write=self._write_event)  # the typed stream for renderers (docs/events.md)
-        self.local_models: list = []  # the local Ollama's /api/tags, when the host has read it (where a model runs)
-        self._cloud_of: dict = {}
+        self._cloud_of: dict = {}  # where each model runs (leaves_mac), worked out again for every task
 
         self.inputs: queue.Queue = queue.Queue()  # what you typed or said, and the panel's buttons
         self.cancel = threading.Event()
@@ -363,19 +362,32 @@ class Engine(Inputs, FramesLoop, LooksLoop, TaskSession):
         self._announced = False
 
     def leaves_mac(self, profile) -> bool:
-        """Whether what this model is sent leaves the Mac (settings_model.leaves_mac), once per profile."""
+        """Whether what this model is sent leaves the Mac, once per profile and task. Fails closed: a model is local
+        only when its profile says so (settings_model.leaves_mac) and, for a model on this Mac's Ollama, that Ollama's
+        tag list shows the tag on disk and not as a cloud tag (`ollama cp glm-4.6:cloud myglm` keeps the cloud
+        relay under a local-looking name). A list that cannot be read, a tag that is not there, or a profile that
+        cannot say: it leaves the Mac."""
         if profile is None:
             return False
         key = (getattr(profile, "name", ""), getattr(profile, "provider", ""), getattr(profile, "base_url", ""),
                getattr(profile, "model", ""))
         if key not in self._cloud_of:
-            try:
-                from wingman.settings_model import leaves_mac
-
-                self._cloud_of[key] = bool(leaves_mac(profile, self.local_models))
-            except Exception:  # noqa: BLE001 - a profile that cannot say: by its provider
-                self._cloud_of[key] = getattr(profile, "provider", "ollama") not in ("ollama", "mlx", "local")
+            self._cloud_of[key] = self._leaves(profile)
         return self._cloud_of[key]
+
+    @staticmethod
+    def _leaves(profile) -> bool:
+        try:
+            from wingman.settings_model import leaves_mac
+
+            if leaves_mac(profile):
+                return True
+            if profile.provider != "ollama":
+                return False  # another server on this Mac (a localhost URL): local
+            tag = engine_parts.ollama_tag(profile.base_url, profile.model)
+        except Exception:  # noqa: BLE001 - cannot tell where it runs
+            return True
+        return tag is None or bool(tag.cloud)
 
     def set_roles(self, deliberate, coder, triager, verifier) -> None:
         """Settings changed the Careful brain, Coder or checkers: metered here, made stoppable by the skills side
