@@ -1,0 +1,4 @@
+{"step": "ollama pull qwen4:35b-a3b-q4_K_M", "ollama": "0.40.13", "exit": 1, "error": "pull model manifest: 412: \nThe model you are attempting to pull requires a newer version of Ollama.\n\nPlease download the latest version at:\n\n\thttps://ollama.com/download\n", "bytes_downloaded": 0}
+{"step": "registry manifest (direct read)", "layers_bytes": {"projector mmproj-qwen4-35b-a3b-bf16.gguf": 902822112, "model qwen4-35b-a3b-q4_K_M.gguf": 36078191648, "license": 11311, "params": 114}, "runner": "llamacpp", "format": "gguf"}
+{"step": "registry config blob (direct read)", "model_family": "qwen4exp", "model_type": "56.4B", "file_type": "Q4_K_M", "renderer": "qwen4", "parser": "qwen4", "requires": "0.40.21"}
+{"step": "registry params blob", "params": {"draft_num_predict": 4, "min_p": 0, "presence_penalty": 0, "repeat_penalty": 1, "temperature": 1, "top_k": 20, "top_p": 0.95}}

@@ -7,36 +7,40 @@ other renderer of the same events (log_text.py).
     │ Safari · en.wikipedia.org                        │
     │ Now   the search box is empty                    │  as the model wrote them, never a made-up plan
     │ Next  type the query                             │
-    │ ┊ the page shows the search field                │  the working model's own check line
+    │ ┊ the page shows the search field                │  the working model's earlier check lines
     │ ✓ Clicked “Search”                               │
     │ ✓ Pressed Return (2×)                            │  repeats grouped
     │ ✗ Click “Go”   it is not on screen now           │  failures with their cause
-    │ ╭ checking · gpt-4.1-mini ☁ · 1.8 s ─────────╮   │  every other model call, in a tinted box
-    │ │ The article is open. ▸ full reasoning     │   │
-    │ ╰───────────────────────────────────────────╯   │
-    │ 💬 use the English one                           │  what you said
-    │ ✅ Done: the Voyager 1 article is open.          │  the ending, never cut
-    │                                     Open log ↗ │
+    │ ╭ Result check · gpt-4.1-mini · ☁ cloud · 1.8 s ╮│  every other model call, in a tinted box
+    │ │ The article is open.  ▸ Show reasoning        ││
+    │ ╰───────────────────────────────────────────────╯│
+    │                         💬 use the English one   │  what you typed or said during the task
+    │ ✓ Done: the Voyager 1 article is open.           │  the ending, never cut
+    │                                       Open log ↗ │
     ╰──────────────────────────────────────────────────╯
 
-Everything shown comes from an event: nothing here guesses what the engine did not say. Growth is bounded: the last
-LIVE_ROWS rows stay as rows; older ones fold into one summary per checkpoint stretch (the full detail is in the log).
-Times are the events' own wall-clock `ts`, so a run.jsonl read back gives the same rows.
+Everything shown comes from an event: nothing here guesses what the engine did not say. Text is never cut here (the
+view wraps it). Each event carries its task's number: one stamped with another task's number (a late learning
+result, the next task's folder announced before that task starts) never lands on this task's card. Growth is
+bounded: the last LIVE_ROWS rows stay as rows; older ones fold into one summary per checkpoint stretch (the full
+detail is in the log). Times are the events' own wall-clock `ts`, so a run.jsonl read back gives the same rows.
 """
 
 from __future__ import annotations
 
+import re
 import time
 from dataclasses import dataclass, field
 from typing import Callable
 
 from wingman.live.dictation import Dictation
-from wingman.live.words import Marker, duration, imperative, past, plain, reason, short, title_of
+from wingman.live.words import (Marker, duration, imperative, looks_raw, past, plain, readable_evidence, reason,
+                                reply_words, short, title_of, where_words)
 
 OK, FAILED, RUNNING, WAITING, NOTE = "ok", "failed", "running", "waiting", "note"
 LIVE_ROWS = 120         # rows kept as rows; older ones fold into a summary per checkpoint stretch
 MAX_SUMMARIES = 24      # summaries kept; the oldest two merge past this
-CONCLUSION_CHARS = 220  # a model call's conclusion, cut at a sentence (all of it opens with "▸ full reasoning")
+WHOLE = 100_000         # plain()'s limit for text that is never cut
 
 STATE_OF = {"idle": "idle", "listening": "listening", "thinking": "thinking", "loading": "loading",
             "acting": "working", "watching": "working", "covered": "working", "confirm": "waiting",
@@ -47,23 +51,32 @@ STATE_WORDS = {"idle": "Idle", "listening": "Listening", "thinking": "Thinking",
 RESULT_SHOWN_S = 6.0    # "Done" / "Error" stay in the header and on the marker this long
 
 ACTING_ROLES = ("text brain", "reactive model")   # their calls are the actions; every other call gets a box
-ROLE_WORDS = {"advisor": "helper", "checking": "checking", "careful": "planner", "coder": "script writer",
-              "deep coder": "script writer", "triage": "deciding"}
+# A model call's role in the owner's words (the events' role names are internal and never shown).
+ROLE_WORDS = {"text brain": "Planner Model (Slow)", "reactive model": "Reactive Model (Fast)",
+              "careful": "Planner Model (Slow)", "advisor": "Advisor", "checking": "Result check",
+              "coder": "Script writer", "deep coder": "Script writer", "triage": "Request sorting",
+              "read-back": "Read-back"}
 OK_OUTCOMES = ("done", "answered", "already_done", "dry_run")
 ENDING_WORDS = {"done": "Done", "answered": "Answered", "already_done": "Already done", "dry_run": "Dry run",
                 "failed": "Couldn't finish", "stopped": "Stopped", "waiting": "Waiting for your answer"}
+ENDING_MARKS = {"failed": "✗", "stopped": "■", "waiting": "?"}   # every other outcome: ✓
+# The engine's end messages start with the outcome's own word ("answered: …", "stopped: you pressed Stop"): said
+# once, by the ending's words, not twice.
+SAID_FIRST = {"done": ("done",), "answered": ("answered",), "already_done": ("already done",),
+              "dry_run": ("dry run",), "stopped": ("stopped",), "waiting": ("waiting for your answer",)}
 
 
 @dataclass
 class Chip:
-    """The acting model and where it runs: "qwen4 · local", "gpt-4.1-mini · cloud"."""
+    """The acting model and where it runs: "qwen4 · local", "gpt-4.1-mini · ☁ cloud"."""
 
     name: str
     where: str   # local | cloud
+    role: str = ""   # events.Model's role ("text brain" | "reactive model")
 
     @property
     def text(self) -> str:
-        return f"{self.name} · {self.where}"
+        return f"{self.name} · {where_words(self.where == 'cloud')}"
 
 
 @dataclass
@@ -73,14 +86,14 @@ class Row:
     state: str = NOTE         # ok | failed | running | waiting | note
     ts: float = 0.0
     id: str = ""
-    cause: str = ""           # a failure's cause, a few words
+    cause: str = ""           # a failure's cause, in plain words
     cursor: bool = False      # the real cursor was used
     count: int = 1            # repeats grouped: "(2×)"
     model: str = ""           # the acting model, only when it differs from the header's
-    seconds: float | None = None   # measured; hover and the file only, never in a row
-    role: str = ""            # a model call's role, in plain words
+    seconds: float | None = None   # measured; hover and the file only, never in an action row
+    role: str = ""            # a model call's role, in the owner's words
     cloud: bool = False       # it left the Mac
-    conclusion: str = ""      # what the call concluded, cut at a sentence
+    conclusion: str = ""      # what the call concluded, in words, whole
     reasoning: str | None = None   # what the model wrote; None: it returned none
     segment: int = 0          # the checkpoint stretch it belongs to
 
@@ -93,7 +106,7 @@ class Row:
         """The tooltip: the row's words plus what rows leave out (its timing)."""
         parts = [self.text + (f" — {self.cause}" if self.cause else "")]
         if self.seconds is not None:
-            parts.append(f"took {self.seconds:.2f} s")
+            parts.append(f"took {duration(self.seconds)}")
         if self.model:
             parts.append(f"by {self.model}")
         return " · ".join(parts)
@@ -138,9 +151,9 @@ class Summary:
                 + (f" ({self.failed} failed)" if self.failed else "")]
         if self.calls:
             bits.append(f"{self.calls} model call{'s' if self.calls != 1 else ''}"
-                        + (f" ({self.cloud_calls} cloud)" if self.cloud_calls else ""))
+                        + (f" ({self.cloud_calls} {where_words(True)})" if self.cloud_calls else ""))
         if self.yours:
-            bits.append(f"{self.yours} from you")
+            bits.append(f"{self.yours} message{'s' if self.yours != 1 else ''} from you")
         return f"{where}: {', '.join(bits)} · {duration(max(0.0, self.last - self.first))}"
 
 
@@ -148,16 +161,22 @@ class Summary:
 class Ending:
     ok: bool
     outcome: str        # events.TaskEnd's outcome
-    result: str         # one sentence, never cut
+    result: str         # what follows the ending's words, plain and whole ("" when there is nothing more to say)
     learned: list[str] = field(default_factory=list)
+    evidence: str = ""  # what the result check saw, as it wrote it, when that was not words for a person (opens)
 
     @property
     def mark(self) -> str:
-        return "✅" if self.ok else "✗"
+        return ENDING_MARKS.get(self.outcome, "✓")
 
     @property
     def words(self) -> str:
-        return ENDING_WORDS.get(self.outcome, self.outcome)
+        return ENDING_WORDS.get(self.outcome, "Ended")
+
+    @property
+    def line(self) -> str:
+        """'Done: the article is open.', or only 'Stopped' when there is nothing more to say."""
+        return f"{self.words}: {self.result}" if self.result else self.words
 
 
 @dataclass
@@ -165,6 +184,7 @@ class Card:
     title: str
     request: str
     started: float
+    task: int = 0             # the task's number in this session (events' `task`); 0: not stamped
     app: str = ""
     site: str = ""
     window: str = ""
@@ -210,6 +230,8 @@ class Face:
         self._open: dict[tuple, Row] = {}    # running action / call rows by ("a" | "c", id)
         self._result_at: float | None = None
         self._result = ""
+        self._claim = ""                     # the working model's last check line that said the task is done
+        self._folders: dict[int, str] = {}   # run folders announced for a task that has not started yet
 
     # ------------------------------------------------------------------ input
 
@@ -233,51 +255,58 @@ class Face:
         self.status_state, self.status_detail, self.status_at = ev.state, ev.detail or "", at
 
     def _on_model(self, ev, at):
-        self.chip = Chip(ev.name, ev.where)
+        self.chip = Chip(ev.name, ev.where, ev.role)
 
     def _on_task_start(self, ev, at):
-        self.card = Card(title_of(ev.request), ev.request, at, app=ev.app, site=ev.site, window=ev.window)
+        task = int(getattr(ev, "task", 0) or 0)
+        self.card = Card(title_of(ev.request), ev.request, at, task=task, app=ev.app, site=ev.site,
+                         window=ev.window, log_path=self._folders.get(task, ""))
+        self._folders = {}
         self.rows, self.summaries, self._open = [], [], {}
         self.point, self.confirm = None, None
-        self._result_at, self._result = None, ""
+        self._result_at, self._result, self._claim = None, "", ""
         self.dictation.clear()
 
     def _on_target(self, ev, at):
-        card = self.card
-        if card is not None and card.running:
+        if self._live(ev):
+            card = self.card
             if ev.app != card.app:
                 card.site = ""
             card.app, card.window = ev.app, ev.window
 
     def _on_run_dir(self, ev, at):
-        if self.card is not None:
+        if self._mine(ev):
             self.card.log_path = ev.path
+        else:  # announced before its task starts (the folder is made first): kept for that task's card
+            self._folders[int(getattr(ev, "task", 0) or 0)] = ev.path
 
     def _on_thought(self, ev, at):
-        if not self._running():
+        if not self._live(ev):
             return
         self.card.now, self.card.next = ev.now or "", ev.next or ""
-        text = plain(ev.text, 160)
+        text = plain(ev.text, WHOLE)
+        if ev.complete and text:
+            self._claim = text
         if text:
             self._add(Row("thought", text, NOTE, at))
 
     def _on_action_start(self, ev, at):
-        if not self._running():
+        if not self._live(ev):
             return
-        row = self._add(Row("action", plain(ev.said, 120), RUNNING, at, id=str(ev.id)))
+        row = self._add(Row("action", plain(ev.said, WHOLE), RUNNING, at, id=str(ev.id)))
         self._open[("a", ev.id)] = row
         if getattr(ev, "point", None):
             self.point = tuple(ev.point)
 
     def _on_action_end(self, ev, at):
-        if not self._running():
+        if not self._live(ev):
             return
         row = self._open.pop(("a", ev.id), None)
         if row is None or row not in self.rows:
             row = self._add(Row("action", "", RUNNING, at, id=str(ev.id)))
         row.state = OK if ev.ok else FAILED
-        row.text = plain(past(ev.said) if ev.ok else imperative(ev.said), 120)
-        row.cause = "" if ev.ok else reason(ev.cause or "", 60)
+        row.text = plain(past(ev.said) if ev.ok else imperative(ev.said), WHOLE)
+        row.cause = "" if ev.ok else reason(ev.cause or "", WHOLE)
         row.cursor, row.seconds = bool(ev.real_cursor), ev.seconds
         row.model = ev.model if ev.model and self.chip is not None and ev.model != self.chip.name else ""
         if getattr(ev, "point", None):
@@ -289,56 +318,67 @@ class Face:
             last.seconds = (last.seconds or 0) + (row.seconds or 0) if row.seconds is not None else last.seconds
 
     def _on_call_start(self, ev, at):
-        if not self._running() or ev.role in ACTING_ROLES:
+        if not self._live(ev) or ev.role in ACTING_ROLES:
             return
         self._open[("c", ev.id)] = self._add(Row("call", "", RUNNING, at, id=str(ev.id), role=role_words(ev.role),
                                                  model=ev.model, cloud=bool(ev.cloud)))
 
     def _on_call(self, ev, at):
-        if not self._running() or ev.role in ACTING_ROLES:
+        if not self._mine(ev) or ev.role in ACTING_ROLES:
             return
         row = self._open.pop(("c", ev.id), None)
+        if not self._running() and row is None:  # a call that began after the end is not this card's
+            return
         if row is None or row not in self.rows:
             row = self._add(Row("call", "", RUNNING, at, id=str(ev.id)))
         row.state = FAILED if ev.error else NOTE
         row.role, row.model, row.cloud = role_words(ev.role), ev.model, bool(ev.cloud)
         row.seconds = ev.seconds
-        row.conclusion = plain(ev.conclusion or (f"Failed: {ev.error}" if ev.error else ""), CONCLUSION_CHARS)
+        words = reply_words(ev.conclusion or "")
+        row.conclusion = words or (f"Failed: {plain(ev.error, WHOLE)}" if ev.error else "")
         row.reasoning = ev.reasoning if ev.reasoning and str(ev.reasoning).strip() else None
         row.text = row.conclusion
 
     def _on_user(self, ev, at):
         self.dictation.clear()
-        if self._running() and ev.as_ != "request":
+        if self._live(ev) and ev.as_ != "request":
             self._add(Row("you", " ".join(ev.text.split()), NOTE, at))
 
     def _on_say(self, ev, at):
-        if self._running():
-            self._add(Row("said", " ".join(ev.text.split()), WAITING if ev.asking else NOTE, at))
+        if self._live(ev):
+            self._said(" ".join(ev.text.split()), WAITING if ev.asking else NOTE, at)
+
+    def _said(self, text: str, state: str, at: float) -> None:
+        """Wingman's words to you. When they are what the model call just before concluded (a read-back), they are
+        shown once, as said, and the call's box keeps its role, model and timing."""
+        call = next((r for r in reversed(self.rows) if r.kind == "call"), None)
+        if call is not None and same_words(call.conclusion, text):
+            call.conclusion = call.text = ""
+        self._add(Row("said", text, state, at))
 
     def _on_spend(self, ev, at):
-        if self.card is not None:
+        if self._live(ev):
             self.card.spend = (ev.model, float(ev.cost), float(ev.per_hour))
 
     def _on_checkpoint(self, ev, at):
-        if not self._running():
+        if not self._live(ev):
             return
         card = self.card
         card.checkpoints = max(card.checkpoints + 1, ev.index)
         card.strategy = ev.strategy or card.strategy
         card.numbers = dict(ev.numbers or {}) or card.numbers
-        self._add(Row("checkpoint", plain(ev.line, 220), NOTE, at))
+        self._add(Row("checkpoint", plain(ev.line, WHOLE), NOTE, at))
 
     def _on_demonstration(self, ev, at):
-        if not self._running():
+        if not self._live(ev):
             return
         if ev.stage == "start":
-            self._open[("d", 0)] = self._add(Row("note", "Watching you · say “done” when you're finished", RUNNING,
+            self._open[("d", 0)] = self._add(Row("note", "Watching you: say “done” when you're finished", RUNNING,
                                                  at))
             return
         if ev.stage == "understood":
             if ev.readback:
-                self._add(Row("said", f"Understood: {' '.join(ev.readback.split())}", NOTE, at))
+                self._said(" ".join(ev.readback.split()), NOTE, at)
             return
         row = self._open.pop(("d", 0), None)
         if row is None:
@@ -355,21 +395,46 @@ class Face:
         self.confirm = None
 
     def _on_learned(self, ev, at):
-        ending = self.card.ending if self.card is not None else None
+        ending = self.card.ending if self._mine(ev) else None
         if ending is not None:
             ending.learned += [" ".join(x.split()) for x in ev.lines if x.strip() and x not in ending.learned]
 
     def _on_task_end(self, ev, at):
-        if self._running():
-            self._end(Ending(ev.outcome in OK_OUTCOMES, ev.outcome, " ".join(str(ev.result or "").split()),
-                             [" ".join(str(x).split()) for x in ev.learned or [] if str(x).strip()]), at)
+        if self._live(ev):
+            self._end(self._ending(ev), at)
+
+    def _ending(self, ev) -> Ending:
+        """The ending in plain words: the outcome's words once; an element dump from the result check becomes the
+        working model's own claim (or the dump made readable), the dump itself kept to open."""
+        outcome = ev.outcome
+        result = said_once(outcome, " ".join(str(ev.result or "").split()))
+        evidence = ""
+        if looks_raw(result):
+            evidence = result
+            result = self._claim if outcome in ("done", "already_done") and self._claim else \
+                readable_evidence(result)
+        return Ending(outcome in OK_OUTCOMES, outcome, result,
+                      [" ".join(str(x).split()) for x in ev.learned or [] if str(x).strip()], evidence)
 
     def _end(self, ending: Ending, at: float) -> None:
         card = self.card
-        for row in self._open.values():
+        for key, row in list(self._open.items()):
+            if key[0] == "c":
+                continue  # a model call under way finishes on this card when its Call arrives
             if row.state == RUNNING:
                 row.state = FAILED if row.kind == "action" else NOTE
-        self._open = {}
+                if row.kind == "action":  # "Clicking “Clear”" did not happen: "Click “Clear”", as a refusal reads
+                    row.text = imperative(row.text)
+            del self._open[key]
+        if ending.result:  # what it said just before is the ending's own sentence: shown once, in the ending
+            for i in range(len(self.rows) - 1, -1, -1):
+                row = self.rows[i]
+                if row.kind == "said" and same_words(row.text, ending.result):
+                    del self.rows[i]
+                    break
+                if row.kind == "action" and row.state == FAILED and same_words(row.cause, ending.result):
+                    row.cause = ""  # the refusal that ended it (a human check): its reason is the ending's
+                    break
         card.ended, card.ending = at, ending
         card.now = card.next = ""
         self.confirm = None
@@ -379,20 +444,32 @@ class Face:
 
     # ------------------------------------------------------------------ output
 
+    def shown_rows(self) -> list[Row]:
+        """The flow's rows. The newest check line is the card's "Now" while the task runs (the engine's `now` is
+        the check line itself), so it is not shown twice."""
+        card = self.card
+        if card is None or not card.running or not card.now:
+            return list(self.rows)
+        last = next((i for i in range(len(self.rows) - 1, -1, -1) if self.rows[i].kind == "thought"), None)
+        if last is not None and same_words(self.rows[last].text, plain(card.now, WHOLE)):
+            return self.rows[:last] + self.rows[last + 1:]
+        return list(self.rows)
+
     def header(self, now: float | None = None) -> tuple[str, str]:
         state = self._state(self.clock() if now is None else now)
+        ending = self.card.ending if self.card is not None else None
+        if state == "error" and ending is not None and not ending.ok and state == self._result:
+            return state, ending.words  # a task that did not finish says so, not "Error"
         return state, STATE_WORDS[state]
 
     def marker(self, now: float | None = None) -> Marker:
         now = self.clock() if now is None else now
         state = self._state(now)
         running = self._running()
-        label = {"idle": "", "loading": "Loading", "listening": "Listening", "thinking": "Thinking",
-                 "working": "Working", "waiting": "Waiting for you", "paused": "Paused", "done": "Done",
-                 "observing": "Watching you"}.get(state, "")
+        label = "" if state == "idle" else STATE_WORDS.get(state, "")
         if state == "error":
             ending = self.card.ending if self.card is not None else None
-            label = short(ending.result, 32) if ending is not None and ending.result else "Something went wrong"
+            label = short(ending.line, 32) if ending is not None else "Something went wrong"
         point = self.point if running or state in ("done", "error") else None
         return Marker(state, label, point if state not in ("idle", "listening", "observing") else None,
                       running and state not in ("idle", "observing"))
@@ -406,6 +483,14 @@ class Face:
 
     def _running(self) -> bool:
         return self.card is not None and self.card.running
+
+    def _mine(self, ev) -> bool:
+        """The event belongs to the card's task (an event or a card without a number belongs to any)."""
+        task = int(getattr(ev, "task", 0) or 0)
+        return self.card is not None and (not task or not self.card.task or task == self.card.task)
+
+    def _live(self, ev) -> bool:
+        return self._running() and self._mine(ev)
 
     def _add(self, row: Row) -> Row:
         row.segment = self.card.checkpoints if self.card is not None else 0
@@ -441,4 +526,24 @@ class Face:
 
 
 def role_words(role: str) -> str:
-    return ROLE_WORDS.get(role, role.replace("_", " "))
+    """A model call's role in the owner's words; an unknown one capitalised, never as an internal name."""
+    if role in ROLE_WORDS:
+        return ROLE_WORDS[role]
+    words = re.sub(r"[_-]+", " ", str(role or "")).strip()
+    return words[:1].upper() + words[1:] if words else "Model call"
+
+
+def said_once(outcome: str, result: str) -> str:
+    """The result without the outcome's own word in front ("answered: 42" -> "42"; "stopped" -> "")."""
+    low = result.lower()
+    for first in SAID_FIRST.get(outcome, ()):
+        if low.startswith(first) and (len(result) == len(first) or not result[len(first)].isalnum()):
+            return result[len(first):].strip(" :,;-—()").strip()
+    return result
+
+
+def same_words(a: str, b: str) -> bool:
+    """The same sentence, give or take spacing, case and closing punctuation."""
+    def norm(t: str) -> str:
+        return " ".join(str(t or "").split()).rstrip(" .!").lower()
+    return bool(norm(a)) and norm(a) == norm(b)

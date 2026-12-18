@@ -3,6 +3,8 @@ escalation to a routine, macros learned from runs that worked, lessons, scores, 
 
 import json
 
+import pytest
+
 from fakes import TIC_TAC_TOE_ROUTINE, FakeApp, FakeModel, TicTacToe, live_session, run_until_idle
 from wingman.memory import Memory
 from wingman.skills import Skill, SkillStore
@@ -362,3 +364,36 @@ def test_tic_tac_toe_end_to_end(tmp_path):
     [score] = scores(tmp_path)
     assert score["method"] == "routine" and score["success"] and score["skill"] == skill.name
     assert json.loads((tmp_path / "scores.jsonl").read_text())["request"] == request
+
+
+SIGN_IN = """```python
+def run(w):
+    w.click(w.find(role="CheckBox")[0])
+    w.click(w.find(role="Button", label="Next")[0])
+    w.done("signed in")
+```"""
+
+
+@pytest.mark.parametrize("kind", ["macro", "routine"])
+def test_a_replayed_skill_whose_step_meets_a_human_check_stops_there_and_the_task_ends_once(tmp_path, kind):
+    """The runner refuses the check and ends the task; the rest of the skill must not run on an ended task, and
+    nothing is counted against a new one."""
+    from wingman.routines import extract_code
+
+    app = FakeApp(name="Notes")
+    app.add("AXCheckBox", "I'm not a robot")
+    app.add("AXButton", "Next")
+    steps = [{"action": {"kind": "click"}, "target": {"role": "AXCheckBox", "label": "I'm not a robot", "index": 0}},
+             {"action": {"kind": "click"}, "target": {"role": "AXButton", "label": "Next", "index": 0}}]
+    SkillStore(tmp_path).save(Skill(name="sign_in", kind=kind, description="Sign in to the forum", app="Notes",
+                                    request="sign in to the forum", steps=steps if kind == "macro" else [],
+                                    code=extract_code(SIGN_IN) if kind == "routine" else ""))
+    sess, brain, logs = live_session(tmp_path, [[COMPLETE]] * 3, app)
+    ended = []
+    finish = sess.skills.finish
+    sess.skills.finish = lambda ok, message: ended.append(message) or finish(ok, message)
+    sess.submit_text("sign in to the forum")
+    run_until_idle(sess)
+    assert app.log == [] and brain.calls == [] and not sess.task_active
+    assert len(ended) == 1 and "human-verification" in ended[0]
+    assert sess.skills.task is None

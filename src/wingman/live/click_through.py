@@ -5,7 +5,7 @@ The bracket is the executor's own around every action that uses the real cursor 
 etiquette has waited for a quiet moment and announced it; exit once the app and the pointer are put back, also when
 the action raises. Background-lane work never calls them, so the panel stays clickable while Wingman works there.
 
-    guard = ClickThrough(panel.set_click_through)     # set(on) blocks until every Wingman window is switched
+    guard = ClickThrough(panel.set_click_through)     # set(on) blocks until the panel and the pill are switched
     executor.set_foreground_hooks(guard.engage, guard.release)
 """
 

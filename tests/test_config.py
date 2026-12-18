@@ -11,7 +11,7 @@ def test_builtin_defaults_without_a_file(tmp_path):
     assert s.role_profile("deliberate").name == "qwen4-think" and s.role_profile("coder").name == "qwen4-code"
     assert s.deep_coder_profile().name == "qwen4-think" and s.coder_deep_after == 3 and s.coder_first == "deep"
     assert s.role_profile("triage").name == "qwen4" and s.role_profile("verify").name == "qwen4-think"
-    assert set(s.models) == {"qwen4", "qwen4-think", "qwen4-code", "claude"}
+    assert set(s.models) == {"qwen4", "qwen4-think", "qwen4-code", "qwen3-vl-fast", "claude"}
     code = s.profile("qwen4-code")
     assert (code.think, code.temperature, code.top_p, code.presence_penalty, code.max_tokens) == (False, 0.7, 0.8,
                                                                                                   1.5, 4000)
@@ -21,6 +21,16 @@ def test_builtin_defaults_without_a_file(tmp_path):
     assert s.profile().provider == "ollama"
     assert s.profile().base_url == "http://localhost:11434"
     assert s.profile("claude").api_key_env == "ANTHROPIC_API_KEY"
+
+
+def test_a_file_selects_the_smaller_local_planner_in_every_role(tmp_path):
+    """A 32 GB Mac, where qwen4 does not fit, names qwen3-vl-fast per role; it points on a 0-1000 grid."""
+    roles = ("default_model", "live_model", "deliberate_model", "coder_model", "coder_deep_model")
+    s = load_settings_from(tmp_path, "".join(f'{r} = "qwen3-vl-fast"\n' for r in roles))
+    for role in ("reactive", "deliberate", "coder", "triage", "verify"):
+        assert s.role_profile(role).name == "qwen3-vl-fast", role
+    p = s.deep_coder_profile()
+    assert (p.provider, p.model, p.vision, p.coord_scale) == ("ollama", "qwen3-vl:30b-a3b-instruct-q4_K_M", True, 1000)
 
 
 def test_file_overrides_and_adds_models(tmp_path):

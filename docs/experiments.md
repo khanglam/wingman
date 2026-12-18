@@ -2372,3 +2372,36 @@ with `session.events.sink`, which app.py sets when the session has it); the demo
 timeline's 28 and the old per-execute click-through test went; 16 for the face and the log, 4 for click-through,
 7 more for the panel offscreen). UI source (timeline, popover, drawing, marker -> face, log_text, words, popover,
 drawing, marker, click_through): 2,458 -> 2,835 lines, the agent.log renderer included.
+
+## 2026-12-18: Track B brought onto the unified engine; last night's panel problems checked against the new panel
+
+`wip/face-panel` (one commit on the old base) merged with main. The panel and `agent.log` render the engine's typed
+stream: app.py passes `Renderers.publish` as the Engine's `sink`, turns the engine's own agent.log writing off, and
+sends the lines no event carries (the engine's detail lines, and notices such as a pause or using your cursor) to
+`LogFile.note`, so agent.log loses nothing. Click-through stays on the executor's foreground hooks (every real-cursor
+action, the Reactive Model's too), and switches only the panel and the marker's pill, each through
+`own_windows.set_passive`, as main's real-cursor rules expect (Settings or a dialog under a click still refuses it).
+
+Last night's screenshots (`eval/results/2026-12-18-uat-1/shots/`, old panel) against the new one, fakes and offscreen
+renders (`docs/panel/`, `scripts/render_panel.py`):
+- "Next" cut with "…": Now, Next, check lines, actions, causes and call conclusions are never cut (they wrap).
+- "Said:" and "Answered:" repeating one line: the ending's sentence is shown once. What it said just before (an
+  answer, a read-back) and a refusal that ended the task (a human check) are folded into the ending; the outcome's
+  own word is not repeated ("Answered: answered: …", "Stopped: stopped: …", "Waiting for your answer: waiting for your
+  answer" are gone). The newest check line is the card's Now, not a second row (the engine sends `now` = the line).
+- The last task's context in the next task: each event carries its task's number and the card takes only its own.
+  Two real leaks found in the stream: the next task's `run_dir` arrives before its `task_start` (the old card's
+  "Open log" was repointed to the new folder), and late `learned` lines. The words "Calculator result shown, but app
+  is Chrome" were the model's own first check line (the previous task's ending is in its prompt on purpose, for "try
+  again"): the panel shows it as written.
+- "Done" as an element dump: when the result is a dump, the ending reads as the working model's own claim that it
+  was done ("Done: Calculator shows 1,813 for 37×49."), or the dump made readable ("“Input” shows 1,813"), and
+  "▸ Show what the check saw" opens the evidence as written. The same for a call box's JSON reply.
+- The read-back: its box says "Read-back"; a "watch me" with no task running now publishes its own `task_start` and
+  `task_end` (it had none, so its read-back, steps and ending never reached a card). The skill-naming call right after
+  it is the Planner's and is labelled so.
+
+Renders looked at, and fixed after looking: the model chip was cut ("gpt-4.1-mini · …") next to "Waiting for you"
+(the name "Wingman" now gives way); a call's duration split over two lines ("3.3 / s"); boxes and bubbles ran under
+the overlay scroller; an action interrupted by Stop kept its present tense ("Clicking “Clear”" with ✗); a failed task
+said "Error" in the header and a stopped one was tinted as a failure.

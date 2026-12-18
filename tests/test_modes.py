@@ -49,7 +49,7 @@ def test_dry_run_keeps_every_guard():
 
 
 def test_the_mode_reaches_the_driver_and_only_known_modes_are_taken():
-    ex = MacExecutor(backend=FakeBackend())
+    ex = MacExecutor(backend=FakeBackend(), watcher=lambda since: "")
     runner = ActionRunner(ex, lambda d, r: True, "risky", None, log=lambda *_: None)
     assert runner.mode == "drive" and set(MODES) == {"dry_run", "background", "drive"}
     runner.mode = "background"
@@ -107,7 +107,7 @@ def test_drive_still_uses_the_real_cursor_when_nothing_else_works():
 
 def test_the_runner_reports_a_refused_foreground_action_to_the_brain():
     canvas = Target(pid=7, ref="canvas", role="AXImage", size=(600, 400), point=(300, 200))
-    ex = MacExecutor(backend=FakeBackend(canvas))
+    ex = MacExecutor(backend=FakeBackend(canvas), watcher=lambda since: "")
     runner = ActionRunner(ex, lambda d, r: True, "risky", None, log=lambda *_: None)
     runner.mode = "background"
     view = Observation("Game", [Element(1, "AXImage", "board", "", 0, 0, 600, 400, ref="canvas")], pid=7)
@@ -120,7 +120,7 @@ def test_the_runner_reports_a_refused_foreground_action_to_the_brain():
 def test_background_opens_apps_and_pages_without_bringing_them_forward(monkeypatch):
     ran = []
     monkeypatch.setattr("wingman.executor.subprocess.run", lambda cmd, **kw: ran.append(cmd))
-    ex = MacExecutor(backend=FakeBackend())
+    ex = MacExecutor(backend=FakeBackend(), watcher=lambda since: "")
     ex.execute(Action("open_app", app="Notes"), None)
     ex.driver.background_only = True
     ex.execute(Action("open_app", app="Notes"), None)
@@ -261,7 +261,7 @@ def test_settings_of_removed_features_still_load_and_are_ignored(tmp_path):
     s = load_settings(tmp_path / "c.toml")
     assert s.marker is True and not any(hasattr(s, k) for k in RETIRED)
     (tmp_path / "prefs.json").write_text('{"ui": "pill", "show_transcript": true, "cursor": "never", "live_model": '
-                                         '"qwen3-vl-fast", "hidden_models": ["qwen3-vl-fast"], "models": {"omni": '
+                                         '"gemma3-gone", "hidden_models": ["gemma3-gone"], "models": {"omni": '
                                          '{"provider": "mlx-omni", "model": "x"}}}')
     assert Prefs.load(tmp_path).cursor == "never"
     (tmp_path / "c.toml").write_text(f'home = "{tmp_path}"\n[models.omni]\nprovider = "mlx-omni"\nmodel = "x"\n')

@@ -25,7 +25,7 @@ def test_the_header_chip_and_the_card_come_from_events_only():
     assert f.chip.text == "qwen4 · local"
     assert (f.card.title, f.card.where) == ("Search wikipedia for voyager 1", "Safari · en.wikipedia.org")
     f.apply(e.Model(role="reactive model", name="gpt-4.1-mini", where="cloud", ts=2))
-    assert f.chip.text == "gpt-4.1-mini · cloud"
+    assert f.chip.text == "gpt-4.1-mini · ☁ cloud"
     f.apply(e.Target(app="Notes", window="Shopping list", ts=3))
     assert f.card.where == "Notes · Shopping list"
 
@@ -48,7 +48,7 @@ def test_actions_read_as_plain_verbs_with_causes_and_repeats_grouped():
     rows = [(r.text, r.state, r.count, r.cause, r.model) for r in f.rows]
     assert rows == [("Clicked “Search”", OK, 1, "", ""), ("Pressed Return", OK, 2, "", ""),
                     ("Click “Go”", FAILED, 1, "it is not on screen now", "")]
-    assert "took 0.20 s" in f.rows[0].hover()  # timings on hover, never in the row's words
+    assert "took 0.2 s" in f.rows[0].hover()  # timings on hover, never in the row's words
 
 
 def test_the_real_cursor_and_a_different_acting_model_are_marked():
@@ -72,10 +72,11 @@ def test_every_other_model_call_is_a_box_with_role_model_cloud_mark_duration_and
     f.apply(e.Call(id=10, role="read-back", model="qwen4", cloud=False, seconds=0.9,
                    conclusion="You pressed ⌘L and typed the address.", reasoning="  ", ts=6))
     box, failed, readback = f.rows
-    assert (box.role, box.model, box.cloud, box.seconds, box.state) == ("checking", "gpt-4.1-mini", True, 1.8, NOTE)
-    assert box.conclusion.endswith(".") and len(box.conclusion) <= 220 and box.reasoning == "I looked at the title."
-    assert (failed.role, failed.state, failed.conclusion, failed.cloud) == ("helper", FAILED, "Failed: 401", True)
-    assert readback.role == "read-back" and readback.reasoning is None and not readback.cloud
+    assert (box.role, box.model, box.cloud, box.seconds, box.state) == ("Result check", "gpt-4.1-mini", True, 1.8,
+                                                                        NOTE)
+    assert box.conclusion == " ".join(long.split()) and box.reasoning == "I looked at the title."  # never cut
+    assert (failed.role, failed.state, failed.conclusion, failed.cloud) == ("Advisor", FAILED, "Failed: 401", True)
+    assert readback.role == "Read-back" and readback.reasoning is None and not readback.cloud
 
 
 def test_his_input_is_a_bubble_but_the_request_itself_is_the_title():
@@ -91,7 +92,7 @@ def test_the_ending_is_whole_with_what_it_learned():
     f.apply(e.TaskEnd(outcome="done", result=result, learned=("Search from the box at the top.",), ts=9))
     f.apply(e.Learned(lines=("Saved the skill search_wikipedia.",), ts=10))
     end = f.card.ending
-    assert end.ok and end.mark == "✅" and end.words == "Done" and end.result == " ".join(result.split())
+    assert end.ok and end.mark == "✓" and end.words == "Done" and end.result == " ".join(result.split())
     assert end.learned == ["Search from the box at the top.", "Saved the skill search_wikipedia."]
     assert f.header(10.5) == ("done", "Done") and not f.card.running
 
@@ -144,7 +145,7 @@ def test_a_demonstration_row_runs_until_it_ends_and_the_readback_is_shown():
     assert f.rows[-1].state == RUNNING
     f.apply(e.Demonstration(stage="end", steps=1, ts=3))
     f.apply(e.Demonstration(stage="understood", readback="You pressed ⌘L.", ts=4))
-    assert [(r.state, r.text) for r in f.rows] == [(OK, "Watched you: 1 step"), (NOTE, "Understood: You pressed ⌘L.")]
+    assert [(r.state, r.text) for r in f.rows] == [(OK, "Watched you: 1 step"), (NOTE, "You pressed ⌘L.")]
 
 
 def test_the_marker_points_where_it_acts_and_says_why_it_failed():
@@ -154,7 +155,7 @@ def test_the_marker_points_where_it_acts_and_says_why_it_failed():
     m = f.marker(2.5)
     assert (m.kind, m.point, m.stop) == ("working", (5, 6), True)
     f.apply(e.TaskEnd(outcome="failed", result="The Go button never appeared.", ts=3))
-    assert f.marker(3.5).label.startswith("The Go button")
+    assert f.marker(3.5).label.startswith("Couldn't finish: The Go")
 
 
 def test_a_run_read_back_gives_the_same_rows(tmp_path):
@@ -187,7 +188,7 @@ def test_the_log_has_what_rows_leave_out_timings_models_and_full_reasoning():
     assert lines[1] == "engine: not done: [56] not on screen"
     call = lines_of(e.Call(id=1, role="advisor", model="gpt-5", cloud=True, seconds=3.2, conclusion="Try the menu.",
                            reasoning="line one\nline two"))
-    assert call[0] == "◆ helper · gpt-5 · cloud · 3.20 s:" and call[1] == "reply: Try the menu."
+    assert call[0] == "◆ Advisor · gpt-5 · ☁ cloud · 3.20 s:" and call[1] == "reply: Try the menu."
     assert call[2] == "reasoning: line one\nline two"
     assert lines_of(e.Call(id=2, role="checking", model="m", cloud=False, seconds=1,
                            conclusion="ok"))[-1] == "reasoning: no reasoning returned"
@@ -210,6 +211,135 @@ def test_one_stream_feeds_both_renderers_and_a_broken_one_stops_nothing(tmp_path
     stream(e.ActionEnd(id=1, said="Opening Notes", ok=True, seconds=0.3, ts=2))
     stream(e.TaskEnd(outcome="done", result="Notes is open.", learned=("Open it with Spotlight.",), ts=3))
     text = (tmp_path / "agent.log").read_text()
-    assert "✓ Opened Notes   0.30 s" in text and "✅ done: Notes is open." in text and "learned: Open it" in text
+    assert "✓ Opened Notes   0.30 s" in text and "✓ done: Notes is open." in text and "learned: Open it" in text
     assert face.card.ending.result == "Notes is open." and len(seen) == 3
     assert render(e.RunDir(path="x")) == ""
+
+
+# ---------------------------------------------------------------- endings, repeats, and one task after another
+
+def run(*evs, task=1):
+    """A face fed one recorded task (events stamped with task number `task`, as events.Stream stamps them)."""
+    f = Face(clock=lambda: 100.0)
+    stream = e.Stream(sink=f.apply)
+    stream.task = task
+    stream(e.Model(role="text brain", name="qwen4", where="local", ts=1))
+    stream(e.TaskStart(request="open calculator and work out 37 times 49", app="Calculator", ts=1))
+    for ev in evs:
+        stream(ev)
+    return f
+
+
+def test_done_with_an_element_dump_as_evidence_reads_as_the_models_claim_with_the_evidence_kept():
+    f = run(e.Thought(text="Calculator shows 1,813 for 37×49.", now="Calculator shows 1,813 for 37×49.",
+                      complete=True, ts=5),
+            e.Call(id=3, role="checking", model="qwen4", cloud=False, seconds=0.8,
+                   conclusion='{"complete": true, "evidence": "StaticText label=\\"Input\\" value=\\"1,813\\""}', ts=6),
+            e.TaskEnd(outcome="done", result='StaticText label="Input" value="1,813"', ts=7))
+    end = f.card.ending
+    assert end.line == "Done: Calculator shows 1,813 for 37×49."
+    assert end.evidence == 'StaticText label="Input" value="1,813"'  # opens under the ending
+    box = next(r for r in f.rows if r.kind == "call")
+    assert (box.role, box.conclusion) == ("Result check", "“Input” shows 1,813")  # no dump in a box either
+
+
+def test_done_with_a_dump_and_no_claim_makes_the_dump_readable():
+    f = run(e.TaskEnd(outcome="done", result='AXStaticText label="Total" value="12"', ts=7))
+    assert f.card.ending.line == "Done: “Total” shows 12" and f.card.ending.evidence
+
+
+def test_answered_is_said_once_in_the_ending():
+    f = run(e.Say(text="The app in front is Google Chrome.", ts=3),
+            e.TaskEnd(outcome="answered", result="answered: The app in front is Google Chrome.", ts=4))
+    assert f.card.ending.line == "Answered: The app in front is Google Chrome."
+    assert not any(r.kind == "said" for r in f.rows)  # "Said:" and "Answered:" no longer repeat one line
+
+
+def test_stopped_says_why_once():
+    f = run(e.ActionStart(id=1, said="Clicking “7”", ts=2),
+            e.TaskEnd(outcome="stopped", result="stopped: you pressed Stop", ts=3))
+    end = f.card.ending
+    assert (end.mark, end.line, end.ok) == ("■", "Stopped: you pressed Stop", False)
+    assert f.rows[-1].state == FAILED  # the action under way did not finish
+    assert run(e.TaskEnd(outcome="stopped", result="stopped", ts=3)).card.ending.line == "Stopped"
+
+
+def test_stuck_it_asks_you_and_waits():
+    f = run(e.Say(text="Which account should I use, work or personal?", asking=True, ts=3),
+            e.TaskEnd(outcome="waiting", result="waiting for your answer", ts=4))
+    end = f.card.ending
+    assert (end.mark, end.line) == ("?", "Waiting for your answer")  # not "Waiting for your answer: waiting for…"
+    assert [(r.kind, r.state, r.text) for r in f.rows] == [
+        ("said", "waiting", "Which account should I use, work or personal?")]  # the question stays above it
+    assert f.header(4.5) == ("waiting", "Waiting for you")
+
+
+def test_failed_keeps_its_whole_reason():
+    why = ("I'm stuck: the request is not done. I found nothing more to do, but the request does not look complete. "
+           "Also tried: a second opinion (2 times).")
+    f = run(e.TaskEnd(outcome="failed", result=why, ts=4))
+    assert (f.card.ending.mark, f.card.ending.line) == ("✗", f"Couldn't finish: {why}")
+
+
+def test_a_refused_human_check_ends_with_the_line_said_to_you():
+    from wingman.runner import HUMAN_CHECK
+
+    line = HUMAN_CHECK.format(what="a human-verification check")
+    f = run(e.ActionStart(id=1, said="Clicking “I'm not a robot”", ts=2),
+            e.ActionEnd(id=1, said="Clicking “I'm not a robot”", ok=False, cause=line, ts=2.1),
+            e.TaskEnd(outcome="failed", result=line, ts=3))
+    assert f.card.ending.line == f"Couldn't finish: {line}" and not f.card.ending.evidence
+    assert (f.rows[-1].text, f.rows[-1].state, f.rows[-1].cause) == ("Click “I'm not a robot”", FAILED, "")  # once
+
+
+def test_the_newest_check_line_is_the_cards_now_not_a_second_row():
+    f = run(e.Thought(text="Calculator shows 37 ×.", now="Calculator shows 37 ×.", next="enter 49", ts=2),
+            e.Thought(text="Calculator shows 37 × 49.", now="Calculator shows 37 × 49.", next="press =", ts=3))
+    assert f.card.now == "Calculator shows 37 × 49." and f.card.next == "press ="  # as written, whole
+    assert [r.text for r in f.shown_rows()] == ["Calculator shows 37 ×."]  # the older one stays in the flow
+    f.apply(e.TaskEnd(outcome="done", result="1,813", ts=4, task=1))
+    assert [r.text for r in f.shown_rows()] == ["Calculator shows 37 ×.", "Calculator shows 37 × 49."]
+
+
+def test_long_text_is_never_cut():
+    long_next = "type 49, then press the equals button, then read the display and compare it with 1,813 " * 3
+    long_said = "Clicking “" + "a very long button label " * 12 + "”"
+    f = run(e.Thought(text="x " * 300, now="Calculator shows 37 ×", next=long_next, ts=2),
+            e.ActionStart(id=1, said=long_said, ts=3), e.ActionEnd(id=1, said=long_said, ok=True, ts=3.1))
+    assert f.card.next == long_next and "…" not in f.rows[0].text and len(f.rows[0].text) == len(("x " * 300).strip())
+    assert "…" not in f.rows[1].text and f.rows[1].text.startswith("Clicked “a very long")
+    result = "The total is 1,813. " * 40
+    f.apply(e.TaskEnd(outcome="done", result=result, ts=4, task=1))
+    assert f.card.ending.result == result.strip() and "…" not in f.card.ending.line
+
+
+def test_nothing_of_one_task_shows_on_the_next():
+    f = Face(clock=lambda: 100.0)
+    stream = e.Stream(sink=f.apply)
+    stream.task = 1
+    stream(e.RunDir(path="/runs/1", ts=1))
+    stream(e.TaskStart(request="open calculator", app="Calculator", ts=1))
+    stream(e.Thought(text="Calculator shows 1,813.", now="Calculator shows 1,813.", next="", complete=True, ts=2))
+    stream(e.Spend(model="gpt-4.1-mini", cost=0.02, per_hour=0.3, ts=2))
+    stream(e.Confirm(question="Allow clicking “=”?", reason="", ts=2))
+    stream(e.TaskEnd(outcome="done", result="1,813", ts=3))
+    first = f.card
+    assert first.log_path == "/runs/1"
+    stream.task = 2  # the engine numbers the next task before it makes its folder
+    stream(e.RunDir(path="/runs/2", ts=4))
+    assert first.log_path == "/runs/1"  # the next task's folder is not this card's "Open log"
+    stream(e.Status(state="watching", detail="working in Google Chrome", ts=4))
+    stream(e.Target(app="Google Chrome", window="Example Domain", pid=7, why="start", ts=4))
+    stream(e.TaskStart(request="what app is in front?", app="Google Chrome", window="Example Domain", ts=4))
+    card = f.card
+    assert card is not first and card.log_path == "/runs/2" and card.task == 2
+    assert (card.now, card.next, card.spend, card.ending, f.rows, f.confirm) == ("", "", None, None, [], None)
+    stream.task = 1
+    stream(e.Learned(lines=("Calculator: press = to see the total.",), ts=5))  # task 1's learning, late
+    stream(e.Thought(text="Calculator shows 1,813.", now="Calculator shows 1,813.", ts=5))  # a stale event
+    assert f.rows == [] and card.now == "" and first.ending.learned == []
+    stream.task = 2
+    stream(e.Thought(text="Google Chrome is in front.", now="Google Chrome is in front.", ts=6))
+    assert card.now == "Google Chrome is in front."
+    f.apply(e.TaskEnd(outcome="done", result="StaticText value=\"Chrome\"", ts=7, task=2))
+    assert card.ending.line == "Done: “Chrome”"  # task 1's "done" claim is not task 2's

@@ -82,7 +82,8 @@ def test_each_pass_logs_its_size(tmp_path):
     sess.run_log = RunLog(tmp_path / "run.jsonl")
     sess.submit_text("start")  # not "go": that names the one Go button (an instant click, no pass)
     run_until_idle(sess)
-    record = [json.loads(l) for l in (tmp_path / "run.jsonl").read_text().splitlines()][-1]
+    record = [r for r in (json.loads(l) for l in (tmp_path / "run.jsonl").read_text().splitlines())
+              if r.get("event") == "pass"][-1]
     assert record["tokens_est"]["total"] > record["tokens_est"]["system"] > 300
     assert record["input_tokens"] is None  # the fake brain reports none; a real client's last_usage does
 

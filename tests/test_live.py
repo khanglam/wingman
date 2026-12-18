@@ -10,7 +10,7 @@ from wingman.config import ModelProfile, Settings
 from wingman.control import Control
 from wingman.live.protocol import Say, lines, live_system_prompt, parse_line
 from wingman.live.screen_stream import ScreenStream
-from wingman.live.session import LiveSession
+from wingman.live.engine import Engine
 from wingman.perception import Element, Observation
 from wingman.runner import ActionRunner
 
@@ -121,7 +121,7 @@ def session(passes, *, control=None, confirm=True, host_pid=None, max_steps=30):
     control = control or Control()
     runner = ActionRunner(ex, lambda d, r: confirm, "risky", host_pid, log=lambda *_: None)
     logs = []
-    sess = LiveSession(s, brain, FakeScreen(), FakeObserver(), runner, control, log=logs.append)
+    sess = Engine(s, brain, FakeScreen(), FakeObserver(), runner, control, log=logs.append)
     sess._frontmost = lambda: ("Notes", 7)
     sess._pid_for_app = lambda name: {"Notes": 7, "Google Chrome": 42}.get(name)
     sess._grab_window = lambda pid: None
@@ -132,7 +132,7 @@ def session(passes, *, control=None, confirm=True, host_pid=None, max_steps=30):
 def run_until_idle(sess, limit=20):
     for _ in range(limit):
         sess.tick(0)
-        if not sess._want_full and sess.events.empty():
+        if not sess._want_full and sess.inputs.empty():
             return
 
 
@@ -302,8 +302,9 @@ def test_pause_is_not_announced_without_a_task_and_raw_lines_are_logged(tmp_path
     assert not any("paused" in l for l in logs)
     sess.submit_text("hi")
     run_until_idle(sess)
-    rec = json.loads((tmp_path / "live.jsonl").read_text().splitlines()[-1])
-    assert rec["raw"] == ['{"action": "done", "summary": "ok"}']
+    records = [json.loads(line) for line in (tmp_path / "live.jsonl").read_text().splitlines()]
+    assert records[-1]["event"] == "task_end"  # the task's last record
+    assert [r for r in records if "raw" in r][-1]["raw"] == ['{"action": "done", "summary": "ok"}']
 
 
 def test_keeps_moving_mouse_before_an_action_counts_as_takeover():
@@ -393,7 +394,7 @@ def test_an_action_that_changes_the_app_is_not_flagged():
 
 
 def test_four_futile_actions_in_a_row_stop_the_task():
-    from wingman.live.session import _going_in_circles
+    from wingman.live.engine_parts import _going_in_circles
 
     futile = [f"[Chrome] Clicking “X{i}” -> ok (but NOTHING changed in the app: ...)" for i in range(4)]
     assert _going_in_circles(futile + ["[Chrome] Clicking “X9” -> ok"])

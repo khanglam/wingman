@@ -22,7 +22,7 @@ import time
 
 from wingman.actions import Action
 from wingman.config import ModelProfile
-from wingman.live.engine import BrainEvent, Frame, Observation, RequestBrain
+from wingman.live.brains import BrainEvent, Frame, Observation, RequestBrain
 
 # gpt-4.1-mini, Standard tier, USD per 1M tokens: input 0.40, cached input 0.10, output 1.60
 # (developers.openai.com/api/docs/pricing, read 2026-12-17).

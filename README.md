@@ -359,36 +359,40 @@ place and whether it floats are kept in `prefs.json`. Clicking the diamond bring
 attaches a shown one under the menu bar again (right-click the diamond: Attach / Float, Settings…, Quit). Settings ▸
 Behaviour has the panel's text size (small, medium, large).
 
-- **Header:** ◆ Wingman, a chip with the acting model and where it runs ("qwen4 · local", "gpt-4.1-mini · cloud"; a
-  click switches it through the same path as Settings), the state (Idle, Listening, Thinking, Working, Watching you,
-  Waiting for you, Paused, Error, Done) and the gear for Settings.
+- **Header:** ◆ Wingman, a chip with the working model and where it runs ("qwen4 · local", "gpt-4.1-mini · ☁ cloud";
+  a click switches it through the same path as Settings), the state (Idle, Listening, Thinking, Loading model,
+  Working, Watching you, Waiting for you, Paused, Error, Done, Couldn't finish) and the gear for Settings.
 - **Ask box:** type a request and press Return, or hold the mic button (or the talk key shown on the right). The
   panel never activates Wingman, so the app you are in stays in front while you type. While you hold the key your
   words appear in the box as you say them (Apple's on-device recogniser; the words it is still unsure of are
   lighter); Whisper's transcript is what is sent. The box grows to four lines, then its newest lines stay in view.
 - **The task card:** the request as the title (two lines; click it for the rest), the app and site, a running clock
-  and Stop (Resume when paused). Under it, **Now** and **Next** exactly as the working model wrote them (no plan is
-  made up for it); on a long task also its strategy page (**Plan**), the tracked numbers and, for a cloud Reactive
-  model, the running cost and rate an hour.
+  and Stop (Resume when paused). Under it, **Now** and **Next** exactly as the working model wrote them, whole (no
+  plan is made up for it; its newest check line is the Now, so it is not repeated in the flow); on a long task also
+  its **Strategy** page, the tracked **Numbers** and, for a cloud Reactive Model (Fast), the **Cost** so far and an
+  hour. Each card shows only its own task: anything stamped with another task's number is left off.
 - **The flow**, in time order:
 
 ```
-┊ the search field is empty                          the working model's own check line (faint)
+┊ the search field is empty                          the working model's earlier check lines (faint)
 ✓ Clicked “Search”                                   an action, past tense, by its visible name
 ✓ Pressed Return (2×)                                repeats grouped
 ✗ Click “Go”   it is not on screen now               a failure with its cause in a few words
 ✓ Clicked a spot in the window       [your cursor]   the real cursor was used
-╭ helper · gpt-5 ☁ cloud · 6.4 s ──────────────╮    every other model call (helper, checking, planner,
-│ Wait until it turns green, then click once.  │    script writer, deciding, read-back): role, model, cloud mark
-│ ▸ full reasoning                             │    on every call that leaves the Mac, measured time, its
-╰──────────────────────────────────────────────╯    conclusion, and what it wrote (or "no reasoning returned")
-                         💬 wait for it to turn green   what you said
-✅ Done: the Voyager 1 article is open.               the ending, never cut, with what it learned
-   Learned: search from the box at the top.
+╭ Advisor · gpt-5 · ☁ cloud · 6.4 s ───────────╮    every other model call (Planner Model (Slow), Advisor,
+│ Wait until it turns green, then click once.  │    Result check, Script writer, Request sorting, Read-back):
+│ ▸ Show reasoning                             │    role, model, local or ☁ cloud, measured time, its
+╰──────────────────────────────────────────────╯    conclusion in words, and its reasoning (or "No reasoning returned")
+                         💬 wait for it to turn green   what you typed or said during the task
+✓ Done: the Voyager 1 article is open.               the ending in plain words, never cut, with what it learned
+   Learned: search from the box at the top.          (✗ Couldn't finish, ■ Stopped, ? Waiting for your answer)
                                          Open log ↗
 ```
 
-  No timings in rows (hover a row for its time). The acting model is tagged on an action only when it is not the one
+  Everything is said once: what it said just before the end, or the refusal that ended it, is the ending's own
+  sentence. When the result check's evidence is an element dump (`StaticText label="Input" value="1,813"`), the ending
+  reads as the working model's own claim ("Done: Calculator shows 1,813") and "▸ Show what the check saw" opens the
+  evidence as written. No timings in action rows (hover a row for its time). The acting model is tagged on an action only when it is not the one
   in the header. When it asks before a risky action the card shows the question with Deny and Allow (Return allows;
   no answer in a minute is Deny). "Dry run is on" sits above the card while dry run is on.
 

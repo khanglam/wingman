@@ -22,7 +22,7 @@ from wingman.live.protocol import reactive_profile
 from wingman.live.speech import Speaker
 from wingman.live.ptt import PushToTalk
 from wingman.live.screen_stream import ScreenStream
-from wingman.live.session import LiveSession
+from wingman.live.engine import Engine, attach_engine
 from wingman.memory import CapabilityStore, Memory
 from wingman.perception import MacObserver, MacWindows, host_app_pid
 from wingman.prefs import Prefs
@@ -68,13 +68,15 @@ def run_panel_app(s: Settings, model: str | None, dry_run: bool, confirm_flag: s
 
     panel.on_place = keep_place
     renderers = Renderers()  # the engine's one event stream -> the panel and agent.log
+    log_file = LogFile()
     renderers.subscribe(panel.event)
-    renderers.subscribe(LogFile())
+    renderers.subscribe(log_file)
     speaker = Speaker(say or s.speak or prefs.speak_replies)
     panel._speak_replies = speaker.enabled
 
     def log(line: str) -> None:
         print(line, flush=True)
+        log_file.note(line)  # what no event says (a pause, using your cursor, an error) is kept in agent.log
 
     for note in notes:
         log(f"⚙️  {note}")
@@ -116,25 +118,17 @@ def run_panel_app(s: Settings, model: str | None, dry_run: bool, confirm_flag: s
             return
         deliberate, coder = role_clients(s, log)
         triager, verifier = checker_clients(s, log)
-        session_class = LiveSession
-        if s.brain == "fast":
-            from wingman.live.engine import reactive_session_class
-
-            session_class = reactive_session_class()
-        session = session_class(s, brain, screen, MacObserver(s.live_screenshot_width, s.max_elements), runner,
-                              control, log=log, on_status=panel.set_status, ears=ears,
-                              skills=SkillStore(s.home), memory=Memory(s.home), deliberate=deliberate, coder=coder,
-                              coder_deep=deep_coder_client(s, log),
-                              foreground=foreground, uncover=uncover, pixels=WindowPixelSource(), triager=triager,
-                              verifier=verifier, say=speaker, windows=MacWindows())
+        session = Engine(s, brain, screen, MacObserver(s.live_screenshot_width, s.max_elements), runner,
+                         control, log=log, on_status=panel.set_status, ears=ears,
+                         skills=SkillStore(s.home), memory=Memory(s.home), deliberate=deliberate, coder=coder,
+                         coder_deep=deep_coder_client(s, log),
+                         foreground=foreground, uncover=uncover, pixels=WindowPixelSource(), triager=triager,
+                         verifier=verifier, say=speaker, windows=MacWindows(), sink=renderers.publish)
+        session.writes_agent_log = False  # agent.log is LogFile's: the events, plus the lines no event carries
+        session.on_detail = log_file.note
         session_box["s"] = session
         if s.brain == "fast":
-            from wingman.live.engine import attach_engine
-
             attach_engine(session, s)
-        if hasattr(session, "events"):  # the engine's event stream (S2): its agent.log is LogFile's from here on
-            session.events.sink = renderers.publish
-            session.writes_agent_log = False
         panel.set_status("idle", "")
         log(f"Ready · brain: {profile.name} · hold {control.talk_key.label} to talk")
         from wingman.live.ongoing import load_state
@@ -221,7 +215,7 @@ def run_panel_app(s: Settings, model: str | None, dry_run: bool, confirm_flag: s
         deliberate, coder = role_clients(s, log)
         triager, verifier = checker_clients(s, log)
 
-        with_session(lambda sess: sess.skills.set_roles(deliberate, coder, triager, verifier))
+        with_session(lambda sess: sess.set_roles(deliberate, coder, triager, verifier))
 
     def marker_toggled(on: bool) -> None:
         prefs.show_marker = on

@@ -6,10 +6,12 @@ every row the panel folded away. run.jsonl stays the machine record.
     12:03:04.900  ┊ the page shows the search field   now: the search box is empty · next: type the query
     12:03:05.310  ✓ Clicked “Search”   0.21 s · qwen4
     12:03:06.002  ✗ Click “Go”: it is not on screen now   0.05 s · qwen4
-    12:03:07.950  ◆ checking · gpt-4.1-mini · cloud · 1.80 s: The article is open.
+    12:03:07.950  ◆ Result check · gpt-4.1-mini · ☁ cloud · 1.80 s:
+                    reply: {"complete": true, "evidence": "The article is open."}
                     reasoning: The title reads "Voyager 1" and ...
-    12:03:08.000  💬 you: use the English one
-    12:03:09.400  ✅ Done: the Voyager 1 article is open.   learned: ...
+    12:03:08.000  💬 you typed (correction): use the English one
+    12:03:09.400  ✓ done: the Voyager 1 article is open.
+                    learned: ...
 
 Renderers fans one event out to every renderer; a renderer that raises never stops the agent or the other renderers.
 """
@@ -21,8 +23,8 @@ import time
 from pathlib import Path
 from typing import Callable
 
-from wingman.live.face import OK_OUTCOMES, role_words
-from wingman.live.words import imperative, past, reason
+from wingman.live.face import ENDING_MARKS, role_words
+from wingman.live.words import imperative, money, past, reason, where_words
 
 INDENT = " " * 16   # under the time stamp ("12:03:04.120  ")
 
@@ -67,7 +69,8 @@ def lines_of(ev) -> list[str]:
     if kind == "status":
         return [f"· {ev.state}" + (f": {ev.detail}" if ev.detail else "")]
     if kind == "model":
-        return [f"acting model ({ev.role}): {ev.name} · {ev.where}" + (f" ({ev.reason})" if ev.reason else "")]
+        return [f"working model ({role_words(ev.role)}): {ev.name} · {where_words(ev.where == 'cloud')}"
+                + (f" ({ev.reason})" if ev.reason else "")]
     if kind == "thought":
         plan = " · ".join(f"{k}: {_one(v)}" for k, v in (("now", ev.now), ("next", ev.next)) if v)
         return [f"┊ {_one(ev.text)}" + (f"   {plan}" if plan else "") + ("   (says it is done)" if ev.complete else "")]
@@ -86,7 +89,7 @@ def lines_of(ev) -> list[str]:
         return []  # its end has the timing
     if kind == "call":
         first = f", first token {ev.first_token_s:.2f} s" if ev.first_token_s is not None else ""
-        head = f"◆ {role_words(ev.role)} · {ev.model} · {'cloud' if ev.cloud else 'local'} · {ev.seconds:.2f} s{first}"
+        head = f"◆ {role_words(ev.role)} · {ev.model} · {where_words(ev.cloud)} · {ev.seconds:.2f} s{first}"
         out = [head + (f": error: {_one(ev.error)}" if ev.error else ":")]
         if ev.conclusion:
             out.append("reply: " + _block(ev.conclusion))
@@ -103,7 +106,7 @@ def lines_of(ev) -> list[str]:
     if kind == "confirmed":
         return [f"? you {'allowed it' if ev.ok else 'said no'}"]
     if kind == "spend":
-        return [f"$ {ev.model}: ${float(ev.cost):.4f} so far · ${float(ev.per_hour):.2f}/h"]
+        return [f"$ {ev.model}: ${float(ev.cost):.4f} so far · {money(float(ev.per_hour))} an hour"]
     if kind == "checkpoint":
         out = [f"⚑ checkpoint {ev.index}: {_one(ev.line)}"]
         if ev.numbers:
@@ -116,8 +119,8 @@ def lines_of(ev) -> list[str]:
                  "understood": f"understood: {_one(ev.readback)}"}
         return [f"👀 {words.get(ev.stage, ev.stage)}"]
     if kind == "task_end":
-        mark = "✅" if ev.outcome in OK_OUTCOMES else "✗"
-        return [f"{mark} {ev.outcome}: {_one(ev.result)}"] + [f"learned: {_one(x)}" for x in ev.learned]
+        mark = ENDING_MARKS.get(ev.outcome, "✓")
+        return [f"{mark} {ev.outcome.replace('_', ' ')}: {_one(ev.result)}"] + [f"learned: {_one(x)}" for x in ev.learned]
     if kind == "learned":
         return [f"learned: {_one(x)}" for x in ev.lines]
     return []
@@ -133,9 +136,14 @@ def render(ev) -> str:
     return "\n".join([f"{stamp(ts)}  {lines[0]}"] + [INDENT + x for x in rest])
 
 
+# Engine lines whose content an event already writes (its check line, your words, an action, what it said).
+SAID_BY_EVENTS = ("💭", "⌨️", "🗣", "▶ ", "💬")
+
+
 class LogFile:
     """Appends each event's block to agent.log in the task's run folder (from the run_dir event; nothing is written
-    before a folder is known). Thread-safe; a failed write is dropped, never raised."""
+    before a folder is known). note() adds the engine's own lines that no event carries (its detail lines, and
+    notices such as a pause or using your cursor). Thread-safe; a failed write is dropped, never raised."""
 
     def __init__(self, path: Path | None = None, echo: Callable[[str], None] | None = None):
         self.path = Path(path) if path else None
@@ -150,6 +158,17 @@ class LogFile:
             return
         if self.echo is not None:
             self.echo(text)
+        self._write(text)
+
+    def note(self, line: str) -> None:
+        """An engine line for agent.log only, timestamped now; skipped when an event already says it."""
+        text = str(line or "").rstrip()
+        if not text.strip() or text.lstrip().startswith(SAID_BY_EVENTS):
+            return
+        lines = text.split("\n")
+        self._write("\n".join([f"{stamp(time.time())}  {lines[0]}"] + [INDENT + x for x in lines[1:]]))
+
+    def _write(self, text: str) -> None:
         if self.path is None:
             return
         with self._lock:

@@ -158,7 +158,7 @@ class ModelClient(Protocol):
 
     def stream(self, system: str, text: str, image_jpeg: bytes | None = None,
                cancel: threading.Event | None = None, *, stable: str = "",
-               temperature: float | None = None, max_tokens: int | None = None) -> Iterator[str]: ...
+               temperature: float | None = None, max_tokens: int | None = None, prefill: str = "") -> Iterator[str]: ...
 
 
 class _HttpClient:
@@ -183,11 +183,13 @@ class _HttpClient:
 
     def stream(self, system: str, text: str, image_jpeg: bytes | None = None,
                cancel: threading.Event | None = None, *, stable: str = "",
-               temperature: float | None = None, max_tokens: int | None = None) -> Iterator[str]:
+               temperature: float | None = None, max_tokens: int | None = None, prefill: str = "") -> Iterator[str]:
         """`stable` is text that comes before `text` and rarely changes between calls (empty: none).
         `temperature` and `max_tokens` override the profile's for this call (None: the profile's), e.g. to vary a
-        retry or give a reply that was cut off more room."""
+        retry or give a reply that was cut off more room. `prefill`: the reply is started with this text, where the
+        server continues an assistant turn (Ollama); it comes back in front of the reply's first text."""
         url, payload = self._request(system, stable, text, image_jpeg, temperature, max_tokens)
+        lead = prefill if prefill and self._prefill(payload, prefill) else ""
         usage = self.last_usage = Usage()
         state: dict = {}
         started = time.monotonic()
@@ -198,6 +200,7 @@ class _HttpClient:
                     if delta:
                         if usage.first_text_s is None:
                             usage.first_text_s = time.monotonic() - started
+                            delta, lead = lead + delta, ""
                         yield delta
             if cancel is None or not cancel.is_set():
                 self._finish(state, usage.first_text_s is not None)
@@ -224,6 +227,10 @@ class _HttpClient:
         """A request that reads just the system prompt and the stable text, sent once whenever they change, or
         None if the server reuses a shared prefix without help."""
         return None
+
+    def _prefill(self, payload: dict, prefill: str) -> bool:
+        """Start the reply in `payload` with `prefill`; True if this server continues it."""
+        return False
 
     def _headers(self, payload: dict) -> dict:
         return {}
@@ -415,6 +422,11 @@ class OllamaClient(_HttpClient):
         payload["options"] = {**payload["options"], "num_predict": 1}
         return url, payload
 
+    def _prefill(self, payload, prefill):
+        # A trailing assistant message is continued, not answered as a new turn (measured on Ollama 0.40.13).
+        payload["messages"].append({"role": "assistant", "content": prefill})
+        return True
+
     def _headers(self, payload):
         key = self.profile.api_key()  # ollama.com (Ollama Cloud) only; a local Ollama needs none
         return {"Authorization": f"Bearer {key}"} if key else {}
@@ -545,6 +557,9 @@ class OpenAICompatClient(_HttpClient):
             details = u.get("completion_tokens_details")
             if isinstance(details, dict) and details.get("reasoning_tokens") is not None:
                 usage.thinking_tokens = details["reasoning_tokens"]
+            cached = u.get("prompt_tokens_details")
+            if isinstance(cached, dict) and cached.get("cached_tokens") is not None:
+                usage.cache_read_tokens = cached["cached_tokens"]  # part of prompt_tokens, at the cached price
 
 
 class OpenRouterClient(OpenAICompatClient):

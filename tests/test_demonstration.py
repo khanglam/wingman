@@ -1011,31 +1011,29 @@ def test_with_no_task_it_watches_says_what_it_understood_and_keeps_lessons_and_a
 
 
 def test_the_read_back_call_is_tagged_read_back_for_the_panel(tmp_path):
-    import contextlib
+    """The wording of what you showed is its own model call (role "read-back"), shown as that, not as one of the
+    Planner's; a "watch me" with no task running is a task of its own in the event stream, with its own card."""
+    from wingman.live.face import Face
 
-    class Tagged(FakeModel):  # engine.Metered's as_role: the role its next calls are reported under
-        role, roles = "careful", []
-
-        @contextlib.contextmanager
-        def as_role(self, role):
-            before, self.role = self.role, role
-            try:
-                yield
-            finally:
-                self.role = before
-
-        def complete(self, system, text, *a, **kw):
-            self.roles.append(self.role)
-            return super().complete(system, text, *a, **kw)
-
-    model = Tagged(reply_for())
-    sess, brain, logs, probe, _, _ = watched(tmp_path, deliberate=model)
+    sess, brain, logs, probe, _, _ = watched(tmp_path)
+    face, seen = Face(), []
+    sess.events.sink = lambda e: (seen.append(e), face.apply(e))
     sess.submit_text("watch me")
     sess.tick(0)
     show_navigation(sess, probe)
     sess.submit_text("done")
     run_until_idle(sess)
-    assert model.roles[0] == "read-back" and model.role == "careful"
+    first = next(e for e in seen if e.kind == "call")
+    assert first.role == "read-back"
+    assert [e.kind for e in seen].count("task_start") == 1 and [e.kind for e in seen].count("task_end") == 1
+    assert face.card.title == "Watch me" and face.card.log_path and face.card.ending.outcome == "done"
+    boxes = [r for r in face.rows if r.kind == "call"]
+    assert boxes[0].role == "Read-back"
+    assert boxes[0].conclusion == ""  # its words are what Wingman said, shown once: in the ending
+    assert [b.role for b in boxes[1:]] == ["Planner Model (Slow)"]  # naming the skill it saves: the Planner's job
+    assert boxes[1].conclusion == "Open the reaction time test"
+    assert face.card.ending.result.startswith("You pressed ⌘L")
+    assert not any(r.kind == "said" and r.text == face.card.ending.result for r in face.rows)  # said once
 
 
 def test_mid_task_it_stops_acting_while_it_watches_and_carries_on_with_your_steps_in_its_prompt(tmp_path):
@@ -1099,6 +1097,33 @@ def test_cancel_mid_task_throws_it_away_and_the_task_carries_on_and_stop_ends_it
     sess.submit_text("stop")
     sess.tick(0)
     assert not sess.demo.active and not sess.task_active
+
+
+@pytest.mark.parametrize("ending", ["done", "never mind", "broke"])
+def test_a_task_resuming_after_watching_forgets_its_last_click_and_publishes_its_target_again(tmp_path, ending):
+    """You may have navigated while it watched: the runner must not take that for its last click's doing and press
+    Back on the page you went to (runner.notice), however watching ended."""
+    from wingman.live import events as ev
+
+    sess, brain, logs, probe, _, _ = watched(tmp_path, passes=[[{"action": "click", "element": 1}]] * 3)
+    published = []
+    sess.events.sink = published.append
+    sess.submit_text("open the reaction time test")
+    sess.tick(0)
+    sess.submit_text("watch me")
+    sess.tick(0)
+    sess.runner._clicked = (CHROME, "example.com", "Search")  # its last click, remembered for the next read
+    show_navigation(sess, probe)
+    if ending == "broke":
+        def fails():
+            raise RuntimeError("the reader fell over")
+        sess.demo.recorder.pump = fails
+    else:
+        sess.submit_text(ending)
+    sess.tick(0)
+    assert not sess.demo.active and sess.task_active
+    assert sess.runner._clicked is None
+    assert [t.why for t in published if isinstance(t, ev.Target)][-1] == "you showed me how"
 
 
 def test_nothing_from_you_for_five_minutes_ends_it_and_keeps_what_was_shown(tmp_path):

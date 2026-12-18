@@ -160,7 +160,7 @@ def test_doctor_reports_retired_data_falls_back_and_never_exits(tmp_path, capsys
     home.mkdir()
     (home / "prefs.json").write_text(json.dumps({"show_transcript": True, "ui": None, "cursor": "fallback"}))
     config = tmp_path / "config.toml"
-    config.write_text(f'home = "{home}"\nlive_model = "qwen3-vl-fast"\ndeliberate_model = "omni"\n'
+    config.write_text(f'home = "{home}"\nlive_model = "gemma3-gone"\ndeliberate_model = "omni"\n'
                       '[models.omni]\nprovider = "mlx-omni"\nmodel = "mlx-community/Qwen3-Omni"\n')
     code = cmd_doctor(Namespace(config=config, json=True, models=False), probes=FakeProbes())
     captured = capsys.readouterr()
@@ -168,7 +168,7 @@ def test_doctor_reports_retired_data_falls_back_and_never_exits(tmp_path, capsys
     assert "'mlx-omni'" not in captured.err  # a config note is in the report once, not also on stderr
     details = [c["detail"] for c in out["checks"] if c["ok"] is None and c["name"] in ("Config", "Prefs")]
     assert any("'omni'" in d and "'mlx-omni'" in d and "left out" in d for d in details)
-    assert any(d.startswith("live_model = 'qwen3-vl-fast'") and "using 'qwen4'" in d for d in details)
+    assert any(d.startswith("live_model = 'gemma3-gone'") and "using 'qwen4'" in d for d in details)
     assert any(d.startswith("deliberate_model = 'omni'") and "using 'qwen4-think'" in d for d in details)
     assert any("'show_transcript'" in d for d in details) and any("'ui'" in d for d in details)
     assert code in (0, 1)  # judged on the checks, never a crash on the old data

@@ -121,8 +121,8 @@ def test_coordinates_on_a_look_without_a_screenshot_get_one_next_time_and_no_fal
                                                 [{"action": "done", "summary": "x", "success": False}]], app)
     brain.profile.vision = True  # vision = "auto": the first look sends no screenshot (the elements are enough)
     asked = []
-    wants = sess._wants_screenshot
-    sess._wants_screenshot = lambda obs, changed: asked.append(wants(obs, changed)) or asked[-1]
+    wants = sess.text.wants_picture  # the screenshot decision is the text brain's (live/text_brain.py)
+    sess.text.wants_picture = lambda obs, changed: asked.append(wants(obs, changed)) or asked[-1]
     sess.submit_text("click at the middle of the page")
     run_until_idle(sess)
     assert asked[:2] == [False, True]  # the next look carries the screenshot the coordinates need

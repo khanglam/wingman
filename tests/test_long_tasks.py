@@ -561,7 +561,7 @@ def test_waiting_for_a_change_notices_pixels_on_a_canvas(tmp_path):
 
 
 def test_the_same_key_with_a_visible_effect_is_play_not_a_circle():
-    from wingman.live.session import NO_CHANGE, _going_in_circles
+    from wingman.live.engine_parts import NO_CHANGE, _going_in_circles
 
     same = ["[Game] Pressing right -> ok"] * 3
     assert _going_in_circles(same) and not _going_in_circles(same, lenient=True)

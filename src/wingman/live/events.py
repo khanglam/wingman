@@ -12,6 +12,7 @@ Reactive model (fast), Planner model (slow), text brain (the step model reading 
 from __future__ import annotations
 
 import json
+import threading
 import time
 from dataclasses import asdict, dataclass, field, fields
 from pathlib import Path
@@ -302,10 +303,12 @@ class Stream:
         self.write = write
         self.task = 0
         self._ids = 0
+        self._ids_lock = threading.Lock()  # ids are taken on the engine's, the learner's and worker threads
 
     def next_id(self) -> int:
-        self._ids += 1
-        return self._ids
+        with self._ids_lock:
+            self._ids += 1
+            return self._ids
 
     def __call__(self, event: Event) -> Event:
         if not event.task and self.task:
@@ -337,6 +340,8 @@ def from_legacy(record: dict) -> Event | None:
         n = len(steps) if isinstance(steps, list) else int(steps or 0)
         return Demonstration(stage=str(record.get("stage") or ""), steps=n,
                              readback=str(record.get("readback") or ""))
+    if kind == "lessons":
+        return Learned(lines=tuple(str(t) for t in (record.get("added") or []) + (record.get("confirmed") or [])))
     if kind == "ladder" and record.get("step") == "rethink" and record.get("advice"):
         return Guidance(text=str(record["advice"]), source="careful")
     if kind == "ladder" and record.get("step") == "advisor" and (record.get("diagnosis") or record.get("steps")):

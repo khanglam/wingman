@@ -143,8 +143,9 @@ def test_a_call_box_opens_to_show_what_the_model_wrote():
                 reasoning="The title reads Voyager 1."),
          e.Call(id=2, role="careful", model="qwen4", cloud=False, seconds=0.4, conclusion="Fine."))
     shown = " ".join(texts(p.dynamic))
-    assert "checking · gpt-4.1-mini" in shown and "☁ cloud" in shown and "1.8 s" in shown
-    assert "▸ full reasoning" in shown and "no reasoning returned" in shown
+    assert "Result check · gpt-4.1-mini · ☁ cloud · 1.8\u00a0s" in shown
+    assert "Planner Model (Slow) · qwen4 · local · 0.4\u00a0s" in shown
+    assert "▸ Show reasoning" in shown and "No reasoning returned" in shown
     assert "The title reads" not in shown
     p._toggle(id(p.face.rows[0]), p.face.rows[0])
     assert "The title reads Voyager 1." in texts(p.dynamic)
@@ -202,13 +203,16 @@ def test_events_from_other_threads_are_queued_and_applied_together():
     assert not p._events and p.face.rows[-1].count == 50
 
 
-def test_click_through_switches_every_wingman_window_and_puts_them_back():
+def test_click_through_switches_the_panel_and_puts_it_back(monkeypatch):
+    from wingman.live import own_windows
+
+    monkeypatch.setattr(own_windows, "PASSIVE", set())
     p = build()
     p.window.setIgnoresMouseEvents_(False)
     p._click_through(True)
-    assert p.window.ignoresMouseEvents()
+    assert p.window.ignoresMouseEvents() and int(p.window.windowNumber()) in own_windows.PASSIVE
     p._click_through(False)
-    assert not p.window.ignoresMouseEvents()
+    assert not p.window.ignoresMouseEvents() and int(p.window.windowNumber()) not in own_windows.PASSIVE
 
 
 def test_the_ask_box_streams_the_words_you_say_then_gives_back_what_you_typed():
@@ -347,3 +351,42 @@ def test_the_flow_starts_at_a_whole_row_under_the_card():
     top = scroll.contentView().bounds().origin.y
     assert top in p._row_tops.values()  # the first row shown is whole
     assert abs(scroll.documentView().frame().size.height - top - scroll.frame().size.height) < 0.5  # and the last
+
+
+def test_now_and_next_wrap_whole_and_the_newest_check_line_is_not_repeated():
+    p = build()
+    nxt = "type 49, then press the equals button, then read the display and compare it with the expected 1,813"
+    feed(p, e.TaskStart(request="work out 37 times 49"),
+         e.Thought(text="Calculator shows 37 ×.", now="Calculator shows 37 ×.", next="enter 49"),
+         e.Thought(text="Calculator shows 37 × 4.", now="Calculator shows 37 × 4.", next=nxt))
+    shown = texts(p.dynamic)
+    assert nxt in shown and "┊ Calculator shows 37 ×." in shown
+    assert "┊ Calculator shows 37 × 4." not in shown and "Calculator shows 37 × 4." in shown  # once, as "Now"
+    label_ = next(v for v in frames(p.dynamic, AppKit.NSTextField) if str(v.stringValue()) == nxt)
+    need = label_.cell().cellSizeForBounds_(((0, 0), (label_.frame().size.width, 10000))).height
+    assert label_.maximumNumberOfLines() == 0 and label_.frame().size.height + 0.5 >= need  # no "…"
+
+
+def test_his_words_during_a_task_are_bubbles_on_the_right():
+    from wingman.live.popover import SCROLLER_W
+
+    p = build()
+    feed(p, e.TaskStart(request="play the reaction test"),
+         e.User(text="wait for it to turn green first", spoken=True, as_="correction"))
+    bubble = next(v for v in frames(p.dynamic, AppKit.NSTextField)
+                  if str(v.stringValue()) == "💬 wait for it to turn green first")
+    box = bubble.superview()
+    doc_w = box.superview().frame().size.width
+    assert box.frame().origin.x + box.frame().size.width == doc_w - SCROLLER_W > box.frame().origin.x > 0
+
+
+def test_a_done_ending_is_plain_words_and_opens_to_what_the_check_saw():
+    p = build()
+    feed(p, e.TaskStart(request="work out 37 times 49"),
+         e.Thought(text="Calculator shows 1,813 for 37×49.", now="Calculator shows 1,813 for 37×49.", complete=True),
+         e.TaskEnd(outcome="done", result='StaticText label="Input" value="1,813"'))
+    shown = " ".join(texts(p.dynamic))
+    assert "✓ Done: Calculator shows 1,813 for 37×49." in shown and "▸ Show what the check saw" in shown
+    assert 'label="Input"' not in shown
+    p._toggle(id(p.face.card.ending))
+    assert 'StaticText label="Input" value="1,813"' in texts(p.dynamic)

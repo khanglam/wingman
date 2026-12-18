@@ -48,7 +48,8 @@ from PyObjCTools import AppHelper
 from wingman.live import drawing as d
 from wingman.live.drawing import BOLD, MEDIUM, SEMIBOLD, Canvas, Flipped, KeyablePanel, Tap, canvas, label
 from wingman.live.events import Status
-from wingman.live.face import FAILED, NOTE, OK, RUNNING, WAITING, Face
+from wingman.live.face import FAILED, NOTE, OK, RUNNING, WAITING, Face, role_words
+from wingman.live.words import duration, money, where_words
 
 W = 380                   # the attached panel's width (a detached one has its own)
 MIN_W, MIN_H = 320, 260   # the smallest a detached panel is resized to
@@ -64,6 +65,7 @@ RENDER_EVERY_S = 0.1      # events arriving faster than this are drawn together
 EDGE = 5.0                # a detached panel's resize margin
 FADE_H = 12.0             # the flow's top edge fades over this height when rows are scrolled above it
 HEADER_H = 40.0
+SCROLLER_W = 10.0         # every row, box and bubble ends this far from the flow's right edge (the overlay scroller)
 
 GLYPH = {OK: "done", FAILED: "failed", RUNNING: "active", WAITING: "waiting", NOTE: "note"}
 
@@ -255,7 +257,6 @@ class Popover(NSObject):
         self._live_views: list = []
         self._frame_cg = None
         self._drag = None
-        self._ignoring: dict = {}
         self.marker = None
         self.window = None
         self.anchor = None
@@ -303,9 +304,10 @@ class Popover(NSObject):
         self.anchor.setHasShadow_(False)
         self.anchor.setCollectionBehavior_((1 << 0) | (1 << 8))
         self.anchor.orderFrontRegardless()
-        from wingman.live import screen_stream
+        from wingman.live import own_windows, screen_stream
 
         screen_stream.OWN_UI_ANCHOR = int(self.anchor.windowNumber())
+        own_windows.set_passive(self.anchor.windowNumber(), True)  # never takes a click: not in the way of one
         self.status_item = NSStatusBar.systemStatusBar().statusItemWithLength_(NSVariableStatusItemLength)
         button = self.status_item.button()
         button.setImage_(menu_bar_image())
@@ -398,14 +400,22 @@ class Popover(NSObject):
         self.state_label.setAttributedStringValue_(d.styled([(word, f, p.ink2)], align=2))
         self.state_dot.setFrame_(NSMakeRect(right - ww - 6, 20.5, 7, 7))
         chip = self.face.chip
+        need = d.text_width(chip.text, self.f(11.5, MEDIUM)) + 26 if chip is not None else 0
         room = right - ww - 14 - (PAD + 24 + tw)
+        squeezed = need > room  # the chip is never cut: the name "Wingman" gives way (the mark stays)
+        self.title.setHidden_(squeezed)
+        if squeezed:
+            tw = 0
+            room = right - ww - 14 - (PAD + 24)
         if chip is None:
             self.chip.setHidden_(True)
         else:
-            cw = min(room, d.text_width(chip.text, self.f(11.5, MEDIUM)) + 26)
+            cw = min(room, need)
             self.chip.setFrame_(NSMakeRect(PAD + 24 + tw, 12, cw, 22))
             self.chip.setHidden_(False)
-            self.chip.setToolTip_(f"The acting model: {chip.name}, {'on this Mac' if chip.where == 'local' else 'in the cloud: what it is sent leaves this Mac'}. Click to switch.")
+            where = "runs on this Mac" if chip.where == "local" else "runs in the cloud: what it is sent leaves this Mac"
+            self.chip.setToolTip_(f"{role_words(chip.role) if chip.role else 'The working model'}: {chip.name}, "
+                                  f"{where}. Click to switch.")
         self.title.setFrame_(NSMakeRect(PAD + 24, 13, tw, 20))
         hint = self._talk_label if not self._recording_key else "press a key…"
         kw = d.text_width(hint, self.f(11.5, 0, mono=True)) + 14
@@ -640,15 +650,17 @@ class Popover(NSObject):
                 if text:
                     head.append(lambda v, y, n=name, t=text: self._labelled(p, v, ix, iw, y, n, t))
             if card.strategy:
-                head.append(lambda v, y: self._labelled(p, v, ix, iw, y, "Plan", card.strategy, cap=3, key=card))
+                head.append(lambda v, y: self._labelled(p, v, ix, iw, y, "Strategy", card.strategy, cap=3,
+                                                        key=card))
             if card.numbers:
                 nums = "  ·  ".join(f"{k} {v}" for k, v in card.numbers.items())
                 head.append(lambda v, y: self._labelled(p, v, ix, iw, y, "Numbers", nums))
             if card.spend is not None:
                 model, cost, rate = card.spend
                 head.append(lambda v, y: self._labelled(p, v, ix, iw, y, "Cost",
-                                                        f"{model} ☁  ${cost:.4f}  ·  ${rate:.2f}/h"))
-            flow = bool(self.face.rows or self.face.summaries)
+                                                        f"{model} · {where_words(True)} · {money(cost)} so far · "
+                                                        f"{money(rate)} an hour"))
+            flow = bool(self.face.shown_rows() or self.face.summaries)
             if card.ending is not None:
                 tail.append(lambda v, y: self._build_ending(p, v, ix, iw, y, card.ending))
             if card.log_path:
@@ -763,7 +775,7 @@ class Popover(NSObject):
         for s in self.face.summaries:
             starts.append(y)
             y += self._add(doc, 2, y + 2, width - 4, [("⋯ " + s.text, self.f(11.5), p.ink3)]) + 6
-        for row in self.face.rows:
+        for row in self.face.shown_rows():
             starts.append(y)
             self._row_tops[id(row)] = y
             y += self._build_row(p, now, doc, row, width, y)
@@ -799,7 +811,7 @@ class Popover(NSObject):
         if row.model:
             tags.append((row.model, p.ink2))
         tags_w = sum(d.text_width(t, self.f(10.5, MEDIUM)) + 14 for t, _ in tags)
-        right = width - 10  # clear of the overlay scroller
+        right = width - SCROLLER_W
         tw = right - 22 - tags_w - (6 if tags else 0)
         h = d.text_height(parts, tw, 0)
         lab = label(NSMakeRect(22, y + 2, tw, h), parts, lines=0)
@@ -817,11 +829,13 @@ class Popover(NSObject):
     def _build_call(self, p, doc, row, width, y) -> float:
         """A model call that is not the acting model's: a tinted box with role · model · cloud mark · duration,
         its conclusion, and its reasoning behind "▸ full reasoning" (or "no reasoning returned")."""
+        width -= SCROLLER_W
         inner = width - 20
         tint = p.cutaway if row.state == FAILED else p.accent
-        head = [(f"{row.role} · {row.model}  ", self.f(11.5, SEMIBOLD), p.ink2)]
-        head.append(("☁ cloud" if row.cloud else "local", self.f(11.5, SEMIBOLD), p.hold if row.cloud else p.ink3))
-        head.append((f"  ·  {row.seconds:.1f} s" if row.seconds is not None and row.state != RUNNING else "  ·  ⋯",
+        head = [(f"{row.role} · {row.model} · ", self.f(11.5, SEMIBOLD), p.ink2)]
+        head.append((where_words(row.cloud), self.f(11.5, SEMIBOLD), p.hold if row.cloud else p.ink3))
+        took = duration(row.seconds).replace(" ", "\u00a0") if row.seconds is not None else ""  # "3.3 s" never splits
+        head.append((f" · {took}" if took and row.state != RUNNING else " · ⋯",
                      self.f(11.5), p.ink3))
         lines = [(head, 0)]
         if row.conclusion:
@@ -829,11 +843,12 @@ class Popover(NSObject):
         opened = id(row) in self._open_rows
         if row.state != RUNNING:
             if row.reasoning:
-                lines.append(([(("▾ " if opened else "▸ ") + "full reasoning", self.f(11.5, MEDIUM), p.accent)], 0))
+                lines.append(([("▾ Hide reasoning" if opened else "▸ Show reasoning", self.f(11.5, MEDIUM),
+                                p.accent)], 0))
                 if opened:
                     lines.append(([(row.reasoning.strip(), self.f(11.5), p.ink2)], REASONING_LINES))
             else:
-                lines.append(([("no reasoning returned", self.f(11.5), p.ink3)], 0))
+                lines.append(([("No reasoning returned", self.f(11.5), p.ink3)], 0))
         heights = [d.text_height(parts, inner, cap) for parts, cap in lines]
         h = sum(heights) + 2 * (len(lines) - 1) + 14
         box = canvas(NSMakeRect(0, y + 2, width, h),
@@ -846,12 +861,13 @@ class Popover(NSObject):
         if row.reasoning and row.state != RUNNING:
             tap = canvas(NSMakeRect(0, 0, width, h), lambda v, b: None, Tap)
             tap.on_click = lambda r=row: self._toggle(id(r), r)
-            tap.setToolTip_("Show what the model wrote" if not opened else "Hide its reasoning")
+            tap.setToolTip_("Show the model's reasoning" if not opened else "Hide the model's reasoning")
             box.addSubview_(tap)
         return h + 6
 
     @objc.python_method
     def _build_bubble(self, p, doc, row, width, y) -> float:
+        width -= SCROLLER_W
         parts = [("💬 " + row.text, self.f(12.5), p.ink)]
         most = width * 0.82
         tw = min(most, d.text_width(parts[0][0], parts[0][1]) + 8)
@@ -866,11 +882,17 @@ class Popover(NSObject):
     @objc.python_method
     def _build_ending(self, p, box, x, w, y, ending) -> float:
         """The task's end: highlighted, the result whole, then what it learned."""
-        tint = p.landed if ending.ok else (p.hold if ending.outcome == "waiting" else p.cutaway)
+        tint = p.landed if ending.ok else {"waiting": p.hold, "stopped": p.ink3}.get(ending.outcome, p.cutaway)
         inner = w - 20
         lines = [[(f"{ending.mark} {ending.words}", self.f(13, BOLD), p.ink),
                   (f": {ending.result}" if ending.result else "", self.f(13), p.ink)]]
         lines += [[("Learned: ", self.f(12, SEMIBOLD), p.ink2), (x_, self.f(12), p.ink2)] for x_ in ending.learned]
+        opened = id(ending) in self._open_rows
+        if ending.evidence:  # what the result check saw, as it wrote it: opens on a click
+            lines.append([("▾ Hide what the check saw" if opened else "▸ Show what the check saw",
+                           self.f(11.5, MEDIUM), p.accent)])
+            if opened:
+                lines.append([(ending.evidence, self.f(11.5, 0, mono=True), p.ink2)])
         heights = [d.text_height(parts, inner, 0) for parts in lines]
         h = sum(heights) + 3 * (len(lines) - 1) + 16
         panel = canvas(NSMakeRect(x, y + 4, w, h),
@@ -880,6 +902,11 @@ class Popover(NSObject):
         for parts, lh in zip(lines, heights):
             panel.addSubview_(label(NSMakeRect(10, cy, inner, lh), parts, lines=0))
             cy += lh + 3
+        if ending.evidence:
+            tap = canvas(NSMakeRect(0, 0, w, h), lambda v, b: None, Tap)
+            tap.on_click = lambda e=ending: self._toggle(id(e))
+            tap.setToolTip_("Show what the result check saw" if not opened else "Hide what the result check saw")
+            panel.addSubview_(tap)
         return h + 8
 
     @objc.python_method
@@ -887,7 +914,7 @@ class Popover(NSObject):
         lw = d.text_width("Open log ↗", self.f(11.5, MEDIUM)) + 8
         link = canvas(NSMakeRect(x + w - lw, y + 4, lw, 18), lambda v, b: self._paint_link(v, b, "Open log"), Tap)
         link.on_click = lambda c=card: reveal(str(Path(c.log_path) / "agent.log"))
-        link.setToolTip_("Show the task's log (agent.log) in Finder")
+        link.setToolTip_("Show this task's log in Finder")
         box.addSubview_(link)
         return 24
 
@@ -1375,22 +1402,17 @@ class Popover(NSObject):
 
     @objc.python_method
     def set_click_through(self, on: bool) -> None:
-        """Every Wingman window (the panel, the marker, Settings, sheets) lets the mouse through while on, and is
-        put back as it was after. Blocks until applied (click_through.ClickThrough calls it around a real-cursor
-        action)."""
+        """While Wingman uses the real cursor, its clicks pass through the panel and the marker's pill (not Settings
+        or a dialog: a click under those is refused, docs/real-cursor-checklist.md). Blocks until applied
+        (click_through.ClickThrough calls it around each real-cursor action)."""
         self._on_main(lambda: self._click_through(on))
 
     @objc.python_method
     def _click_through(self, on: bool) -> None:
-        if on:
-            self._ignoring = {}
-            for win in NSApplication.sharedApplication().windows():
-                self._ignoring[int(win.windowNumber())] = (win, bool(win.ignoresMouseEvents()))
-                win.setIgnoresMouseEvents_(True)
-        else:
-            for win, was in self._ignoring.values():
-                win.setIgnoresMouseEvents_(was)
-            self._ignoring = {}
+        from wingman.live import own_windows
+
+        self.window.setIgnoresMouseEvents_(on)
+        own_windows.set_passive(self.window.windowNumber(), on)  # a real click through it reaches the window below
         if self.marker is not None:
             self.marker.set_click_through(on)
 

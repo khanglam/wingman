@@ -13,7 +13,7 @@ from pathlib import Path
 
 PROVIDER_NAMES = {"anthropic": "Anthropic", "openai": "OpenAI", "openrouter": "OpenRouter", "ollama": "Ollama Cloud"}
 
-# friendly() in session.py words an action as "Clicking “Search”"; a finished one reads "Clicked “Search”", one not
+# friendly() in text_brain.py words an action as "Clicking “Search”"; a finished one reads "Clicked “Search”", one not
 # carried out "Click “Search”", one in a dry run "Would click “Search”".
 VERBS = {"Clicking": ("Clicked", "Click"), "Double-clicking": ("Double-clicked", "Double-click"),
          "Right-clicking": ("Right-clicked", "Right-click"), "Typing": ("Typed", "Type"),
@@ -88,14 +88,26 @@ def key_problem(text: str) -> str:
 
 
 def duration(seconds: float) -> str:
-    """0.84 -> '0.8 s', 12 -> '12 s', 150 -> '3 min' (the History list, the summaries)."""
-    if seconds < 10:
+    """The one way a duration is written for people (the panel, the History list): 0.84 -> '0.8 s', 12 -> '12 s',
+    150 -> '3 min', 7200 -> '2 h'."""
+    seconds = max(0.0, float(seconds))
+    if seconds < 9.95:
         return f"{seconds:.1f} s"
-    if seconds < 60:
+    if seconds < 59.5:
         return f"{seconds:.0f} s"
-    if seconds < 3600:
-        return f"{seconds / 60:.0f} min"
-    return f"{seconds / 3600:.0f} h"
+    if seconds < 3570:
+        return f"{max(1, int(seconds / 60 + 0.5))} min"
+    return f"{int(seconds / 3600 + 0.5)} h"
+
+
+def money(usd: float) -> str:
+    """A cost in dollars, written one way: '$0.18', 'under $0.01'."""
+    return f"${usd:.2f}" if usd >= 0.005 else "under $0.01"
+
+
+def where_words(cloud: bool) -> str:
+    """Where a model runs, written the same way everywhere: 'local' or '☁ cloud'."""
+    return "☁ cloud" if cloud else "local"
 
 
 def clock_text(seconds: float) -> str:
@@ -105,12 +117,12 @@ def clock_text(seconds: float) -> str:
 
 
 def ago(then: float, now: float) -> str:
-    """'now', '4 m', '3 h', or the weekday, for the Recent list."""
+    """'now', '4 min', '3 h', or the weekday, for the Recent list."""
     s = now - then
     if s < 60:
         return "now"
     if s < 3600:
-        return f"{int(s // 60)} m"
+        return f"{int(s // 60)} min"
     if s < 86400:
         return f"{int(s // 3600)} h"
     return time.strftime("%a", time.localtime(then))
@@ -273,3 +285,51 @@ def action_line(said: str, outcome: str, thought: float | None = None) -> str:
 def stopped_note(why: str) -> str:
     """The quiet note when a reply's remaining actions are dropped to look again."""
     return f"   ↻ {_STOPPED.get(why, plain(why, 80))}; looking again"
+
+
+# ---------------------------------------------------------------- a model's reply and a check's evidence
+
+_ATTRS = re.compile(r'\b(?:AX)?[A-Z][A-Za-z]*(?:\s+\w+="[^"]*")+')
+_ATTR = re.compile(r'(\w+)="([^"]*)"')
+_REPLY_FIELDS = ("readback", "answer", "summary", "evidence", "missing", "advice", "diagnosis", "description", "said",
+                 "text", "reason")
+
+
+def looks_raw(text: str) -> bool:
+    """Text that is an element dump for a program, not words for a person: 'StaticText label="Input" value="1,813"'."""
+    return bool(_ATTR.search(text or "")) or bool(re.search(r"\bAX[A-Z][a-z]+", text or ""))
+
+
+def readable_evidence(text: str) -> str:
+    """An element dump in plain words: 'StaticText label="Input" value="1,813"' -> '“Input” shows 1,813'. Anything
+    that is not a dump is returned as it is."""
+    def one(m: re.Match) -> str:
+        attrs = dict(_ATTR.findall(m.group(0)))
+        name = attrs.get("label") or attrs.get("title") or attrs.get("name") or attrs.get("description") or ""
+        value = attrs.get("value", "")
+        if name and value and value != name:
+            return f"“{name}” shows {value}"
+        return f"“{name or value}”" if (name or value) else ""
+
+    return " ".join(_ATTRS.sub(one, str(text or "")).split())
+
+
+def reply_words(text: str) -> str:
+    """What a model call concluded, in words: a JSON reply's words (its read-back, answer, evidence, advice, ...),
+    element dumps made readable; plain text as it is. '' when a JSON reply holds no words for a person."""
+    text = str(text or "").strip()
+    data = None
+    if text[:1] in "{[":
+        try:
+            data = json.loads(text)
+        except ValueError:
+            data = None
+    if isinstance(data, list):
+        data = next((x for x in data if isinstance(x, dict)), None)
+    if isinstance(data, dict):
+        found = [" ".join(str(data[k]).split()) for k in _REPLY_FIELDS
+                 if isinstance(data.get(k), (str, int, float)) and str(data[k]).strip()]
+        return readable_evidence(" · ".join(found[:2])) if found else ""
+    if data is not None:
+        return ""
+    return readable_evidence(" ".join(text.split())) if looks_raw(text) else " ".join(text.split())
