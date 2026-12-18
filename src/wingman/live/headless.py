@@ -178,13 +178,19 @@ class HeadlessAgent:
         sess.new_conversation()
         store = driver.skills
         before_skills = {s.name for s in store.all()} if store is not None else set()
-        before, taken = driver.finished, sess.taken
+        before, taken, noted = driver.finished, sess.taken, driver.notes_only
         last_run = getattr(sess, "_run_no", 0)  # runs after this one are this request's
         started = self.clock()
         sess.submit_text(request)
-        if not self._wait(lambda: sess.taken > taken, HANDOVER):  # never report a request nobody took up
+        if not self._wait(lambda: sess.taken > taken or driver.notes_only > noted, HANDOVER):  # never report a
+            # request nobody took up
             raise HeadlessError(f"the session did not take up the request within {HANDOVER:.0f}s: the previous task "
                                 f"has not stopped (it is {sess.doing})")
+        if driver.notes_only > noted and sess.taken == taken:  # only a note ("remember ..."): filed, nothing to run
+            return {"passes": 0, "actions": 0, "method": "none", "skill": None, "used_skills": [],
+                    "used_saved_skill": False, "fast_path": False, "skills_saved": [], "success": True,
+                    "timed_out": False, "stopped": None, "seconds": round(self.clock() - started, 2), "models": {},
+                    "dropped_actions": {}, "dropped_presses": 0, "spend": {}, "noted": driver.last_noted}
         timed_out = not self._wait(lambda: driver.finished > before, timeout)
         stopped = None
         if timed_out:

@@ -16,6 +16,7 @@ from dataclasses import dataclass, field
 from typing import Callable, Iterable, Iterator
 
 from wingman.actions import KINDS, SKILL_KINDS, Action, ActionParseError, parse_action
+from wingman.lessons import OWNER_BLOCK
 
 LIVE_SYSTEM = """You are Wingman: you operate this Mac for the user while they watch.
 You get their request and the app's elements: [id] Role text="..."; inputs show label="..." value="..."
@@ -92,6 +93,7 @@ class LiveContext:
     tracked: str = ""                                  # a long task's tracked numbers now ("TRACKED: XP 1240 ...")
     canvas: bool = False                               # the screen has (almost) no readable elements
     shown: str = ""                                    # the steps the user just showed it (live/demonstration.py)
+    owner: list[str] = field(default_factory=list)     # the owner's standing instructions here (remember ...)
 
     def render(self) -> str:
         return "\n\n".join(p for p in self.parts().values() if p)
@@ -103,6 +105,8 @@ class LiveContext:
         stable = []
         if self.requests:
             stable.append("WHAT THE USER ASKED (oldest first):\n" + "\n".join(f"- {r}" for r in self.requests[-8:]))
+        if self.owner:
+            stable.append(OWNER_BLOCK + "\n" + "\n".join(f"- {o}" for o in self.owner))
         if self.shown:
             stable.append("THE USER JUST SHOWED YOU HOW, while you watched (do it their way):\n" + self.shown)
         if self.ongoing:

@@ -187,7 +187,7 @@ class TextBrain:
             screen_size=(read.geometry.image_w, read.geometry.image_h) if read.geometry else None,
             lessons=lessons, skills=skills, advice=advice, plan=self.plan, nudge=self.nudge, found=self.found,
             notes=extra.get("notes", []), strategy=extra.get("strategy", ""), ongoing=extra.get("ongoing", ""),
-            tracked=extra.get("tracked", ""), shown=extra.get("shown", ""),
+            tracked=extra.get("tracked", ""), shown=extra.get("shown", ""), owner=extra.get("owner", []),
             canvas=image is not None and poor(read, s.vision_min_elements),
         )
 

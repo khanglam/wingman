@@ -194,10 +194,12 @@ def test_nothing_is_read_with_no_process_named_once_a_task_is_active(tmp_path):
     assert sess.observer.observe(False, None).elements == [] and app.reads == []
 
 
-def test_remember_in_a_browser_takes_the_site_from_the_address_without_reading_the_page(tmp_path):
+def test_remember_naming_no_place_is_for_every_app_and_reads_nothing_of_the_page_in_front(tmp_path):
     sess, app, logs = _chrome_session(tmp_path)
     sess.window_context = lambda pid: ("Google Chrome", "B", "https://www.example.com/x")
     noted = []
     sess.skills._noted = lambda app_, site, lesson, text, *a: noted.append((app_, site))
     assert sess.skills.remember("remember to use the search box")
-    assert noted == [("Google Chrome", "example.com")] and app.reads == []
+    assert noted == [("*", "")] and app.reads == []  # not the site in front; and its page is never read (D8)
+    assert sess.skills.remember("remember to use the search box on example.com")
+    assert noted[-1] == ("*", "example.com") and app.reads == []

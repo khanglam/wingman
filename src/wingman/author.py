@@ -20,6 +20,7 @@ from typing import Callable, NamedTuple
 
 from wingman import decide
 from wingman.actions import ActionParseError, _extract_json
+from wingman.lessons import OWNER_BLOCK
 from wingman.routines import API_DOC, extract_code
 from wingman.skills import slugify, snake
 from wingman.world import Halt
@@ -612,10 +613,13 @@ NOTHING_DONE_YET = ("NOTHING HAS BEEN DONE YET IN THIS TASK: the screen may show
 
 
 def verify_completion(client, request: str, screen_text: str, history: list[str], claim: str = "",
-                      app: str = "", activity: str = "", nothing_done: bool = False) -> dict:
+                      app: str = "", activity: str = "", nothing_done: bool = False, owner=()) -> dict:
     """{"complete", "evidence", "missing"}. Only an explicit true counts as complete. activity: what a program
-    did, counted by Wingman ("the program pressed 0 keys, clicked 1 times ...")."""
+    did, counted by Wingman ("the program pressed 0 keys, clicked 1 times ..."). owner: the owner's standing
+    instructions for this app (part of every request here: not done unless they are met too)."""
     parts = [f"REQUEST: {request}", f"THE ASSISTANT CLAIMS: {claim or 'it is done'}"]
+    if owner:
+        parts.append(OWNER_BLOCK + "\n" + "\n".join(f"- {o}" for o in owner))
     if activity:
         parts.append(f"WHAT THE PROGRAM DID: {activity}")
     if nothing_done:
