@@ -29,7 +29,7 @@ Stage 1, the engine replaces the old loop:
 - [~] Review fixes before merge: a refused human check leaves a task record the next request inherits; the reaction
       bench uses the wrong model attribute; Back can be pressed with no decision after a task ends; event ids not
       thread-safe and unpaired action events; a masking race; tests reaching the real system; the draft file
-- [ ] Merge to local main
+- [ ] Fresh read of the fix commits only, then merge to local main
 - [ ] Re-check the old-loop bugs against the engine: B1, B4, B5, B9, and the three in handoff section 6 (passes that
       think and do nothing, a missing screenshot costing a pass, losing the target window after he takes over)
 
@@ -138,8 +138,9 @@ Results in `eval/results/<date>-uat/`; each failure becomes a bug below with its
 - [ ] Model table: each scenario per Planner and Reactive Model candidate (local and hosted); passes of 3, time, cost
 - [ ] Per role, the cheapest model that passes: local first; a paid model only where local fails the scenario or
       loses a lot; cost per hour stated beside the gain
-- [ ] Round 1 after S2 stage 1
-- [ ] Round 2 after S2 stages 2 and 3 and the panel
+- [ ] Round 1 after S2 stage 1: local models only (no hosted frames before stage 2), one model pair, scenarios
+      1, 2, 3, 4, 5, 8, 10, 11, three runs each; plus a small Planner comparison on three scenarios
+- [ ] Round 2 after S2 stages 2 and 3 and the panel: hosted candidates join; paid against local compared
 - [ ] Round 3 after S3
 
 ## Open bugs
