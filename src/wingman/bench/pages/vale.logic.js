@@ -105,7 +105,7 @@ truth(s) and s.log are the harness's ground truth; the page never draws them.
       dialog: null, dead: 0, regen: 0,
       // ground truth only
       kills: {}, deaths: 0, damageTaken: 0, potions: [], aliveSince: 0, log: [],
-      fx: [], toast: null, prevHeld: {}, pending: [],
+      fx: [], toast: null, prevHeld: {}, pending: [], away: {},
     };
     applyStart(s, opts.start || "village");
     return s;
@@ -155,11 +155,15 @@ truth(s) and s.log are the harness's ground truth; the page never draws them.
   function enterMap(s, mapId, portalId) {
     const from = s.map, map = MAPS[mapId];
     s.map = mapId;
-    s.monsters = map.spawns.map((sp, i) => spawnMonster(s, sp, i));
-    s.respawns = []; s.waves = []; s.dialog = null;
+    // a monster killed on a map stays down for its respawn time even if you leave and come back
+    if (s.away) { s.away[from] = s.respawns; }
+    const pending = ((s.away && s.away[mapId]) || []).filter((r) => r.at > s.frame);
+    s.monsters = map.spawns.map((sp, i) => (pending.some((r) => r.spawn === i) ? null : spawnMonster(s, sp, i))).filter(Boolean);
+    s.respawns = pending; s.waves = []; s.dialog = null; s.fx = [];
     const target = portalId ? map.portals.find((q) => q.id === portalId) : null;
     const at = target || map.spawn;
     Object.assign(s.p, { x: at.x, y: at.y, vx: 0, vy: 0, onGround: true, climbing: null, knock: 0, dropFrames: 0,
+                         attackFrames: 0, skillFrames: 0,
                          plat: at.y === GROUND ? null : map.platforms.find((q) => q.y === at.y && at.x >= q.x1 && at.x <= q.x2) || null });
     if (s.pending && from !== mapId && s.started) emit(s, "map", { from, to: mapId });
   }
@@ -350,7 +354,8 @@ truth(s) and s.log are the harness's ground truth; the page never draws them.
     if (m.type === "bristleback") {
       m.modeFrames -= 1;
       if (m.cool > 0) m.cool -= 1;
-      if (m.mode === "walk" && m.cool <= 0 && sameLevel && Math.abs(p.x - m.x) < def.sight && !s.dead) {
+      const reachable = p.x > m.lo - 30 && p.x < m.hi + 30;
+      if (m.mode === "walk" && m.cool <= 0 && sameLevel && reachable && Math.abs(p.x - m.x) < def.sight && !s.dead) {
         m.mode = "windup"; m.modeFrames = def.windup; m.dir = p.x < m.x ? -1 : 1;
         emit(s, "telegraph", { monster: m.type, id: m.id });
         return;
@@ -358,8 +363,11 @@ truth(s) and s.log are the harness's ground truth; the page never draws them.
       if (m.mode === "windup") { if (m.modeFrames <= 0) { m.mode = "charge"; m.modeFrames = def.charge; } return; }
       if (m.mode === "charge") {
         m.x += m.dir * def.chargeSpeed * DT;
-        if (m.x <= m.lo || m.x >= m.hi) { m.x = clamp(m.x, m.lo, m.hi); m.modeFrames = 0; }
-        if (m.modeFrames <= 0) { m.mode = "rest"; m.modeFrames = def.rest; }
+        const atBound = m.x <= m.lo || m.x >= m.hi;
+        m.x = clamp(m.x, m.lo, m.hi);
+        // it runs on until it is well past where you are (so jumping over it is safe), at most 1.5 s
+        const past = (m.x - p.x) * m.dir > 60;
+        if (atBound || (m.modeFrames <= 0 && past) || m.modeFrames <= def.charge - 90) { m.mode = "rest"; m.modeFrames = def.rest; }
         return;
       }
       if (m.mode === "rest") { if (m.modeFrames <= 0) { m.mode = "walk"; m.cool = 60; } return; }
@@ -412,7 +420,7 @@ truth(s) and s.log are the harness's ground truth; the page never draws them.
     for (const k of KEYS) s.prevHeld[k] = !!input[k];
     s.frame += 1;
     if (!s.started) {
-      if (anyPressed) { s.started = true; s.aliveSince = 0; emit(s, "start", { preset: s.startPreset }); }
+      if (anyPressed) { s.started = true; s.aliveSince = 0; emit(s, "start", { preset: s.startPreset, level: s.level }); }
       return s.pending;
     }
     s.playFrame += 1;

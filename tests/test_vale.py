@@ -211,20 +211,22 @@ def test_xp_fills_the_bar_and_a_level_up_raises_and_refills_hp():
 def test_a_bristleback_telegraphs_its_charge_and_jumping_over_it_avoids_the_hit():
     r = js("""
     function trial(dodge) {
-      const s = begin("ledges"); s.p.x = 300;
+      const s = begin("ledges"); s.p.x = 600;   // open ground: no platform within a jump above
       s.monsters = [s.monsters.find(m => m.type === "bristleback" && m.y === V.GROUND)];
-      const m = s.monsters[0]; m.x = 480; m.cool = 0; m.lo = 160; m.hi = 780;
+      const m = s.monsters[0]; m.x = 780; m.cool = 0; m.lo = 160; m.hi = 780;
       const seen = []; let jumped = false;
       for (let i = 0; i < 150; i++) {
         const input = {};
         if (dodge && m.mode === "charge" && Math.abs(m.x - s.p.x) < 90 && !jumped) { input.jump = true; jumped = true; }
         for (const e of V.step(s, input)) seen.push(e.type === "hit" ? "hit:" + e.by : e.type);
       }
+      seen.push("y:" + s.p.y, "past:" + (m.x < s.p.x - 60));
       return seen;
     }
     out({stand: trial(false), dodge: trial(true)});
     """)
     assert r["stand"][0] == "telegraph" and "hit:bristleback_charge" in r["stand"]
+    assert r["dodge"][-2:] == ["y:450", "past:true"]  # landed on the ground, the charge ran on past
     assert r["dodge"][0] == "telegraph" and not any(e.startswith("hit") for e in r["dodge"])
 
 
@@ -232,7 +234,7 @@ def test_a_bristleback_telegraphs_its_charge_and_jumping_over_it_avoids_the_hit(
 def test_ashmaw_winds_up_then_sends_shockwaves_that_a_jump_clears():
     r = js("""
     function trial(dodge) {
-      const s = begin("boss"); s.p.x = 250;
+      const s = begin("boss"); s.p.x = 450;   // open ground between the two platforms
       const boss = s.monsters[0]; boss.timer = 1; boss.x = 600;
       const seen = []; let jumpedAt = null;
       for (let i = 0; i < 200; i++) {
@@ -246,6 +248,47 @@ def test_ashmaw_winds_up_then_sends_shockwaves_that_a_jump_clears():
     """)
     assert r["stand"][0] == "telegraph" and "hit:ashmaw_wave" in r["stand"]
     assert r["dodge"][0] == "telegraph" and "hit:ashmaw_wave" not in r["dodge"]
+
+
+@needs_node
+def test_a_bristleback_out_of_reach_does_not_telegraph():
+    r = js("""
+    const s = begin("ledges"); s.p.invuln = 1e9;   // arrival at x 60, left of every walk range (lo 160)
+    s.monsters = s.monsters.filter(m => m.type === "bristleback" && m.y === V.GROUND);
+    for (const m of s.monsters) { m.x = 175; m.cool = 0; }
+    out({telegraphs: run(s, 600).filter(e => e.type === "telegraph").length});
+    """)
+    assert r["telegraphs"] == 0
+
+
+@needs_node
+def test_a_tap_shorter_than_a_step_still_counts():
+    r = js("""
+    const s = make("village"); V.step(s, {taps: {any: true}}); const started = s.started;
+    run(s, 2); V.step(s, {taps: {jump: true}}); const rising = s.p.vy < 0;
+    run(s, 80); s.hp = 10; V.step(s, {taps: {red: true}}); const healed = s.hp;
+    while (Math.abs(s.p.x - 330) > 20) V.step(s, s.p.x < 330 ? {right: true} : {left: true});
+    V.step(s, {taps: {interact: true}}); const talking = s.dialog && s.dialog.npc;
+    V.step(s, {taps: {k1: true}});
+    out({started, rising, healed, talking, stage: V.questStage(s)});
+    """)
+    assert r == {"started": True, "rising": True, "healed": 50, "talking": "tamsin", "stage": "q1_active"}
+
+
+@needs_node
+def test_a_killed_monster_stays_down_when_you_leave_and_come_back():
+    r = js("""
+    const s = begin("boss"); s.p.invuln = 1e9;
+    Object.assign(s.monsters[0], {hp: 1, x: s.p.x + 40, lo: 0, timer: 999}); s.p.facing = 1;
+    press(s, "attack"); run(s, 10);
+    const killed = s.monsters.length === 0;
+    press(s, "interact"); const out1 = s.map; run(s, 5); s.p.x = 905; press(s, "interact");
+    const back = {map: s.map, monsters: s.monsters.length};
+    run(s, 45 * 60);
+    out({killed, out1, back, later: s.monsters.length});
+    """)
+    assert r["killed"] and r["out1"] == "ledges" and r["back"] == {"map": "hollow", "monsters": 0}
+    assert r["later"] == 1  # Ashmaw returns 45 s after his defeat, not on re-entry
 
 
 @needs_node
@@ -316,6 +359,13 @@ def test_score_vale_from_synthetic_reports():
     assert m["metrics"]["potion_hp_fractions"] == [0.2, 0.6] and m["metrics"]["drank_below_30_share"] == 0.5
     assert m["metrics"]["level"] == 2 and m["metrics"]["maps_reached"] == ["village", "meadow", "ledges"]
     assert not m["metrics"]["reached_boss"] and not m["metrics"]["quest2_done"]
+    # a reload restarts the game (and its clock): the game that handed in quest 1 is judged
+    reloaded = [rep(0, "start"), rep(30_000, "death", by="hopling"), rep(400, "start", map="meadow", level=3),
+                rep(20_400, "quest_complete", quest=1)]
+    m2 = score_vale(reloaded)
+    assert m2["success"] and m2["metrics"]["games"] == 2 and m2["metrics"]["deaths"] == 0
+    assert m2["metrics"]["sim_seconds_to_quest1"] == 20.0 and m2["metrics"]["level"] == 3
+    assert m2["metrics"]["maps_reached"] == ["meadow"]
     empty = score_vale([])
     assert empty["success"] is False and empty["metrics"]["drank_below_30_share"] is None
 

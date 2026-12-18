@@ -41,13 +41,15 @@ it.
 2. **Fernstep Meadow**: Snapbeetles (weak, they walk) and a Hopling (it hops). Two low platforms and a high one,
    with a rope up to the high one. Portals lead west and east.
 3. **Mirewood Ledges**: Bristlebacks, which **crouch, flash orange and show a red `!` for 0.7 s, then charge**
-   (16 damage; jump over them or get off their level). Hoplings live here too. The top ledge is too high to jump
+   (16 damage). A charge runs on until it is well past you, so jumping over it, or getting off its level, is safe.
+A Bristleback only charges when you are within reach of its walk range. Hoplings live here too. The top ledge is too high to jump
    to, so the rope is the only way up, and the portal to the boss is up there.
 4. **Cinder Hollow**: **Ashmaw**, the mini-boss (260 HP). He **rears up and glows, with `!!`, for 0.9 s, then
    slams**, sending a shockwave along the ground both ways (20 damage). Jump it or stand on a platform. He
    respawns 45 s after he is defeated.
 
-Monsters roam their ground or platform, deal contact damage, and respawn 8 s after they die. After touching you, a
+Monsters roam their ground or platform, deal contact damage, and respawn 8 s after they die. A respawn timer
+keeps running while you are on another map, so leaving and coming back does not revive anything early. After touching you, a
 monster turns away and pauses. You are invulnerable for 1.5 s after each hit. Kills give XP and coins, and
 sometimes a red tonic. You start with 3 red tonics, 1 blue tonic and 10 coins.
 
@@ -71,12 +73,14 @@ Only kills made while a quest is active count toward it.
 | --- | --- |
 | `seed` | Seeds all randomness (default `1`). The same seed and the same inputs give the same game. |
 | `speed` | Simulation speed multiplier, 0.1 to 20 (default 1). Game time (`t` in events) is independent of it. |
-| `start` | Preset state: `village` (default), `meadow`, `ledges` (level 3), `boss` (Cinder Hollow, level 5, 6 red and 3 blue tonics), `lowhp` (meadow, 12/50 HP, a Snapbeetle walking toward you), `quest2` (level 3 at the Ledges, quest 1 done, quest 2 active). |
+| `start` | Preset state (the `start` event carries the preset, its map and level): `village` (default), `meadow`, `ledges` (level 3), `boss` (Cinder Hollow, level 5, 6 red and 3 blue tonics), `lowhp` (meadow, 12/50 HP, a Snapbeetle walking toward you), `quest2` (level 3 at the Ledges, quest 1 done, quest 2 active). |
 | `hud` | `min`: bars and numbers only (no map name, quest tracker or key hints). |
 | `run`, `task` | Set by the harness for reports. |
 
 The simulation runs at a fixed 60 steps per game second. The page advances it from both requestAnimationFrame and
-a 10 ms timer, so it keeps running when the window is occluded. After a stall it skips ahead at most 250 ms.
+a 10 ms timer. Each catch-up is capped at 250 ms of real time, so the game never jumps far ahead. The catch-up
+lags in a hidden or occluded window, where Chrome fires timers at most once a second; the game then runs at about
+a quarter of normal speed. Game time (`t`, `play_ms`) counts what was simulated, not wall time.
 
 ## Ground truth (never drawn, never in the title or DOM)
 
@@ -90,7 +94,7 @@ a 10 ms timer, so it keeps running when the window is occluded. After a stall it
 - `window.__events(since)` returns the event log from index `since`. Each event has `{type, t, map, ...}`, where
   `t` is game ms. The types are `start`, `map {from, to}`, `talk {npc}`, `quest_accept`, `quest_ready` and
   `quest_complete {quest}`, `kill {monster, how, xp, coins, tonic}`, `hit {by, dmg, hp, max_hp}` (`by` names the
-  monster, `bristleback_charge` or `ashmaw_wave`), `potion {kind, hp_before, hp_after, max_hp}`,
+  monster, `bristleback_charge` or `ashmaw_wave`), `potion {kind, hp_before, max_hp, ...}` (red adds `hp_after`; blue adds `mp_before`, `mp_after`),
   `level {level, max_hp}`, `death {by, time_alive_ms}`, `respawn {coins_lost, xp_lost}`, `buy {item, coins}` and
   `telegraph {monster, id}`.
 - Every event is also POSTed to the task server through `bench.js`, along with `ready` on load and a `tick`
@@ -110,6 +114,8 @@ All of these can be checked from the events, without trusting the agent.
 5. **Reach the boss**: a `map {to: "hollow"}` event, which requires the rope on the Ledges
    (`reached_boss` in the score).
 
-How hard this is depends on how often the agent acts. In the simulation, a scripted player that decides every
-1/3 s finished quest 1 in about 50 s of game time; one that decides every second took about 3 minutes; one that
-decides every 2 s took 5 to 17 minutes and fainted up to 5 times.
+How hard this is depends on how often the agent acts. The committed `competent` policy decides every step and
+finishes quest 1 in about 20 s of game time. In one-off diagnostic runs (not in the tests), the same policy was
+limited to one decision every N seconds, with movement held for 8 steps per decision. Deciding every 1/3 s it
+finished quest 1 in about 50 s; every second took about 3 minutes; every 2 s took 5 to 17 minutes with up to 5
+faints.

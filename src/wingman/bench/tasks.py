@@ -210,9 +210,13 @@ def score_vale(reports: Reports) -> Score:
     """Wickvale, from the page's ground truth. Times are game time (the events' "t", ms of simulation, so `speed=`
     does not change them) from the key press that left the title screen. Success: quest 1 handed in. Also kept:
     kills by type, deaths, every red tonic's HP fraction when drunk (and the share drunk below 30 %), level,
-    maps reached, quest 2."""
-    starts = payloads(reports, "start")
-    t0 = float(starts[0].get("t") or 0) if starts else 0.0
+    maps reached, quest 2. A reload starts a new game (game time restarts at 0): the run is judged on the first
+    game that handed in quest 1, else the last one started; "games" counts them."""
+    games = split_games(reports)
+    reports = next((g for g in games if _quest_done(g, 1)), games[-1] if games else [])
+    starts = of_type(reports, "start")
+    first = starts[0] if starts else {}
+    t0 = float((first.get("payload") or {}).get("t") or 0)
 
     def sim_s(kind: str, quest: int) -> float | None:
         found = [p for p in payloads(reports, kind) if p.get("quest") == quest]
@@ -223,8 +227,9 @@ def score_vale(reports: Reports) -> Score:
         kills[str(p.get("monster"))] = kills.get(str(p.get("monster")), 0) + 1
     reds = [p for p in payloads(reports, "potion") if p.get("kind") == "red"]
     fractions = [round(float(p.get("hp_before") or 0) / float(p.get("max_hp") or 1), 3) for p in reds]
-    reached = ["village"] + [str(p.get("to")) for p in payloads(reports, "map")]
-    levels = [int(p.get("level") or 1) for p in payloads(reports, "level")]
+    start_map = str((first.get("payload") or {}).get("map") or "village")
+    reached = [start_map] + [str(p.get("to")) for p in payloads(reports, "map")]
+    levels = [int(p.get("level") or 1) for p in payloads(reports, "level") + payloads(reports, "start")]
     return {"success": _quest_done(reports, 1), "metrics": {
         "quest1_done": _quest_done(reports, 1), "quest2_done": _quest_done(reports, 2),
         "accepted_quest1": sim_s("quest_accept", 1) is not None,
@@ -233,7 +238,7 @@ def score_vale(reports: Reports) -> Score:
         "hits_taken": len(of_type(reports, "hit")), "potions_red": len(reds), "potion_hp_fractions": fractions,
         "drank_below_30_share": round(sum(1 for f in fractions if f < 0.3) / len(fractions), 3) if fractions else None,
         "level": max(levels, default=1), "maps_reached": [m for m in VALE_MAPS if m in reached],
-        "reached_boss": "hollow" in reached,
+        "reached_boss": "hollow" in reached, "games": len(games),
     }}
 
 
