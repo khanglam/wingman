@@ -29,7 +29,7 @@ from typing import TYPE_CHECKING
 
 from wingman import author, strategy
 from wingman.lessons import RunFacts, plain_words, scope_site
-from wingman.live.timeline import plain
+from wingman.live.words import plain
 from wingman.tracking import TrackerSpec, Tracking, crop_region, read_elements
 
 if TYPE_CHECKING:

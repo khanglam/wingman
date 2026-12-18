@@ -14,16 +14,17 @@ element ids or JSON meant for a person, except `Call.conclusion` (an acting mode
 | kind | fields | when |
 |---|---|---|
 | `task_start` | request, app, window, site | a request became a task (site: a page's host, `*.ext`, or "") |
-| `task_end` | outcome, result, learned | outcome: `done` · `answered` · `already_done` · `failed` · `stopped` · `waiting` · `dry_run`; result: one sentence, untruncated; learned: lines (may be empty) |
+| `task_end` | outcome, result, learned, cost, spend, day_cost | outcome: `done` · `answered` · `already_done` · `failed` · `stopped` · `waiting` · `dry_run`; result: one sentence, untruncated; learned: lines (may be empty); cost: the task's hosted spend (USD, list prices; 0 for a local-only task); spend: the same by role and model, items `{role, model, cost, calls, estimated}` (estimated: calls whose usage came back incomplete, filled with a high estimate); day_cost: today's hosted spend after it |
 | `learned` | lines | background learning finished for the last task (skills saved, lessons kept) |
 | `status` | state, detail | idle · listening · thinking · loading · acting · watching · waiting · confirm · paused · error · done · stopped · observing |
 | `target` | app, window, pid, why | the window a task works in (its working window, pinned by window number: `live/working_window.py`): set, changed (it opened an app, a page or its own new window, because the one open was his), re-established after a take-over or resume |
 | `run_dir` | path | the task's folder (the card's "Open log") |
 | `model` | role, name, where, reason | the acting model (header chip): at every task start and on every switch. role: `text brain` or `reactive model`; where: `local` or `cloud` (from `settings_model.leaves_mac`); reason: `default`, `--brain fast`, `you picked it`, `the advisor takes over`, `the advisor hands back` |
 | `call_start` | id, role, model, cloud | a model call began (live timer) |
-| `call` | id, role, model, cloud, seconds, conclusion, reasoning, first_token_s, error | every model call, finished, the acting model's too. role: `text brain`, `reactive model`, `triage`, `checking`, `careful`, `coder`, `deep coder`, `advisor`. cloud: what it was sent left the Mac. seconds: measured. reasoning: the thinking it returned, or `None` |
+| `call` | id, role, model, cloud, seconds, conclusion, reasoning, first_token_s, error | every model call, finished, the acting model's too. role: `text brain`, `reactive model`, `triage`, `checking`, `careful`, `coder`, `deep coder`, `advisor`, `read-back` (a demonstration's wording of what you showed). cloud: what it was sent left the Mac. seconds: measured. reasoning: the thinking it returned, or `None` |
 | `thought` | text, now, next, complete, model | the working model's check line as written: now (what the screen shows vs the request) and next (the rest of its plan). complete is its claim; `task_end` says whether the check agreed |
 | `spend` | model, cost, per_hour | a cloud model's running cost (USD, list prices) and rate |
+| `budget` | hour, day, per_hour, hourly_cap, soft_target, daily_cap, state, cap, line, task_cost | spend on every hosted call against the caps (`live/spend.py`): spent in the last hour and today, the current task's spend so far (task_cost), the rate (the last minute as dollars an hour), the caps. state: `ok` · `throttled` (at the soft target: fewer Reactive requests, the advisor waits) · `paused` (cap: `hourly` · `daily` · `ledger`, the spend record unreadable; line: the plain line said). With every `model` event, on a change of state, and at most every 2 s while calls are charged |
 | `action_start` | id, said, tool, target, point, model, by | a tool call about to run. said: present tense, the target by its visible name ("Clicking “Start”"); tool: the action kind; target: plain words; point: screen point for the marker; by: `text brain`, `reactive model`, `instant`, `skill` |
 | `action_end` | id, said, ok, cause, outcome, lane, method, real_cursor, model, seconds, point | its result, paired by id. cause: why not, plain ("" when ok); lane: `background` / `foreground`; real_cursor: it used your cursor or keyboard |
 | `say` | text, asking | Wingman to you; asking: it waits for your answer |
@@ -34,14 +35,17 @@ element ids or JSON meant for a person, except `Call.conclusion` (an acting mode
 | `demonstration` | stage, steps, readback | watching you: start · end · cancelled · understood |
 
 Rules the engine keeps:
-- One `task_start` and one `task_end` per task; every `action_start` gets one `action_end` with the same id (a
+- One `task_start` and one `task_end` per task (a "watch me" with no task running is a task of its own); every `action_start` gets one `action_end` with the same id (a
   refusal before input is an `action_end` with `ok: false` and its cause).
 - `model` before the first `call` or action of a task; again on a switch, with the reason.
 - `call` for every model call the engine or the Planner side (`live/skill_driver.py` today) makes; the cloud flag
   is computed once per model and task from its profile and, for an Ollama model, this Mac's Ollama tag list (a
   localhost server counts as local; a list that cannot be read, or a tag not there, counts as cloud).
+- A hard cap's line is said once per task (again after you say resume), however its amounts move; `budget` carries
+  the state for the panel to show, `task_end` the task's own share.
 - Records from parts that do not publish yet (long-task checkpoints, demonstrations, the ladder's advice) are
   turned into events by `events.from_legacy` as they are recorded.
 
-Transition: the legacy dict records (`Engine.on_event`, read by `live/timeline.py`) still flow unchanged next to
-this stream until the new renderer replaces the timeline.
+Renderers: `live/face.py` (the panel's view; `popover.py` draws it) and `live/log_text.py` (`agent.log`), both fed
+by `log_text.Renderers`, the stream's sink in `live/app.py`. The legacy dict records (`Engine.on_event`) still go to
+`run.jsonl` for parts that do not publish typed events yet; no renderer reads them.

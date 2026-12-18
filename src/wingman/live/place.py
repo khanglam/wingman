@@ -349,6 +349,12 @@ class PlaceParts:
         self.working.start_windows[pid] = numbers  # shown at launch, not after an action of its own: his
         self._own_place_in(pid, launched=True)
 
+    def _on_screen(self, pid: int, number: int) -> bool:
+        try:
+            return any(w.number == number and w.on_screen for w in self.desktop.windows(pid))
+        except Exception:  # noqa: BLE001 - cannot tell: not used
+            return False
+
     def _input_waiting(self) -> bool:
         """A wait of its own (a launch, a new window or tab) stops between polls when he stopped the task or wrote or
         said something meanwhile (the engine's input queue): the engine's thread takes it next (a typed "stop"
@@ -446,15 +452,17 @@ class PlaceParts:
             self._ask_for_a_window("Which address should I open? Say it and I will open it in a new tab.", "address")
             return
         before = self._browsers_snapshot()
+        # the one thing that opens it: open_url (browsers.open_in), in a new tab of the task's browser; here the tab
+        # is only found
         outcome = self._run_own(Action("open_url", url=url), f"Opening {url} in a new tab", pid, "")
-        if pid is None:  # the browser that opens it (never whichever app is in front)
-            pid = self._pid_for_url(url)
-            if pid in (self.runner.host_pid, os.getpid()) or not self._is_browser(pid):
-                pid = None
+        opened = self._url_opened()
+        pid = opened.receiver if opened is not None else None  # the process seen showing the page, never a guess
+        if pid in (self.runner.host_pid, os.getpid()) or not self._is_browser(pid):
+            pid = None
         if pid is not None:
             self.target_pid = pid
             self._withhold_window(pid)
-        self._find_new_place(pid, before.get(pid) or {}, outcome, launched=pid not in before)
+        self._find_new_place(pid, before.get(pid) or {}, outcome, launched=pid not in before, opened=opened)
 
     def _place_snapshot(self, pid: int | None, only: int | None = None) -> dict:
         """The app's window numbers and each window's tabs (by element; only window `only`'s when given), before
@@ -512,9 +520,11 @@ class PlaceParts:
                 return number, None, []
         return None
 
-    def _find_new_place(self, pid: int | None, before: dict, outcome: str, launched: bool = False) -> None:
+    def _find_new_place(self, pid: int | None, before: dict, outcome: str, launched: bool = False,
+                        opened=None) -> None:
         """Wait until the new window or tab the task asked for is seen (bounded), and work there; else say so in one
-        line and wait (R3)."""
+        line and wait (R3). opened: open_url's outcome (executor.Opened), which already saw the page appear: when the
+        new tab cannot be told apart here, the window it names is worked in (work_in_opened)."""
         from wingman.runner import succeeded
 
         app = self._app_name() or "the app"
@@ -528,6 +538,10 @@ class PlaceParts:
                     self.sleep(0.1)
         if found is None and self._input_waiting():
             self._stopped_waiting("for my new window or tab")
+            return
+        if found is None and opened is not None and opened.number is not None and pid is not None \
+                and opened.receiver == pid and self._on_screen(pid, opened.number):
+            self.work_in_opened(opened.number, opened.window)  # the window open_url saw showing the page
             return
         if found is None:
             self._ask_for_a_window(f"I asked {app} for a new window or tab of my own and none appeared, so I did not "

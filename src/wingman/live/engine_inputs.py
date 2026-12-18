@@ -11,7 +11,7 @@ from wingman.live import events as ev
 from wingman.live import instant
 from wingman.live.engine_parts import NEW_TAB_KEYS, _cause, _done, _short_text, _target_words
 from wingman.live.text_brain import friendly
-from wingman.live.timeline import action_line
+from wingman.live.words import action_line
 from wingman.perception import Observation
 from wingman.runner import resolve, succeeded
 

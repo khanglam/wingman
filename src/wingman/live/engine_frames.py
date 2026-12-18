@@ -81,10 +81,16 @@ class FramesLoop:
             self._meter(event)  # a call of an earlier run is still paid for
 
     def _meter(self, event: BrainEvent) -> float:
+        """What the call an event ends cost. A hosted client charged it already (models._HttpClient: the ledger);
+        a cloud brain that reports its own usage, or its request's size, is charged here, once."""
+        usage = event.usage
+        if usage is not None and getattr(usage, "charged", None) is not None:
+            return usage.charged
         brain = self.reactive
-        if brain is None or not brain.cloud:
-            return 0.0
-        return self.spend.charge(event.usage, 0 if event.usage is not None else event.request_tokens)
+        if brain is None or not brain.cloud or (usage is None and not event.request_tokens):
+            return 0.0  # local, or not the end of a call (an early answer: its call is charged when it ends)
+        return self.spend.charge(usage, event.request_tokens, profile=getattr(brain, "profile", None),
+                                 role="reactive model")
 
     def _next_frame(self, st: "_TaskState") -> Observation | None:
         """The newest frame, when the brain may be asked about it: on screen, not covered, settled after an action,
@@ -172,10 +178,10 @@ class FramesLoop:
             return 1
         if st.last_action is None or self.clock() - st.last_action > TIMED_WINDOW_S:
             return 1
-        if brain.cloud and self.spend.per_hour() >= 0.8 * self.k.soft_per_hour:
+        if brain.cloud and self.spend.per_hour() >= 0.8 * self.spend.soft:
             if not st.soft_said:
                 st.soft_said = True
-                self.log(f"💲 near the spend target (${self.k.soft_per_hour:.2f}/h): one request at a time")
+                self.log(f"💲 near the spend target (${self.spend.soft:.2f}/h): one request at a time")
             return 1
         return min(self.k.overlap, brain.max_inflight)
 
@@ -187,12 +193,12 @@ class FramesLoop:
         if not self.k.gating and self.clock() - max(last_change, st.started) > IDLE_AFTER_S:
             hz = min(hz, 1.0)
         if (st.brain or self.reactive).cloud:
-            rate = self.spend.per_hour()
-            if rate >= self.k.soft_per_hour > 0:
-                hz = min(hz, max(0.5, st.asked_rate() * self.k.soft_per_hour / rate))
+            rate, soft = self.spend.per_hour(), self.spend.soft
+            if rate >= soft > 0:
+                hz = min(hz, max(0.5, st.asked_rate() * soft / rate))
                 if not st.slow_said:
                     st.slow_said = True
-                    self.log(f"💲 at the spend target (${self.k.soft_per_hour:.2f}/h): fewer requests")
+                    self.log(f"💲 at the spend target (${soft:.2f}/h): fewer requests")
         return hz
 
     def _may_ask(self, st: "_TaskState") -> bool:
@@ -298,10 +304,16 @@ class FramesLoop:
                             seconds=round(max(event.decided - event.obs.sent, 0.0), 3), conclusion=event.raw,
                             first_token_s=None if event.first_token is None else
                             round(event.first_token - event.obs.sent, 3), error=event.error[:300]))
+        if event.halt == "spend cap":  # the ledger refused the call before it was sent: not the model failing;
+            self._capped_run = st.run  # the run stops at the cap with its line (_stop_reason, _summary)
+            self._budget_line = event.error.partition(": ")[2] or event.error
+            return
         if event.error:
             st.errors += 1
             st.errors_row += 1
             if AUTH_FAILURE.search(event.error):
+                if st.auth:  # a reply already on its way when the first said so: said once
+                    return
                 st.auth = True
                 self.log(f"❌ {brain.provider} did not accept the key for the reactive model: check it in Settings "
                          "▸ API keys")
@@ -772,5 +784,18 @@ class FramesLoop:
                        tokens_cached=self.spend.tokens_cached, tokens_out=self.spend.tokens_out)
         self.record(rec)
         if reason == "budget":
-            self.log(f"⏸  Paused: the reactive model reached its limit of ${self.k.budget_per_hour:.2f} an hour "
-                     f"(${self.spend.last_hour():.2f} in the last hour). Say resume to carry on.")
+            self._say_spend(self._budget_line or self.spend.blocked(getattr(st.brain, "profile", None))
+                            or "⏸  Paused: a spend cap is reached. Say resume to carry on.")
+
+    def _protect_for_task(self, pid: int | None) -> None:
+        """A Reactive run of a task: the app's other windows (your own pages and tabs) are kept out (_guard), as
+        while a task sets itself up. With a desktop they already are, by identity (_guard_pages: every task, both
+        brains); titles are matched only without one."""
+        if self.desktop is not None or self.windows is None or pid is None:
+            return
+        try:
+            titles = set(self.windows.titles(pid)) - {self.target_title}
+        except Exception:  # noqa: BLE001
+            titles = set()
+        if titles and self._user_pages is None:
+            self._user_pages = (pid, titles, None)

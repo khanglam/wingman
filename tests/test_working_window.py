@@ -174,6 +174,10 @@ class Windows(FakeApp):
         elif action.kind == "click" and isinstance(ref, TabRef):
             win = next(w for w in self.wins.values() if ref in w["tabs"])
             win["selected"] = ref
+        if action.kind == "open_url" and self.browser and self.running:  # executor.Opened: the process it went to
+            from wingman.executor import Opened
+
+            return Opened(True, "open_url", "sent to that browser process", receiver=self.pid)
 
 
 class Desk:
@@ -942,8 +946,10 @@ class Apps:
     def execute(self, action, point, pid=None, ref=None):
         app = next((a for a in self.apps.values() if a.name == action.app), None) if action.kind == "open_app" \
             else self.apps.get(pid)
+        if action.kind == "open_url" and (app is None or not app.browser):  # the browser that handles addresses
+            app = next((a for a in self.apps.values() if a.browser and a.running), None)
         if app is not None:
-            app.execute(action, point, pid, ref)
+            return app.execute(action, point, pid, ref)
 
     def running(self):
         return [(a.name, a.pid) for a in self.apps.values() if a.running]
@@ -969,7 +975,6 @@ def multi_session(tmp_path, passes, front, *others, **settings):
     sess._frontmost = lambda: (front.name, front.pid)
     sess._pid_for_app = lambda name: next((a.pid for a in apps.apps.values() if a.name == name and a.running), None)
     sess.apps = lambda: [a.name for a in apps.apps.values()]
-    sess._pid_for_url = lambda url: next((a.pid for a in apps.apps.values() if a.browser and a.running), None)
     del sess._grab_window
     return sess, brain, logs
 
@@ -1027,12 +1032,13 @@ def test_a_web_address_opens_in_a_new_tab_that_is_seen_and_his_tabs_are_never_re
     chrome = _his_chrome()
 
     def open_url(action, point, pid=None, ref=None):
-        Windows.execute(chrome, action, point, pid, ref)
+        out = Windows.execute(chrome, action, point, pid, ref)
         if action.kind == "open_url":
             w = chrome.wins[1]
             w["tabs"].append(TabRef("Example Domain"))
             w["selected"] = w["tabs"][-1]
             w["els"] = [Element(0, "AXStaticText", "Example Domain: price 9", "", 20, 40, 200, 20)]
+        return out
 
     chrome.execute = open_url
     passes = [[{"action": "click", "element": 3}]]  # his "Bank - Statement" tab
@@ -1216,9 +1222,10 @@ def _opens_url_late(chrome, polls=3):
     real, pending = chrome.execute, {"n": None}
 
     def execute(action, point, pid=None, ref=None):
-        Windows.execute(chrome, action, point, pid, ref)
+        out = Windows.execute(chrome, action, point, pid, ref)
         if action.kind == "open_url":
             pending["n"] = polls
+        return out
 
     chrome.execute = execute
     return pending
@@ -1452,6 +1459,9 @@ def test_a_browser_launched_by_an_address_adopts_only_a_lone_new_tab_never_resto
                 chrome.running = True
                 chrome.window(4, restored[-1], page=[("AXStaticText", "page", "")], tabs=restored,
                               selected=restored[-1])
+                from wingman.executor import Opened
+
+                return Opened(True, "open_url", "opened", receiver=chrome.pid)
 
         sess.windows.execute = execute
         sess.desktop.execute = execute

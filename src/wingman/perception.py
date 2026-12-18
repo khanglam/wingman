@@ -11,6 +11,7 @@ import os
 import subprocess
 import time
 from dataclasses import dataclass, field
+from typing import Callable
 
 from PIL import Image, ImageDraw, ImageFont
 
@@ -626,15 +627,15 @@ def _url_of(web_area) -> str:
 
 
 def frontmost_app() -> tuple[str, int | None]:
-    from AppKit import NSDate, NSRunLoop, NSWorkspace
-
-    # NSWorkspace only learns about app switches by processing notifications on the run loop. A CLI has no
-    # running run loop, so without this pump the answer stays frozen at whatever was in front at startup.
-    NSRunLoop.currentRunLoop().runUntilDate_(NSDate.dateWithTimeIntervalSinceNow_(0.01))
-    app = NSWorkspace.sharedWorkspace().frontmostApplication()
-    if app is None:
-        return "", None
-    return str(app.localizedName()), int(app.processIdentifier())
+    """The app in front: (name, pid), current from any thread. NSWorkspace's frontmostApplication is not: it learns
+    of app switches from notifications handled on the main thread's run loop, which `wingman run` and the benchmark
+    block (pumping the calling thread's run loop does not help off the main thread). LaunchServices' record of each
+    process, asked for by pid, says whether it is the active app (_regular_apps)."""
+    for pid in _all_pids():
+        app = _app_for_pid(pid)
+        if app is not None and not app.isTerminated() and app.isActive():
+            return str(app.localizedName() or ""), int(pid)
+    return "", None
 
 
 def app_name_for(pid: int) -> str:
@@ -644,38 +645,57 @@ def app_name_for(pid: int) -> str:
     return "" if app is None or app.isTerminated() else str(app.localizedName())
 
 
+def _all_pids() -> list[int]:
+    """Every process id on this Mac, from the kernel (libproc), ascending (about launch order)."""
+    import ctypes
+
+    lib = ctypes.CDLL("/usr/lib/libproc.dylib")
+    n = lib.proc_listallpids(None, 0)
+    buf = (ctypes.c_int * (n + 64))()
+    n = lib.proc_listallpids(buf, ctypes.sizeof(buf))
+    return sorted(buf[i] for i in range(max(n, 0)) if buf[i] > 0)
+
+
+def _app_for_pid(pid: int):
+    """LaunchServices' record of a process (an NSRunningApplication), or None when it is not an app."""
+    from AppKit import NSRunningApplication
+
+    return NSRunningApplication.runningApplicationWithProcessIdentifier_(pid)
+
+
+def _regular_apps() -> list[tuple[str, int]]:
+    """Every regular app process (one with a Dock icon and menu bar): (name, pid), current from any thread.
+    NSWorkspace.runningApplications is not: it is updated by notifications handled on the main thread's run loop,
+    and `wingman run` and the benchmark block that thread, so an app launched during a task never appeared in it
+    (UAT round 1). LaunchServices' record of each process, asked for by pid, is current (about 5 ms for all)."""
+    out = []
+    for pid in _all_pids():
+        app = _app_for_pid(pid)
+        if app is not None and not app.isTerminated() and app.activationPolicy() == 0:
+            out.append((str(app.localizedName() or ""), int(pid)))
+    return out
+
+
+def pids_of_bundle(bundle: str) -> list[int]:
+    """The running processes of the app with this bundle identifier, oldest first, current from any thread (as
+    _regular_apps)."""
+    out = []
+    for pid in _all_pids():
+        app = _app_for_pid(pid)
+        if app is not None and not app.isTerminated() and str(app.bundleIdentifier() or "") == bundle:
+            out.append(int(pid))
+    return out
+
+
 def pid_for_app(name: str, timeout: float = 3.0) -> int | None:
     """The process of a running app by name ("Notes", "Google Chrome"), waiting for it to launch."""
-    from AppKit import NSDate, NSRunLoop, NSWorkspace
-
     wanted = name.lower().removesuffix(".app")
     deadline = time.monotonic() + timeout
-    while time.monotonic() < deadline:
-        NSRunLoop.currentRunLoop().runUntilDate_(NSDate.dateWithTimeIntervalSinceNow_(0.05))
-        for app in NSWorkspace.sharedWorkspace().runningApplications():
-            if str(app.localizedName() or "").lower() == wanted and app.activationPolicy() == 0:
-                return int(app.processIdentifier())
+    while True:
+        pid = next((p for n, p in _regular_apps() if n.lower() == wanted), None)
+        if pid is not None or time.monotonic() >= deadline:
+            return pid
         time.sleep(0.1)
-    return None
-
-
-def pid_for_url(url: str, timeout: float = 3.0) -> int | None:
-    """The process of the app that opens `url` (the default browser for a web address), waiting for it to launch."""
-    from AppKit import NSURL, NSBundle, NSDate, NSRunLoop, NSRunningApplication, NSWorkspace
-
-    target = NSURL.URLWithString_(url if "://" in url else f"https://{url}")
-    app_url = NSWorkspace.sharedWorkspace().URLForApplicationToOpenURL_(target) if target is not None else None
-    bundle = NSBundle.bundleWithURL_(app_url).bundleIdentifier() if app_url is not None else None
-    if not bundle:
-        return None
-    deadline = time.monotonic() + timeout
-    while time.monotonic() < deadline:
-        NSRunLoop.currentRunLoop().runUntilDate_(NSDate.dateWithTimeIntervalSinceNow_(0.05))
-        apps = NSRunningApplication.runningApplicationsWithBundleIdentifier_(bundle)
-        if apps:
-            return int(apps[0].processIdentifier())
-        time.sleep(0.1)
-    return None
 
 
 class WindowGone(LookupError):
@@ -744,11 +764,7 @@ def match_window(title: str, frame: tuple, windows: list[tuple[int, str, dict]])
 
 def running_apps() -> list[tuple[str, int]]:
     """Every regular app process: (name, pid). Two processes may share a name (a second Chrome, for a test)."""
-    from AppKit import NSDate, NSRunLoop, NSWorkspace
-
-    NSRunLoop.currentRunLoop().runUntilDate_(NSDate.dateWithTimeIntervalSinceNow_(0.01))
-    return [(str(a.localizedName() or ""), int(a.processIdentifier()))
-            for a in NSWorkspace.sharedWorkspace().runningApplications() if a.activationPolicy() == 0]
+    return _regular_apps()
 
 
 def window_titles(pid: int) -> list[str]:

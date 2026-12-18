@@ -14,8 +14,10 @@ from wingman.control import INPUT_MONITORING_OFF, Control
 from wingman.etiquette import ForegroundPolicy, UncoverPolicy, mac_executor
 from wingman.executor import DryRunExecutor
 from wingman.live.brains import make_brain
+from wingman.live.click_through import ClickThrough
 from wingman.live.dictation import LiveWords
 from wingman.live.ears import Ears
+from wingman.live.log_text import LogFile, Renderers
 from wingman.live.protocol import reactive_profile
 from wingman.live.working_window import MacDesktop
 from wingman.live.speech import Speaker
@@ -24,29 +26,11 @@ from wingman.live.screen_stream import ScreenStream
 from wingman.live.engine import Engine, attach_engine
 from wingman.memory import CapabilityStore, Memory
 from wingman.perception import MacObserver, MacWindows, host_app_pid
-from wingman.prefs import Prefs
+from wingman.prefs import Prefs, panel_mode
 from wingman.runner import ActionRunner
 from wingman.skills import SkillStore
 from wingman.world import WindowPixelSource
 from wingman.talkkey import TALK_PRESETS, parse_talk_key
-
-
-class ClickThrough:
-    """Wraps an executor so the panel lets Wingman's clicks pass through to the app underneath. Everything else
-    (select_option, key_down, capabilities, the driver, ...) goes straight to the executor."""
-
-    def __init__(self, executor, panel):
-        self.executor, self.panel = executor, panel
-
-    def execute(self, action, point, pid=None, ref=None):
-        self.panel.set_click_through(True)
-        try:
-            return self.executor.execute(action, point, pid=pid, ref=ref)
-        finally:
-            self.panel.set_click_through(False)
-
-    def __getattr__(self, name):
-        return getattr(self.executor, name)
 
 
 def run_panel_app(s: Settings, model: str | None, dry_run: bool, confirm_flag: str | None = None,
@@ -56,6 +40,7 @@ def run_panel_app(s: Settings, model: str | None, dry_run: bool, confirm_flag: s
     from AppKit import NSApplication, NSApplicationActivationPolicyAccessory
     from PyObjCTools import AppHelper
 
+    from wingman.live.drawing import TEXT_SCALE
     from wingman.live.popover import Popover
 
     prefs = Prefs.load(s.home)
@@ -67,20 +52,32 @@ def run_panel_app(s: Settings, model: str | None, dry_run: bool, confirm_flag: s
     chosen = model or (prefs.live_model if prefs.live_model in s.models else None) or s.live_model
     profile = s.profile(chosen)
 
-    mode = "dry_run" if dry_run else prefs.mode
+    mode = panel_mode(s, prefs, dry_run)  # the config file's cursor use and Settings' together
     marker_on = s.marker if prefs.show_marker is None else prefs.show_marker
 
     NSApplication.sharedApplication().setActivationPolicy_(NSApplicationActivationPolicyAccessory)
     panel = Popover.alloc().initWithTalkLabel_(talk_key.label)
     panel._show_marker = marker_on
+    panel.scale = TEXT_SCALE.get(prefs.text_size, 1.0)
     panel.build(live=True)
+    panel.restore_place(prefs.panel_detached, prefs.panel_frame)
     panel.set_mode(mode, locked=dry_run)
+
+    def keep_place(detached: bool, frame) -> None:
+        prefs.panel_detached, prefs.panel_frame = detached, frame
+        prefs.save(s.home)
+
+    panel.on_place = keep_place
+    renderers = Renderers()  # the engine's one event stream -> the panel and agent.log
+    log_file = LogFile()
+    renderers.subscribe(panel.event)
+    renderers.subscribe(log_file)
     speaker = Speaker(say or s.speak or prefs.speak_replies)
     panel._speak_replies = speaker.enabled
 
     def log(line: str) -> None:
         print(line, flush=True)
-        panel.append(line)
+        log_file.note(line)  # what no event says (a pause, using your cursor, an error) is kept in agent.log
 
     for note in notes:
         log(f"⚙️  {note}")
@@ -97,7 +94,10 @@ def run_panel_app(s: Settings, model: str | None, dry_run: bool, confirm_flag: s
     foreground = ForegroundPolicy(control)
     executor = DryRunExecutor(log) if dry_run else mac_executor(control, foreground)
     confirm = control.confirm_via(panel.ask_confirm)
-    runner = ActionRunner(ClickThrough(executor, panel), confirm, ask_mode, host_app_pid(), log,
+    click_through = ClickThrough(panel.set_click_through)  # Wingman's windows let its real-cursor actions through
+    if hasattr(executor, "set_foreground_hooks"):  # the dry-run executor never uses the real cursor
+        executor.set_foreground_hooks(click_through.engage, click_through.release)
+    runner = ActionRunner(executor, confirm, ask_mode, host_app_pid(), log,
                           capabilities=CapabilityStore(s.home))
     runner.mode = mode
     uncover = UncoverPolicy(s.uncover_target, ask=confirm, foreground=foreground)
@@ -125,7 +125,9 @@ def run_panel_app(s: Settings, model: str | None, dry_run: bool, confirm_flag: s
                          coder_deep=deep_coder_client(s, log),
                          foreground=foreground, uncover=uncover, pixels=WindowPixelSource(), triager=triager,
                          verifier=verifier, say=speaker, windows=MacWindows(), desktop=MacDesktop(),
-                         on_event=panel.event)
+                         sink=renderers.publish)
+        session.writes_agent_log = False  # agent.log is LogFile's: the events, plus the lines no event carries
+        session.on_detail = log_file.note
         session_box["s"] = session
         if s.brain == "fast":
             attach_engine(session, s)
@@ -206,7 +208,7 @@ def run_panel_app(s: Settings, model: str | None, dry_run: bool, confirm_flag: s
         log(f"⚙️  speak replies: {'on' if on else 'off'}")
 
     def apply_mode() -> None:
-        new = "dry_run" if dry_run else prefs.mode
+        new = panel_mode(s, prefs, dry_run)  # a "never" in the config file still holds
         runner.mode = new  # from the next action on, also mid-task
         panel.set_mode(new, locked=dry_run)
 
@@ -255,6 +257,8 @@ def run_panel_app(s: Settings, model: str | None, dry_run: bool, confirm_flag: s
                                        for x in [session_box.get("s")] if x is not None)
     settings_window = SettingsWindow.alloc().initWithActions_(actions)
     panel.on_settings = lambda: settings_window.show()
+    panel.models = lambda: sorted(n for n in s.models if n not in prefs.hidden_models)
+    panel.on_model = lambda name: actions.set_role("reactive", name)  # the chip: the same path as Settings
     control.on_talk_key = lambda down: on_talk_press() if down else on_talk_release()
 
     threading.Thread(target=boot, name="wingman-session", daemon=True).start()
@@ -420,10 +424,14 @@ class SettingsActions:
             setattr(p, name, value)
             p.save(self.settings.home)
         elif name == "cursor":
-            p.cursor = value
+            p.cursor, p.unreadable = value, ""  # chosen now: what the file could not say is said
             p.save(self.settings.home)
             self.on_mode()
-            self.log(f"⚙️  use my cursor and keyboard: {'never' if value == 'never' else 'when nothing else works'}")
+            from wingman.config import cursor_source
+
+            where = cursor_source(self.settings.config_cursor or "fallback", p.cursor)
+            self.log(f"⚙️  use my cursor and keyboard: "
+                     + (f"never ({where})" if where else "when nothing else works"))
         elif name == "dry_run" and not self.dry_run_locked:
             p.dry_run = bool(value)
             p.save(self.settings.home)
@@ -437,6 +445,37 @@ class SettingsActions:
             self.on_marker(bool(value))
         elif name == "talk_key" and value:
             self.on_talk_preset(value)
+        elif name == "text_size":
+            p.text_size = value
+            p.save(self.settings.home)
+            self.panel.set_text_size(value)
+        elif name in ("spend_hourly_cap", "spend_soft_target", "spend_daily_cap"):
+            self.set_spend_cap(name, value)
+
+    def set_spend_cap(self, name: str, value) -> None:
+        """A spend cap chosen in Settings (his action: the only way a cap changes): saved, and the ledger uses it at
+        once. A cap out of the usual order is kept, with a warning line."""
+        from wingman.config import spend_cap_notes
+        from wingman.live import spend
+
+        s = self.settings
+        try:
+            amount = float(value)
+            caps = {k: getattr(s, k) for k in ("spend_hourly_cap", "spend_soft_target", "spend_daily_cap")}
+            caps[name] = amount
+            odd = spend_cap_notes(caps["spend_hourly_cap"], caps["spend_soft_target"], caps["spend_daily_cap"])
+        except (TypeError, ValueError) as e:
+            self.log(f"⚠️  spend cap not changed: {e}")
+            return
+        setattr(s, name, amount)
+        setattr(self.prefs, name, amount)
+        self.prefs.save(s.home)
+        spend.ledger().set_caps(s.spend_hourly_cap, s.spend_soft_target, s.spend_daily_cap)
+        label = {"spend_hourly_cap": "hourly spend cap", "spend_soft_target": "spend target per hour",
+                 "spend_daily_cap": "daily spend cap"}[name]
+        self.log(f"⚙️  {label}: ${amount:.2f}")
+        for note in odd:
+            self.log(f"⚠️  {note}")
 
     def test(self, role: str) -> tuple[bool, str]:
         from wingman.settings_model import current_role, test_advisor, test_model

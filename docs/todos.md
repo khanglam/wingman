@@ -85,7 +85,7 @@ reviewed (spend, closing models and wording come after):
       its element read drops the page; Planner tasks are only protected during setup)
 - [ ] A cloud Reactive Model keeps getting frames when the page title changes or is empty (review: it goes idle)
 - [ ] Planner screenshots sent to a hosted model are password-masked (today nothing is masked)
-- [~] Calls that return no usage are charged an estimate, never $0 (review: the estimate path is dead)
+- [x] Calls that return no usage are charged an estimate, never $0 (review: the estimate path is dead)
 - [ ] With gating off, decide and test the rule after an action (the S1 "wait for a changed frame or 0.5 s" is gone)
 - [ ] The runner's Back press after a click leaves the site skips the guard, the human check and confirmation
       (`runner.py:175-201`); route it through the same checks as any action
@@ -93,10 +93,11 @@ reviewed (spend, closing models and wording come after):
 - [ ] Doctor warns that qwen4 needs a newer Ollama even when no role uses qwen4
 - [ ] Tests for the untested paths: secure-input and typing refusals, auth and errors-in-a-row pauses, 3-read
       masking, typed task and model events, call events from Metered
-- [~] Models closed after a task
-- [~] Back off and stop a failing model (tests; the same for a hosted Planner and helper)
-- [~] Cost per task; tighter cap accounting
-- [~] Spend caps as a safeguard over every hosted call (Reactive, Planner, helper, advisor): the hourly cap, plus a
+- [x] Models closed after a task (hosted connections dropped; one-off local models unloaded; Planner and
+      Reactive Model kept loaded)
+- [x] Back off and stop a failing model (tests; the same for a hosted Planner and helper)
+- [x] Cost per task; tighter cap accounting
+- [x] (merged 2026-12-18, 1714 passed; under independent review with the panel and the UAT fixes) Spend caps as a safeguard over every hosted call (Reactive, Planner, helper, advisor): the hourly cap, plus a
       total cap per day (default $10, a setting); pause with one plain line at either; shown in the panel
 - [ ] Per-model instruction wording (checked on the real model, numbers recorded)
 - [ ] `runner.stop` and `runner.notice` wired, so a human-verification refusal ends the task
@@ -135,9 +136,17 @@ Stage 3, before any real-cursor run (handoff section 7), in progress on `wip/s2-
 
 ## 2. Panel (Track B)
 
-- [~] Bring `wip/face-panel` onto main (it was built on the old loop); render from the event stream; suite green
-- [~] Fix: the demonstration read-back shows labelled as the planner; and U8, U9 from UAT
-- [ ] Screenshots of every panel state for Khang; consistency pass over wording and layout
+- [x] The new panel is on local main (2026-12-18, 1595 passed), rendered from the event stream
+- [x] Read-back labelled as itself; U8 and U9 fixed (plain endings, nothing cut, one line per ending, a card takes
+      only its own task's events)
+- [x] Seventeen off-screen renders in `docs/panel/` (no window shown); wording and layout pass done
+- [ ] Polish seen in the renders: "No reasoning returned" shown on every box that has none; the model chip ends in
+      a stray "·"; a refused human check ends red as "Couldn't finish", though it is a hand-over, not a failure
+- [ ] Spend: two Wingman processes at once can each overshoot by their calls in flight; learning left over from
+      the last task counts toward the next task's figure; compare the ledger with the provider's own total in UAT
+- [ ] Engine lines that never reach the panel (no event for them): using or giving back his cursor, budget pauses,
+      model errors mid-task, Input Monitoring off, "I didn't catch that". Add a notice event
+- [ ] Engine: late learner events are stamped with the next task; `Metered.as_role` is shared across threads
 - [!] Khang looks at it on a real screen
 
 ## 3. S3: the Planner as supervisor
@@ -226,8 +235,8 @@ Results in `eval/results/<date>-uat/`; each failure becomes a bug below with its
 
 ## Open bugs
 
-From UAT round 1 (most damaging first). U2 to U5 fixed on `wip/uat-fixes`, reviewed (2026-12-18: fine to merge,
-second round under way with the merge of main):
+From UAT round 1 (most damaging first). U2 to U7 are merged to local main (2026-12-18, 1647 passed); the second
+round of fixes has not had its own independent read yet (it goes into the review of the combined result):
 - Review of the fixes: opening a page can report success with no new tab and then act in a tab that was already
   open; with no browser of its own the task follows the page into his browser; redirects and non-web addresses
   always fail after 8 s; the consent dialog can block for 60 s mid-task; a config-file "never" is lost in the
@@ -242,21 +251,22 @@ second round under way with the merge of main):
   picks Calculator's Mode button
 - [~] U1 A request naming an app takes over that app's existing window, including his documents
       (`engine_task._resolve_target`); with the working-window work
-- [~] U2 `wingman run` and `bench` ignore Cursor use "Never" (only the panel applies it)
-- [~] U3 `open_url` lands in whichever browser instance macOS picks when two are running, then acts in the first
+- [x] U2 `wingman run` and `bench` ignore Cursor use "Never" (only the panel applies it)
+- [x] U3 `open_url` lands in whichever browser instance macOS picks when two are running, then acts in the first
       one found; also B8 (no scheme)
-- [~] U4 A headless run cannot see an app launched during the task
-- [~] U5 Half the local Planner's passes (49 of 99) were only the check line with no action; the prefill is the
+- [x] U4 A headless run cannot see an app launched during the task
+- [x] U5 Half the local Planner's passes (49 of 99) were only the check line with no action; the prefill is the
       suspect. It was measured on whether the line appears, not on whether an action follows
-- [~] U6 It re-proposes actions that were just refused; gets stuck on an app's leftover state (Calculator in
+- [x] U6 It re-proposes actions that were just refused; gets stuck on an app's leftover state (Calculator in
       another mode)
-- [~] U7 A false "the app's window is covered" warning
+- [x] U7 A false "the app's window is covered" warning
 - [ ] U8 "Done" messages are raw element dumps (`StaticText label="Input" value="1,813"`)
 - [ ] U9 Panel: "Next" rows cut off with "…"; "Said:" and "Answered:" repeat one line; the last task's context
       shows in the next task's first check line
 - [!] U10 `wingman run` cannot take "try again" after a stop (the process exits). Khang's call: it would change
       the command from "one request, then exit" to staying open for follow-ups after a failure
-- [ ] The first URL opened in a browser will show a macOS Automation consent dialog once per browser
+- [ ] Browser permission: `wingman doctor --ask-automation` asks for it ahead of time; mid-task nothing is sent
+      without it. Twelve checks need a real browser (listed in the fix report; next UAT round)
 - [ ] No output cap on the local Planner's live replies (a computed cap of 0 reaches Ollama as none); the second
       opinion is forced into JSON though its prompt asks for plain text, so its advice is recorded empty; the
       refusal explanation is cut at 140 characters before the part that says what to do instead

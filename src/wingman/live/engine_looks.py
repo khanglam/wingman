@@ -16,8 +16,9 @@ from wingman.live.engine_parts import (ANSWER_READ_TEXT, FRESH_READ_S, QUESTION_
                                        _target_words, _TaskState)
 from wingman.live.protocol import Automate, Check, SkillCall
 from wingman.live.text_brain import NO_CHANGE, REJECTED, RETHINK, friendly, poor, short_text
-from wingman.live.timeline import action_line, plain, stopped_note
+from wingman.live.words import action_line, plain, stopped_note
 from wingman.perception import WindowGone, Observation as Read
+from wingman.perception import to_jpeg
 from wingman.runner import resolve, succeeded
 
 
@@ -401,7 +402,8 @@ class LooksLoop:
                                  "tokens_est": tokens, "input_tokens": getattr(usage, "input_tokens", None),
                                  "output_tokens": getattr(usage, "output_tokens", None),
                                  "finish": getattr(usage, "finish", None), "nudged": bool(nudged),
-                                 "stable_changed": stable_changed}
+                                 "stable_changed": stable_changed,
+                                 "continued": bool(getattr(self.brain, "continued", False))}
 
     def _write_timing(self, t: dict) -> None:
         """The look's record, written once it is over (settle included) with its timing in "timing", and one ⏱

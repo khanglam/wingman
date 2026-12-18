@@ -20,6 +20,7 @@ import subprocess
 import time
 import unicodedata
 from contextlib import contextmanager
+from dataclasses import dataclass
 
 from wingman.actions import Action
 from wingman.lanes import BACKGROUND, TEXT_ROLES, Capability, Driver, Outcome, Refused, Target
@@ -564,7 +565,6 @@ class MacBackend:
                 time.sleep(0.1)
                 _activate(previous, wait=0.0)
 
-
     def _still_where_put(self) -> bool:
         """The pointer is still where Wingman moved it in this foreground action: it may be put back. Not when Wingman
         never moved it (nothing to undo), nor when it is elsewhere now: you moved it, and it stays where you put it."""
@@ -580,17 +580,41 @@ NO_WATCHER = ("no input watcher is connected, so I would not see you take over: 
               "keyboard")
 
 
+@dataclass
+class Opened(Outcome):
+    """open_url's outcome: the process, and the new window or the window with the new tab, that the page appeared in
+    (browsers.open_in): its title, its window number and the address it shows."""
+
+    receiver: int | None = None
+    window: str = ""
+    number: int | None = None
+    address: str = ""
+
+
 class MacExecutor:
     def __init__(self, on_acting=None, restore_cursor: bool = True, on_foreground=None, restore_focus: bool = True,
-                 backend: MacBackend | None = None, watcher=None):
+                 backend: MacBackend | None = None, watcher=None, browsers=None):
         """on_foreground(kind, method) is called just before the foreground lane takes the real cursor/keyboard.
         watcher(since): why his input cannot be seen (control.Control.unobserved), asked before and during every use
         of the real cursor or keyboard; without one, none is made (NO_WATCHER)."""
         self.backend = backend or MacBackend(on_acting, restore_cursor, restore_focus)
         self.driver = Driver(self.backend, on_foreground)
         self.driver.watcher = watcher or (lambda since: NO_WATCHER)
+        if browsers is None:
+            from wingman.browsers import MacBrowsers
+
+            browsers = MacBrowsers()
+        self.browsers = browsers
+        self.task_browser: int | None = None  # the browser process the task's pages went to (open_url)
+        self.stopped = lambda: False  # a stop or Esc Esc: ends open_url's wait (the engine sets it)
+        self._late: dict = {}  # pages sent that showed no new tab in time (browsers.open_in)
         self.last_outcome: Outcome | None = None
         self._key_targets: dict[int, Target] = {}
+
+    def forget_task(self) -> None:
+        """The task ended: its browser and its pages are not the next task's."""
+        self.task_browser = None
+        self._late.clear()
 
     def set_foreground_hooks(self, enter, exit) -> None:
         """enter() / exit() around every action that uses the real cursor or keyboard (lanes.Driver)."""
@@ -614,8 +638,19 @@ class MacExecutor:
         behind = ["-g"] if self.driver.background_only else []  # Background mode: open it without bringing it forward
         if k == "open_app":
             subprocess.run(["open", *behind, "-a", action.app], check=True, capture_output=True)
-        elif k == "open_url":
-            subprocess.run(["open", *behind, action.url], check=True, capture_output=True)
+        elif k == "open_url":  # in the task's browser process when it has one, and only where a window shows it
+            from wingman.browsers import open_in
+
+            # the task's browser: the app it works in, else the browser its earlier pages went to in this task
+            browser = pid if pid is not None and self.browsers.is_browser(pid) else self.task_browser
+            receiver, win, how = open_in(self.browsers, action.url or "", browser, self.driver.background_only,
+                                         stopped=self.stopped, late=self._late)
+            if receiver is not None and self.browsers.is_browser(receiver):
+                self.task_browser = receiver
+            self.last_outcome = Opened(True, k, how, BACKGROUND, receiver=receiver,
+                                       window=win.title if win else "", number=win.number if win else None,
+                                       address=win.address if win else "")
+            return self.last_outcome
         elif k == "wait":
             time.sleep(action.seconds or 1)
         self.last_outcome = Outcome(True, k, "system", BACKGROUND)

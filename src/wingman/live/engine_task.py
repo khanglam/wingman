@@ -10,8 +10,9 @@ import time
 from wingman.actions import POINTER_KINDS, Action
 from wingman.live import events as ev
 from wingman.live.engine_parts import (PASSING_FAILURE, RECENT_CAP, RECENT_KEEP, REQUESTS_CAP, NEW_TAB_KEYS,
-                                       _named_app, _outcome, _quoted_title, _result_text, _short_text, _window_name)
-from wingman.live.timeline import plain
+                                       TAB_ROLES, _named_app, _outcome, _quoted_title, _result_text, _short_text,
+                                       _window_name)
+from wingman.live.words import plain
 from wingman.memory import RunLog
 from wingman.perception import TEXT_INPUT_ROLES, Element, Observation, resize_to_width
 from wingman.runs import run_dir, write_attempts
@@ -185,23 +186,52 @@ class TaskSession:
                 self._own_place_in(pid)
                 return
         elif action.kind == "open_url":
-            if self.desktop is not None:  # the browser that opens it, never whichever app is in front
-                pid = self._pid_for_url(action.url or "")
+            # the process and window seen showing the page (browsers.open_in); never a guess from the app's name
+            opened = self._url_opened()
+            if self.desktop is not None:  # the browser that opened it, never whichever app is in front
+                pid = opened.receiver if opened is not None else None
                 browsers = (before or {}).get("browsers")
-                if pid in (self.runner.host_pid, os.getpid()) or not self._is_browser(pid) or browsers is None:
+                if pid in (None, self.runner.host_pid, os.getpid()) or not self._is_browser(pid) or browsers is None:
                     self._withhold_window(self.target_pid)  # no tab can be told for the task's
                     self._find_new_place(None, {}, "not known")
                     return
                 self.target_pid = pid
                 self._withhold_window(pid)
-                self._find_new_place(pid, browsers.get(pid) or {}, "ok", launched=pid not in browsers)
+                self._find_new_place(pid, browsers.get(pid) or {}, "ok", launched=pid not in browsers,
+                                     opened=opened)
                 return
-            time.sleep(0.4)
-            name, pid = self._frontmost() if not self.background_only else ("", self._pid_for_url(action.url or ""))
-            if pid is not None and pid not in (self.runner.host_pid, os.getpid()):
-                self.target_pid = pid
+            pid = opened.receiver if opened is not None else None
+            if pid is None or pid in (self.runner.host_pid, os.getpid()):
+                how = opened.method if opened is not None and pid is None else ""  # handed to another app
+                self.log(f"   ({how or f'no new window could be seen showing {action.url}'}: still working in "
+                         f"{self._app_name()})")
+                return
+            self.target_pid = pid
         if action.kind in ("open_app", "open_url") and (self.target_pid != was or action.kind == "open_url"):
             self._announce_target("opened")
+        if action.kind == "open_url":
+            self.work_in_opened(opened.number, opened.window)
+
+    def _url_opened(self):
+        """open_url's outcome just now (executor.Opened: the process and window that showed the page), or None."""
+        last = getattr(self.runner, "last", None)
+        return last[2] if last and hasattr(last[2], "receiver") else None
+
+    def work_in_opened(self, number: int | None, title: str) -> None:
+        """The task works in the window open_url's page appeared in (executor.Opened: the new window, or the one with
+        the new tab), not whichever window of that app has focus: it becomes the working window (a tab or window the
+        task's own action opened is the task's; the other tabs there stay his, R5), and so the task window for real
+        input (_sync_task_window). With a desktop the new tab is found by identity first (place._find_new_place),
+        which calls this when it cannot tell it apart."""
+        if title and title != self.target_title:
+            self.target_title = title
+            self.log(f"🎯 working in the new tab: {title}")
+        if number is None:
+            return
+        self._resolved_number, self._resolved_title = number, title or None
+        self._pin_working("the page it opened")
+        if self.desktop is not None:
+            self.target_title = self.working.title or self.target_title
 
 
 
@@ -413,6 +443,14 @@ class TaskSession:
         away or is loading) is retried with backoff (1, 2, 4 s), after waiting for a local model server to come
         back; past settings.failure_retries a long task pauses with a plain message (resume carries on) and any
         other task ends as before."""
+        from wingman.live.spend import CapReached
+
+        if isinstance(e, CapReached):  # no hosted call was started: a hard cap, not a failure to retry
+            if self.task_active:
+                self._spend_pause(str(e))
+            else:
+                self._say_spend(str(e))
+            return
         self._fail_streak += 1
         self.detail(f"⚠️  {what} failed ({self._fail_streak}× in a row): {e}")
         if not self.task_active:
@@ -638,12 +676,6 @@ class TaskSession:
 
         return pid_for_app(name)
 
-    def _pid_for_url(self, url: str) -> int | None:
-        """The running app that opens `url` (Background mode opens it behind, so it is not the app in front)."""
-        from wingman.perception import pid_for_url
-
-        return pid_for_url(url)
-
     def _grab_window(self, pid: int):
         """The app's window (image, (x, y, w, h)): the working window by its number when it is pinned (None when it
         is not on screen). With a desktop and nothing pinned for that app, or while it is withheld: None (never the
@@ -695,6 +727,9 @@ class TaskSession:
         self.runner.release_keys()
         self._forget_click()
         self._sync_task_window()  # the task ended: no window is the task's
+        forget = getattr(getattr(self.runner, "executor", None), "forget_task", None)
+        if callable(forget):
+            forget()  # the browser its pages went to belongs to this task only
         if self.keep_awake is not None:
             self.keep_awake.release()
         self._paused_at = None
@@ -709,13 +744,17 @@ class TaskSession:
         then, self._then = self._then, []  # this task's, taken first: never left for the next task to run
         if message is None:
             return
-        self.events(ev.TaskEnd(outcome=_outcome(message), result=_result_text(message)))
-        self.record_event({"event": "task_end", "success": message.startswith("✅"), "message": message})
-        self.skills.finish(message.startswith("✅"), message)  # if it raises, what waited on it is dropped
+        spent = self._task_spend_ended()  # its hosted spend by role and model, and the day's total
+        self.events(ev.TaskEnd(outcome=_outcome(message), result=_result_text(message), cost=spent["cost"],
+                               spend=tuple(spent["by"]), day_cost=spent["day"]))
+        self.record_event({"event": "task_end", "success": message.startswith("✅"), "message": message,
+                           "cost": spent["cost"], "spend": spent["by"], "day_cost": spent["day"]})
+        self.skills.finish(message.startswith("✅"), message)
         if self.run_dir is not None and not self.pinned_log:
             write_attempts(self.run_dir)
         for fn in then:
             fn()
+        self.skills.learner.submit("releasing models", self._release_models)  # after the task's learning
 
     def after_task_end(self, fn) -> None:
         """Run `fn` once the ended task's end has been settled (its run counted by skills.finish): at once if it has."""

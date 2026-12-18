@@ -397,14 +397,17 @@ class WorkingWindowParts:
     def _sync_task_window(self) -> None:
         """The input driver's task window (lanes.Driver.set_task_window: where every real click, key and wheel step
         must go) is always the working window's number: set whenever it is pinned or moves to a window of the task's
-        (a dialog, a new window) and back; withheld while no window is settled (no real input at all); cleared when
-        the task ends. Without a desktop there are no window numbers: not known (the driver's rules for that)."""
+        (a dialog, a new window, the page open_url opened) and back; withheld while no window is settled (no real
+        input at all); cleared when the task ends. Without a desktop only a number open_url reported is known; else
+        not known (the driver's rules for that)."""
         ww = self.working
         number, withheld = None, False
         if self.task_active and self.desktop is not None:
             # another app than the one whose window is pinned has no window settled either
             withheld = ww.withheld or ww.pid != self.target_pid or ww.number is None
             number = None if withheld else ww.number
+        elif self.task_active:  # no desktop: only a number given by the task's own action (work_in_opened)
+            number = ww.number if ww.pid == self.target_pid else None
         driver = getattr(getattr(self.runner, "executor", None), "driver", None)
         if driver is not None and hasattr(driver, "set_task_window"):
             driver.set_task_window(number, withheld=withheld)

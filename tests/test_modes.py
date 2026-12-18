@@ -76,7 +76,7 @@ def test_background_presses_in_the_background_and_refuses_a_click_only_the_curso
     canvas = Target(pid=7, ref="canvas", role="AXImage", size=(600, 400), point=(300, 200))
     driver, backend = background(canvas)
     out = driver.run("click", canvas)
-    assert not out.ok and out.refused == "foreground" and "Background mode never uses them" in out.detail
+    assert not out.ok and out.refused == "foreground" and "Background mode never uses your real cursor or keyboard" in out.detail
     assert not any(c[0] in ("FOREGROUND", "hid_click") for c in backend.calls)
     assert driver.click_at(canvas).refused == "foreground"
     assert driver.run("double_click", canvas).refused == "foreground"
@@ -112,20 +112,25 @@ def test_the_runner_reports_a_refused_foreground_action_to_the_brain():
     runner.mode = "background"
     view = Observation("Game", [Element(1, "AXImage", "board", "", 0, 0, 600, 400, ref="canvas")], pid=7)
     out = runner.run(Action("click", element=1), view)
-    assert out.startswith("not done: that needs your real cursor or keyboard") and runner.refused == "foreground"
+    assert out.startswith("not done: Background mode never uses your real cursor or keyboard: do it another way")
+    assert runner.refused == "foreground"
     with pytest.raises(Refused):
         ex.execute(Action("double_click", element=1), (300, 200), pid=7, ref="canvas")
 
 
 def test_background_opens_apps_and_pages_without_bringing_them_forward(monkeypatch):
     ran = []
+    from test_open_url import HIS, FakeBrowsers
+
     monkeypatch.setattr("wingman.executor.subprocess.run", lambda cmd, **kw: ran.append(cmd))
-    ex = MacExecutor(backend=FakeBackend(), watcher=lambda since: "")
+    browsers = FakeBrowsers({HIS: [["his thread", "https://reddit.com/"]]})
+    ex = MacExecutor(backend=FakeBackend(), watcher=lambda since: "", browsers=browsers)
     ex.execute(Action("open_app", app="Notes"), None)
     ex.driver.background_only = True
     ex.execute(Action("open_app", app="Notes"), None)
     ex.execute(Action("open_url", url="https://example.com"), None)
-    assert ran == [["open", "-a", "Notes"], ["open", "-g", "-a", "Notes"], ["open", "-g", "https://example.com"]]
+    assert ran == [["open", "-a", "Notes"], ["open", "-g", "-a", "Notes"]]
+    assert browsers.opened == [("https://example.com", True)]  # `open -g`
 
 
 def test_background_only_warns_about_a_covered_window_and_never_raises_one():
@@ -227,7 +232,8 @@ def test_cursor_use_dry_run_and_the_marker_are_remembered(tmp_path):
     assert Prefs.load(tmp_path).mode == "dry_run"  # dry run wins over cursor use
     (tmp_path / "prefs.json").write_text('{"cursor": "guide", "ui": "window", "advisor_when": "x"}')
     p = Prefs.load(tmp_path)
-    assert (p.mode, p.advisor_when) == ("drive", "auto")  # never an unknown value; the old "ui" key is ignored
+    assert (p.mode, p.advisor_when) == ("background", "auto")  # never an unknown value; the old "ui" key is ignored
+    assert "'guide'" in p.unreadable  # an unknown cursor use may have meant never: never, and said
 
 
 def test_the_old_background_default_is_reset_once_and_said(tmp_path):
@@ -269,3 +275,87 @@ def test_settings_of_removed_features_still_load_and_are_ignored(tmp_path):
 
     s, _, notes = user_settings(tmp_path / "c.toml")  # removed profiles: left out, said, the rest loads
     assert s.live_model == "qwen4" and "omni" not in s.models and len(notes) == 3
+
+
+def test_a_refused_action_says_what_to_do_within_the_part_of_the_line_the_model_keeps():
+    """The model's history keeps the first RECENT_CHARS of each line: "do it another way" was cut off after the
+    method detail, so it saw only that the action needed the cursor (UAT round 1, bug 7)."""
+    from wingman.live.protocol import LiveContext
+
+    canvas = Target(pid=7, ref="canvas", role="AXImage", size=(600, 400), point=(300, 200))
+    ex = MacExecutor(backend=FakeBackend(canvas), watcher=lambda since: "")
+    runner = ActionRunner(ex, lambda d, r: True, "risky", None, log=lambda *_: None)
+    runner.mode = "background"
+    view = Observation("Google Chrome", [Element(1, "AXImage", "board", "", 0, 0, 600, 400, ref="canvas")], pid=7)
+    out = runner.run(Action("key", keys="cmd+space"), view)
+    line = f"[Google Chrome] Pressing cmd+space -> {out}"
+    shown = LiveContext(recent=[line]).parts()["recent"]
+    assert "do it another way" in shown, shown
+
+
+def test_a_never_in_the_config_file_holds_in_the_panel_whatever_settings_toggles(tmp_path):
+    """The panel's mode at start (app.py) and after each Settings change (apply_mode) once set cursor use from
+    prefs.json alone: toggling cursor use or dry run dropped a config-file "never", and Settings showed "When nothing
+    else works" while never was in force. Either source saying never wins, and Settings says where it comes from."""
+    from wingman.config import load_settings
+    from wingman.prefs import cursor_shown, panel_mode
+
+    config = tmp_path / "config.toml"
+    config.write_text(f'home = "{tmp_path}"\ncursor = "never"\n')
+    s = load_settings(config)
+    prefs = Prefs()  # Settings: "When nothing else works"
+    assert panel_mode(s, prefs, dry_run=False) == "background" and s.cursor == "never"
+    prefs.dry_run = True
+    assert panel_mode(s, prefs, dry_run=False) == "dry_run"
+    prefs.dry_run = False
+    assert panel_mode(s, prefs, dry_run=False) == "background" and s.cursor == "never"  # not dropped by the toggle
+    prefs.cursor = "never"
+    assert panel_mode(s, prefs, dry_run=False) == "background"
+    prefs.cursor = "fallback"
+    assert panel_mode(s, prefs, dry_run=False) == "background" and s.cursor == "never"
+    value, where = cursor_shown(s, prefs)
+    assert value == "never" and "config file" in where
+    assert panel_mode(s, prefs, dry_run=True) == "dry_run"  # --dry-run still wins
+
+    config.write_text(f'home = "{tmp_path}"\n')
+    s = load_settings(config)
+    assert panel_mode(s, Prefs(), dry_run=False) == "drive" and cursor_shown(s, Prefs()) == ("fallback", "")
+    assert panel_mode(s, Prefs(cursor="never"), dry_run=False) == "background" and s.cursor == "never"
+    assert panel_mode(s, Prefs(), dry_run=False) == "drive"  # Settings' own never can be undone in Settings
+    assert cursor_shown(s, Prefs(cursor="never")) == ("never", "")
+
+
+@pytest.mark.parametrize("content", ["{not json", "[1, 2]", '{"models": 3, "cursor": "fallback", "x": {}}', None])
+def test_a_prefs_file_that_cannot_be_read_means_never_and_says_so(tmp_path, content):
+    """A corrupt or unreadable prefs.json silently became "When nothing else works", whatever he had chosen, or
+    raised out of load_settings."""
+    from wingman.config import load_settings
+    from wingman.prefs import cursor_shown
+
+    path = tmp_path / "prefs.json"
+    if content is None:
+        path.write_text('{"cursor": "fallback"}')
+        path.chmod(0)
+    else:
+        path.write_text(content)
+    config = tmp_path / "config.toml"
+    config.write_text(f'home = "{tmp_path}"\n')
+    try:
+        p = Prefs.load(tmp_path)
+        if content is not None and content.startswith('{"models"'):  # a value of the wrong kind: the rest loads
+            assert p.cursor == "fallback" and not p.unreadable
+            return
+        assert p.cursor == "never" and "could not be read" in p.unreadable and p.mode == "background"
+        s = load_settings(config)
+        assert s.cursor == "never" and any("could not be read" in n for n in s.load_notes)
+        assert cursor_shown(s, p) == ("never", p.unreadable)
+    finally:
+        path.chmod(0o644)
+
+
+def test_the_refusal_line_in_its_current_wording_is_told_to_you_in_plain_words():
+    from wingman.lanes import NEEDS_CURSOR
+    from wingman.live.words import reason
+
+    assert reason("not done: " + NEEDS_CURSOR.format(how="key by hid_keys")) == (
+        "it needs your cursor, and cursor use is set to Never in Settings")
