@@ -72,6 +72,10 @@ class ModelError(RuntimeError):
 
 
 TRANSIENT = {408, 409, 429, 500, 502, 503, 504, 529}
+# Send errors that mean the request never reached the provider whole (no connection, or it was not all written):
+# anything else on send (a read timeout, a dropped connection while waiting) may come after the provider took it.
+NOT_SENT = (httpx.ConnectError, httpx.ConnectTimeout, httpx.PoolTimeout, httpx.UnsupportedProtocol,
+            httpx.WriteError, httpx.WriteTimeout)
 RETRY_WAIT = 1.0      # seconds before the one retry of a cloud call (a retry-after header wins, up to RETRY_MAX)
 RETRY_MAX = 10.0
 
@@ -266,6 +270,8 @@ class _HttpClient:
                 # answered: the server took the request; a call cut short by a cancel before its headers may have
                 # been read by the provider all the same, so it is charged its estimate too
                 ledger.settle(ticket, usage, answered=bool(seen.get("answered")) or error is None)
+                for _ in range(seen.get("taken", 0)):  # an attempt lost after it was sent may be billed too
+                    ledger.charge(None, ticket.input_tokens, ticket.profile, ticket.role)
                 if not self.own_backoff and not (cancel is not None and cancel.is_set() and error is None):
                     health.after(self, error)
 
@@ -339,7 +345,9 @@ class _HttpClient:
             if old in payload:
                 payload[new] = payload.pop(old)
 
-    def _open(self, url: str, payload: dict, sockets: list | None = None) -> httpx.Response:
+    def _open(self, url: str, payload: dict, sockets: list | None = None, seen: dict | None = None) -> httpx.Response:
+        """The response, after one retry of a cloud call on a transient failure. seen["taken"] counts attempts that
+        failed after the request was sent (the provider may have taken and billed them)."""
         def trace(event: str, info: dict) -> None:
             if event == "connection.connect_tcp.complete" and sockets is not None:
                 sockets.append(info["return_value"].get_extra_info("socket"))
@@ -360,6 +368,8 @@ class _HttpClient:
             except httpx.HTTPError as e:
                 if tls := tls_problem(e, urlsplit(url).hostname or url):  # retrying cannot change the certificate
                     raise ModelError(f"{self.profile.name}: {tls}") from e
+                if seen is not None and not isinstance(e, NOT_SENT):
+                    seen["taken"] = seen.get("taken", 0) + 1
                 if not retried:
                     retried = True
                     time.sleep(RETRY_WAIT)
@@ -407,7 +417,7 @@ class _HttpClient:
         def work() -> None:
             r = None
             try:
-                r = self._open(url, payload, sockets)
+                r = self._open(url, payload, sockets, seen)
                 if seen is not None:
                     seen["answered"] = True
                 ctype = r.headers.get("content-type", "")

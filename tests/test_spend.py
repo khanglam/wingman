@@ -771,3 +771,44 @@ def test_a_call_cut_short_with_thinking_off_is_charged_the_text_it_sent_and_a_li
     # and what was reported so far wins when it is larger
     usage = Usage(input_tokens=10, output_tokens=600, final=False, received_chars=35, may_think=False)
     assert Spend(profile).charge(usage) == pytest.approx((10 * 1.0 + 600 * 4.0) / 1e6)
+
+
+def _fails_then(error, then):
+    tries = []
+
+    def handler(request):
+        tries.append(request)
+        if len(tries) == 1:
+            raise error
+        return then
+
+    return tries, httpx.MockTransport(handler)
+
+
+def test_a_retry_after_the_request_was_sent_charges_the_lost_attempt_too():
+    # a read timeout after the request went out: the provider may have taken (and billed) it
+    tries, t = _fails_then(httpx.ReadTimeout("no reply in time"), answer(usage=(1000, 10)))
+    assert "".join(make_client(HOSTED, t).stream("s", "u")) == "ok"
+    ledger = spend.ledger()
+    assert len(tries) == 2 and ledger.calls == 2 and ledger.estimated == 1
+    lost = (spend.request_tokens("s", "u") * 1.0 + 100 * 4.0) / 1e6  # its request and whole output cap
+    assert ledger.total == pytest.approx((1000 * 1.0 + 10 * 4.0) / 1e6 + lost)
+    assert ledger.reserved() == 0
+
+
+def test_a_retry_after_the_connection_never_opened_charges_only_the_call_that_went_through():
+    tries, t = _fails_then(httpx.ConnectError("no route"), answer(usage=(1000, 10)))
+    assert "".join(make_client(HOSTED, t).stream("s", "u")) == "ok"
+    ledger = spend.ledger()
+    assert len(tries) == 2 and ledger.calls == 1 and ledger.estimated == 0
+    assert ledger.total == pytest.approx((1000 * 1.0 + 10 * 4.0) / 1e6)
+
+
+def test_both_attempts_lost_after_sending_are_both_charged():
+    def handler(request):
+        raise httpx.RemoteProtocolError("server disconnected without sending a response")
+
+    with pytest.raises(ModelError):
+        "".join(make_client(HOSTED, httpx.MockTransport(handler)).stream("s", "u"))
+    ledger = spend.ledger()
+    assert ledger.calls == 2 and ledger.reserved() == 0
