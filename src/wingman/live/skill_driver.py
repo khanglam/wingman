@@ -27,7 +27,6 @@ from wingman.live.protocol import step_elements
 from wingman.live.timeline import plain
 from wingman.models import thinking_of
 from wingman.perception import Observation
-from wingman.practice import Trial
 from wingman.routines import API_DOC
 from wingman.runner import resolve, succeeded
 from wingman.skills import (Skill, SkillRunResult, SkillStore, has_specific_values, macro_targets, normalize,
@@ -113,7 +112,6 @@ class Task:
     corrected: bool = False               # you redirected it mid-task: the steps don't match one request
     method: str = ""                      # what did the work last: "step" | "macro" | "routine"
     skill_runs: dict = field(default_factory=dict)  # skill name -> [all ok, seconds]
-    skill_scores: dict = field(default_factory=dict)  # skill name -> (value, label) its run reported with w.score()
     automate_tried: bool = False
     routine_attempts: int = 0
     candidate: tuple | None = None        # (code, world, goal, seconds) of a routine that says it finished
@@ -454,9 +452,6 @@ class SkillDriver:
             if fixed is not None:
                 self.session.log(f"💾 repaired skill {fixed.name} (v{fixed.version}; the previous version is kept)")
                 task.skill_runs[fixed.name] = [True, routine_seconds]
-                task.skill_scores.pop(fixed.name, None)
-                if world.scores:
-                    task.skill_scores[fixed.name] = world.scores[-1]
             task.candidate = None
         if task.candidate is not None and self._trusted(task, success) and self.skills is not None and self._learning:
             code, world, goal, routine_seconds = task.candidate
@@ -469,15 +464,11 @@ class SkillDriver:
                                            setup=task.setup if task.setup_state == "done" else ""))
             self.session.log(f"💾 saved skill {saved.name} (routine)")
             task.skill_runs[saved.name] = [True, routine_seconds]
-            if world.scores:
-                task.skill_scores[saved.name] = world.scores[-1]
             name = to_name = saved.name
         if self.skills is not None and self._learning:
             for skill, (ok, secs) in task.skill_runs.items():
                 worked = ok and self._trusted(task, success)
                 record = self.skills.record_run(skill, worked, secs)
-                if worked and skill in task.skill_scores:
-                    self.skills.record_score(skill, *task.skill_scores[skill])
                 if worked:  # a skill from before these were recorded keeps the setup and window that worked
                     self.skills.remember(skill, task.setup if task.setup_state == "done" else "", task.window,
                                          task.site)
@@ -1224,55 +1215,11 @@ class SkillDriver:
             task.used_skills.append(skill.name)
         ok, secs = task.skill_runs.get(skill.name, [True, 0.0])
         task.skill_runs[skill.name] = [ok and result.success, secs + result.seconds]
-        if world.scores:
-            task.skill_scores[skill.name] = world.scores[-1]
         task.activity = world.activity_line() if skill.kind == "routine" else ""
         line = f"ran skill {skill.name} -> {result.describe()}"
         sess.recent.append(line)
         sess.log(f"⚡ {line}  ({result.seconds:.1f}s, {result.actions} actions)")
         return max(result.actions, 1) + self._repair_saved(skill, result, world)
-
-    def trial(self, skill: Skill, request: str = "") -> Trial:
-        """One run of a skill version for practice: run as a saved skill runs, then checked from the screen. No
-        repair, no stepping on after it, nothing learned or counted: practice decides what to keep. The score is
-        the routine's own w.score(); with score_from_screen the verifier may read one off the final screen."""
-        sess = self.session
-        goal = request or skill.request or skill.description
-        self.task = Task(started=sess.clock(), recent_start=len(sess.recent), requests=[goal])
-        sess.cancel.clear()
-        sess.check_covered()
-        world = self.world(memory=dict(skill.memory), label=f"Practising {skill.name}", review=False)
-        screen = app = ""
-        try:
-            result = run_skill(skill, {}, world)
-            sess.recent.append(f"ran skill {skill.name} -> {result.describe()}")
-            unseen = blind(world) if result.success else ""
-            verified = result.success and not unseen and self.verify(
-                f"the skill {skill.name} did it: {result.summary}", world.activity_line())["complete"]
-            halted = result.halted or sess._interrupted()
-            score, label = world.scores[-1] if world.scores else (None, "")
-            if not halted:
-                try:
-                    look = self.world()
-                    screen, app = look.describe(), look.app()
-                except Halt:
-                    halted = True
-            if verified and score is None and screen and self._s.score_from_screen and self.verifier is not None:
-                try:
-                    read = author.read_score(self.verifier, goal, screen, app)
-                except Exception as e:  # noqa: BLE001 - no score this run
-                    sess.log(f"⚠️  could not read the score ({e})")
-                    read = None
-                if read is not None:
-                    score, label = read
-                    sess.log(f"🔎 the screen shows {score:g} {label}")
-        finally:
-            self.task = None
-            sess._status("idle", "")
-        summary = unseen or (result.summary if result.success else result.reason)
-        facts = "\n\n".join(f for f in (loop_rate(world, result.seconds, always=True), world.pixel_report()) if f)
-        return Trial(verified, score, label, summary, result.seconds, list(world.trace), list(world.notes), facts,
-                     screen, app, halted)
 
     def _repair_saved(self, skill: Skill, result: SkillRunResult, world: World) -> int:
         """A saved routine failed through its own fault (gave up, stalled, error, budget). If the task is complete

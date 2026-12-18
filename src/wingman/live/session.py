@@ -24,7 +24,6 @@ import queue
 import re
 import threading
 import time
-from concurrent.futures import Future
 from pathlib import Path
 from typing import Callable
 
@@ -274,13 +273,6 @@ class LiveSession:
         self._run_log = log
         self.pinned_log = log is not None
 
-    def call(self, fn: Callable[[], object]) -> Future:
-        """Run fn on the session's own thread, between tasks (practice runs a skill version this way, so nothing
-        else acts at the same time). Its result, or its exception, arrives in the Future."""
-        future: Future = Future()
-        self.events.put(("call", (fn, future)))
-        return future
-
     def aim(self) -> None:
         """Work in the app you are looking at (not Wingman's own console)."""
         _, pid = self._frontmost()
@@ -410,13 +402,6 @@ class LiveSession:
                 self.brain = payload
                 self.log(f"🔁 brain: {payload.profile.name}")
                 self._status("idle", "")
-            elif kind == "call":
-                fn, future = payload
-                if future.set_running_or_notify_cancel():
-                    try:
-                        future.set_result(fn())
-                    except Exception as e:  # noqa: BLE001 - handed to whoever waits on it
-                        future.set_exception(e)
             elif kind == "resume" and self.demo.active:
                 self.demo.finish("you pressed resume")
             elif kind == "discard" and self.demo.active:

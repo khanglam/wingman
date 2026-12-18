@@ -175,11 +175,6 @@ class Settings:
                                         # doubling intervals up to 10 min (0 = never)
     max_sleep_seconds: float = 120.0    # a routine's w.wait may keep a still screen from counting as stalled this
                                         # long past its last change; waiting for a text never does
-    practice_confirm_runs: int = 2      # `wingman practice` runs each version this many times per round
-    practice_margin: float = 0.0        # `wingman practice` keeps a new version only if it scores more than this
-                                        # above the old one
-    score_from_screen: bool = False     # practice: when a routine reports no score, the verifier may read one
-                                        # number off the final screen (never one that is not shown there)
     skill_max_actions: int = 100_000    # safety valves for one run of a skill (0 = unlimited)
     skill_max_seconds: float = 8 * 3600.0
     live_fps: float = 4.0

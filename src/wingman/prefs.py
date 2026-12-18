@@ -1,7 +1,7 @@
 """Choices you make in the panel and the Settings window, remembered between launches in ~/.wingman/prefs.json.
 Command-line flags still win for that run; a choice left unset (None) falls back to the config file.
 
-`user_settings` is how every entry point loads its settings (live, run, chat, resume, doctor, models, practice): the
+`user_settings` is how every entry point loads its settings (live, run, chat, resume, doctor, models): the
 config file, then the models added and the roles chosen in Settings. Only the benchmark reads the config file alone.
 
 API keys are never stored here: they are in the macOS Keychain (wingman.secrets)."""

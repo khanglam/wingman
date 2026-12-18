@@ -1,4 +1,4 @@
-"""wingman run "goal" | chat | live | resume | skills | practice | apps | lessons | notebook | watch | bench | doctor |
+"""wingman run "goal" | chat | live | resume | skills | apps | lessons | notebook | watch | bench | doctor |
 models"""
 
 from __future__ import annotations
@@ -79,19 +79,6 @@ def build_parser() -> argparse.ArgumentParser:
     sk.add_argument("op", nargs="?", choices=["list", "show", "rm", "rollback"], default="list")
     sk.add_argument("name", nargs="?")
     sk.add_argument("--config", type=Path)
-    pr = sub.add_parser("practice", help="let a saved routine get better against its own score (w.score): each "
-                                         "round the coder changes one thing, and a version is kept only if it "
-                                         "scores higher")
-    pr.add_argument("skill")
-    pr.add_argument("--rounds", type=int, default=5, help="rounds at most (it stops after 2 without a better version)")
-    pr.add_argument("--request", help="what each run is checked against (default: the request it was learned from)")
-    pr.add_argument("--confirm-runs", type=int, help="runs of each version per round, compared on average (default: "
-                                                    "the practice_confirm_runs setting, 2)")
-    pr.add_argument("--margin", type=float, help="how much higher a new version must score (default: the "
-                                                 "practice_margin setting, 0)")
-    pr.add_argument("--timeout", type=float, default=900.0, help="seconds per run before it is stopped")
-    pr.add_argument("--coder", help="coder model profile for this run")
-    pr.add_argument("--config", type=Path)
     return ap
 
 
@@ -291,7 +278,7 @@ def cmd_models(args) -> int:
 
 def cmd_skills(args) -> int:
     from wingman.author import describe_step
-    from wingman.skills import SkillStore, score_history, version_history
+    from wingman.skills import SkillStore, version_history
 
     store = SkillStore(load_settings(args.config).home)
     if args.op in ("show", "rm", "rollback") and not args.name:
@@ -332,10 +319,6 @@ def cmd_skills(args) -> int:
             print(f"{i:>3}. {describe_step(step)}")
         if skill.memory:
             print(f"memory: {skill.memory}")
-        if skill.scores:
-            print("scores (oldest first):")
-            for line in score_history(skill):
-                print(f"   {line}")
         if skill.kind == "routine":
             print(f"code (v{skill.version}):")
             print(skill.code.rstrip())
@@ -349,61 +332,6 @@ def cmd_skills(args) -> int:
         params = ", ".join(f"{k}={v!r}" for k, v in skill.params.items())
         state = ("" if skill.enabled else "  DISABLED") + ("  (this exact request only)" if skill.exact_only else "")
         print(f"{skill.name:<28} {skill.kind:<8} {skill.app or 'any app':<16} {skill.record():<20} {params}{state}")
-    return 0
-
-
-def cmd_practice(args, make_agent=None, log=print) -> int:
-    from wingman.memory import RunLog
-    from wingman.practice import practice
-    from wingman.runs import run_dir
-    from wingman.skills import SkillStore, score_history
-
-    s = _user_settings(args)
-    if args.coder:
-        s.profile(args.coder)
-        s.coder_model = args.coder
-    s.validate()
-    store = SkillStore(s.home)
-    skill = store.get(args.skill)
-    if skill is None:
-        print(f"wingman: no skill named {args.skill!r}", file=sys.stderr)
-        return 1
-    if skill.kind != "routine":
-        print(f"wingman: {skill.name} is a {skill.kind}; only routines can practise", file=sys.stderr)
-        return 2
-    confirm = None
-    if make_agent is None:
-        from wingman.live.headless import HeadlessAgent as make_agent
-        from wingman.safety import ask_dialog as confirm
-    agent = make_agent(s, confirm=confirm, log=log, watch=False)
-    coder = agent.session.skills.coder
-    if coder is None:
-        agent.close()
-        print("wingman: practice needs a coder model (coder_model or deliberate_model)", file=sys.stderr)
-        return 2
-    folder = run_dir(s.home / "runs", f"practice {skill.name}", max(s.keep_runs, 1))
-    run_log = RunLog(folder / "run.jsonl")
-    agent.session.run_log, agent.session.pinned_log = run_log, True  # the runs' verdicts go to the same log
-    if skill.app:
-        log(f"🏋️  practising {skill.name} in {skill.app}: bring it to the front with the page where it starts")
-    try:
-        result = practice(store, skill.name,
-                          lambda version: agent.trial(version, args.request or "", args.timeout, skill.app or None),
-                          coder, rounds=args.rounds, request=args.request or "",
-                          confirm_runs=s.practice_confirm_runs if args.confirm_runs is None else args.confirm_runs,
-                          margin=s.practice_margin if args.margin is None else args.margin, log=log,
-                          deep=getattr(agent.session.skills, "coder_deep", None), deep_after=s.coder_deep_after,
-                          record=run_log.write)
-    except KeyboardInterrupt:
-        agent.session.stop_task()
-        return 130
-    finally:
-        agent.close()
-    after = store.get(skill.name) or skill
-    log(f"🏁 {result.ended}: {after.name} is at v{after.version} (it started at v{result.start_version})")
-    for line in score_history(after):
-        log(f"   {line}")
-    log(f"candidates and their scores: {run_log.path}")
     return 0
 
 
@@ -609,7 +537,7 @@ def main(argv: list[str] | None = None) -> int:
                 "models": cmd_models, "skills": cmd_skills, "apps": cmd_apps, "lessons": cmd_lessons,
                 "notebook": cmd_notebook, "resume": cmd_resume,
                 "watch": cmd_watch,
-                "bench": cmd_bench, "practice": cmd_practice}[args.cmd](args)
+                "bench": cmd_bench}[args.cmd](args)
     except (KeyError, ValueError, FileNotFoundError, RuntimeError) as e:
         print(f"wingman: {e}", file=sys.stderr)
         return 2

@@ -106,7 +106,6 @@ w.wait_change(timeout=3) -> bool     waits until the screen changes (compared wi
                                      before your last action), then until it is still; False if nothing changed
 w.wait_for("text", timeout=5) -> bool
 w.note("what I see")                 write down what you observe (helps fix the program if it fails)
-w.score(12, "catches")               the number this run achieved, as the screen shows it (higher is better)
 w.progress("why")                    say it is progressing when the screen does not show it (else 8 actions that
                                      change nothing, or 20 s of an unchanged screen, stop it as stalled)
 w.done("what the screen shows")      end successfully; ONLY when the screen shows the goal is reached
@@ -330,7 +329,6 @@ class RoutineAPI:
     def pixel(self, x, y): return self._call("pixel", x, y)
     def pixels(self, x, y, w, h): return self._call("pixels", x, y, w, h)
     def note(self, text): return self._call("note", text)
-    def score(self, value, what="score"): return self._call("score", value, what)
     def progress(self, reason=""): return self._call("progress", reason)
     def done(self, summary="done"): return self._call("done", summary)
     def fail(self, reason="could not finish"): return self._call("fail", reason)

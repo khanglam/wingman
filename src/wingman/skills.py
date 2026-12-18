@@ -33,7 +33,6 @@ NOTHING_DONE = ("the screen already showed a finished state before your program 
 DISABLE_AFTER = 3
 BACKFILL_CACHE = "skills-site-backfill.json"  # in the home: the run logs last read for sites, and what stayed unknown
 HISTORY_KEEP = 3
-SCORES_KEEP = 20
 _PARAM = re.compile(r"\{(\w+)\}")
 _WORD = re.compile(r"[a-z0-9]+")
 _STOPWORDS = {"a", "an", "the", "to", "in", "on", "of", "for", "and", "with", "my", "me", "it", "please", "then",
@@ -52,7 +51,6 @@ class Skill:
     steps: list = field(default_factory=list)    # macro: {"action": {...}, "target": Locator dict or None}
     memory: dict = field(default_factory=dict)   # kept between runs (World.memory)
     history: list = field(default_factory=list)  # routine: the last few replaced versions, for a rollback
-    scores: list = field(default_factory=list)   # what its runs reported with w.score(): value, label, version, when
     exact_only: bool = False  # a macro with specific values baked in: replayed only for the very request it came from
     # What must be on screen before it replays, recorded when it was learned (files from before have none):
     needs: list | None = None  # [{"text", "role"}] it looks for and that were on screen then; None = not recorded
@@ -338,7 +336,6 @@ class SkillStore:
                 skill.runs, skill.successes, skill.total_seconds = old.runs, old.successes, old.total_seconds
                 skill.memory = skill.memory or old.memory
                 skill.history = list(old.history)
-                skill.scores = list(old.scores) + list(skill.scores)
                 if old.kind == "routine" and old.code and old.code != skill.code:
                     skill.history = (skill.history + [{"version": old.version, "code": old.code,
                                                        "replaced": now, "why": "learned again"}])[-HISTORY_KEEP:]
@@ -376,18 +373,6 @@ class SkillStore:
         skill.fail_streak = 0 if success else skill.fail_streak + 1
         skill.total_seconds += max(0.0, seconds)
         skill.updated = time.time()
-        self._write(skill)
-        return skill
-
-    @_locked
-    def record_score(self, name: str, value: float, label: str, version: int | None = None) -> Skill | None:
-        """One run's score, kept with the version that achieved it (the newest SCORES_KEEP)."""
-        skill = self.get(name)
-        if skill is None:
-            return None
-        skill.scores = (skill.scores + [{"value": float(value), "label": label,
-                                         "version": skill.version if version is None else version,
-                                         "when": time.time()}])[-SCORES_KEEP:]
         self._write(skill)
         return skill
 
@@ -558,8 +543,8 @@ class SkillStore:
 
 
 def version_history(skill: Skill) -> list[str]:
-    """Its versions, newest first, each with why it was written: learned, repaired (and the problem), practice
-    (and the change). Only the versions still kept are listed by name."""
+    """Its versions, newest first, each with why it was written: learned, repaired (and the problem). Only the
+    versions still kept are listed by name."""
     reasons = {h.get("version", 0) + 1: h.get("why") or "rewritten" for h in skill.history}
     oldest = min((h.get("version", skill.version) for h in skill.history), default=skill.version)
     lines = []
@@ -569,15 +554,6 @@ def version_history(skill: Skill) -> list[str]:
     if oldest > 1:
         lines.append(f"v1{f'-v{oldest - 1}' if oldest > 2 else ''}: older, not kept")
     return lines
-
-
-def score_history(skill: Skill, limit: int = 10, dates: bool = True) -> list[str]:
-    """Its newest scores, oldest first, one per line: "v3: 12 catches (2026-12-17 14:02)"."""
-    out = []
-    for s in skill.scores[-limit:]:
-        when = time.strftime(" (%Y-%m-%d %H:%M)", time.localtime(s.get("when") or 0)) if dates else ""
-        out.append(f"v{s.get('version')}: {float(s.get('value', 0)):g} {s.get('label') or ''}".rstrip() + when)
-    return out
 
 
 def _original_case(request: str, args: dict) -> dict:

@@ -98,23 +98,6 @@ def test_a_finished_run_that_never_saw_its_colour_is_repaired_before_the_verifie
     assert '"blue" matched 0 of 30 times' in repair
 
 
-def test_practice_trials_get_the_pixel_facts_and_a_blind_run_does_not_count(tmp_path):
-    from wingman.skills import Skill
-
-    sim = Catch(1, SimClock(), balls=2)
-    sess, _, _ = live_session(tmp_path, [], sim, coder=FakeModel([]))
-    sim.clock = sess.clock
-    sess.pixels = sim
-    sess.aim()
-    blind = ('def run(w):\n    w.click(w.find(text="Start")[0])\n    pf = w.find(text="Catch playfield")[0]\n'
-             '    for i in range(40):\n        w.pixels(pf.x - pf.w / 2, pf.y - pf.h / 2, pf.w, pf.h).box("blue")\n'
-             '        w.wait(0.05)\n    w.done("played")\n')
-    t = sess.skills.trial(Skill(name="x", kind="routine", request=sim.request, code=blind))
-    assert not t.verified and 'never saw "blue"' in t.summary
-    assert 'YOUR PIXEL SEARCHES: the regions you captured showed ' in t.facts
-    assert '"blue" matched 0 of 40 times' in t.facts and "LOOP RATE" in t.facts
-
-
 # ---------------------------------------------------------------- 3. the verifier hears what the program did
 
 

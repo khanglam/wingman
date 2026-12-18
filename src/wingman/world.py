@@ -398,7 +398,6 @@ class World:
         # Bounded: a routine may run for hours (only the newest are kept; repairs read the last few dozen)
         self.trace: list[str] = Capped(TRACE_CAP)  # what the skill did, for the log and for repairing a routine
         self.notes: list[str] = Capped(NOTES_CAP)  # what the routine wrote down with w.note(), for a repair
-        self.scores: list[tuple[float, str]] = Capped(NOTES_CAP)  # what it reported with w.score(): (value, what)
         self.guessed: set[str] = set()  # texts the program waits for that were never seen: their waits are short
         # Progress review (set by the session): reviewer(world, elapsed) -> {"progressing", "why"} or None, asked on
         # its own thread every review interval (doubling while it goes well); two "not progressing" in a row stop
@@ -852,15 +851,6 @@ class World:
         self.notes.append(str(text))
         self.trace.append(f"note: {text}")
         getattr(self, "detail", self.log)(f"   · {text}")  # the program's own notes: agent.log only
-
-    def score(self, value, what: str = "score") -> None:
-        """A number this run achieved, higher is better (catches, points): what practice compares versions by."""
-        if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value):
-            raise ValueError(f"w.score needs a number, got {value!r}")
-        what = " ".join(str(what).split())[:40] or "score"
-        self.scores.append((float(value), what))
-        self.trace.append(f"score: {value:g} {what}")
-        self.log(f"   🎯 {value:g} {what}")
 
     def done(self, summary: str = "done") -> None:
         raise Finished(True, str(summary))

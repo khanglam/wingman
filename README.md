@@ -218,7 +218,7 @@ left out (`hidden_models`) and "Show removed models" puts it back. A model that 
 cannot be removed until another takes its place; a
 name is unique across the three, and an older choice of a pulled model (`"ollama:<model>"`) became a list entry.
 Every entry point loads settings the same way (`prefs.user_settings`: the config file, then the models and roles
-chosen in Settings, then that command's flags): `live`, `run`, `chat`, `resume`, `doctor`, `models` and `practice`.
+chosen in Settings, then that command's flags): `live`, `run`, `chat`, `resume`, `doctor`, and `models`.
 Only `bench` reads the config file alone, on purpose, so its results compare the configured models run to run.
 
 To try another model by hand, add a profile to `~/.config/wingman/config.toml` (see `config.example.toml`; a file only
@@ -441,13 +441,6 @@ writes a small read-only check, Wingman runs it every few seconds while it is no
 the "then" part) when it fires. A watcher is set up only when triage says the request asks for one; something to
 do now is never answered with a watcher. `wingman watch` lists them; `wingman watch rm|on|off ID`.
 
-**Practice.** A routine can report how well a run went with `w.score(12, "catches")` (higher is better).
-`wingman practice SKILL [--rounds 5] [--confirm-runs 2]` runs the saved version through the engine, asks the
-coder for a version that changes one thing, runs that the same way, and keeps it only if it scores higher (by
-more than `practice_margin`); otherwise it keeps the old one. It stops after two rounds without a better version.
-Kept versions go through the skill's history, so `wingman skills rollback` undoes them; `wingman skills show
-NAME` lists the scores per version.
-
 More than one Wingman process can run at once (a benchmark while you use the panel): macOS lets only one
 process of a program capture the screen, so later processes capture through a small helper (+1 ms per window
 region, +10 ms per full display, about 0.7 s once at start).
@@ -579,7 +572,7 @@ Everything is under `~/.wingman/`:
 
 | | What | Inspect |
 |---|---|---|
-| `skills/` | saved macros and routines, with their track record, scores, and the last 3 versions of a changed routine; a recorded run whose values cannot be changed (51 × 17) replays only for that exact request | `wingman skills`, `skills show NAME`, `skills rollback NAME`, `skills rm NAME` |
+| `skills/` | saved macros and routines, with their track record and the last 3 versions of a changed routine; a recorded run whose values cannot be changed (51 × 17) replays only for that exact request | `wingman skills`, `skills show NAME`, `skills rollback NAME`, `skills rm NAME` |
 | `lessons.json` | the notebook: short lessons and many more notes per app and site, each with the run and events it came from (see below and "Long tasks") | `wingman lessons` (`--all`, `--forget ID`, `--path`), `wingman notebook` |
 | `strategies.json` | one strategy page per place and kind of goal, every version with the rate it achieved | `wingman notebook` |
 | `ongoing.json` | the state of a long task while it runs (removed when it ends normally) | `wingman resume` |
@@ -711,10 +704,6 @@ Measured on a MacBook Pro M3 Max, 64 GB, macOS 27.2, Qwen4-35B-A3B (q4_K_M, Olla
   (three replies with a plan and no action, then a routine); on the current engine 25 s (type, click, verified)
   with a two-step macro `search_wikipedia(search_term)` learned, which then opened a different article in 6.5 s
   with no step-model call.
-- **Practice on the live catch page, two sessions:** every score it read off the screen matched the page's own.
-  At medium speed the saved version caught 29 of 29 twice (nothing to gain; candidates 28 and 27); at hard speed
-  it caught 33 and then 39 of 42, the candidates 26 and 31. All four candidates were rejected and the skill was
-  left as it was.
 - **Routines on the real pages** (written once, first attempt): tic-tac-toe won the first game in 2.2 s (48 s to
   write); reaction test 10 of 10, 0 false starts, median 76 ms (27 s to write); whack 35 of 35 targets down to
   the 250 ms window, median reaction 117 ms (41 s to write).
@@ -757,11 +746,6 @@ checks them):
   to three times the time of a clean pass.
 - **The benchmark is eight tasks** on pages and apps built or chosen for it; three seeds were run for the everyday
   tasks and two unseen sites were tried. That is not broad coverage.
-- **Practice has not yet produced an improvement.** It has run for real and is safe (it never made a skill worse),
-  but four candidates from the fast coder were all worse than the program the thinking coder wrote first. The same
-  program scored 33 and 39 in two games, so one run per version cannot tell a small gain from luck: practice now
-  runs each version twice and keeps a candidate only if it beats the current average by more than half that
-  version's own spread, and the thinking coder proposes the first candidate. Neither change has run for real yet.
 - **Not yet acted in a real run** (`docs/experiments.md` has no run where they did): watchers, the no-stepping
   rule for real-time tasks, the blind-run check, the setup before a routine or a saved skill and the guard on your
   own page, exact-request-only macros, the "already done" and "answered" outcomes, the settle wait before a

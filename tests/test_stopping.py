@@ -185,7 +185,9 @@ def test_a_request_the_session_never_takes_up_is_an_error_not_a_quiet_finish(tmp
     a, _ = agent(tmp_path, [], FakeModel([]), FakeModel(answers))
     busy = threading.Event()
     try:
-        a.session.call(lambda: busy.wait(10))  # the session thread is stuck in something
+        stuck = threading.Event()
+        a.session.tick = lambda timeout: stuck.set() or busy.wait(10)  # the session thread is stuck in something
+        assert stuck.wait(2)
         with pytest.raises(headless.HeadlessError, match="did not take up the request within 0s: the previous task"):
             a.run("press Add once", timeout=5)
     finally:
