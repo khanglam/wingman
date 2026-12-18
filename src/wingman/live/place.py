@@ -431,8 +431,9 @@ class PlaceParts:
             self.target_pid = pid
         self._find_new_place(pid, before.get(pid) or {}, outcome, launched=pid not in before)
 
-    def _place_snapshot(self, pid: int | None) -> dict:
-        """The app's window numbers and each window's tabs (by element), before an action that may open one."""
+    def _place_snapshot(self, pid: int | None, only: int | None = None) -> dict:
+        """The app's window numbers and each window's tabs (by element; only window `only`'s when given), before
+        an action that may open one."""
         if pid is None or self.desktop is None:
             return {}
         try:
@@ -441,7 +442,7 @@ class PlaceParts:
             return {}
         tabs = {}
         if self._is_browser(pid):
-            for w in windows:
+            for w in windows if only is None else [w for w in windows if w.number == only]:
                 try:
                     tabs[w.number] = [t.ref for t in self.desktop.tabs(pid, w.number) or []]
                 except Exception:  # noqa: BLE001
@@ -574,7 +575,7 @@ class PlaceParts:
             return {"running": {n.lower() for n in self._app_names()[0]}}
         if ww.pid is None or ww.withheld:
             return None
-        return self._place_snapshot(ww.pid)
+        return self._place_snapshot(ww.pid, only=ww.number)
 
     def _browsers_snapshot(self) -> dict:
         """pid -> _place_snapshot, for every running browser."""

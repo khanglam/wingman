@@ -303,7 +303,9 @@ class TaskSession:
     def after_setup(self) -> None:
         """The setup was confirmed: work where it left the screen. The app is the one its last open_app / open_url
         moved to (else the same one), the window that app's front window now (the new tab or window); say so."""
-        self._announce_target("where the setup left it")
+        if not self._announce_target("where the setup left it"):  # the window in front is one of his
+            self._ask_for_a_window(f"The {self._app_name() or 'app'} window in front is one of yours, so I am not "
+                                   "working in it. Open the page there in a new tab and say resume.", "which window")
 
     def _guard(self, action: Action, target: Element | None, obs: Observation) -> str:
         """Why an action must not run, or "": for every task, nothing goes to his other windows or the tabs he had
@@ -525,7 +527,7 @@ class TaskSession:
             pid = next((p for n, p in self.windows.running() if n == app), None)
             if pid is not None and pid != self.target_pid:
                 self.target_pid = pid
-                self._announce_target("resumed")
+                self._announce_target("resumed", consented=True)  # he resumed it: where it left off
         self._resume_saved = None
 
     def compact_history(self, summary: str, keep: int) -> None:
