@@ -232,8 +232,8 @@ Results in `eval/results/<date>-uat/`; each failure becomes a bug below with its
 
 ## Open bugs
 
-From UAT round 1 (most damaging first). U2 to U5 fixed on `wip/uat-fixes`, reviewed (2026-12-18: fine to merge,
-second round under way with the merge of main):
+From UAT round 1 (most damaging first). U2 to U7 are merged to local main (2026-12-18, 1647 passed); the second
+round of fixes has not had its own independent read yet (it goes into the review of the combined result):
 - Review of the fixes: opening a page can report success with no new tab and then act in a tab that was already
   open; with no browser of its own the task follows the page into his browser; redirects and non-web addresses
   always fail after 8 s; the consent dialog can block for 60 s mid-task; a config-file "never" is lost in the
@@ -248,21 +248,22 @@ second round under way with the merge of main):
   picks Calculator's Mode button
 - [~] U1 A request naming an app takes over that app's existing window, including his documents
       (`engine_task._resolve_target`); with the working-window work
-- [~] U2 `wingman run` and `bench` ignore Cursor use "Never" (only the panel applies it)
-- [~] U3 `open_url` lands in whichever browser instance macOS picks when two are running, then acts in the first
+- [x] U2 `wingman run` and `bench` ignore Cursor use "Never" (only the panel applies it)
+- [x] U3 `open_url` lands in whichever browser instance macOS picks when two are running, then acts in the first
       one found; also B8 (no scheme)
-- [~] U4 A headless run cannot see an app launched during the task
-- [~] U5 Half the local Planner's passes (49 of 99) were only the check line with no action; the prefill is the
+- [x] U4 A headless run cannot see an app launched during the task
+- [x] U5 Half the local Planner's passes (49 of 99) were only the check line with no action; the prefill is the
       suspect. It was measured on whether the line appears, not on whether an action follows
-- [~] U6 It re-proposes actions that were just refused; gets stuck on an app's leftover state (Calculator in
+- [x] U6 It re-proposes actions that were just refused; gets stuck on an app's leftover state (Calculator in
       another mode)
-- [~] U7 A false "the app's window is covered" warning
+- [x] U7 A false "the app's window is covered" warning
 - [ ] U8 "Done" messages are raw element dumps (`StaticText label="Input" value="1,813"`)
 - [ ] U9 Panel: "Next" rows cut off with "…"; "Said:" and "Answered:" repeat one line; the last task's context
       shows in the next task's first check line
 - [!] U10 `wingman run` cannot take "try again" after a stop (the process exits). Khang's call: it would change
       the command from "one request, then exit" to staying open for follow-ups after a failure
-- [ ] The first URL opened in a browser will show a macOS Automation consent dialog once per browser
+- [ ] Browser permission: `wingman doctor --ask-automation` asks for it ahead of time; mid-task nothing is sent
+      without it. Twelve checks need a real browser (listed in the fix report; next UAT round)
 - [ ] No output cap on the local Planner's live replies (a computed cap of 0 reaches Ollama as none); the second
       opinion is forced into JSON though its prompt asks for plain text, so its advice is recorded empty; the
       refusal explanation is cut at 140 characters before the part that says what to do instead
