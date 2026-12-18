@@ -117,7 +117,7 @@ class Outcome:
     # type/set_text: did the field read back equal to the text? None = could not tell (Chrome's Accessibility
     # values lag or freeze for a covered window, secure fields cannot be read, append mode has nothing to check)
     verified: bool | None = None
-    refused: str = ""  # why nothing was tried: "disabled", "read-only" or "dialog" (wait or do something else)
+    refused: str = ""  # why nothing was tried: "disabled", "read-only", "dialog", "foreground" or "active"
 
     @property
     def took_over(self) -> bool:
@@ -133,6 +133,11 @@ class Refused(RuntimeError):
     def __init__(self, outcome: "Outcome"):
         super().__init__(outcome.detail)
         self.outcome = outcome
+
+
+class Yielded(Exception):
+    """Raised by an on_foreground hook to call off a foreground action before anything is done (you are using the
+    mouse or keyboard): the driver returns a refused Outcome ("active") instead of trying another method."""
 
 
 @dataclass
@@ -396,6 +401,8 @@ class Driver:
                         ok = self._do(m, kind, t, text, code, mods, dy, button, count)
                 else:
                     ok = self._do(m, kind, t, text, code, mods, dy, button, count)
+            except Yielded as e:  # the caller called it off before the cursor or keyboard was touched
+                return Outcome(False, kind, detail=str(e), bundle=t.bundle, refused="active")
             except Exception as e:  # noqa: BLE001 - try the next method, report the last error
                 tried.append(f"{m}: {e}")
                 continue

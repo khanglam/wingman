@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import queue
 import time
+from contextlib import nullcontext
 
 from wingman.actions import Action
 from wingman.live import change
@@ -400,8 +401,9 @@ class FramesLoop:
 
     def _cursor_click(self, st, a: Action, read: Read, frame: Frame | None) -> str:
         """A click with no element to press (a canvas, a game): only with the real-cursor switch on and cursor use
-        not Never, never while you are using the mouse or keyboard (it says it waits), said once, and given back
-        the moment you move the mouse or press a key (it never takes it again until you say resume)."""
+        not Never, never while you are using the mouse or keyboard (before it first takes the cursor it says it
+        waits), never on Wingman's own window, said once, and given back the moment you move the mouse or press a
+        key, also between its check and the click (it never takes it again until you say resume)."""
         mode = getattr(self.runner, "mode", "drive")
         if mode == "background":  # cursor use "Never" in Settings wins over the reactive model's switch
             return "not done: it needs your cursor, and cursor use is set to Never in Settings"
@@ -413,30 +415,42 @@ class FramesLoop:
             if frame is None or a.x is None:
                 return "not done: no point to click"
             a = Action("click_at", x=a.x, y=a.y)
+        if mode == "dry_run":
+            return self.runner.run(a, read)
+        checked = self.clock()  # input of yours from here on calls the click off and gives the cursor back
         quiet = getattr(self.control, "user_quiet_for", None)
-        if mode != "dry_run" and quiet is not None and quiet() < CURSOR_QUIET_S:  # never while you are using it
+        if quiet is not None and quiet() < CURSOR_QUIET_S:  # never while you are using it
             if not st.cursor_waiting:
                 st.cursor_waiting = True
                 self.log("🖱 waiting for you to stop using the mouse and keyboard before I use your cursor")
                 self._status("waiting", "for you to stop using the mouse")
             return "not done: waiting for you to stop using the mouse and keyboard"
         st.cursor_waiting = False
-        if mode != "dry_run" and (why := self._on_own_window(st, (float(a.x), float(a.y)))):
+        point = (float(a.x), float(a.y))
+        if why := self._on_own_window(st, point):
             return f"not done: {why}"
-        if st.cursor_at is None and mode != "dry_run":
+        if st.cursor_at is None:
             self.log(f"🖱 Using your cursor for clicks in {read.app or 'this window'}: move the mouse or press a key "
                      "to take it back")
             self.record({"event": "cursor", "stage": "take", "app": read.app})
+
+        def blocked() -> str:
+            """Asked again just before the click (the etiquette's on_foreground hook): the engine's rule is the only
+            one, so the old wait-for-a-quiet-moment-then-click-anyway can never decide."""
+            if getattr(self.control, "last_user_input", 0.0) > checked:
+                return "you used the mouse or keyboard, so I did not click"
+            return self._on_own_window(st, point)
+
         driver = getattr(self.runner.executor, "driver", None)
         if driver is not None:
             driver.background_only = False
         try:
-            outcome = self.runner.run(a, read)
+            with self.foreground.only_if(blocked) if self.foreground is not None else nullcontext():
+                outcome = self.runner.run(a, read)
         finally:
             if driver is not None:
                 driver.background_only = True
-        if mode != "dry_run":
-            st.cursor_at = self.clock()  # Wingman's own events are tagged: anything after this is you
+        st.cursor_at = checked  # Wingman's own events are tagged: any input of yours after the check is you
         return outcome
 
     def own_window_at(self, point: tuple[float, float]) -> str:

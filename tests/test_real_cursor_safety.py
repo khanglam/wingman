@@ -65,3 +65,88 @@ def test_own_windows_are_this_process_visible_windows_under_the_point_and_not_cl
     assert own_windows.own_window_in(infos, (10, 10), pid=9) == "Wingman's panel"
     assert own_windows.own_window_in(infos, (650, 50), pid=9) == "Settings"
     assert own_windows.own_window_in(infos, (700, 50), pid=9) == ""  # the right edge is outside
+
+
+# --- gap 2: one authority for "he is active"
+
+
+def _real_lane_engine():
+    """The engine on the real executor and driver (lanes.Driver, MacExecutor) over a fake backend, with the
+    etiquette's policy as its on_foreground hook, as live/app.py wires it."""
+    from test_lanes import FakeBackend, button
+
+    from wingman.etiquette import ForegroundPolicy
+    from wingman.executor import MacExecutor
+
+    e, st, frame, clicks, logs, records = cursor_engine()
+    policy = ForegroundPolicy(e.control)  # the real 5 s wait-then-go-anyway, unless the engine decides
+    policy.attach(logs.append, lambda state, detail: None)
+    fb = FakeBackend(button())
+    e.runner.executor = MacExecutor(backend=fb, on_foreground=policy.before_foreground)
+    e.runner.mode = "drive"
+    e.foreground = policy
+    return e, st, frame, fb, logs, records
+
+
+def test_his_input_between_the_engines_check_and_the_click_calls_it_off_at_once_and_gives_the_cursor_back():
+    e, st, frame, fb, logs, records = _real_lane_engine()
+    inspect = fb.inspect
+
+    def moves_meanwhile(pid, ref, point, front=True):  # he moves the mouse after the engine's check
+        e.control.last_user_input = time.monotonic()
+        return inspect(pid, ref, point, front)
+
+    fb.inspect = moves_meanwhile
+    started = time.monotonic()
+    out = e._cursor_click(st, Action("click_at", x=10, y=10), Read("Google Chrome", [], pid=42), frame)
+    assert time.monotonic() - started < 1.0  # no wait for a quiet moment
+    assert out.startswith("not done") and "did not click" in out
+    assert not any(c[0] == "hid_click" for c in fb.calls) and not any("anyway" in line for line in logs)
+    assert e._stop_reason(st, lambda: "") == "cursor" and e.cursor_revoked  # given back: only "resume" returns it
+    fb.inspect = inspect
+    e.control.last_user_input = time.monotonic() - 10
+    out = e._cursor_click(st, Action("click_at", x=10, y=10), Read("Google Chrome", [], pid=42), frame)
+    assert "say resume" in out and not any(c[0] == "hid_click" for c in fb.calls)
+
+
+def test_with_him_quiet_the_click_goes_through_the_real_lane_and_any_input_after_the_check_gives_it_back():
+    e, st, frame, fb, logs, records = _real_lane_engine()
+    out = e._cursor_click(st, Action("click_at", x=10, y=10), Read("Google Chrome", [], pid=42), frame)
+    assert out.startswith("ok") and any(c[0] == "hid_click" for c in fb.calls)
+    assert e._stop_reason(st, lambda: "") == ""
+    e.control.last_user_input = st.cursor_at + 0.001  # he moved during the click: after the check, so it is his
+    assert e._stop_reason(st, lambda: "") == "cursor"
+
+
+def test_a_wingman_window_appearing_under_the_point_after_the_check_calls_the_click_off():
+    e, st, frame, fb, logs, records = _real_lane_engine()
+    calls = []
+
+    def appears(point):  # free at the engine's check, the panel there at click time
+        calls.append(point)
+        return "" if len(calls) == 1 else "Wingman"
+
+    e.own_window_at = appears
+    out = e._cursor_click(st, Action("click_at", x=10, y=10), Read("Google Chrome", [], pid=42), frame)
+    assert out.startswith("not done") and "Wingman's own window" in out and len(calls) == 2
+    assert not any(c[0] == "hid_click" for c in fb.calls)
+
+
+def test_the_policy_never_waits_or_goes_ahead_anyway_when_its_caller_decides():
+    import pytest
+
+    from wingman.etiquette import ForegroundPolicy
+    from wingman.lanes import Yielded
+
+    control = Control()
+    control.user_quiet_for = lambda: 0.0  # he never stops
+    now = [0.0]
+    policy = ForegroundPolicy(control, max_wait=5.0, clock=lambda: now[0],
+                              sleep=lambda s: now.__setitem__(0, now[0] + s))
+    with policy.only_if(lambda: "you are using the mouse"):
+        with pytest.raises(Yielded):
+            policy.before_foreground("click", "hid_click")
+    with policy.only_if(lambda: ""):
+        policy.before_foreground("click", "hid_click")  # the caller said it may: no wait of its own
+    assert now[0] == 0.0
+    policy.before_foreground("click", "hid_click")  # other callers keep the bounded wait (within the stretch: none)
