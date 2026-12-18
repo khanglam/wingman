@@ -260,6 +260,9 @@ class Settings:
     # What loading the config file left out or changed (retired settings and profiles, a role naming a model that is
     # gone): said by `wingman doctor` and at start. Not a setting.
     load_notes: list[str] = field(default_factory=list, repr=False, compare=False)
+    # Cursor use as the config file says it, before Settings' choice is applied (cursor is the effective value).
+    # None: these settings were not loaded from a file (cursor is then what they were made with). Not a setting.
+    config_cursor: str | None = field(default=None, repr=False, compare=False)
 
     def profile(self, name: str | None = None) -> ModelProfile:
         name = name or self.default_model
@@ -314,13 +317,29 @@ MODEL_SETTINGS = ("default_model", "live_model", "deliberate_model", "coder_mode
 RETIRED_PROVIDERS = {"mlx-omni"}  # the local audio-hearing brain (Qwen3-Omni through mlx-vlm)
 
 
-def _cursor_use(settings: Settings) -> str:
+def cursor_use(config: str, chosen: str) -> str:
+    """The cursor use in force: "never" when the config file or Settings says never, whichever was changed last."""
+    return "never" if "never" in (config, chosen) else config  # anything else in the file: validate() says so
+
+
+def cursor_source(config: str, chosen: str) -> str:
+    """Where a "never" comes from, in words ("" when cursor use is not never)."""
+    return {(True, True): "the config file and Settings", (True, False): "the config file",
+            (False, True): "Settings"}.get((config == "never", chosen == "never"), "")
+
+
+def _cursor_use(settings: Settings, notes: list[str]) -> str:
     """Cursor use: "never" when the config file or Settings (prefs.json in the home) says never. Read here because
     every way of loading settings comes through load_settings, the benchmark's config-file-only load included: a
-    choice that keeps his real cursor and keyboard out of it must not depend on how Wingman was started."""
+    choice that keeps his real cursor and keyboard out of it must not depend on how Wingman was started. A prefs.json
+    that cannot be read counts as "never" (Prefs.load), and says so."""
     from wingman.prefs import Prefs
 
-    return "never" if "never" in (settings.cursor, Prefs.load(settings.home).cursor) else settings.cursor
+    prefs = Prefs.load(settings.home)
+    if prefs.unreadable:
+        notes.append(prefs.unreadable)
+    settings.config_cursor = settings.cursor
+    return cursor_use(settings.cursor, prefs.cursor)
 
 
 def load_settings(path: Path | None = None) -> Settings:
@@ -342,7 +361,7 @@ def load_settings(path: Path | None = None) -> Settings:
             continue
         raw_models[name] = {**raw_models.get(name, {}), **spec}
 
-    known = {f.name for f in fields(Settings)} - {"models", "load_notes"}
+    known = {f.name for f in fields(Settings)} - {"models", "load_notes", "config_cursor"}
     retired = sorted(RETIRED & set(data))
     for key in retired:  # settings of removed features: an older config file still loads
         data.pop(key)
@@ -361,7 +380,7 @@ def load_settings(path: Path | None = None) -> Settings:
             data.pop(attr)
     settings = Settings(**{k: v for k, v in data.items()})
     settings.home = Path(settings.home).expanduser()
-    settings.cursor = _cursor_use(settings)
+    settings.cursor = _cursor_use(settings, notes)
     settings.models = {name: ModelProfile(name=name, **spec) for name, spec in raw_models.items()}
     settings.load_notes = notes
     settings.validate()

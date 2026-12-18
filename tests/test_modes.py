@@ -232,7 +232,8 @@ def test_cursor_use_dry_run_and_the_marker_are_remembered(tmp_path):
     assert Prefs.load(tmp_path).mode == "dry_run"  # dry run wins over cursor use
     (tmp_path / "prefs.json").write_text('{"cursor": "guide", "ui": "window", "advisor_when": "x"}')
     p = Prefs.load(tmp_path)
-    assert (p.mode, p.advisor_when) == ("drive", "auto")  # never an unknown value; the old "ui" key is ignored
+    assert (p.mode, p.advisor_when) == ("background", "auto")  # never an unknown value; the old "ui" key is ignored
+    assert "'guide'" in p.unreadable  # an unknown cursor use may have meant never: never, and said
 
 
 def test_the_old_background_default_is_reset_once_and_said(tmp_path):
@@ -290,3 +291,63 @@ def test_a_refused_action_says_what_to_do_within_the_part_of_the_line_the_model_
     line = f"[Google Chrome] Pressing cmd+space -> {out}"
     shown = LiveContext(recent=[line]).parts()["recent"]
     assert "do it another way" in shown, shown
+
+
+def test_a_never_in_the_config_file_holds_in_the_panel_whatever_settings_toggles(tmp_path):
+    """The panel's mode at start (app.py) and after each Settings change (apply_mode) once set cursor use from
+    prefs.json alone: toggling cursor use or dry run dropped a config-file "never", and Settings showed "When nothing
+    else works" while never was in force. Either source saying never wins, and Settings says where it comes from."""
+    from wingman.config import load_settings
+    from wingman.prefs import cursor_shown, panel_mode
+
+    config = tmp_path / "config.toml"
+    config.write_text(f'home = "{tmp_path}"\ncursor = "never"\n')
+    s = load_settings(config)
+    prefs = Prefs()  # Settings: "When nothing else works"
+    assert panel_mode(s, prefs, dry_run=False) == "background" and s.cursor == "never"
+    prefs.dry_run = True
+    assert panel_mode(s, prefs, dry_run=False) == "dry_run"
+    prefs.dry_run = False
+    assert panel_mode(s, prefs, dry_run=False) == "background" and s.cursor == "never"  # not dropped by the toggle
+    prefs.cursor = "never"
+    assert panel_mode(s, prefs, dry_run=False) == "background"
+    prefs.cursor = "fallback"
+    assert panel_mode(s, prefs, dry_run=False) == "background" and s.cursor == "never"
+    value, where = cursor_shown(s, prefs)
+    assert value == "never" and "config file" in where
+    assert panel_mode(s, prefs, dry_run=True) == "dry_run"  # --dry-run still wins
+
+    config.write_text(f'home = "{tmp_path}"\n')
+    s = load_settings(config)
+    assert panel_mode(s, Prefs(), dry_run=False) == "drive" and cursor_shown(s, Prefs()) == ("fallback", "")
+    assert panel_mode(s, Prefs(cursor="never"), dry_run=False) == "background" and s.cursor == "never"
+    assert panel_mode(s, Prefs(), dry_run=False) == "drive"  # Settings' own never can be undone in Settings
+    assert cursor_shown(s, Prefs(cursor="never")) == ("never", "")
+
+
+@pytest.mark.parametrize("content", ["{not json", "[1, 2]", '{"models": 3, "cursor": "fallback", "x": {}}', None])
+def test_a_prefs_file_that_cannot_be_read_means_never_and_says_so(tmp_path, content):
+    """A corrupt or unreadable prefs.json silently became "When nothing else works", whatever he had chosen, or
+    raised out of load_settings."""
+    from wingman.config import load_settings
+    from wingman.prefs import cursor_shown
+
+    path = tmp_path / "prefs.json"
+    if content is None:
+        path.write_text('{"cursor": "fallback"}')
+        path.chmod(0)
+    else:
+        path.write_text(content)
+    config = tmp_path / "config.toml"
+    config.write_text(f'home = "{tmp_path}"\n')
+    try:
+        p = Prefs.load(tmp_path)
+        if content is not None and content.startswith('{"models"'):  # a value of the wrong kind: the rest loads
+            assert p.cursor == "fallback" and not p.unreadable
+            return
+        assert p.cursor == "never" and "could not be read" in p.unreadable and p.mode == "background"
+        s = load_settings(config)
+        assert s.cursor == "never" and any("could not be read" in n for n in s.load_notes)
+        assert cursor_shown(s, p) == ("never", p.unreadable)
+    finally:
+        path.chmod(0o644)

@@ -215,7 +215,11 @@ def run_checks(settings, config_path: Path, probes: Probes | None = None) -> lis
         add(Check("Config", None, f"{config_path} does not exist: built-in defaults are used",
                   "copy config.example.toml there to change a setting", "config"))
     for note in getattr(settings, "load_notes", []):  # retired settings and profiles, a role naming a gone model
-        add(Check("Config", None, note, "remove it from the file (the default is used meanwhile)", "config"))
+        if note != prefs.unreadable:
+            add(Check("Config", None, note, "remove it from the file (the default is used meanwhile)", "config"))
+    if prefs.unreadable:
+        add(Check("Prefs", False, prefs.unreadable, "choose cursor use again in Settings, or fix or move the file",
+                  "config"))
     for note in prefs.retired:
         add(Check("Prefs", None, note, "nothing to do: the key is left in the file and does nothing", "config"))
     return checks
