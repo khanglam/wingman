@@ -1109,6 +1109,11 @@ def test_a_cloud_brain_keeps_getting_frames_when_the_window_is_retitled():
     """The page's title changed after the task began: the window it captures is the same one, read fresh."""
     brain, _ = _cloud_run("Results", lambda f: "Results - Google Chrome")
     assert brain.seen
+    # a title with " - " of its own: Quartz has "Cats - YouTube" where Accessibility has "... - Google Chrome"
+    brain, _ = _cloud_run("Cats - YouTube", lambda f: "Cats - YouTube - Google Chrome")
+    assert brain.seen
+    brain, _ = _cloud_run("notes.txt - Edited", lambda f: "notes.txt - Edited")  # an app adding no suffix
+    assert brain.seen
 
 
 def test_a_cloud_brain_keeps_getting_frames_when_the_page_navigates(monkeypatch):

@@ -166,15 +166,16 @@ class _Elements:
     def snapshot(self, window: str | None = "", frame: tuple | None = None) -> tuple[bool, list[Element]]:
         """(fresh, mask), taken together under one lock so a frame is never masked from one read and judged fresh
         from another. fresh: a read in the last ELEMENTS_FRESH_S of the window captured, as it was at the capture:
-        `window` its title then (its own name, _window_name), `frame` its (x, y, w, h). A titled window is matched by
+        `window` its title then as Quartz has it ("Cats - YouTube" for Accessibility's "Cats - YouTube - Google
+        Chrome": the read's title, or that title without the app's suffix), `frame` its (x, y, w, h). A titled window is matched by
         its title; one with no title by its frame, which both sides must know; an unknown window never matches.
         mask: the password fields of the window last read, from its recent reads (one read missing a field keeps
         it); when fresh, that window is the one captured."""
         with self._lock:
             fresh = (self._latest is not None and self.clock() - self._at <= ELEMENTS_FRESH_S
                      and window is not None and self._window is not None
-                     and _window_name(self._window) == _window_name(window)
-                     and (bool(_window_name(window)) or _same_box(self._frame, frame)))
+                     and window.strip() in (self._window.strip(), _window_name(self._window))
+                     and (bool(window.strip()) or _same_box(self._frame, frame)))
             return fresh, self._mask()
 
     def _mask(self) -> list[Element]:
