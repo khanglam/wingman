@@ -1162,3 +1162,78 @@ def test_window_frames_follow_the_window_they_found_by_number(monkeypatch):
     del shown[0]
     shown.append(win(9, "Reaction - Google Chrome"))
     assert wp.window() is None
+
+
+# --- the text brain's screenshots to a cloud model: the same rules as cloud frames
+
+
+def _text_session(tmp_path, cloud=True):
+    from fakes import live_session
+    from wingman.config import ModelProfile
+
+    app = FakeApp(pid=7)
+    sess, brain, logs = live_session(tmp_path, [], app)
+    brain.profile = (ModelProfile(name="cloudy", provider="openai", model="m", vision=True) if cloud else
+                     ModelProfile(name="localish", provider="ollama", model="m", vision=True))
+    sess._grab_window = lambda pid: (Image.new("RGB", (400, 300), (250, 250, 250)), (100, 50, 400, 300))
+    sess.window_frame = lambda pid: (100, 50, 400, 300)  # the focused window (the one read) is the one captured
+    sess.secure_input_pid = lambda: None
+    password = Element(1, "AXTextField", "Password", "", 150, 100, 100, 20, secure=True)
+    button = Element(2, "AXButton", "Sign in", "", 150, 200, 100, 20)
+    return sess, logs, Read("Mail", [password, button], pid=7)
+
+
+def _screen():
+    return SimpleNamespace(image=Image.new("RGB", (800, 600), (10, 200, 10)), points_w=800, points_h=600)
+
+
+def _pixel(img, read, x, y):
+    ix, iy = read.geometry.to_image(x, y)
+    return img.getpixel((int(ix), int(iy)))
+
+
+def test_a_cloud_text_brain_gets_the_window_with_its_password_fields_blacked_out(tmp_path):
+    sess, logs, read = _text_session(tmp_path)
+    img = sess.text.picture(read, _screen())
+    assert img is not None and _pixel(img, read, 200, 110) == (0, 0, 0)  # the password field
+    assert _pixel(img, read, 300, 270) != (0, 0, 0)
+
+
+def test_a_cloud_text_brain_is_never_sent_the_whole_screen(tmp_path):
+    sess, logs, read = _text_session(tmp_path)
+    sess._grab_window = lambda pid: None  # the window cannot be captured
+    assert sess.text.picture(read, _screen()) is None
+    assert logs[-1] == "🔒 not sending this window to cloudy: the window could not be captured, and the whole " \
+                       "screen is never sent"
+
+
+def test_a_cloud_text_brain_is_sent_nothing_while_you_type_or_the_app_holds_secure_input(tmp_path):
+    sess, logs, read = _text_session(tmp_path)
+    sess.control.last_typed = time.monotonic()
+    assert sess.text.picture(read, _screen()) is None and logs[-1].endswith("you are typing")
+    sess.control.last_typed = None
+    sess.secure_input_pid = lambda: 7
+    assert sess.text.picture(read, _screen()) is None and logs[-1].endswith("secure input is on in it)")
+
+
+def test_a_cloud_text_brain_is_sent_nothing_masked_from_a_read_of_another_window(tmp_path):
+    sess, logs, read = _text_session(tmp_path)
+    sess.window_frame = lambda pid: (700, 50, 400, 300)  # the focused window (read) is not the front one captured
+    assert sess.text.picture(read, _screen()) is None
+    assert logs[-1].endswith("cannot read the window it captures to black out password fields")
+
+
+def test_a_cloud_text_brain_hears_once_when_nothing_in_the_window_can_be_masked(tmp_path):
+    sess, logs, read = _text_session(tmp_path)
+    empty = Read("Game", [], pid=7)
+    assert sess.text.picture(empty, _screen()) is not None and sess.text.picture(empty, _screen()) is not None
+    assert len([line for line in logs if "no password field can be blacked out" in line]) == 1
+
+
+def test_a_local_text_brain_is_unaffected(tmp_path):
+    sess, logs, read = _text_session(tmp_path, cloud=False)
+    sess.control.last_typed = time.monotonic()
+    img = sess.text.picture(read, _screen())
+    assert img is not None and _pixel(img, read, 200, 110) != (0, 0, 0)  # nothing masked, as before
+    sess._grab_window = lambda pid: None
+    assert sess.text.picture(read, _screen()) is not None  # the whole-screen fallback, as before
