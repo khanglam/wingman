@@ -120,10 +120,12 @@ def test_the_typed_text_is_on_one_line_shortened_and_never_a_password_fields():
     words = action_words(Action("type", element=1, text=long), None)
     quoted = words.removeprefix("type ").removesuffix(" into")
     assert quoted.startswith("“word word") and quoted.endswith("…”") and len(quoted) <= 62
-    assert action_words(Action("type", text="one\ntwo"), None) == "type “one two” into"
+    assert action_words(Action("type", element=1, text="one\ntwo"), None) == "type “one two” into"
+    assert action_words(Action("type", text="one"), None) == "type into"  # no field known: it may be a password's
     secret = Element(1, "AXTextField", "Password", "", 0, 0, 1, 1, secure=True)
     assert action_words(Action("type", element=1, text="hunter"), secret) == "type into"
-    assert plain_question(Action("type", text="ls"), None, "Terminal") == "I'm about to type “ls” into Terminal. OK?"
+    assert plain_question(Action("type", element=1, text="ls"), None, "Terminal") == \
+        "I'm about to type “ls” into Terminal. OK?"
 
 
 # ---------------------------------------------------------------- F7: typing with no element
@@ -134,7 +136,7 @@ def test_typing_with_no_element_is_judged_by_the_window_with_the_keyboard(tmp_pa
     sess, app, asked = _made(tmp_path, answer=False)
     app.focus = 1  # he clicked into his document
     question, pid, number = sess._gate_question(Action("type", text="hi"), None, _obs(app, 2))
-    assert number == 1 and question == ("I'm about to type “hi” into your open document “Secret plan.txt” in "
+    assert number == 1 and question == ("I'm about to type into your open document “Secret plan.txt” in "
                                         "TextEdit. OK?")
     sess.runner.guard = None  # the gate alone, without the guard behind it
     before = len(app.log)
@@ -200,7 +202,7 @@ def test_reopening_a_closed_tab_always_asks_and_the_tab_it_brings_back_is_his(tm
     sess, chrome, asked = _made_browser(tmp_path)
     before = len(chrome.log)
     sess.runner.run(Action("key", keys="cmd+shift+t"), _obs(chrome, 2))  # in the window the task made
-    assert asked == ["I'm about to reopen a tab you closed in Google Chrome. OK?"]
+    assert asked == ["I'm about to press cmd+shift+t in Google Chrome. OK?"]
     assert ("key", None, "cmd+shift+t") in chrome.log[before:]
     w = chrome.wins[2]
     snap = sess._place_snapshot(chrome.pid, only=2)
@@ -208,9 +210,11 @@ def test_reopening_a_closed_tab_always_asks_and_the_tab_it_brings_back_is_his(tm
     w["selected"] = w["tabs"][-1]
     sess._after_action(Action("key", keys="cmd+shift+t"), "ok", snap)
     assert sess.working.is_his_tab(len(w["tabs"]) - 1, w["selected"])
-    sess.runner.run(Action("key", keys="cmd+shift+t"), _obs(chrome, 2))
-    assert len(asked) == 2  # every time: a yes is never kept for it
     assert sess._gate_question(Action("click", element=1), None, _obs(chrome, 2))[0].startswith("I'm about to")
+    sess.runner.run(Action("key", keys="cmd+shift+t"), _obs(chrome, 2))
+    assert len(asked) == 2  # every time: a yes is never kept for it (a yes naming his tab covers that tab)
+    sess.runner.run(Action("key", keys="cmd+shift+t"), _obs(chrome, 2))
+    assert len(asked) == 3
 
 
 # ---------------------------------------------------------------- F10: "Use its window?" names the window

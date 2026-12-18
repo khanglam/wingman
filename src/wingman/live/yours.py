@@ -15,11 +15,11 @@ window of its own (place._run_own), sent while nothing of his is the target.
 
 from __future__ import annotations
 
-import re
+from functools import lru_cache
 
 from wingman.actions import Action
 from wingman.perception import Element, Observation
-from wingman.safety import action_words, keys_of, needs_confirmation
+from wingman.safety import action_words, keys_of, needs_confirmation, typed_words
 
 # tools that hold nothing of his: changes in their standard windows are not asked about (by bundle id)
 EXEMPT_APPS = frozenset({"com.apple.calculator", "com.apple.Dictionary", "com.apple.Chess"})
@@ -31,19 +31,19 @@ NOT_CHANGES = frozenset({"scroll", "wait", "look", "read", "done", "ask_user", "
 KEY_KINDS = frozenset({"key", "key_down", "key_up", "hold"})
 KEYLESS_KINDS = KEY_KINDS | {"type"}  # with no element: they land in the window that has the keyboard
 HELD_KINDS = frozenset({"key_down", "key_up", "hold"})
-# The one list of commands that act on every window of the app, not only the one with the keyboard: what each does,
-# as words for the question. BEYOND: it acts on other apps or the whole Mac too, so it is always asked about.
-BEYOND = "beyond"
-APP_WIDE_KEYS = {frozenset({"cmd", "q"}): "quit", frozenset({"cmd", "opt", "w"}): "close every window of",
-                 frozenset({"cmd", "h"}): "hide every window of",
-                 frozenset({"cmd", "opt", "m"}): "minimize every window of",
-                 frozenset({"cmd", "opt", "h"}): BEYOND}
-APP_WIDE_MENU = re.compile(r"^(hide others|quit|close all|hide|minimize all|log out|restart|shut down)\b")
-MENU_WORDS = {"hide others": BEYOND, "quit": "quit", "close all": "close every window of",
-              "hide": "hide every window of", "minimize all": "minimize every window of", "log out": BEYOND,
-              "restart": BEYOND, "shut down": BEYOND}
-# keys that are a change wherever they land, asked about every time: reopening a closed tab brings back his tab
-ALWAYS_ASK_KEYS = {frozenset({"cmd", "shift", "t"}): "reopen a tab you closed in"}
+ASKED_KEY_KINDS = KEY_KINDS - {"key_up"}  # a release starts no command
+# The shortcuts and menu items that act only within the window (fail closed): any other key with cmd, ctrl, opt or fn,
+# and any other menu item, may act on every window of the app, other apps or the whole Mac (quit, log out, merge all
+# windows, close the window with tabs of his behind): asked about every time, in every window, the task's own too.
+ARROWS = ("left", "right", "up", "down")
+ALLOWED_KEYS = frozenset([f"cmd+{k}" for k in "acvxzbiufgstlrw0="] + ["cmd+-", "cmd+shift+z", "cmd+shift+s",
+                                                                          "cmd+return"]
+                         + [f"{m}+{a}" for m in ("cmd", "opt", "cmd+shift", "opt+shift") for a in ARROWS])
+ALLOWED_MENU = frozenset({"copy", "paste", "cut", "undo", "redo", "select all", "bold", "italic", "underline", "find",
+                          "save", "save as", "close", "reload", "zoom in", "zoom out", "actual size"})
+MOD_ORDER = ("cmd", "ctrl", "opt", "shift", "fn")
+KEY_ALIASES = {"plus": "=", "minus": "-", "enter": "return"}
+REOPEN = "cmd+shift+t"  # reopens a closed tab: the tab is his (place._after_action)
 MENU_ROLES = {"AXMenuItem", "AXMenuBarItem", "AXMenuButton"}
 FOCUS_TTL_S = 0.25  # which window has the keyboard (and its front tab) is read again after this, or after a decision
 WHY_ASKED = "this window was open before I started, so it may hold your work"
@@ -52,20 +52,47 @@ SHUT = "you said no (or did not answer) in this task, so I change nothing more u
 NO_TASK = "no task is running, so I change nothing"
 
 
-def combo(keys: str | None) -> frozenset:
-    return frozenset(keys_of(keys).split("+"))
+@lru_cache(maxsize=512)
+def key_spec(keys: str | None) -> str | None:
+    """A key combination in one spelling ("Option + Command+Left" -> "cmd+opt+left"); None when it cannot be read."""
+    k = keys_of(keys)
+    k = k[:-2] + "+plus" if k.endswith("++") else ("plus" if k == "+" else k)
+    parts = k.split("+")
+    mods = [p for p in parts if p in MOD_ORDER]
+    rest = [KEY_ALIASES.get(p, p) for p in parts if p not in MOD_ORDER]
+    if not k or "" in parts or len(rest) > 1 or len(set(mods)) != len(mods):
+        return None
+    return "+".join([m for m in MOD_ORDER if m in mods] + rest)
 
 
-def app_wide(action: Action, target: Element | None) -> str:
-    """What `action` does to every window of its app, as words for the question ("quit", "close every window of"),
-    BEYOND when it acts on other apps or the whole Mac too, or "" when it is not one of APP_WIDE_KEYS / APP_WIDE_MENU
-    (a key with no element, or a menu item by its label)."""
-    if action.kind in KEY_KINDS:  # a shortcut acts on the app whatever element it is aimed at
-        return APP_WIDE_KEYS.get(combo(action.keys), "")
-    if target is not None and target.role in MENU_ROLES and action.kind not in NOT_CHANGES:
-        m = APP_WIDE_MENU.match(" ".join((target.label or "").split()).lower())
-        return MENU_WORDS[m.group(1)] if m else ""
-    return ""
+@lru_cache(maxsize=512)
+def asked_shortcut(keys: str | None) -> str:
+    """The shortcut as he'd read it when it is not on ALLOWED_KEYS ("" for a plain key or an allowed one)."""
+    spec = key_spec(keys)
+    if spec is None:
+        return " ".join((keys or "").split())[:30] or "an unknown key"
+    return spec if {"cmd", "ctrl", "opt", "fn"} & set(spec.split("+")) and spec not in ALLOWED_KEYS else ""
+
+
+def menu_items(action: Action, target: Element | None) -> list[str]:
+    """The menu items `action` chooses, by label on one line ([] for none): a select chooses action.text (and the item
+    it is on, unless that is a menu-bar item); a click on a menu-bar item only opens its menu."""
+    if target is None or target.role not in MENU_ROLES or action.kind in NOT_CHANGES:
+        return []
+    labels = [action.text] if action.kind == "select" and action.text else []
+    if target.role != "AXMenuBarItem" or not (labels or action.kind == "click"):
+        labels.append(target.label or "")
+    return [" ".join(label.split()) for label in labels]
+
+
+def plain_item(label: str) -> str:
+    return label.lower().rstrip(".… ")
+
+
+def asked_menu(action: Action, target: Element | None) -> str:
+    """The first menu item `action` chooses that is not on ALLOWED_MENU ("" when none)."""
+    return next(((label[:60] or "an unnamed item") for label in menu_items(action, target)
+                 if plain_item(label) not in ALLOWED_MENU), "")
 
 
 def changes(action: Action, target: Element | None) -> str:
@@ -234,15 +261,14 @@ class YoursParts:
         known = bool(ww.task_tabs) or ww.task_tab is not None
         return known and not ww.is_task_tab(*front)
 
-    def _wholly_exempt(self, pid: int | None, number) -> bool:
-        """Window `number` may be changed as a whole (an app-wide command): exempt, and in a browser, not by a yes
-        (a yes covers one tab) and with no tab of his in it."""
+    def _closes_his_tab(self, action: Action, target: Element | None, pid: int | None, number) -> bool:
+        """cmd+w or Close in the browser window the task made while a tab of his is in it (in front or behind)."""
         ww = self.working
-        if not self._is_browser(pid):
-            return self._exempt(pid, number)
-        if number not in ww.made and number not in ww.appeared and number not in ww.pointed:
+        if number is None or number != ww.number or number not in ww.made or not ww.his_tabs:
             return False
-        return number != ww.number or ww.his_tabs == []
+        closes = key_spec(action.keys) == "cmd+w" if action.kind in ASKED_KEY_KINDS else \
+            "close" in map(plain_item, menu_items(action, target))
+        return closes and self._is_browser(pid)
 
     # --- the gate
 
@@ -275,35 +301,23 @@ class YoursParts:
             return "", None, None
         ww = self.working
         pid = obs.pid if obs.pid is not None else self.target_pid
-        if action.kind in KEY_KINDS and (always := ALWAYS_ASK_KEYS.get(combo(action.keys))):
-            return f"I'm about to {always} {self._app_of(pid, obs)}. OK?", pid, None
-        if wide := app_wide(action, target):
-            return self._wide_question(wide, pid, obs)
         number = self._landing(action, target, obs, pid)
         if number is not None and number in ww.refused:
             return "refused", pid, number
-        if number is not None and self._exempt(pid, number, held=self._fast(action)):
+        exempt = number is not None and self._exempt(pid, number, held=self._fast(action))
+        app = self._app_of(pid, obs)
+        keys = asked_shortcut(action.keys) if action.kind in ASKED_KEY_KINDS else ""
+        menu = "" if keys else asked_menu(action, target)
+        if keys or menu:
+            item = f"press {keys}" if keys else f"choose “{menu}” from a menu"
+            # asked every time; a yes covers his window (when it is his), never the command
+            return (f"I'm about to {item} in {app}. OK?", pid, None) if exempt else \
+                (f"I'm about to {item} in your open {self._what(pid, number)} in {app}. OK?", pid, number)
+        if exempt and self._closes_his_tab(action, target, pid, number):
+            return f"I'm about to close a tab in my {app} window, which has a tab of yours. OK?", pid, None
+        if exempt:
             return "", pid, number
-        return f"I'm about to {verb} your open {self._what(pid, number)} in {self._app_of(pid, obs)}. OK?", pid, number
-
-    def _wide_question(self, wide: str, pid: int | None, obs: Observation) -> tuple[str, int | None, object]:
-        """An app-wide command lands on every window of the app: unasked only when every one is the task's own (or
-        exempt as a whole); a window list that cannot be read, or a command that acts beyond the app, asks."""
-        ww, app = self.working, self._app_of(pid, obs)
-        if wide == BEYOND:
-            return (f"I'm about to do something that acts on your other apps too, from {app}, and they may hold your "
-                    "work. OK?"), pid, None
-        try:
-            numbers = [w.number for w in self.desktop.windows(pid)] if pid is not None else []
-        except Exception:  # noqa: BLE001 - cannot be told: asked
-            numbers = []
-        if any(n in ww.refused for n in numbers):
-            return "refused", pid, None
-        if numbers and all(self._wholly_exempt(pid, n) for n in numbers):
-            return "", pid, None
-        if not numbers:
-            return f"I'm about to {wide} {app}, and I can't tell which of its windows are yours. OK?", pid, None
-        return f"I'm about to {wide} {app}, which has windows of yours open. OK?", pid, None
+        return f"I'm about to {verb} your open {self._what(pid, number)} in {app}. OK?", pid, number
 
     def _what(self, pid: int | None, number) -> str:
         """"page", "document" or "window" (told by what it has, never by reading it), with its title when the app has
@@ -346,7 +360,8 @@ class YoursParts:
             return "you said no to changes in that window in this task"
         risky = needs_confirmation(action, target, getattr(self.runner, "confirm_mode", "risky"))
         asked_tab = self._front_tab(pid, number)
-        self.log(f"✋ {question}")
+        typed = typed_words(action.text) if action.kind == "type" and action.text else ""
+        self.log(f"✋ {question.replace(typed, '…') if typed else question}")  # never what it types
         answer = self.runner.confirm(question, WHY_ASKED + (f"; and {risky}" if risky else ""))
         self._forget_now()
         if answer and self.task_active:

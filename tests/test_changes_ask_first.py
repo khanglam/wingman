@@ -7,6 +7,7 @@ import pytest
 
 from test_working_window import TabRef, Windows, multi_session, run, session  # noqa: F401
 from wingman.actions import Action
+from wingman.live.yours import asked_shortcut
 from wingman.perception import Element, Geometry
 
 QUESTION = "I'm about to type “hi” into your open document in TextEdit. OK?"
@@ -83,6 +84,8 @@ def test_every_action_but_reading_scrolling_and_waiting_is_a_change_asked_about_
     assert asked == []  # reading it asked nothing
     _in_task(sess)
     out = sess.runner.run(action, _obs(app))
+    if action.kind == "key" and asked_shortcut(action.keys):
+        verb = f"press {asked_shortcut(action.keys)} in"  # off yours.ALLOWED_KEYS: named as it is
     assert asked == [f"I'm about to {verb} your open document in TextEdit. OK?"], out  # one card, risky or not
     assert not out.startswith("not done: he said no")  # yes: it went on (to the executor and its other checks)
     sess.runner.run(Action("type", element=1, text="more"), _obs(app))
@@ -328,7 +331,7 @@ def test_the_engines_own_new_window_command_passes_but_the_same_key_from_a_brain
     sess, brain, logs, app, asked = _front_doc(tmp_path / "b")
     _in_task(sess)
     sess.runner.run(Action("key", keys="cmd+n"), _obs(app, 1))  # the brain, in his window
-    assert asked == ["I'm about to make changes in your open document in TextEdit. OK?"]
+    assert asked == ["I'm about to press cmd+n in your open document in TextEdit. OK?"]
 
 
 def test_a_dry_run_says_where_the_gate_would_ask(tmp_path):

@@ -13,7 +13,7 @@ from __future__ import annotations
 import os
 
 from wingman.live.where import FOLLOW_UP_S, Meant, app_in, app_named, meant, names  # noqa: F401
-from wingman.live.yours import ALWAYS_ASK_KEYS, MADE_BUT_HIS, YoursParts, combo
+from wingman.live.yours import MADE_BUT_HIS, REOPEN, YoursParts, key_spec
 from wingman.perception import BROWSER_BUNDLES
 
 
@@ -908,7 +908,7 @@ class PlaceParts(YoursParts):
             had = before["tabs"][ww.number]
             new = [(i, t.ref, t.selected) for i, t in enumerate(tabs) if not any(t.ref == r for r in had)]
             fresh = [(i, ref) for i, ref, selected in new if selected]
-            reopened = action.kind == "key" and combo(action.keys) in ALWAYS_ASK_KEYS  # a closed tab of his, back
+            reopened = action.kind in ("key", "key_down", "hold") and key_spec(action.keys) == REOPEN  # his tab, back
             if reopened or (new and self._his_input_since(before)):
                 ww.his_tabs.extend((i, ref) for i, ref, _ in new)  # his, in a window the task made too
             elif fresh:
