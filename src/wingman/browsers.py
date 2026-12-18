@@ -217,6 +217,44 @@ def new_windows(before: list[Win] | None, now: list[Win], url: str = "") -> tupl
     return out, unclear
 
 
+# Loading a page in one window, matched by its bounds (argv: left, top, right, bottom, url, "front" | "tab"). "1" when
+# exactly one window has those bounds and the page was set in it, "0" otherwise. Values come only as arguments.
+_LOAD = """on run argv
+set b to {}
+repeat with i from 1 to 4
+set end of b to (item i of argv) as integer
+end repeat
+set u to item 5 of argv
+tell application id "BUNDLE"
+set hits to {}
+repeat with w in (get every window)
+set wb to bounds of w
+set same to true
+repeat with i from 1 to 4
+set d to (item i of wb) - (item i of b)
+if d > 2 or d < -2 then set same to false
+end repeat
+if same then set end of hits to contents of w
+end repeat
+if (count of hits) is not 1 then return "0"
+set w to item 1 of hits
+if item 6 of argv is "tab" then
+TAB
+else
+FRONT
+end if
+end tell
+return "1"
+end run"""
+_CHROMIUM_LOAD = _LOAD.replace("TAB", "make new tab at end of tabs of w with properties {URL:u}").replace(
+    "FRONT", "set URL of active tab of w to u")
+_SAFARI_LOAD = _LOAD.replace("TAB", "set t to make new tab at end of tabs of w with properties {URL:u}\n"
+                             "set current tab of w to t").replace("FRONT", "set URL of current tab of w to u")
+_CHROMIUM_SCRIPTED = ("com.google.Chrome", "com.google.Chrome.canary", "org.chromium.Chromium", "com.brave.Browser",
+                      "com.microsoft.edgemac", "com.vivaldi.Vivaldi")
+LOAD_IN_WINDOW = {**{b: _CHROMIUM_LOAD for b in _CHROMIUM_SCRIPTED}, "com.apple.Safari": _SAFARI_LOAD}
+
+
 def _code(s: str) -> int:
     return struct.unpack(">I", s.encode())[0]
 
@@ -291,6 +329,43 @@ class MacBrowsers:
                 "turn it on in System Settings ▸ Privacy & Security ▸ Automation"))
         raise RuntimeError(f"the browser did not take the address: {error.localizedDescription()}")
 
+    def load_in(self, pid: int, number: int, url: str, new_tab: bool) -> bool:
+        """Load `url` in the task's own window `number` (a CGWindowID) of this browser process, never another window:
+        its front tab goes to `url`, or (new_tab) a new tab at the end of that window does. Chrome-family browsers and
+        Safari only, through their scripting (`tell application id`), which names an app, not a process, so only
+        when this process is the app's only one running. The scripting's window ids are not window numbers, so the
+        window is matched by its frame: the window number's bounds as Quartz reads them, and exactly one of the app's
+        scripting windows with those bounds (within 2 points). False, with nothing loaded, when any of that cannot be
+        proved (another browser, a second process of the app, no frame, no window or two with that frame, an error):
+        the caller then sends the page as before."""
+        import subprocess
+
+        import Quartz
+        from AppKit import NSRunningApplication
+
+        from wingman.perception import pids_of_bundle
+
+        app = NSRunningApplication.runningApplicationWithProcessIdentifier_(pid)
+        bundle = str(app.bundleIdentifier() or "") if app is not None else ""
+        script = LOAD_IN_WINDOW.get(bundle)
+        if script is None or pids_of_bundle(bundle) != [pid]:
+            return False
+        infos = Quartz.CGWindowListCopyWindowInfo(Quartz.kCGWindowListOptionIncludingWindow, number) or []
+        info = next((i for i in infos if int(i.get("kCGWindowNumber") or 0) == number
+                     and i.get("kCGWindowOwnerPID") == pid), None)
+        b = (info or {}).get("kCGWindowBounds") or {}
+        if not b.get("Width") or not b.get("Height"):
+            return False
+        x, y = round(b["X"]), round(b["Y"])
+        bounds = [str(v) for v in (x, y, x + round(b["Width"]), y + round(b["Height"]))]
+        try:
+            out = subprocess.run(["osascript", "-e", script.replace("BUNDLE", bundle), *bounds, url,
+                                  "tab" if new_tab else "front"], capture_output=True, text=True,
+                                 timeout=SEND_TIMEOUT * 2)
+        except subprocess.TimeoutExpired:
+            return True  # it may still have loaded there: not sent again (the windows tell, as for a late send)
+        return out.returncode == 0 and out.stdout.strip() == "1"
+
     def open(self, url: str, background: bool) -> None:
         """Open `url` the usual way, in whichever process macOS picks (`open`)."""
         import subprocess
@@ -332,7 +407,9 @@ def open_in(browsers, url: str, pid: int | None, background: bool, clock: Callab
             his_input: Callable[[float], bool | None] | None = None, request: str | None = None,
             own: Callable[[], set] | None = None) -> tuple[int | None, Win | None, str]:
     """Open `url` and find where it went: (process, the new window or the window with the new tab, how it was
-    opened). With `pid` a browser (the task's working browser), a web page goes to that process only, in a new tab.
+    opened). With `pid` a browser (the task's working browser), a web page goes to that process only, in a new tab;
+    when the task made one window of its own there (`own()`), into that window (browsers.load_in: its blank front tab,
+    or a new tab of it), never wherever the browser puts a link, which is the window he used last.
     Otherwise it opens as `open` does, in the app macOS opens it with. Success is a tab or window that this action
     made (new_windows), whatever address it ends up on (a site may send you on: gmail.com to mail.google.com); its
     address is recorded as seen. A web page that no new tab or window shows in time raises: nothing is guessed, and a
@@ -373,7 +450,15 @@ def open_in(browsers, url: str, pid: int | None, background: bool, clock: Callab
             raise PermissionError(f"macOS does not let Wingman open pages in {_app_words([pid])} yet: " + (
                 ASK_HOW if allowed == "not asked" else
                 "turn it on in System Settings ▸ Privacy & Security ▸ Automation"))
-        _until_stopped(lambda: browsers.send(pid, url), stopped)
+        target = _own_window(before.get(pid) or [], own)
+        loaded: list[bool] = []
+        if target is not None:  # in the task's own window, never wherever the browser puts a link (his window)
+            new_tab = is_web(target.address)  # its front tab shows a page of the task: kept, the page gets a tab
+            _until_stopped(lambda: loaded.append(browsers.load_in(pid, target.number, url, new_tab)), stopped)
+        if loaded and loaded[0]:
+            how = "loaded in the task's own window"
+        elif not stopped():
+            _until_stopped(lambda: browsers.send(pid, url), stopped)
     else:
         how = "opened"
         browsers.open(url, background)
@@ -428,6 +513,14 @@ def open_in(browsers, url: str, pid: int | None, background: bool, clock: Callab
             raise RuntimeError(f"{how} {url}, but no new tab or window showed it within {timeout:.0f}s"
                                + ("; if it shows later, asking for it again uses that tab" if sent else ""))
         sleep(0.2)
+
+
+def _own_window(windows: list[Win], own: Callable[[], set] | None) -> Win | None:
+    """The one window of the process that the task made itself; None when it made none there or several (which one
+    it works in is not told here)."""
+    mine = own() if own is not None else set()
+    made = [w for w in windows if w.number is not None and w.number in mine]
+    return made[0] if len(made) == 1 else None
 
 
 def _until_stopped(call: Callable[[], None], stopped: Callable[[], bool]) -> None:

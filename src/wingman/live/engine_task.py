@@ -180,7 +180,8 @@ class TaskSession:
         """Before working in the target app: a fully covered Chrome window shows stale pixels and builds no page
         tree, so bring it forward (once per task) or warn, as settings.uncover_target says."""
         if self.uncover is not None and self.target_pid is not None:
-            self.uncover.check(self.target_pid, self._last_app, may_raise=not self.background_only)
+            self.uncover.check(self.target_pid, self._last_app, may_raise=not self.background_only,
+                               window=self.working.number_for(self.target_pid))
 
     def _give_up(self, reason: str) -> None:
         """The last rung: stop, and say plainly what it is stuck on, why it stopped and what it tried."""

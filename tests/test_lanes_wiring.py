@@ -319,11 +319,21 @@ def test_uncover_never_only_warns_and_ask_asks():
         UncoverPolicy("sometimes")
 
 
+def test_uncover_checks_and_brings_forward_the_tasks_window_not_the_apps_front_one():
+    """Real run: his Chrome window in front was what was checked (not covered) while the task's window of the same
+    Chrome stayed covered. Given the working window's number, that window is checked and raised, and only it."""
+    checked, raised = [], []
+    policy = UncoverPolicy("auto", covered=lambda pid, window=None: checked.append((pid, window)) or True,
+                           bring_forward=lambda pid, window=None: raised.append((pid, window)) or True)
+    assert policy.check(42, "Google Chrome", window=555)
+    assert checked == [(42, 555)] and raised == [(42, 555)]
+
+
 def test_the_session_checks_for_a_covered_window_before_each_pass(tmp_path):
     app = FakeApp(name="Google Chrome", pid=42)
     app.add("AXButton", "Go")
     checked = []
-    policy = UncoverPolicy("auto", covered=lambda pid: checked.append(pid) or False)
+    policy = UncoverPolicy("auto", covered=lambda pid, window=None: checked.append(pid) or False)
     sess, brain, logs = live_session(tmp_path, [[{"action": "key", "keys": "tab"}], [{"action": "done", "summary": "x"}]],
                                      app)
     sess.uncover = policy

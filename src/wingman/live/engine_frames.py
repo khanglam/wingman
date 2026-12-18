@@ -110,7 +110,8 @@ class FramesLoop:
             return None
         st.last_shot = shot.ts
         st.frame_count += 1
-        if shot.stale:
+        if shot.stale:  # the task's window covered: brought forward once per task (uncover_target), else waited on
+            self.check_covered()
             self._idle(st, "the window is covered, and a covered Chrome window stops painting")
             return None
         changed = st.diff.update(shot)

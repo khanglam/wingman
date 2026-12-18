@@ -27,6 +27,7 @@ class FakeBrowsers:
         self.ids = iter(range(1000, 100000))
         self.windows = {pid: [self._win(*w) for w in ws] for pid, ws in windows.items()}
         self.browsers, self.lag, self.sent, self.opened, self.reads = set(browsers), lag, [], [], 0
+        self.loaded = []
 
     def _win(self, title, address, tabs=1):
         return {"number": next(self.ids), "title": title, "address": address, "tabs": tabs, "tab": next(self.ids)}
@@ -53,6 +54,16 @@ class FakeBrowsers:
     def send(self, pid, url):
         self.sent.append((pid, url))
         self._pending = (pid, url)
+
+    def load_in(self, pid, number, url, new_tab):  # the page in that window only; False: it could not be matched
+        self.loaded.append((pid, number, url, new_tab))
+        if not getattr(self, "load_ok", True):
+            return False
+        w = next(w for w in self.windows[pid] if w["number"] == number)
+        if new_tab:
+            w.update(tabs=w["tabs"] + 1, tab=next(self.ids))
+        w.update(title=f"page at {url}", address=url)
+        return True
 
     def open(self, url, background):
         self.opened.append((url, background))
@@ -690,3 +701,49 @@ def test_the_executor_passes_the_tasks_request_to_open_url():
     ex.request = lambda: "make a note"
     with pytest.raises(RuntimeError, match="I do not open shortcuts:"):
         ex.execute(Action("open_url", url="shortcuts://run-shortcut?name=x"), None, pid=TEST)
+
+
+def _his_window_in_front_and_the_tasks_blank_one():
+    """One Chrome: his window, the one he uses (in front, where Chrome puts a link), and the window the task made
+    with cmd+n, still on its new-tab page."""
+    browsers = FakeBrowsers({TEST: [["his thread - Google Chrome", "https://reddit.com/r/x"], ["New Tab", ""]]},
+                            browsers=(TEST,))
+    his, made = browsers.windows[TEST]
+    return browsers, his, made
+
+
+def test_the_page_loads_in_the_window_the_task_made_not_in_his_window_in_front():
+    """Real run: the GURL event put the page in a new tab of his window, the task's window stayed blank and the task
+    failed covered. The page is loaded in the made window; his window gets no tab and is never sent anything."""
+    browsers, his, made = _his_window_in_front_and_the_tasks_blank_one()
+    tick, sleep = clock()
+    pid, win, how = open_in(browsers, "humanbenchmark.com/tests/reactiontime", TEST, background=False, clock=tick,
+                            sleep=sleep, own=lambda: {made["number"]})
+    assert browsers.loaded == [(TEST, made["number"], "https://humanbenchmark.com/tests/reactiontime", False)]
+    assert browsers.sent == [] and browsers.opened == []
+    assert (pid, win.number, win.tabs) == (TEST, made["number"], 1) and how == "loaded in the task's own window"
+    assert (his["title"], his["address"], his["tabs"]) == ("his thread - Google Chrome", "https://reddit.com/r/x", 1)
+
+
+def test_a_second_page_gets_a_new_tab_in_the_tasks_window_and_the_executor_keeps_working_there():
+    browsers, his, made = _his_window_in_front_and_the_tasks_blank_one()
+    made.update(title="Example Domain", address="https://example.com/")  # the task's first page, kept
+    ex = MacExecutor(backend=FakeBackend(), browsers=browsers)
+    ex.own_windows = lambda: {made["number"]}
+    outcome = ex.execute(Action("open_url", url="humanbenchmark.com"), None, pid=TEST)
+    assert isinstance(outcome, Opened) and (outcome.receiver, outcome.number) == (TEST, made["number"])
+    assert browsers.loaded == [(TEST, made["number"], "https://humanbenchmark.com", True)] and made["tabs"] == 2
+    assert browsers.sent == [] and his["tabs"] == 1 and his["address"] == "https://reddit.com/r/x"
+
+
+@pytest.mark.parametrize("has_own, matched", [(False, None), (True, False)])
+def test_with_no_window_of_its_own_or_one_that_cannot_be_matched_the_page_is_sent_as_before(has_own, matched):
+    """No window made in that browser: nothing to load into. A made window the scripting cannot match to exactly one
+    window (load_in False: a second process, no frame, two windows with its frame): today's GURL send."""
+    browsers, his, made = _his_window_in_front_and_the_tasks_blank_one()
+    browsers.load_ok = matched
+    tick, sleep = clock()
+    pid, win, how = open_in(browsers, "humanbenchmark.com", TEST, background=False, clock=tick, sleep=sleep,
+                            own=lambda: {made["number"]} if has_own else set())
+    assert len(browsers.loaded) == (1 if has_own else 0)
+    assert browsers.sent == [(TEST, "https://humanbenchmark.com")] and how == "sent to that browser process"
