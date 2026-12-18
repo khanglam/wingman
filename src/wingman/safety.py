@@ -92,8 +92,9 @@ def typed_words(text: str) -> str:
 def action_words(action: Action, target: Element | None) -> str:
     """What `action` does, in plain words ending where its place goes: "press “Send” in", "type into", "save"."""
     kind = action.kind
-    if kind == "type":  # what it types, so he knows what he says yes to (never what a password field gets)
-        return f"type {typed_words(action.text)} into" if action.text and not (target and target.masked) else \
+    if kind == "type":  # what it types, so he knows what he says yes to (never what a password field gets, nor
+        # where the field is not known: it may be one)
+        return f"type {typed_words(action.text)} into" if action.text and action.element is not None and not (target and target.masked) else \
             "type into"
     if kind in ("select", "adjust"):
         return "change a setting in"

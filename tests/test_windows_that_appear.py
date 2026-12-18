@@ -99,22 +99,53 @@ def test_a_window_that_shows_after_the_bound_of_its_own_command_is_not_taken(tmp
     assert any("none appeared, so I did not work in yours" in line for line in logs)
 
 
-def test_its_own_new_window_is_not_taken_when_he_used_the_keyboard_meanwhile(tmp_path):
-    app = Windows(name="TextEdit", pid=9, browser=False)
-    app.window(1, "notes.txt", page=[("AXTextArea", "", "his")], kind="document")
+def _typing_during_cmd_n(app, second=False):
+    """He keeps using the Mac while it opens its own window (second: another new window appears too)."""
     real = app.execute
 
     def typed(action, point, pid=None, ref=None):
         out = real(action, point, pid, ref)
         if action.kind == "key" and action.keys == "cmd+n":
-            sess.control.last_user_input = time.monotonic()
+            app.on_cmd_n()
+            if second:
+                app.window(5, "Untitled 2", page=[("AXTextArea", "", "")], kind="document")
         return out
 
     app.execute = typed
+
+
+def _textedit():
+    app = Windows(name="TextEdit", pid=9, browser=False)
+    app.window(1, "notes.txt", page=[("AXTextArea", "", "his")], kind="document")
+    return app
+
+
+@pytest.mark.parametrize("browser", [False, True])
+def test_its_own_new_window_is_taken_while_he_uses_the_keyboard(tmp_path, browser):
+    """The one window that was not there before its own cmd+n is the task's, whatever he typed meanwhile (UAT: every
+    browser task failed with the owner at the machine)."""
+    from test_working_window import _his_chrome, multi_session
+
+    app = _his_chrome() if browser else _textedit()
+    if browser:
+        app.opens_tab = True
+    _typing_during_cmd_n(app)
+    sess, brain, logs = multi_session(tmp_path, [[{"action": "done", "summary": "ok", "success": True}]], app)
+    app.on_cmd_n = lambda: setattr(sess.control, "last_user_input", time.monotonic())
+    run(sess, "go to example.com and find the price" if browser else "Open TextEdit and write hi")
+    assert sess.working.number == 2 and 2 in sess.working.made, logs
+    assert 1 not in app.reads
+    assert not any("none appeared" in line or "You used the keyboard" in line for line in logs)
+
+
+def test_two_new_windows_after_its_own_command_are_neither_taken(tmp_path):
+    app = _textedit()
+    _typing_during_cmd_n(app, second=True)
     sess, brain, logs = session(tmp_path, [], app)
+    app.on_cmd_n = lambda: setattr(sess.control, "last_user_input", time.monotonic())
     run(sess, "Open TextEdit and write hi")
-    assert sess.working.withheld and 2 not in app.reads and 1 not in app.reads
-    assert any("You used the keyboard or mouse while I opened my window" in line for line in logs)
+    assert sess.working.withheld and not {1, 2, 5} & set(app.reads)
+    assert any("Several new windows appeared in TextEdit" in line for line in logs)
 
 
 def test_a_tab_he_opens_later_in_its_window_is_his_and_never_read(tmp_path):

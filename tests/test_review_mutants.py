@@ -47,17 +47,16 @@ def test_p32_p36_a_new_tab_is_told_by_its_element_never_by_the_count_and_an_old_
     assert sess._new_tab_or_window(app.pid, before) is None
 
 
-def test_p33_of_several_new_windows_only_the_focused_one_counts(tmp_path):
+def test_p33_of_several_new_windows_none_counts(tmp_path):
     app = Windows(name="TextEdit", pid=9, browser=False)
     app.window(1, "his", page=[("AXTextArea", "", "")], kind="document")
     sess, brain, logs = session(tmp_path, [], app)
     before = sess._place_snapshot(app.pid)
     app.window(2, "Untitled", page=[("AXTextArea", "", "")])
     app.window(3, "Untitled 2", page=[("AXTextArea", "", "")])
-    app.focus = 3
-    assert sess._new_tab_or_window(app.pid, before)[0] == 3
-    app.focus = 1  # none of the new ones is focused: none can be told for the task's
-    assert sess._new_tab_or_window(app.pid, before) is None
+    for focus in (3, 1):  # focused or not, which one is the task's cannot be told (his input may have opened one)
+        app.focus = focus
+        assert sess._new_tab_or_window(app.pid, before) is None
 
 
 def test_p34_p35_with_nothing_known_from_before_only_a_lone_window_with_a_lone_tab_counts(tmp_path):

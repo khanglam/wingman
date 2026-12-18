@@ -87,15 +87,14 @@ the gate itself until a new task starts. With no task running the gate refuses e
 Reactive decision of a run with no task at all (`engine_frames._run_decision`, `st.hosted` false), which only tests
 drive (`tests/test_engine.py`, `tests/test_real_cursor_safety.py`): src runs the Reactive loop inside a task.
 
-**Commands that act on every window of the app** (one list: `yours.APP_WIDE_KEYS`, `APP_WIDE_MENU`): cmd+q,
-cmd+opt+w (Close All), cmd+h, cmd+opt+m (Minimize All), and menu items named Quit, Close All, Hide, Minimize All land
-on every window of the app, not only the one with the keyboard. They go unasked only when every window of the app is
-the task's own (made, appeared, pointed at, or confirmed; in a browser made, appeared or pointed at with no tab of
-his in it, since a yes covers one tab); otherwise one question naming the app: *"I'm about to quit TextEdit, which
-has windows of yours open. OK?"*; a window list that cannot be read asks too. cmd+opt+h and Hide Others, Log Out,
-Restart and Shut Down act on other apps too: always asked. cmd+shift+t (reopen a closed tab) always asks, and the tab
-it brings back is his. A yes to any of these is for that one action. This is the gate, so it holds under
-`--confirm never`.
+**Shortcuts and menu items: an allowlist, failing closed** (`yours.ALLOWED_KEYS`, `ALLOWED_MENU`). A key with cmd,
+ctrl, opt or fn, or a menu item (by the item chosen: a `select`'s text too), goes on by the window rules only if it is
+on a short list of within-the-window commands (copy, paste, cut, undo/redo, select all, bold/italic/underline, find,
+save, close, reload, zoom, cmd+t, cmd+l, cmd/opt+arrows). Anything else (quit, log out, Close All, Merge All Windows,
+a label in another language, a key that cannot be read) asks one question naming it, every time, in every window,
+the task's own too: *"I'm about to press cmd+q in TextEdit. OK?"*. A yes is for that one action (in a window of his
+it also covers the window). cmd+w or Close in a browser window the task made asks while a tab of his is in it; a tab
+cmd+shift+t brings back is his. This is the gate, so it holds under `--confirm never`.
 
 A window is **exempt** (changed without asking) only by an act, never by words (quotes and file names included):
 
