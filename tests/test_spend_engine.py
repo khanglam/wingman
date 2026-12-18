@@ -46,7 +46,8 @@ def test_a_task_end_carries_the_tasks_hosted_spend_by_role_and_model_and_the_day
     record = next(r for r in records if r.get("event") == "task_end")
     assert record["cost"] == pytest.approx(0.02) and record["day_cost"] == pytest.approx(0.021)
     assert e.last_spend["cost"] == pytest.approx(0.02)
-    assert spend.task_line(e.last_spend).startswith("hosted spend: $0.020 (text brain gpt-x $0.010, advisor gpt-x")
+    assert spend.task_line(e.last_spend).startswith(
+        "hosted spend: $0.020 (Planner Model (Slow) gpt-x $0.010, Advisor gpt-x")
 
 
 def test_a_local_only_task_ends_with_zero_hosted_spend():
@@ -158,7 +159,7 @@ def test_a_call_the_ledger_refused_is_not_counted_as_the_model_failing():
     e.spend.set_caps(hourly=0, soft=0, daily=0)
     why = run_until(e, 1, app=app)
     assert why == "budget" and brain.seen == []  # never asked
-    assert sum("Paused: hosted models reached the hourly cap ($0" in line for line in logs) == 1
+    assert sum("Hosted models are off: the hourly cap is $0" in line for line in logs) == 1  # $0: off, said once
 
 
 # ---------------------------------------------------------------------------------------------- closing models
@@ -217,7 +218,7 @@ def test_wingman_run_prints_the_tasks_spend_in_one_line(tmp_path, monkeypatch, c
     args = SimpleNamespace(goal=["do", "it"], dry_run=False, say=False, model=None, config=None)
     assert cli.cmd_run(args) == 0
     out = capsys.readouterr().out.splitlines()
-    assert "hosted spend: $0.012 (text brain gpt-x $0.012 ×2) · today $1.50" in out
+    assert "hosted spend: $0.012 (Planner Model (Slow) gpt-x $0.012 ×2) · today $1.50" in out
 
 
 def test_warming_a_cloud_reactive_model_at_a_cap_pauses_instead_of_failing_to_start():
@@ -250,3 +251,119 @@ def test_a_run_whose_call_the_ledger_refused_stops_at_the_cap_even_when_the_esti
     e._handle(st, BrainEvent("say", Observation("g", run=7), error=f"CapReached: {line}", halt="spend cap"))
     assert st.errors_row == 0  # not the model failing
     assert e._stop_reason(st, lambda: "") == "budget" and e._budget_line == line
+
+
+# ---------------------------------------------------------------------------------------------- notices
+
+
+def test_the_engines_own_lines_are_published_as_notices_and_still_said():
+    e, app, logs, _ = engine(ColourBrain())
+    got = with_task(e)
+    st = _TaskState("g", 42, "Google Chrome", time.monotonic(), run=1)
+    e._give_back(st, "you moved the mouse")
+    e.s.failure_retries = 3
+    e._sleep_unless_stopped = lambda seconds: None
+    e.brain = SimpleNamespace(profile=None)  # a hosted model: no local server to wait for
+    e._failure("the model", RuntimeError("connection refused"))
+    e._paused_at, e._pause_why = e.clock() - 12, "you"
+    e._took_over_note()
+    e.brain = SimpleNamespace(profile=ModelProfile(name="q", provider="ollama", model="q"))
+    e.s.model_wait_seconds = 5
+    e.model_server_up = lambda base: True
+    assert e._wait_for_model_server()
+    notices = [(n.what, n.line, n.task) for n in got if isinstance(n, ev.Notice)]
+    assert [w for w, _, _ in notices] == ["cursor", "model_error", "took_over", "model_server", "model_server"]
+    assert all(task == e.task_no for _, _, task in notices)
+    assert notices[0][1].startswith("Gave your cursor back (you moved the mouse)")  # the mark stays in the log
+    assert notices[1][1] == "the model failed (1× in a row): connection refused"
+    assert notices[2][1] == "You took over for 12 s"
+    assert notices[3][1].startswith("The local model server is not answering")
+    assert any(line.startswith("🖱 Gave your cursor back") for line in logs)  # said as before
+    assert any(line.startswith("⏳ The local model server is not answering") for line in logs)
+
+
+# ---------------------------------------------------------------------------------------------- late learning
+
+
+def test_background_learning_is_stamped_with_the_task_it_was_submitted_for():
+    import threading
+
+    e, app, logs, _ = engine(ColourBrain())
+    got = with_task(e)
+    first = e.task_no
+    release, done = threading.Event(), threading.Event()
+
+    def learn():  # finishes after the next task has started
+        release.wait(5)
+        e.events(ev.CallStart(id=99, role="coder", model="m", cloud=False))
+        e.events(ev.Learned(lines=("Use ⌘L to reach the address bar.",)))
+        done.set()
+
+    e.skills.learner.submit("lessons", learn)
+    e.task_no += 1
+    e.events.task = e.task_no  # the next task is under way
+    release.set()
+    assert done.wait(5)
+    late = [x for x in got if isinstance(x, (ev.CallStart, ev.Learned))]
+    assert [x.task for x in late] == [first, first]
+    e.events(ev.Say(text="next"))
+    assert got[-1].task == e.task_no  # the engine's own events: the current task, as before
+    e.events.task = 0
+    e.skills.learner.submit("between tasks", lambda: e.events(ev.Learned(lines=("x",))))
+    e.events.task = 5
+    assert e.skills.learner.drain(5)
+    assert got[-1].task == 0  # submitted between tasks: no task's card
+
+
+def test_a_role_override_holds_for_its_own_callers_context_and_survives_a_rewrap():
+    import threading
+    from dataclasses import replace
+
+    from wingman.author import Interruptible, plain_text
+    from wingman.live.engine import Metered
+
+    roles, gate, inside = [], threading.Event(), threading.Event()
+
+    class Eng:
+        def call_started(self, role, profile):
+            roles.append(role)
+            return role
+
+        def call_ended(self, call, *a, **k):
+            pass
+
+    class Client:
+        profile = replace(HOSTED, json_mode=True)
+
+        def complete(self, system, text, image_jpeg=None, **kw):
+            return "ok"
+
+    client = Metered(Client(), "careful", Eng())
+    learner = threading.Thread(target=lambda: (inside.wait(5), client.complete("s", "u"), gate.set()))
+    learner.start()
+    with client.as_role("read-back"):
+        inside.set()
+        assert gate.wait(5)  # a learner call on another thread while the read-back is under way
+        Interruptible(client, lambda: (lambda: False)).complete("s", "u")  # run on a thread of its own
+        plain_text(client).complete("s", "u")  # the plain-text twin made inside the block
+    client.complete("s", "u")
+    assert roles == ["careful", "read-back", "read-back", "careful"]
+
+
+def test_a_throttle_line_clears_when_the_hour_falls_back_with_no_task_running():
+    from wingman.live.face import Face
+
+    now = [1_000_000.0]
+    e, app, logs, _ = engine(ColourBrain())
+    ledger = spend.Spend(clock=lambda: now[0], hourly=5, soft=0.01, daily=10)
+    e.spend = ledger
+    ledger.listen(e._spend_changed)
+    e.clock = lambda: now[0]
+    face = Face(clock=lambda: now[0])
+    e.events.sink = face.apply
+    ledger.charge(Usage(input_tokens=20_000, output_tokens=0), profile=HOSTED)  # $0.02: past the soft target
+    assert face.budget.state == "throttled" and face.budget_line() is not None
+    now[0] += 3601  # an hour later: nothing charged since, no task
+    e._take_inputs = lambda timeout: None
+    e.tick(0)
+    assert face.budget.state == "ok" and face.budget_line() is None

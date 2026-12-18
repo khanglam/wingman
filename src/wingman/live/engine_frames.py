@@ -643,7 +643,7 @@ class FramesLoop:
             return "not done: waiting for you to stop using the mouse and keyboard"
         st.cursor_waiting = False
         if st.cursor_at is None:
-            self.log(f"🖱 Using your cursor for clicks in {read.app or 'this window'}: move the mouse or press a key "
+            self.notice("cursor", f"🖱 Using your cursor for clicks in {read.app or 'this window'}: move the mouse or press a key "
                      "to take it back")
             self.record({"event": "cursor", "stage": "take", "app": read.app})
         obs = event.obs if event is not None else None
@@ -666,7 +666,7 @@ class FramesLoop:
                     return "the window changed since the frame I decided on, so I did not click"
             return ""
 
-        driver.background_only = False
+        self.runner.real_cursor_lane(True)
         driver.last_moment = blocked
         task_window = driver.task_window
         watched = getattr(st.frames, "window_id", None)
@@ -676,7 +676,7 @@ class FramesLoop:
             with self.foreground.only_if(blocked) if self.foreground is not None else nullcontext():
                 outcome = self.runner.run(a, read)
         finally:
-            driver.background_only = True
+            self.runner.real_cursor_lane(False)
             driver.last_moment = None
             driver.set_task_window(task_window)
         st.cursor_at = checked  # Wingman's own events are tagged: any input of yours after the check is you
@@ -686,7 +686,7 @@ class FramesLoop:
         self.cursor_revoked = True
         st.cursor_gone = True
         st.cursor_at = None
-        self.log(f"🖱 Gave your cursor back ({why}). {then}")
+        self.notice("cursor", f"🖱 Gave your cursor back ({why}). {then}")
         self.record({"event": "cursor", "stage": "give_back", "why": why})
 
     # --- reporting

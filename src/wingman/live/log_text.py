@@ -22,14 +22,17 @@ from __future__ import annotations
 
 import threading
 import time
+from collections import deque
 from pathlib import Path
 from typing import Callable
 
 from wingman.live import spend
-from wingman.live.face import ENDING_MARKS, budget_words, cost_words, role_words
+from wingman.live.face import ENDING_MARKS, budget_words, cost_words, role_words, shown_outcome
 from wingman.live.words import imperative, money, past, reason, where_words
 
 INDENT = " " * 16   # under the time stamp ("12:03:04.120  ")
+NOTICE_MARKS = {"cursor": "🖱", "model_error": "⚠️ ", "model_server": "⏳", "input_monitoring": "⚠️ ",
+                "not_heard": "💬", "unfinished_task": "⏯ ", "no_finish": "🔁", "took_over": "▶️ "}
 
 
 class Renderers:
@@ -97,7 +100,8 @@ def lines_of(ev, daily_cap: float | None = None) -> list[str]:
         out = [head + (f": error: {_one(ev.error)}" if ev.error else ":")]
         if ev.conclusion:
             out.append("reply: " + _block(ev.conclusion))
-        out.append("reasoning: " + (_block(ev.reasoning) if (ev.reasoning or "").strip() else "no reasoning returned"))
+        if (ev.reasoning or "").strip():  # none returned: no line about it
+            out.append("reasoning: " + _block(ev.reasoning))
         return out
     if kind == "user":
         return [f"💬 you {'said' if ev.spoken else 'typed'} ({ev.as_}): {_one(ev.text)}"]
@@ -124,13 +128,16 @@ def lines_of(ev, daily_cap: float | None = None) -> list[str]:
         return [f"👀 {words.get(ev.stage, ev.stage)}"]
     if kind == "budget":
         words = budget_words(ev)
+        if ev.state == "off":  # a cap of $0: hosted models off, not a pause (written once, on the change)
+            return [f"$ {_one(ev.line)}"]
         if words is None:
             return [f"$ spend under the caps again: {money(float(ev.hour))} in the last hour · "
                     f"{money(float(ev.day))} of {money(float(ev.daily_cap))} today"]
         return [f"$ {''.join(words)}"]
     if kind == "task_end":
-        mark = ENDING_MARKS.get(ev.outcome, "✓")
-        out = [f"{mark} {ev.outcome.replace('_', ' ')}: {_one(ev.result)}"] + [f"learned: {_one(x)}" for x in ev.learned]
+        outcome = shown_outcome(ev.outcome, ev.result)
+        mark = ENDING_MARKS.get(outcome, "✓")
+        out = [f"{mark} {outcome.replace('_', ' ')}: {_one(ev.result)}"] + [f"learned: {_one(x)}" for x in ev.learned]
         if ev.spend or float(ev.cost or 0.0) > 0:  # a local-only task: no cost line, as in the panel
             out.append(f"$ {cost_words(float(ev.cost or 0.0), float(ev.day_cost or 0.0), daily_cap)}")
             out.append("hosted: " + ", ".join(
@@ -140,6 +147,8 @@ def lines_of(ev, daily_cap: float | None = None) -> list[str]:
         return out
     if kind == "learned":
         return [f"learned: {_one(x)}" for x in ev.lines]
+    if kind == "notice":
+        return [f"{NOTICE_MARKS.get(ev.what, '·')} {_one(ev.line)}"]
     return []
 
 
@@ -164,6 +173,7 @@ class LogFile:
         self._lock = threading.Lock()
         self._task = None         # the task the folder belongs to
         self._budget = ("ok", "")  # the last Budget's state and cap: a budget line only on a change
+        self._noticed: deque = deque(maxlen=8)  # notices just written: the same line noted after them is not repeated
         self._daily_cap: float | None = None
 
     def __call__(self, ev) -> None:
@@ -180,6 +190,8 @@ class LogFile:
         text = render(ev, self._daily_cap)
         if not text:
             return
+        if ev.kind == "notice":
+            self._noticed.append(_one(ev.line))
         if self.echo is not None:
             self.echo(text)
         self._write(text)
@@ -188,6 +200,12 @@ class LogFile:
         """An engine line for agent.log, timestamped now."""
         text = str(line or "").rstrip()
         if not text.strip():
+            return
+        from wingman.live.words import unmarked
+
+        said = unmarked(text)
+        if said in self._noticed:  # the engine said a line it also published as a notice: written once
+            self._noticed.remove(said)
             return
         lines = text.split("\n")
         self._write("\n".join([f"{stamp(time.time())}  {lines[0]}"] + [INDENT + x for x in lines[1:]]))

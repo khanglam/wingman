@@ -412,6 +412,14 @@ def load_settings(path: Path | None = None) -> Settings:
             notes.append(f"{attr} = {name!r} in {path} names a model that no longer exists: using "
                          f"{getattr(defaults, attr)!r}")
             data.pop(attr)
+    from wingman.models import CLIENTS
+
+    for name, spec in raw_models.items():  # continuing a reply needs a server that continues an assistant turn
+        client = CLIENTS.get(spec.get("provider", "ollama"))
+        if spec.get("live_continue") and client is not None and not client.continues_turn:
+            spec["live_continue"] = ""
+            notes.append(f"live_continue on model {name!r} is ignored: its server ({spec.get('provider')}) cannot "
+                         "continue a reply it started, so it would make a second whole call and throw it away")
     settings = Settings(**{k: v for k, v in data.items()})
     settings.home = Path(settings.home).expanduser()
     settings.cursor = _cursor_use(settings, notes)

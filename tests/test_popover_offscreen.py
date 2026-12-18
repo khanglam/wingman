@@ -146,8 +146,8 @@ def test_a_call_box_opens_to_show_what_the_model_wrote():
          e.Call(id=2, role="careful", model="qwen4", cloud=False, seconds=0.4, conclusion="Fine."))
     shown = " ".join(texts(p.dynamic))
     assert "Result check · gpt-4.1-mini · ☁ cloud · 1.8\u00a0s" in shown
-    assert "Planner Model (Slow) · qwen4 · local · 0.4\u00a0s" in shown
-    assert "▸ Show reasoning" in shown and "No reasoning returned" in shown
+    assert "Planner Model (Slow), second look · qwen4 · local · 0.4\u00a0s" in shown
+    assert shown.count("▸ Show reasoning") == 1 and "reasoning returned" not in shown.lower()  # none: nothing said
     assert "The title reads" not in shown
     p._toggle(id(p.face.rows[0]), p.face.rows[0])
     assert "The title reads Voyager 1." in texts(p.dynamic)

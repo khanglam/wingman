@@ -86,7 +86,9 @@ def test_a_model_with_no_prices_is_charged_a_high_default_and_said_once():
     "".join(client.stream("s", "u"))
     "".join(client.stream("s", "u"))
     ledger = spend.ledger()
-    assert ledger.total == pytest.approx(2 * 0.1 * spend.DEFAULT_PRICES[0])
+    assert ledger.total == pytest.approx(3.00)  # 2 x 100,000 tokens in at the $15 per million default: literal
+    assert spend.DEFAULT_PRICES == (15.0, 75.0)
+    assert ledger.estimate(0, 1_000_000, UNPRICED) == pytest.approx(75.00)
     said = [n for n in ledger.notices if "has no prices set" in n]
     assert len(said) == 1 and "free?" in said[0]
 
@@ -136,6 +138,19 @@ def test_the_daily_cap_stops_hosted_calls_too():
     with pytest.raises(CapReached) as got:
         "".join(make_client(HOSTED, mock(answer())[1]).stream("s", "u"))
     assert got.value.cap == "daily" and "midnight" in str(got.value)
+
+
+def test_admission_reserves_a_calls_own_output_cap_when_it_overrides_the_profiles():
+    # the profile's 100 tokens out fit under the cap; the same call asking for 10,000 out (a reply cut off, given
+    # more room) could pass it, so it is refused before anything is sent
+    ledger = spend.ledger()
+    ledger.set_caps(hourly=ledger.estimate(spend.request_tokens("s", "u"), 1000, HOSTED), soft=0.0001, daily=10)
+    seen, t = mock(answer())
+    client = make_client(HOSTED, t)
+    assert "".join(client.stream("s", "u")) == "ok"
+    with pytest.raises(CapReached):
+        "".join(client.stream("s", "u", max_tokens=10_000))
+    assert len(seen) == 1
 
 
 def test_two_calls_in_flight_cannot_overshoot_the_cap():
@@ -233,6 +248,35 @@ def test_two_wingman_processes_add_to_the_same_day(tmp_path):
     assert a.today() == pytest.approx(0.10)  # it learns of b's spend when it next writes or starts
     a.charge(Usage(input_tokens=1, output_tokens=0), profile=HOSTED)
     assert a.today() == pytest.approx(0.30, abs=1e-5) and a.last_hour() == pytest.approx(0.30, abs=1e-5)
+
+
+def test_another_processs_spend_is_read_again_before_a_call_is_admitted(tmp_path):
+    path = tmp_path / "spend.json"
+    now = [1_000_000.0]
+    a = Spend(clock=lambda: now[0], path=path, hourly=0.5, soft=0.4, daily=10)
+    b = Spend(clock=lambda: now[0], path=path, hourly=0.5, soft=0.4, daily=10)
+    b.charge(Usage(input_tokens=500_000, output_tokens=0), profile=HOSTED)  # $0.50: the hour is spent
+    with pytest.raises(CapReached) as got:  # at once: the record changed, so it is read again before admitting
+        a.admit(HOSTED, 10)
+    assert got.value.cap == "hourly"
+
+
+def test_another_processs_calls_in_flight_count_against_the_cap(tmp_path):
+    path = tmp_path / "spend.json"
+    now = [1_000_000.0]
+    one = Spend(HOSTED).estimate(10, 100, HOSTED)  # what one call of HOSTED reserves
+    a = Spend(clock=lambda: now[0], path=path, hourly=one * 1.5, soft=one, daily=10)
+    b = Spend(clock=lambda: now[0], path=path, hourly=one * 1.5, soft=one, daily=10)
+    ticket = a.admit(HOSTED, 10)  # in flight in process a
+    assert json.loads(path.read_text())["runs"][a._run_id]["reserved"] == pytest.approx(one)
+    with pytest.raises(CapReached):
+        b.admit(HOSTED, 10)  # the two could pass the cap together
+    a.settle(ticket, None, answered=False)
+    b.admit(HOSTED, 10)  # the room is free again
+    # a process that died with a call in flight stops counting once its entry is old
+    c = Spend(clock=lambda: now[0], path=path, hourly=one * 1.5, soft=one, daily=10)
+    now[0] += spend.RESERVED_S + 1
+    c.admit(HOSTED, 10)
 
 
 @pytest.mark.parametrize("content", [
@@ -601,6 +645,254 @@ def test_the_task_line_says_the_cost_by_role_and_model_and_the_day():
     assert spend.task_line({"cost": 0, "by": [], "day": 1.234}) == "hosted spend: $0 (local models only) · today $1.23"
     line = spend.task_line({"cost": 0.0123, "day": 2.5, "by": [
         {"role": "text brain", "model": "gpt-x", "cost": 0.01, "calls": 3, "estimated": 0},
+        {"role": "careful", "model": "gpt-x", "cost": 0.001, "calls": 1, "estimated": 0},
         {"role": "advisor", "model": "claude", "cost": 0.0023, "calls": 1, "estimated": 1}]})
-    assert line == ("hosted spend: $0.012 (text brain gpt-x $0.010 ×3, advisor claude $0.0023 (estimated)) · "
-                    "today $2.50")
+    # the panel's names for the roles, never the internal ids
+    assert line == ("hosted spend: $0.012 (Planner Model (Slow) gpt-x $0.010 ×3, Planner Model (Slow), second look "
+                    "gpt-x $0.0010, Advisor claude $0.0023 (estimated)) · today $2.50")
+
+
+def test_a_soft_target_of_zero_says_so_without_an_hourly_amount():
+    line = spend.soft_line(0.02, 0.5, 0.0)
+    assert "$0.00 an hour" not in line and line.startswith("Slowing down: the spend target is $0")
+    assert spend.soft_line(0.6, 0.5, 0.5).startswith("Slowing down: hosted models are at the spend target ($0.50 an "
+                                                      "hour: $0.60 spent in the last hour)")
+
+
+# ---------------------------------------------------------------------------------------------- calls cut short
+
+
+class _Body(httpx.SyncByteStream):
+    """A streamed body: the chunks, then (endless) the same delta again and again until the reader hangs up."""
+
+    def __init__(self, chunks, endless=None):
+        self.chunks, self.endless, self.closed = chunks, endless, threading.Event()
+
+    def __iter__(self):
+        yield from self.chunks
+        while self.endless is not None and not self.closed.is_set():
+            time.sleep(0.01)
+            yield self.endless
+
+    def close(self):
+        self.closed.set()
+
+
+def _anthropic_event(e) -> bytes:
+    return f"event: {e['type']}\ndata: {json.dumps(e)}\n\n".encode()
+
+
+# per provider: (profile, content type, opening chunks, one delta, a mid-stream error, closing chunks)
+CUT = {
+    "anthropic": (
+        ModelProfile(name="claude", provider="anthropic", model="c", max_tokens=1000, json_mode=False,
+                     api_key_env="ANTHROPIC_API_KEY", input_usd_per_mtok=1.0, output_usd_per_mtok=4.0),
+        "text/event-stream",
+        [_anthropic_event({"type": "message_start", "message": {"usage": {"input_tokens": 100, "output_tokens": 1}}})],
+        lambda t: _anthropic_event({"type": "content_block_delta", "index": 0,
+                                    "delta": {"type": "text_delta", "text": t}}),
+        _anthropic_event({"type": "error", "error": {"type": "overloaded_error", "message": "Overloaded"}}),
+        [_anthropic_event({"type": "message_delta", "delta": {"stop_reason": "end_turn"},
+                           "usage": {"output_tokens": 7}})]),
+    "openai": (
+        ModelProfile(name="gpt", provider="openai", model="g", base_url="http://api.example/v1", max_tokens=1000,
+                     json_mode=False, input_usd_per_mtok=1.0, output_usd_per_mtok=4.0),
+        "text/event-stream", [],
+        lambda t: f"data: {json.dumps({'choices': [{'index': 0, 'delta': {'content': t}}]})}\n\n".encode(),
+        f"data: {json.dumps({'error': {'message': 'server error'}})}\n\n".encode(),
+        [f"data: {json.dumps({'choices': [{'index': 0, 'delta': {}, 'finish_reason': 'stop'}]})}\n\n".encode(),
+         f"data: {json.dumps({'choices': [], 'usage': {'prompt_tokens': 100, 'completion_tokens': 7}})}\n\n".encode(),
+         b"data: [DONE]\n\n"]),
+    "ollama relay": (
+        ModelProfile(name="relayed", provider="ollama", model="kimi:cloud", max_tokens=1000, json_mode=False,
+                     input_usd_per_mtok=1.0, output_usd_per_mtok=4.0),
+        "application/x-ndjson", [],
+        lambda t: (json.dumps({"message": {"content": t}, "done": False}) + "\n").encode(),
+        (json.dumps({"error": "model runner stopped"}) + "\n").encode(),
+        [(json.dumps({"message": {"content": ""}, "done": True, "prompt_eval_count": 100, "eval_count": 7})
+          + "\n").encode()]),
+}
+CAP_OUT = 1000 * 4.0 / 1e6   # the whole output cap at $4 per million
+
+
+@pytest.fixture
+def _keys(monkeypatch):
+    monkeypatch.setenv("ANTHROPIC_API_KEY", fake_key(9))
+
+
+@pytest.mark.parametrize("provider", CUT)
+def test_a_call_that_ends_normally_is_charged_its_final_usage(provider, _keys):
+    profile, ctype, opening, delta, _, closing = CUT[provider]
+    body = _Body([*opening, delta("hello"), *closing])
+    client = make_client(profile, mock(httpx.Response(200, headers={"content-type": ctype}, stream=body))[1])
+    assert "".join(client.stream("s", "u")) == "hello"
+    ledger = spend.ledger()
+    assert ledger.estimated == 0 and client.last_usage.final is True
+    assert ledger.total == pytest.approx((100 * 1.0 + 7 * 4.0) / 1e6)
+
+
+@pytest.mark.parametrize("provider", CUT)
+def test_a_call_cancelled_before_its_headers_is_charged_its_whole_output_cap(provider, _keys):
+    profile = CUT[provider][0]
+    release = threading.Event()
+
+    def slow(request):
+        release.wait(5)  # the provider is reading the prompt: no headers yet
+        return answer()
+
+    cancel = threading.Event()
+    threading.Timer(0.1, cancel.set).start()
+    try:
+        assert list(make_client(profile, httpx.MockTransport(slow)).stream("s", "u", cancel=cancel)) == []
+    finally:
+        release.set()
+    ledger = spend.ledger()
+    assert ledger.calls == 1 and ledger.estimated == 1 and ledger.reserved() == 0
+    assert ledger.total == pytest.approx((spend.request_tokens("s", "u") * 1.0) / 1e6 + CAP_OUT)
+
+
+@pytest.mark.parametrize("provider", CUT)
+def test_a_call_cancelled_mid_stream_is_charged_its_whole_output_cap_not_its_first_count(provider, _keys):
+    profile, ctype, opening, delta, _, _ = CUT[provider]
+    body = _Body([*opening, delta("x"), delta("y")], endless=delta("more"))
+    client = make_client(profile, mock(httpx.Response(200, headers={"content-type": ctype}, stream=body))[1])
+    cancel = threading.Event()
+    it = client.stream("s", "u", cancel=cancel)
+    assert [next(it), next(it)] == ["x", "y"]
+    cancel.set()
+    list(it)
+    ledger = spend.ledger()
+    assert ledger.calls == 1 and ledger.estimated == 1 and client.last_usage.final is False
+    # Anthropic's message_start said 1 output token: provisional, not what the provider bills
+    assert ledger.total >= CAP_OUT
+    assert client.last_usage.charged == pytest.approx(ledger.total)
+
+
+@pytest.mark.parametrize("provider", CUT)
+def test_a_call_ended_by_an_error_mid_stream_is_charged_its_whole_output_cap(provider, _keys):
+    profile, ctype, opening, delta, error, _ = CUT[provider]
+    body = _Body([*opening, delta("x"), error])
+    client = make_client(profile, mock(httpx.Response(200, headers={"content-type": ctype}, stream=body))[1])
+    with pytest.raises(ModelError):
+        list(client.stream("s", "u"))
+    ledger = spend.ledger()
+    assert ledger.calls == 1 and ledger.estimated == 1 and ledger.reserved() == 0
+    assert ledger.total >= CAP_OUT
+
+
+def test_a_call_cut_short_with_thinking_off_is_charged_the_text_it_sent_and_a_little_more():
+    from dataclasses import replace
+
+    profile, ctype, opening, delta, _, _ = CUT["ollama relay"]
+    profile = replace(profile, think=False)
+    body = _Body([delta("x" * 350)], endless=delta("more"))
+    client = make_client(profile, mock(httpx.Response(200, headers={"content-type": ctype}, stream=body))[1])
+    cancel = threading.Event()
+    it = client.stream("s", "u", cancel=cancel)
+    next(it)
+    cancel.set()
+    list(it)
+    out = spend.ledger().tokens_out
+    assert 100 + spend.START_OUTPUT_TOKENS <= out < 1000  # 350 characters received, not the output cap
+    # and what was reported so far wins when it is larger
+    usage = Usage(input_tokens=10, output_tokens=600, final=False, received_chars=35, may_think=False)
+    assert Spend(profile).charge(usage) == pytest.approx((10 * 1.0 + 600 * 4.0) / 1e6)
+
+
+def _fails_then(error, then):
+    tries = []
+
+    def handler(request):
+        tries.append(request)
+        if len(tries) == 1:
+            raise error
+        return then
+
+    return tries, httpx.MockTransport(handler)
+
+
+def test_a_retry_after_the_request_was_sent_charges_the_lost_attempt_too():
+    # a read timeout after the request went out: the provider may have taken (and billed) it
+    tries, t = _fails_then(httpx.ReadTimeout("no reply in time"), answer(usage=(1000, 10)))
+    assert "".join(make_client(HOSTED, t).stream("s", "u")) == "ok"
+    ledger = spend.ledger()
+    assert len(tries) == 2 and ledger.calls == 2 and ledger.estimated == 1
+    lost = (spend.request_tokens("s", "u") * 1.0 + 100 * 4.0) / 1e6  # its request and whole output cap
+    assert ledger.total == pytest.approx((1000 * 1.0 + 10 * 4.0) / 1e6 + lost)
+    assert ledger.reserved() == 0
+
+
+def test_a_retry_after_the_connection_never_opened_charges_only_the_call_that_went_through():
+    tries, t = _fails_then(httpx.ConnectError("no route"), answer(usage=(1000, 10)))
+    assert "".join(make_client(HOSTED, t).stream("s", "u")) == "ok"
+    ledger = spend.ledger()
+    assert len(tries) == 2 and ledger.calls == 1 and ledger.estimated == 0
+    assert ledger.total == pytest.approx((1000 * 1.0 + 10 * 4.0) / 1e6)
+
+
+def test_both_attempts_lost_after_sending_are_both_charged():
+    def handler(request):
+        raise httpx.RemoteProtocolError("server disconnected without sending a response")
+
+    with pytest.raises(ModelError):
+        "".join(make_client(HOSTED, httpx.MockTransport(handler)).stream("s", "u"))
+    ledger = spend.ledger()
+    assert ledger.calls == 2 and ledger.reserved() == 0
+
+
+# ---------------------------------------------------------------------------------------------- read-only, $0, clock
+
+
+def test_a_read_only_home_with_a_valid_record_counts_in_memory_from_its_day_total(tmp_path):
+    folder = tmp_path / "ro"
+    folder.mkdir()
+    path = folder / "spend.json"
+    Spend(path=path).charge(Usage(input_tokens=300_000, output_tokens=0), profile=HOSTED)  # $0.30 recorded today
+    (folder / "spend.json.lock").unlink()  # as on a home that was copied, or made read-only, without it
+    folder.chmod(0o500)  # no lock file can be made beside it now
+    try:
+        ledger = Spend(path=path)
+        assert not ledger.broken and ledger.state()["state"] == "ok"
+        assert ledger.today() == pytest.approx(0.30)  # never from $0
+        ledger.admit(HOSTED, 10)
+        ledger.charge(Usage(input_tokens=100_000, output_tokens=0), profile=HOSTED)
+        ledger.charge(Usage(input_tokens=100_000, output_tokens=0), profile=HOSTED)
+        assert ledger.today() == pytest.approx(0.50)
+    finally:
+        folder.chmod(0o700)
+    said = [n for n in ledger.notices if "can be read but not written" in n]
+    assert len(said) == 1 and "$0.300" in said[0]
+    assert not any("cannot be written" in n for n in ledger.notices)
+
+
+def test_a_cap_of_zero_means_hosted_models_are_off_said_once_not_paused():
+    ledger = Spend(hourly=0.0, soft=0.0, daily=10)
+    seen = []
+    ledger.listen(lambda kind, line: seen.append((kind, line)))
+    first, again = ledger.state(), ledger.state()
+    assert first["state"] == again["state"] == "off" and first["cap"] == "off"
+    assert first["line"].startswith("Hosted models are off: the hourly cap is $0")
+    assert [k for k, _ in seen] == ["notice"]  # said once
+    with pytest.raises(CapReached) as got:
+        ledger.admit(HOSTED, 10)  # still no hosted call
+    assert got.value.cap == "off" and spend.cap_of(str(got.value)) == "off"
+    assert Spend(hourly=5, soft=0.5, daily=0.0).state()["state"] == "off"
+    from wingman.live.face import budget_words
+    from wingman.live.log_text import lines_of
+
+    b = ev.Budget(**first)
+    assert budget_words(b) is None  # no pause banner on the card for local-only work
+    assert lines_of(b) == ["$ " + first["line"]]
+
+
+def test_a_clock_set_back_across_midnight_keeps_the_days_spend(tmp_path):
+    path = tmp_path / "spend.json"
+    after_midnight = time.mktime((2026, 12, 19, 0, 5, 0, 0, 0, -1))
+    ledger, clock = ledger_at(path, after_midnight)
+    ledger.charge(Usage(input_tokens=200_000, output_tokens=0), profile=HOSTED)  # $0.20 on the 19th
+    clock[0] -= 600  # set back to 23:55 on the 18th
+    assert ledger.today() == pytest.approx(0.20)
+    ledger.charge(Usage(input_tokens=100_000, output_tokens=0), profile=HOSTED)
+    clock[0] += 1200  # forward again, the 19th
+    assert ledger.today() == pytest.approx(0.30)
+    assert ledger_at(path, clock[0])[0].today() == pytest.approx(0.30)

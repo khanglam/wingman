@@ -3,6 +3,7 @@ started with its own --user-data-dir for the task), in a new tab, and the engine
 showing it, never in a process guessed from the app's name (UAT round 1, bug 3). A bare address gets https://
 (todos B8). Fakes only: no page is opened and no browser is read."""
 
+import re
 import time
 
 import pytest
@@ -201,14 +202,16 @@ def test_a_browser_that_starts_with_its_windows_restored_is_not_taken_on_its_add
 def test_a_page_that_sends_you_on_to_another_site_still_opened_and_its_final_address_is_recorded():
     """gmail.com goes on to mail.google.com, twitter.com to x.com: matching the address failed every time after 8 s
     although the page had opened, and the model's retry opened duplicates (UAT review, item 3). Success is the new tab
-    the action made; the address it ends up on is recorded."""
+    the action made; the address it ends up on is recorded. Another site is taken only at the deadline, when it is the
+    one new tab and he did not use the keyboard or mouse meanwhile (it could be his own cmd+t)."""
     for asked, lands in (("gmail.com", "https://mail.google.com/mail/u/0/#inbox"), ("twitter.com", "https://x.com/home")):
         browsers = FakeBrowsers({TEST: [["Example Domain", "https://example.com/"]]})
         opened = browsers._new_tab
         browsers._new_tab = lambda pid, url, lands=lands, opened=opened: opened(pid, lands)
         tick, sleep = clock()
-        pid, win, _ = open_in(browsers, asked, TEST, background=True, clock=tick, sleep=sleep)
-        assert (pid, win.address, win.tabs) == (TEST, lands, 2) and tick() < 1
+        pid, win, _ = open_in(browsers, asked, TEST, background=True, clock=tick, sleep=sleep,
+                              his_input=lambda since: False)
+        assert (pid, win.address, win.tabs) == (TEST, lands, 2) and tick() >= 8
 
 
 def test_a_new_tab_whose_address_is_not_readable_yet_is_waited_for_then_used_as_it_is():
@@ -216,7 +219,8 @@ def test_a_new_tab_whose_address_is_not_readable_yet_is_waited_for_then_used_as_
     opened = browsers._new_tab
     browsers._new_tab = lambda pid, url: opened(pid, "")  # loading: no address yet, and it never comes
     tick, sleep = clock()
-    pid, win, _ = open_in(browsers, "example.org", TEST, background=True, clock=tick, sleep=sleep)
+    pid, win, _ = open_in(browsers, "example.org", TEST, background=True, clock=tick, sleep=sleep,
+                          his_input=lambda since: False)
     assert (pid, win.address, win.tabs) == (TEST, "", 2) and tick() >= 8
 
 
@@ -240,14 +244,16 @@ def test_an_address_for_another_app_is_handed_to_it_and_its_new_window_is_where_
     browsers.handlers = lambda url: [MAIL]
     browsers._new_tab = browsers.new_window  # Mail shows a new message window
     tick, sleep = clock()
-    pid, win, how = open_in(browsers, "mailto:someone@example.com", TEST, background=True, clock=tick, sleep=sleep)
+    pid, win, how = open_in(browsers, "mailto:someone@example.com", TEST, background=True, clock=tick, sleep=sleep,
+                            request="write to someone@example.com")
     assert browsers.sent == [] and browsers.opened == [("mailto:someone@example.com", True)]
     assert (pid, win.title, how) == (MAIL, "page at mailto:someone@example.com", "opened")
     browsers = FakeBrowsers({MAIL: [["Inbox", ""]]})
     browsers.handlers = lambda url: [MAIL]
     browsers._new_tab = lambda pid, url: None  # it took it, and showed nothing new
     tick, sleep = clock()
-    assert open_in(browsers, "mailto:someone@example.com", None, background=True, clock=tick, sleep=sleep) == (
+    assert open_in(browsers, "mailto:someone@example.com", None, background=True, clock=tick, sleep=sleep,
+                   request="email someone@example.com") == (
         None, None, "handed mailto:someone@example.com to the app macOS opens it with; no new window of it was seen")
 
 
@@ -497,3 +503,165 @@ def test_the_engine_never_moves_into_wingmans_own_process(tmp_path):
         run_until_idle(sess)
         assert sess.target_pid == HIS
         assert any("no new window could be seen showing example.com: still working in" in l for l in logs)
+
+
+# ---------------------------------------------------------------- never his own new tab
+
+
+def his_cmd_t(browsers, address):
+    """While the page is on its way he presses cmd+t (or cmd+n) in his own window of the task's browser: a new tab
+    in front, showing `address` (his start page), and the page itself never shows."""
+    def press(pid, url):
+        w = browsers.windows[pid][0]
+        w.update(title="New Tab", address=address, tabs=w["tabs"] + 1, tab=next(browsers.ids))
+    browsers._new_tab = press
+
+
+def test_before_the_deadline_only_a_new_tab_of_the_pages_site_is_taken():
+    browsers = FakeBrowsers({TEST: [["Example Domain", "https://example.com/"]]})
+    his_cmd_t(browsers, "https://news.example.net/")
+    tick, sleep = clock()
+    with pytest.raises(RuntimeError, match="the new tab shows news.example.net, and you used the keyboard or mouse"):
+        open_in(browsers, "humanbenchmark.com", TEST, background=True, clock=tick, sleep=sleep,
+                his_input=lambda since: True)
+    assert tick() >= 8  # waited for the page; his tab was never taken early
+
+
+@pytest.mark.parametrize("his_input, says", [(None, "I cannot tell whether you opened it"),
+                                             (lambda since: None, "I cannot tell whether you opened it"),
+                                             (lambda since: True, "you used the keyboard or mouse")])
+def test_at_the_deadline_another_sites_new_tab_is_refused_unless_he_surely_did_not_open_it(his_input, says):
+    browsers = FakeBrowsers({TEST: [["Example Domain", "https://example.com/"]]})
+    his_cmd_t(browsers, "chrome://newtab/")
+    tick, sleep = clock()
+    with pytest.raises(RuntimeError, match=says):
+        open_in(browsers, "humanbenchmark.com", TEST, background=True, clock=tick, sleep=sleep, his_input=his_input)
+
+
+def test_two_new_tabs_of_other_sites_are_never_taken():
+    browsers = FakeBrowsers({TEST: [["one", "https://example.com/"], ["two", "https://example.org/"]]})
+
+    def two(pid, url):
+        for i, w in enumerate(browsers.windows[pid]):
+            w.update(address=f"https://other{i}.example.net/", tabs=w["tabs"] + 1, tab=next(browsers.ids))
+
+    browsers._new_tab = two
+    tick, sleep = clock()
+    with pytest.raises(RuntimeError, match="2 new tabs or windows appeared and none shows it"):
+        open_in(browsers, "humanbenchmark.com", TEST, background=True, clock=tick, sleep=sleep,
+                his_input=lambda since: False)
+
+
+def test_a_late_page_is_looked_for_among_tabs_new_since_it_gave_up_not_since_it_was_sent():
+    browsers = FakeBrowsers({TEST: [["Example Domain", "https://example.com/"]]})
+    browsers._new_tab = lambda pid, url: None  # it does not show in time
+    tick, sleep = clock()
+    late = {}
+    with pytest.raises(RuntimeError):
+        open_in(browsers, "example.org", TEST, background=True, clock=tick, sleep=sleep, late=late)
+    # meanwhile, before it gave up, he had opened a window of that site himself
+    browsers.windows[TEST].append(browsers._win("his", "https://example.org/account"))
+    late[(TEST, "https://example.org")] = (browsers.shown(TEST), tick())  # as at give-up: his window is in it
+    sent = len(browsers.sent)
+    browsers._new_tab = FakeBrowsers._new_tab.__get__(browsers)
+    pid, win, how = open_in(browsers, "example.org", TEST, background=True, clock=tick, sleep=sleep, late=late)
+    assert win.title != "his" and len(browsers.sent) == sent + 1  # sent again, not adopted
+    # and a late tab of the site is not taken while he was using the keyboard or mouse since it gave up
+    late = {(TEST, "https://example.org"): (browsers.shown(TEST), tick())}
+    browsers.new_window(TEST, "https://example.org/")
+    sent = len(browsers.sent)
+    open_in(browsers, "example.org", TEST, background=True, clock=tick, sleep=sleep, late=late,
+            his_input=lambda since: True)
+    assert len(browsers.sent) == sent + 1
+
+
+def test_the_give_up_snapshot_is_taken_when_it_gives_up():
+    browsers = FakeBrowsers({TEST: [["Example Domain", "https://example.com/"]]})
+    browsers._new_tab = lambda pid, url: None
+    tick, sleep = clock()
+    late = {}
+    real_shown = browsers.shown
+
+    def shown(pid):  # he opens a window while it waits; its address is not readable yet
+        if tick() >= 4 and len(browsers.windows[TEST]) == 1:
+            browsers.windows[TEST].append(browsers._win("his", ""))
+        return real_shown(pid)
+
+    browsers.shown = shown
+    with pytest.raises(RuntimeError, match="I cannot tell whether you opened it"):
+        open_in(browsers, "example.org", TEST, background=True, clock=tick, sleep=sleep, late=late)
+    browsers.windows[TEST][1].update(address="https://example.org/account")  # his page loads: the same site
+    sent = len(browsers.sent)
+    browsers._new_tab = FakeBrowsers._new_tab.__get__(browsers)
+    pid, win, how = open_in(browsers, "example.org", TEST, background=True, clock=tick, sleep=sleep, late=late)
+    assert win.title != "his" and how != "it had opened after the last try" and len(browsers.sent) == sent + 1
+
+
+def test_sites_under_a_shared_suffix_are_not_one_site():
+    assert not same_page("https://alice.github.io/", "https://github.io")  # the shared suffix is nobody's site
+    assert not same_page("https://pages.github.io/", "https://alice.github.io/")
+    assert not same_page("https://alice.github.io/", "https://bob.github.io/x")
+    assert not same_page("https://example.co.uk/", "https://co.uk/")
+    assert same_page("https://alice.github.io/a", "https://alice.github.io/b")
+    assert not same_page("https://shop.co.uk/", "https://bbc.co.uk/")
+    assert same_page("https://www.bbc.co.uk/news", "https://bbc.co.uk")
+    assert same_page("https://login.example.com/", "https://example.com")
+    assert not same_page("https://my-app.vercel.app/", "https://your-app.vercel.app/")
+    assert not same_page("https://a.xyz.ar/", "https://b.xyz.ar/")  # unsure: the exact host
+    assert not same_page("http://10.0.0.2/", "http://10.0.0.3/")
+
+
+# ---------------------------------------------------------------- which addresses may be opened at all
+
+
+@pytest.mark.parametrize("url, asked", [
+    ("https://example.com/a", ""), ("http://localhost:3000", ""), ("example.org", ""),
+    ("mailto:someone@example.com?subject=hi", "write to Someone@Example.com about lunch"),
+    ("tel:+1-555-0100", "call 555 0100 for me"), ("facetime:someone@example.com", "facetime someone@example.com"),
+    ("file:///Users/me/Documents/report.pdf", "open /Users/me/Documents/report.pdf in Preview"),
+])
+def test_web_pages_always_and_his_own_addresses_and_files_only_when_he_named_them(url, asked):
+    from wingman.browsers import check_address
+
+    check_address(with_scheme(url), asked)  # no refusal
+
+
+@pytest.mark.parametrize("url, asked, says", [
+    ("shortcuts://run-shortcut?name=Wipe", "run my shortcut", "I do not open shortcuts: addresses"),
+    ("x-apple.systempreferences:com.apple.preference.security", "", "I do not open x-apple.systempreferences:"),
+    ("vscode://file/Users/me/x", "", "I do not open vscode:"),
+    ("mailto:other@example.com", "write to someone@example.com", "that address is not in your request"),
+    ("tel:+1-555-0199", "call 555 0100", "that address is not in your request"),
+    ("file:///Users/me/secret.txt", "open my notes", "you did not name that file"),
+    ("file:///Applications/Terminal.app", "open file:///Applications/Terminal.app", "it is a program"),
+    ("file:///Users/me/run.command", "open /Users/me/run.command", "it is a program"),
+    ("file:///Users/me/Thing.app/Contents/MacOS/Thing", "/Users/me/Thing.app/Contents/MacOS/Thing", "it is a program"),
+])
+def test_any_other_address_is_refused_with_one_plain_line(url, asked, says):
+    from wingman.browsers import check_address
+
+    browsers = FakeBrowsers({TEST: [["Example Domain", "https://example.com/"]]})
+    tick, sleep = clock()
+    with pytest.raises(RuntimeError, match=re.escape(says)):
+        open_in(browsers, url, TEST, background=True, clock=tick, sleep=sleep, request=asked)
+    assert browsers.opened == [] and browsers.sent == []
+    with pytest.raises(RuntimeError):
+        check_address(url, asked)
+
+
+def test_an_executable_file_without_a_telling_name_is_refused(tmp_path):
+    from wingman.browsers import check_address
+
+    tool = tmp_path / "helper"
+    tool.write_text("#!/bin/sh\n")
+    tool.chmod(0o755)
+    with pytest.raises(RuntimeError, match="it is a program"):
+        check_address(f"file://{tool}", f"open {tool}")
+
+
+def test_the_executor_passes_the_tasks_request_to_open_url():
+    ex = MacExecutor(backend=FakeBackend(), watcher=lambda since: "",
+                     browsers=FakeBrowsers({TEST: [["Example Domain", "https://example.com/"]]}))
+    ex.request = lambda: "make a note"
+    with pytest.raises(RuntimeError, match="I do not open shortcuts:"):
+        ex.execute(Action("open_url", url="shortcuts://run-shortcut?name=x"), None, pid=TEST)

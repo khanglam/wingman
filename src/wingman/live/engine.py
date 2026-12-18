@@ -22,6 +22,7 @@ import contextlib
 import functools
 import os
 import queue
+import contextvars
 import threading
 import time
 from collections import deque
@@ -80,16 +81,22 @@ class Knobs:
                    max_age=s.reactive_max_age)
 
 
+_OVERRIDES: contextvars.ContextVar[dict] = contextvars.ContextVar("metered_roles", default={})
+
+
 class Metered:
     """A role's model client whose every call is published as an events.Call (role, model, where it ran, how long,
     the reply and any thinking). Signatures are the client's own (functools.wraps), so callers that look at them
     (author.Interruptible) see the same parameters."""
 
-    def __init__(self, inner, role: str, engine: "Engine"):
+    def __init__(self, inner, role: str, engine: "Engine", family: object | None = None):
         object.__setattr__(self, "inner", inner)
         object.__setattr__(self, "_role", role)
         object.__setattr__(self, "_engine", engine)
-        object.__setattr__(self, "_override", "")
+        # as_role's override is kept in the caller's context (_OVERRIDES), not on the object: a learner call made on
+        # its own thread during a read-back keeps its own role, and a call author.Interruptible runs on a thread of
+        # its own carries the caller's context. `family`: this client and the copies rewrapped() makes.
+        object.__setattr__(self, "_family", family if family is not None else object())
         if hasattr(inner, "complete"):
             object.__setattr__(self, "complete", _like(inner.complete, self._complete))
         if hasattr(inner, "stream"):
@@ -100,21 +107,21 @@ class Metered:
 
     def rewrapped(self, inner) -> "Metered":
         """The same wrapper around another client (author.plain_text)."""
-        return Metered(inner, self._role, self._engine)
+        return Metered(inner, self._role, self._engine, self._family)
 
     @contextlib.contextmanager
     def as_role(self, role: str):
-        """Calls started inside the block are reported under `role` ("read-back" for a demonstration's wording)."""
-        before = self._override
-        object.__setattr__(self, "_override", role)
+        """Calls this client (or a copy of it) starts in this context inside the block are reported under `role`
+        ("read-back" for a demonstration's wording)."""
+        token = _OVERRIDES.set({**_OVERRIDES.get(), id(self._family): role})
         try:
             yield self
         finally:
-            object.__setattr__(self, "_override", before)
+            _OVERRIDES.reset(token)
 
     @property
     def role(self) -> str:
-        return self._override or self._role
+        return _OVERRIDES.get().get(id(self._family)) or self._role
 
     def __setattr__(self, name, value):
         setattr(self.inner, name, value)
@@ -310,6 +317,7 @@ class Engine(Inputs, FramesLoop, LooksLoop, TaskSession):
             runner.stop = self._human_check  # a human-verification check: the task ends and says why
         if hasattr(getattr(runner, "executor", None), "stopped"):
             runner.executor.stopped = self._interrupted  # a stop ends the wait for a page to show
+            runner.executor.request = lambda: self._goal or ""  # an address that is not a web page must be in it
         confirm = getattr(runner, "confirm", None)
         if callable(confirm):
             runner.confirm = self._confirm_with(confirm)
@@ -327,6 +335,7 @@ class Engine(Inputs, FramesLoop, LooksLoop, TaskSession):
         self.spend = ledgers.configure(settings)
         self.spend.listen(self._spend_changed)
         self._budget_at = 0.0          # when the last Budget event was published
+        self._budget_checked = 0.0     # when a throttle or pause line was last looked at again (_budget_watch)
         self._budget_state = ""        # ... and the state it said
         self._budget_line = ""         # why a cloud Reactive model's run stopped at a cap
         self._capped_run = -1          # the run in which the ledger refused one of its calls
@@ -434,10 +443,29 @@ class Engine(Inputs, FramesLoop, LooksLoop, TaskSession):
         if state["state"] != self._budget_state or now - self._budget_at >= 2.0 or kind == "cap":
             self._publish_budget(state, now)
 
+    def _budget_watch(self) -> None:
+        """While a throttle or pause line shows, where spend stands is looked at again every 2 s: when the hour's
+        spend falls back the line clears, though no call is charged and no task runs to say so."""
+        now = self.clock()
+        if self._budget_state not in ("throttled", "paused") or now - self._budget_checked < 2.0:
+            return
+        self._budget_checked = now
+        state = self.spend.state()
+        if state["state"] != self._budget_state:
+            self._publish_budget(state, now)
+
     def _publish_budget(self, state: dict | None = None, now: float | None = None) -> None:
         state = state or self.spend.state()
         self._budget_at, self._budget_state = self.clock() if now is None else now, state["state"]
         self.events(ev.Budget(**state))
+
+    def notice(self, what: str, line: str) -> None:
+        """One of the engine's own lines that no other event carries: published as an events.Notice (the panel, the
+        log) and said as before."""
+        from wingman.live.words import unmarked
+
+        self.events(ev.Notice(what=what, line=unmarked(line)))
+        self.log(line)
 
     def _say_spend(self, line: str) -> None:
         key = ledgers.cap_of(line)  # a cap is said once, however its amounts move
@@ -666,6 +694,7 @@ class Engine(Inputs, FramesLoop, LooksLoop, TaskSession):
 
     def tick(self, timeout: float = 0.1) -> None:
         self._take_inputs(timeout)
+        self._budget_watch()
         if self.control.killed.is_set():
             self.stops += 1
             self.control.reset()
@@ -770,16 +799,14 @@ class Engine(Inputs, FramesLoop, LooksLoop, TaskSession):
         self._clear_queue()  # anything still queued belongs to an earlier run
         st = _TaskState(goal=goal, pid=pid, app=app, started=self.clock(), run=self._run_no, title=title,
                         tools=getattr(brain, "tools", None), brain=brain, hosted=self.task_active)
-        driver = before_bg = None
+        lane = getattr(self.runner, "reactive_lane", None)
         if frames_brain:
             st.frames = self._frames = self.frames_for(pid, title, self.k.fps)
             st.diff = FrameDiff(self.clock)
             st.elements = (_Elements(self.read, pid, self.clock, self.key_window, self.window_frame)
                            if self.read is not None else None)
-            driver = getattr(self.runner.executor, "driver", None)
-            before_bg = getattr(driver, "background_only", None)
-            if driver is not None:
-                driver.background_only = True  # ordinary actions stay on the background lane; the cursor is a switch
+            if lane is not None:
+                lane(True)  # ordinary actions stay on the background lane; the cursor is a switch
             if st.hosted:
                 self._protect_for_task(pid)
             self.record({"event": "reactive", "stage": "start", "brain": brain.name, "provider": brain.provider,
@@ -817,8 +844,8 @@ class Engine(Inputs, FramesLoop, LooksLoop, TaskSession):
                     cancel()
                 if st.elements is not None:
                     st.elements.stop()
-                if driver is not None and before_bg is not None:
-                    driver.background_only = before_bg
+                if lane is not None:
+                    lane(False)  # from the cursor setting as it is now (Never chosen mid-run stays Never)
                 self._summary(st, reason)
             self._run_no += 1  # replies still on their way are from a run that is over
             self._clear_queue()

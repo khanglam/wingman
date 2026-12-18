@@ -11,6 +11,7 @@ Reactive model (fast), Planner model (slow), text brain (the step model reading 
 
 from __future__ import annotations
 
+import contextlib
 import json
 import threading
 import time
@@ -221,6 +222,19 @@ class Say(Event):
 
 
 @dataclass(frozen=True)
+class Notice(Event):
+    """A line of the engine's own that no other event carries, in plain words (the log keeps its mark). kind: "cursor"
+    (using or giving back your cursor), "model_error" (a model call failed mid-task and is tried again),
+    "model_server" (the local model server is not answering, or answers again), "input_monitoring" (off: Esc Esc and
+    the talk key cannot work), "not_heard" (speech gave no words), "unfinished_task" (a long task saved at startup),
+    "no_finish" (a task that goes on until you stop it), "took_over" (how long you had it). task: the task it belongs
+    to, 0 for none."""
+    kind: ClassVar[str] = "notice"
+    what: str
+    line: str
+
+
+@dataclass(frozen=True)
 class Guidance(Event):
     """Advice the working model is now following: a second opinion (careful model), the advisor's plan, the
     engine's one guidance line for a Reactive model. source: "careful", "advisor", "engine", "you"."""
@@ -274,7 +288,7 @@ class Demonstration(Event):
 
 
 AnyEvent = Union[TaskStart, TaskEnd, Learned, Status, Target, RunDir, Model, Call, CallStart, Thought, Spend, Budget,
-                 ActionStart, ActionEnd, Say, Guidance, User, Confirm, Confirmed, Checkpoint, Demonstration]
+                 ActionStart, ActionEnd, Say, Notice, Guidance, User, Confirm, Confirmed, Checkpoint, Demonstration]
 KINDS: dict[str, type] = {c.kind: c for c in AnyEvent.__args__}
 Sink = Callable[[Event], None]
 
@@ -318,9 +332,25 @@ def read_jsonl(path: Path) -> list[Event]:
 
 # --------------------------------------------------------------------------------------------- the stream
 
+_origin = threading.local()
+
+
+@contextlib.contextmanager
+def from_task(task: int):
+    """Events published on this thread inside the block belong to `task` (0: none), not to the task current when
+    they are published: background work (learning after a task) carries the task it was submitted for."""
+    before = getattr(_origin, "task", None)
+    _origin.task = int(task or 0)
+    try:
+        yield
+    finally:
+        _origin.task = before
+
+
 class Stream:
-    """One publisher for the engine: stamps the task number, hands each event to the sink (a renderer's
-    Stream.publish) and to run.jsonl. A failing sink never stops the engine."""
+    """One publisher for the engine: stamps the task number (the current task's, or the one background work on this
+    thread was submitted for: from_task), hands each event to the sink (a renderer's Stream.publish) and to
+    run.jsonl. A failing sink never stops the engine."""
 
     def __init__(self, sink: Sink | None = None, write: Callable[[dict], None] | None = None):
         self.sink = sink
@@ -335,8 +365,10 @@ class Stream:
             return self._ids
 
     def __call__(self, event: Event) -> Event:
-        if not event.task and self.task:
-            object.__setattr__(event, "task", self.task)
+        origin = getattr(_origin, "task", None)
+        task = self.task if origin is None else origin
+        if not event.task and task:
+            object.__setattr__(event, "task", task)
         if self.write is not None:
             try:
                 self.write(to_record(event))
