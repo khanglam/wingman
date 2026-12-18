@@ -534,6 +534,7 @@ class LooksLoop:
     def _read_app(self, full: bool = False, many_texts: bool = False) -> Observation:
         """The target app's elements. full: without leaving out a browser's own toolbar, bookmarks and menus.
         many_texts: far more of the page's static text (for a question; the usual read keeps the first 60 lines)."""
+        self._windows_appeared()  # a window its last action opened is read, not the one it came from
         fresh, self._fresh_read = self._fresh_read, None
         self._read_reused = False
         if (fresh is not None and not full and not many_texts and fresh[0].pid == self.target_pid

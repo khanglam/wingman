@@ -67,7 +67,7 @@ def test_no_then_resume_never_changes_that_window(tmp_path):
     sess, brain, logs, app, asked = _his_doc(tmp_path, [[{"action": "type", "element": 1, "text": "x"}]] * 4,
                                              answer=[False, True, True], extra=[("AXButton", "blue", "")])
     run(sess, "press the button that says blue")
-    assert len(asked) == 1 and sess.working.withheld
+    assert len(asked) == 1 and not sess.task_active  # a no ends the task
     run(sess, "continue")
     assert _value(app) == PLAN and len(asked) == 1
 
@@ -311,8 +311,7 @@ def test_with_no_window_list_at_all_the_apps_window_is_his_asked_once_and_a_no_h
     sess.skills._task()
     out = sess.runner.run(Action("click", element=1), app.observe(False))
     assert asked == ["I'm about to press “Delete” in your open window in Notes. OK?"] and out.startswith("not done")
-    assert sess.runner.run(Action("click", element=1), app.observe(False)).startswith("not done")
-    assert len(asked) == 1 and app.log == []
+    assert ("app", app.pid) in sess.working.refused and not sess.task_active and app.log == []
 
 
 def test_resuming_never_pins_a_window_he_said_no_to(tmp_path):
@@ -324,7 +323,7 @@ def test_resuming_never_pins_a_window_he_said_no_to(tmp_path):
 
     sess.runner.run(Action("type", element=1, text="x"), app.observe(False, app.pid, window=1))
     assert 1 in sess.working.refused
-    sess._place_asked = None  # no where-question waiting: a resume that may pin the window in front
+    sess.task_active = True  # as if the task went on (a no ends it): a resume that may pin the window in front
     sess._reestablish_target("you said resume", consented=True)
     assert sess.working.number != 1 and sess.working.withheld
 

@@ -14,7 +14,7 @@ from __future__ import annotations
 import os
 
 from wingman.live.where import FOLLOW_UP_S, Meant, app_in, app_named, meant, names  # noqa: F401
-from wingman.live.yours import YoursParts
+from wingman.live.yours import MADE_BUT_HIS, YoursParts
 from wingman.perception import BROWSER_BUNDLES
 
 
@@ -67,18 +67,6 @@ SHOWS = {"com.apple.Notes": "your notes", "com.apple.MobileSMS": "your conversat
          "com.microsoft.teams2": "your messages", "us.zoom.xos": "your meetings", "com.spotify.client": "your music"}
 
 
-def title_is(title: str, said) -> bool:
-    """The window's whole title is one of the names he gave (G1d): the name, its file name without the extension,
-    or the title without the app's suffix (" - Google Chrome"); any case. Never a word of a longer title."""
-    t = " ".join((title or "").lower().split())
-    forms = {t, t.rsplit(" - ", 1)[0].strip(), t.rsplit(".", 1)[0].strip()}
-    for name in said:
-        n = " ".join(name.lower().split())
-        if n and (n in forms or n.rsplit(".", 1)[0].strip() in forms and "." in n):
-            return True
-    return False
-
-
 def own_place(bundle: str) -> str | None:
     """How app `bundle` gives the task a place of its own: "cmd+n", "main", "ask:<why>"; None for an app not in the
     table (it never sends a New command there: it asks once whether to use its window, D6)."""
@@ -88,11 +76,10 @@ def own_place(bundle: str) -> str | None:
 # --- the engine's part
 
 OWN_WAIT_S = 3.0      # a new window or tab asked for shows within this, or it is said
-APPEAR_S = 1.0        # D5: a window or tab counts as the task's only if it appears this soon after its action ended
-OWN_APPEAR_S = 2.0    # ... after the explicit own-place command (cmd+n)
+OWN_APPEAR_S = 2.0    # its own new window (cmd+n) shows within this, or it is said
 LAUNCH_WAIT_S = 15.0  # an app launched shows its first window within this
 SETTLE_WINDOWS_S = 1.0  # windows it restores at launch keep appearing for about this long
-# actions after which a window of the task's may appear (polled for up to APPEAR_S): a press, a key, a choice
+# actions after which a window of the task's may appear (looked for at the next read): a press, a key, a choice
 OPENS_WINDOWS = {"click", "double_click", "right_click", "click_at", "key", "key_down", "hold", "select"}
 
 
@@ -212,8 +199,6 @@ class PlaceParts(YoursParts):
                 number = front_no
             if number is not None:
                 self._adopt(number)
-                if m.kind == "named" and self._titled_exactly(pid, number, m.exact):
-                    ww.pointed.add(number)  # a window titled with the name he gave in quotes or as a file (G1d)
                 return None
             if m.kind == "front":  # it cannot be told which window is in front (R6)
                 self._withhold_window(pid)
@@ -225,14 +210,6 @@ class PlaceParts(YoursParts):
             return lambda: self._open_url_place(m.url or "", pid if self._is_browser(pid) else None)
         self._withhold_window(pid)
         return lambda: self._own_place_in(pid)
-
-    def _titled_exactly(self, pid: int | None, number: int, exact) -> bool:
-        if not exact or pid is None:
-            return False
-        try:
-            return any(w.number == number and title_is(w.title, exact) for w in self.desktop.windows(pid))
-        except Exception:  # noqa: BLE001
-            return False
 
     def _still_open(self, pid: int | None, number: int) -> bool:
         if pid is None or self.desktop is None:
@@ -419,12 +396,7 @@ class PlaceParts(YoursParts):
             return None
 
     def _is_browser(self, pid: int | None) -> bool:
-        if pid is None or self.desktop is None:
-            return False
-        try:
-            return self.desktop.bundle(pid) in BROWSER_BUNDLES
-        except Exception:  # noqa: BLE001
-            return False
+        return self._bundle(pid) in BROWSER_BUNDLES
 
     def _window_named(self, pid: int | None, said) -> int | None:
         """The one window of the app whose title his request names; with several, the focused one among them."""
@@ -459,6 +431,7 @@ class PlaceParts(YoursParts):
             outcome = self.runner.run(action, Read(app, [], pid=pid))
         finally:
             self._own_cmd = None
+            self._forget_now()  # its own window may have opened: which one has the keyboard is read again
             self.events(ev.ActionEnd(id=aid, said=said, ok=succeeded(outcome), cause="" if succeeded(outcome) else
                                      outcome, outcome=outcome, seconds=round(self.clock() - acting, 3)))
         return outcome
@@ -568,8 +541,10 @@ class PlaceParts(YoursParts):
             browser_page = bundle in BROWSER_BUNDLES and not (m is not None and (m.ui or m.why == "quit"))
             how = how if browser_page else MAIN  # its main window: never a new document for a non-making request
         focused = self._focused(pid)
+        chose = []
         if how is None:  # not in the table (D6): no "New" command (it may make an item in his library); asked once
-            use = self._app_choice(bundle, app, "use_window", f"I haven't worked in {app} before. Use its window?")
+            use = self._app_choice(bundle, app, "use_window", f"I haven't worked in {app} before. Use its window?",
+                                   chose)
             if not use:
                 self._ask_for_a_window(f"You told me not to work in {app}'s window. Point me at a window and say "
                                        "resume, or tell me another app.", "waiting for a window of its own")
@@ -582,6 +557,8 @@ class PlaceParts(YoursParts):
                                        "no window")
                 return
             self._adopt(number)
+            if chose:
+                self.working.pointed.add(number)  # he chose it answering "Use its window?" just now (A2)
             whose = f"{app}'" if app.endswith("s") else f"{app}'s"
             if own_place(bundle) == MAIN or bundle not in OWN_PLACE:
                 shows = SHOWS.get(bundle) or ("" if bundle in OWN_PLACE else "whatever it shows of yours")
@@ -804,9 +781,10 @@ class PlaceParts(YoursParts):
                 return number, None, []
         return None
 
-    def _app_choice(self, bundle: str, app: str, key: str, question: str) -> bool:
+    def _app_choice(self, bundle: str, app: str, key: str, question: str, chose: list | None = None) -> bool:
         """What he said for this app (memory.CapabilityStore, per app under the home folder), asked once through the
-        confirmation he answers and remembered; shown and forgotten with the app's input methods (`wingman memory`)."""
+        confirmation he answers and remembered; shown and forgotten with the app's input methods (`wingman memory`).
+        chose: given a True when he said yes to it just now."""
         from wingman.memory import CapabilityStore
 
         store = getattr(self.runner, "capabilities", None)
@@ -823,6 +801,8 @@ class PlaceParts(YoursParts):
                     and getattr(self.runner, "mode", "drive") != "dry_run"):
                 store.set_choice(bundle, app, key, bool(answer))
             said = bool(answer)
+            if said and chose is not None:
+                chose.append(True)
         return said
 
     def _find_new_place(self, pid: int | None, before: dict, outcome: str, launched: bool = False,
@@ -865,8 +845,8 @@ class PlaceParts(YoursParts):
         self._resolved_number = number
         self._announce_target("its own new tab" if tab is not None else "its own new window", opened=tab is None)
         new_window = tab is None or "windows" not in before or number not in before["windows"]
-        if new_window:
-            ww.made.add(number)  # a window the task made: none of its tabs is ever his
+        if new_window and self._bundle(pid) not in MADE_BUT_HIS:
+            ww.made.add(number)  # a window the task made: none of its tabs is ever his (A5)
             if opened is not None:
                 ww.loaded.add(number)  # the page open_url opened shows in it
         if tab is not None:
@@ -906,8 +886,6 @@ class PlaceParts(YoursParts):
                                        "which tab")
                 return
         self._adopt(number)
-        if title_is(tab.title, exact):
-            self.working.pointed.add(number)  # a tab titled with the name he gave in quotes (G1d)
         self._announce_target("the tab you named")
         self.working.own_tab(i, tab.ref)
         self.working.his_tabs = [(j, t.ref) for j, t in enumerate(tabs) if j != i]
@@ -977,60 +955,19 @@ class PlaceParts(YoursParts):
         return out
 
     def _after_action(self, action, outcome: str, before: dict | None) -> None:
-        """A window of the app that appeared after the task's action is the task's (a dialog, a sheet, a compose
-        window, a new document) only if (D5) it appeared within APPEAR_S of the action's end (OWN_APPEAR_S after
-        cmd+n), he gave no input between the action's start and then, and it is the focused one: then it is where
-        the task works while it is open (said once), and the window it came from is kept to go back to. After any
-        action that can open a window, the app's windows are polled until one such window shows or the bound
-        passes (a dialog 300 ms after a click is the task's). Any other new window is not the task's: not read,
-        captured or acted in, and noted as one it cannot be sure of (said if an action meets it). A long action
-        (typing a long text) does not widen the interval: what is new when it ends may have appeared at any time
-        during it. A tab that appeared in the working window is the task's on the same terms; else his."""
+        """After one of the task's actions: what it may have opened is looked for now, once, and again at every read
+        and before the next action until that next action (_windows_appeared); nothing waits for it. A tab that
+        appeared in the working window, with no input of his since the action began, is the task's; else his."""
         from wingman.runner import succeeded
 
         ww = self.working
+        self._forget_now()  # a window may have opened: which one has the keyboard is read again
+        self._appearing = None
         if (before is None or "windows" not in before or not succeeded(outcome) or not self.task_active
                 or ww.pid is None):
             return
-        own_cmd = action.kind == "key" and (action.keys or "").replace(" ", "").lower() == "cmd+n"
-        bound = OWN_APPEAR_S if own_cmd else APPEAR_S
-        may_open = action.kind in OPENS_WINDOWS
-        ended = self.clock()
-        his_input = lambda: self._his_input_since(before)  # noqa: E731
-        long_action = ended - before.get("c0", ended) > bound
-        stale: set = set()
-        mine, first, new = None, True, []
-        while True:
-            try:
-                windows = [w for w in self.desktop.windows(ww.pid) if w.on_screen]
-            except Exception:  # noqa: BLE001
-                return
-            new = [w for w in windows if w.number not in before.get("windows", set()) and w.number not in stale]
-            if first and long_action:
-                stale, new = {w.number for w in new}, []  # there when a long action ended: when it came is not known
-            first = False
-            if his_input():
-                ww.unsure.update(w.number for w in new)
-                return  # he did something meanwhile: what appeared may be his
-            focused = self._focused(ww.pid)
-            mine = next((w for w in new if w.number == focused), None)
-            if mine is not None or not may_open or self.clock() - ended >= bound or not self.task_active:
-                break
-            self.sleep(0.1)  # a window its action opens may show a moment later
-        ww.unsure.update(stale)
-        if mine is not None and mine.number != ww.number:
-            ww.mine.add(mine.number)
-            if self._holds_nothing(ww.pid, mine.number):
-                ww.appeared.add(mine.number)  # the task made it (D5), and it shows no document: changed unasked
-            #  a window holding a document (his file the action opened) is worked in, but asked about first
-            if ww.number is not None:
-                ww.came_from.append((ww.number, ww.title))
-            self._resolved_number = mine.number
-            what = f"the “{mine.title}” window" if mine.title else "the window it opened"
-            self.log(f"   (working in {what} while it is open)")
-            self._announce_target("a window it opened", opened=True)
-            return
-        ww.unsure.update(w.number for w in new)
+        self._appearing = (before, action.kind)
+        self._windows_appeared()
         if ww.number is not None and ww.his_tabs is not None and ww.number in before.get("tabs", {}):
             try:
                 tabs = self.desktop.tabs(ww.pid, ww.number) or []
@@ -1038,5 +975,53 @@ class PlaceParts(YoursParts):
                 tabs = []
             had = before["tabs"][ww.number]
             fresh = [(i, t.ref) for i, t in enumerate(tabs) if t.selected and not any(t.ref == r for r in had)]
-            if fresh and not long_action and not his_input():
+            if fresh and not self._his_input_since(before):
                 ww.own_tab(*fresh[0])
+
+    _appearing: tuple | None = None  # (the snapshot before the task's last action, its kind) while looked for
+
+    def _windows_appeared(self) -> None:
+        """A window of the working app that appeared since the task's last action, seen now (one look, no wait): the
+        focused one, with no input of his since that action began, is where the task works while it is open (said
+        once; the window it came from is kept to go back to), and it is the task's own (changed unasked) only if
+        _made_by_task. Any other new window is one it cannot be sure of (ww.unsure: not acted in)."""
+        pending, ww = self._appearing, self.working
+        if pending is None or not self.task_active or ww.pid is None or self.desktop is None:
+            return
+        before, kind = pending
+        try:
+            windows = [w for w in self.desktop.windows(ww.pid) if w.on_screen]
+        except Exception:  # noqa: BLE001
+            return
+        new = [w for w in windows if w.number not in before["windows"] and w.number not in ww.mine | ww.unsure]
+        if not new:
+            return
+        self._appearing = None
+        focused = self._focused(ww.pid) if kind in OPENS_WINDOWS and not self._his_input_since(before) else None
+        mine = next((w for w in new if w.number == focused), None)
+        ww.unsure.update(w.number for w in new if w is not mine)
+        if mine is None:
+            return
+        ww.mine.add(mine.number)
+        if self._made_by_task(ww.pid, mine.number):
+            ww.appeared.add(mine.number)
+        if ww.number is not None:
+            ww.came_from.append((ww.number, ww.title))
+        self._resolved_number = mine.number
+        what = f"the “{mine.title}” window" if mine.title else "the window it opened"
+        self.log(f"   (working in {what} while it is open)")
+        self._announce_target("a window it opened", opened=True)
+
+    def _made_by_task(self, pid: int, number: int) -> bool:
+        """A window its own action opened that the task made (A5): a sheet of a window it made, or a standard window
+        holding no document in an app where it already has a window it made. A panel, a dialog, a window over his,
+        one whose role or content cannot be told: his."""
+        ww = self.working
+        try:
+            kind, parent = self.desktop.role(pid, number)
+            its_own = {w.number for w in self.desktop.windows(pid)} & ww.made
+        except Exception:  # noqa: BLE001 - cannot be told: his
+            return False
+        if kind == "sheet":
+            return parent in ww.made
+        return kind == "standard" and bool(its_own) and self._holds_nothing(pid, number)

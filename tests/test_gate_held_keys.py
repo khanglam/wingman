@@ -1,0 +1,92 @@
+"""A7: held keys (a script's or the Reactive Model's) go through the gate with no blocking wait and no fresh
+Accessibility read per key: which window has the keyboard (and its front tab) is read at most every FOCUS_TTL_S, and
+again after any decision; a focus that cannot be read lets held keys go only into an exempt window focused at the
+last read that could tell."""
+
+from test_working_window import Windows, run, session  # noqa: F401
+from wingman.actions import Action
+from wingman.live.yours import FOCUS_TTL_S
+from wingman.perception import Observation
+
+
+class Counting:
+    """The desktop, counting its calls by name."""
+
+    def __init__(self, inner):
+        self.inner, self.calls = inner, {}
+
+    def __getattr__(self, name):
+        attr = getattr(self.inner, name)
+        if not callable(attr):
+            return attr
+
+        def counted(*a, **k):
+            self.calls[name] = self.calls.get(name, 0) + 1
+            return attr(*a, **k)
+        return counted
+
+
+def _reaction(tmp_path, answer=True):
+    app = Windows(name="Google Chrome", pid=42)
+    app.window(1, "Reaction", page=[("AXButton", "Start", "")], tabs=["Reaction"], selected="Reaction")
+    sess, brain, logs = session(tmp_path, [], app)
+    asked = []
+    sess.runner.confirm = lambda d, r: asked.append(d) or answer
+    run(sess, "summarise this page")
+    sess.task_active = True
+    sess.skills._task()
+    sess.desktop = Counting(sess.desktop)
+    return sess, app, asked
+
+
+def _keys(sess, n, step=0.005):
+    """n held keys as world._held_key sends them (an empty read of the app), the clock moving `step` per key."""
+    outs = []
+    for _ in range(n):
+        outs.append(sess.runner.run(Action("key_down", keys="space"), Observation("Google Chrome", [], pid=42)))
+        sess.clock.now += step
+    return outs
+
+
+def test_2000_held_keys_read_the_focused_window_about_every_quarter_second(tmp_path):
+    sess, app, asked = _reaction(tmp_path)
+    outs = _keys(sess, 2000)  # 10 s of keys
+    assert asked == ["I'm about to make changes in your open page in Google Chrome. OK?"]  # one question
+    assert not any(o.startswith("not done") for o in outs)  # all sent (the fake executor has no key_down)
+    calls = sess.desktop.calls
+    budget = 2000 * 0.005 / FOCUS_TTL_S + 3
+    assert calls.get("focused", 0) <= budget and calls.get("tabs", 0) <= budget, calls
+    assert calls.get("bundle", 0) <= budget and calls.get("windows", 0) <= 3, calls
+
+
+def test_a_decision_reads_again_at_once(tmp_path):
+    sess, app, asked = _reaction(tmp_path)
+    _keys(sess, 2, step=0)  # the first asks (a decision: read again)
+    before = sess.desktop.calls.get("focused", 0)
+    _keys(sess, 5, step=0)
+    assert sess.desktop.calls.get("focused", 0) == before  # within the quarter second: no read
+    sess._forget_now()  # a decision changed (a yes, a no, its own new window)
+    _keys(sess, 1, step=0)
+    assert sess.desktop.calls.get("focused", 0) == before + 1
+
+
+def test_a_focus_that_cannot_be_read_lets_held_keys_only_into_an_exempt_window_focused_before(tmp_path):
+    sess, app, asked = _reaction(tmp_path)
+    assert not _keys(sess, 1)[0].startswith("not done")  # asked, yes: the window and its tab confirmed, focus read
+    sess.desktop.inner.focused = lambda pid: None  # Accessibility cannot say (some games)
+    sess.clock.now += 1.0
+    assert not any(o.startswith("not done") for o in _keys(sess, 3)) and len(asked) == 1
+    sess2, app2, asked2 = _reaction(tmp_path / "unconfirmed", answer=False)
+    sess2.desktop.inner.focused = lambda pid: None
+    out = _keys(sess2, 1)[0]
+    assert out.startswith("not done: I can't tell which window has the keyboard") and asked2 == []
+    assert app2.log == []
+
+
+def test_a_typed_key_reads_the_focus_afresh(tmp_path):
+    """Only held keys take the cached answer: a key from the text brain is judged by the window focused now."""
+    sess, app, asked = _reaction(tmp_path)
+    _keys(sess, 1, step=0)
+    before = sess.desktop.calls.get("focused", 0)
+    sess.runner.run(Action("key", keys="space"), Observation("Google Chrome", [], pid=42))
+    assert sess.desktop.calls.get("focused", 0) > before

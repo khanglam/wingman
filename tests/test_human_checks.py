@@ -144,14 +144,14 @@ def test_going_back_after_a_click_meets_the_same_checks_as_any_action():
 
     asked = []
     ex = Ex()
-    careful = ActionRunner(ex, lambda d, why: asked.append(d) or d.startswith("click"), "all", None,
+    careful = ActionRunner(ex, lambda d, why: asked.append(d) or "Sponsored" in d, "all", None,
                            log=lambda line: None)  # you allow the click, and say no to going Back
     careful.frame_url = lambda el: ""
     careful.run(Action("click", element=16), page(el(16, "AXLink", "Sponsored")))
     asked.clear()
     ex.done.clear()
     assert "going Back did not work" in careful.notice(ad)
-    assert asked == ["press cmd+["] and ex.done == []
+    assert asked == ["I'm about to go back in Google Chrome. OK?"] and ex.done == []
 
 
 # --- the engine around the runner: a refused check ends the task once, and leaves nothing for the next request

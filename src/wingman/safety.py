@@ -67,6 +67,44 @@ def human_check(action: Action, target: Element | None, frame_url: str = "") -> 
     return ""
 
 
+# what a key does, in words for a question ("I'm about to save your open document in TextEdit. OK?"); any other key:
+# "make changes in"
+KEY_WORDS = {"cmd+v": "paste into", "cmd+s": "save", "cmd+w": "close", "cmd+q": "quit the app, closing",
+             "cmd+z": "undo something in", "cmd+shift+z": "redo something in", "cmd+x": "cut from",
+             "cmd+r": "reload", "cmd+[": "go back in", "cmd+]": "go forward in", "return": "press Return in",
+             "enter": "press Return in", "delete": "delete something in", "backspace": "delete something in"}
+
+
+def keys_of(keys: str | None) -> str:
+    """A key combination in one spelling: "Command+Option+Left" -> "cmd+opt+left"."""
+    k = (keys or "").replace(" ", "").lower()
+    for long, short in (("command", "cmd"), ("control", "ctrl"), ("option", "opt"), ("alt", "opt"), ("⌘", "cmd")):
+        k = k.replace(long, short)
+    return k
+
+
+def action_words(action: Action, target: Element | None) -> str:
+    """What `action` does, in plain words ending where its place goes: "press “Send” in", "type into", "save"."""
+    kind = action.kind
+    if kind == "type":
+        return "type into"
+    if kind in ("select", "adjust"):
+        return "change a setting in"
+    if kind in ("key", "key_down", "key_up", "hold"):
+        return KEY_WORDS.get(keys_of(action.keys), "make changes in")
+    if target is None or kind == "click_at" or action.element is None:
+        return "click in"  # a point: it may land on anything, whatever element the read shows there
+    label = " ".join((target.label or "").split())  # never its value: a field's value is his text
+    if label:
+        return f"press “{label[:40]}” in"
+    return f"click a {target.role.removeprefix('AX').lower() or 'control'} in"
+
+
+def plain_question(action: Action, target: Element | None, app: str) -> str:
+    """The question for a confirmation, in plain words: "I'm about to press “Send” in Mail. OK?"."""
+    return f"I'm about to {action_words(action, target)} {app or 'the app'}. OK?"
+
+
 def needs_confirmation(action: Action, target: Element | None, mode: str) -> str | None:
     """A human-readable reason if `action` must be confirmed under `mode` ('risky' | 'all' | 'never')."""
     if mode == "never" or action.kind in ("done", "ask_user", "wait"):
@@ -91,7 +129,7 @@ def needs_confirmation(action: Action, target: Element | None, mode: str) -> str
 def ask_dialog(description: str, reason: str, timeout: int = 60) -> bool | None:
     """A native dialog that pops over whatever app is in front. Anything but 'Allow' denies; no answer within
     `timeout` is None (not now: never remembered as his answer)."""
-    msg = f"Wingman wants to: {description}\n\nWhy you're asked: {reason}"
+    msg = f"{description}\n\nWhy you're asked: {reason}"
     script = (
         'display dialog item 1 of argv with title "Wingman" buttons {"Deny", "Allow"} '
         f'default button "Deny" cancel button "Deny" with icon caution giving up after {timeout}'

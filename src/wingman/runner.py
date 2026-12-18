@@ -22,7 +22,7 @@ from wingman.actions import POINTER_KINDS, Action
 from wingman.control import WATCHER_OFF
 from wingman.lanes import Outcome, Refused
 from wingman.perception import TEXT_INPUT_ROLES, Element, Observation
-from wingman.safety import human_check, needs_confirmation
+from wingman.safety import human_check, needs_confirmation, plain_question
 
 HOST_BLOCKED_KINDS = POINTER_KINDS | {"type", "key", "scroll", "select", "adjust", "key_down", "key_up", "click_at"}
 # Where "it said it worked but nothing changed" points at the method, not at a no-op target: text that did not go
@@ -79,6 +79,7 @@ class ActionRunner:
         # asks him once before the first change to a window of his his request did not point at (live/yours.py).
         self.write_gate: Callable[[Action, Element | None, Observation], str] | None = None
         # The question the write gate would ask about an action, without asking ("" for none): a dry run says it.
+        self.gate_asked = False  # the write gate asked about the action now running, and he said yes
         self.gate_question: Callable[[Action, Element | None, Observation], str] | None = None
         self._mode = "drive"
         self._reactive = False      # a Reactive run is on: ordinary actions stay on the background lane
@@ -177,12 +178,13 @@ class ActionRunner:
             self.log(f"    🧪 dry run: would {action.describe()}" + (f" on {target.line()}" if target else "") + ask)
             self.last = None
             return DRY_RUN[:-1] + ask + ")"
+        self.gate_asked = False  # the write gate's card, when it asks, answers the confirmation below too
         if self.write_gate is not None and (problem := self.write_gate(action, target, obs)):
             self.log(f"    🛡  {problem}")
             return f"not done: {problem}"
-        if reason:
+        if reason and not self.gate_asked:
             self.log(f"    ✋ asking you to confirm ({reason})")
-            if not self.confirm(action.describe() + (f" on {target.line()}" if target else ""), reason):
+            if not self.confirm(plain_question(action, target, obs.app), reason):
                 self.log("    🚫 denied")
                 return "the user DENIED this action; do not retry it, choose another way or finish"
 

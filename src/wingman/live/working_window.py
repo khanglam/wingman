@@ -25,13 +25,15 @@ from dataclasses import dataclass, field
 from PIL import Image
 
 from wingman.actions import POINTER_KINDS, Action
+from wingman.live.yours import NO_KEY_WINDOW
 from wingman.perception import Element, Geometry, Observation as Read
 
 TAB_ROLES = {"AXRadioButton", "AXTab", "AXTabButton"}  # a browser's tabs (outside the page)
 KEY_KINDS = {"key", "type", "key_down", "key_up", "hold"}
 NEW_PLACE_KEYS = {"cmd+n"}  # a new window: how a task makes a place of its own (place.py, R3), browsers too
 HIS_TAB = "(one of your tabs)"  # what a read shows of a tab of his that the request does not name
-UNSURE_WINDOW = "A window opened that I can't be sure is mine — say “use it” or point me at it."
+UNSURE_WINDOW = ("A window opened that I can't be sure is mine — to have me work in it, click it, then say "
+                 "“use it”.")
 # keys that switch tabs: a browser's next / previous tab and tab by number
 TAB_SWITCH_KEYS = re.compile(r"(?:ctrl\+(?:shift\+)?tab|cmd\+[1-9]|cmd\+opt\+(?:left|right)|opt\+cmd\+(?:left|right)|"
                              r"cmd\+shift\+[\[\]]|shift\+cmd\+[\[\]]|cmd\+[{}]|ctrl\+(?:pageup|pagedown))")
@@ -84,6 +86,7 @@ class MacDesktop:
 
         window = _ax(AXUIElementCreateApplication(pid), "AXFocusedWindow")
         return None if window is None else ax_window_number(window, pid)
+
     def content(self, pid: int, number: int) -> str:
         """What of his the window holds: "page" (a browser window: web pages), "document" (Accessibility names its
         document, or it shows text he typed: an untitled document), else "" (Calculator, a settings pane). Raises
@@ -105,6 +108,23 @@ class MacDesktop:
         if err != 0 or "AXDocument" in (attrs or []):  # told by what it has, never by reading what it holds
             return "document"
         return "document" if _text_area_in(window, 8) else ""
+
+    def role(self, pid: int, number: int) -> tuple[str, int | None]:
+        """(kind, parent): "standard" (a document or app window), "dialog" (a panel: Save, Open, Get Info, a
+        settings window that is not standard), or "sheet" with the number of the window it hangs from. Raises
+        LookupError when the window cannot be found (it is then taken as his)."""
+        from ApplicationServices import AXUIElementCreateApplication
+
+        from wingman.perception import _ax, ax_window_number
+
+        for window in _ax(AXUIElementCreateApplication(pid), "AXWindows") or []:
+            parent = ax_window_number(window, pid)
+            if parent == number:
+                return ("standard" if _ax(window, "AXSubrole") == "AXStandardWindow" else "dialog"), None
+            for child in _ax(window, "AXChildren") or []:
+                if _ax(child, "AXRole") == "AXSheet" and ax_window_number(child, pid) == number:
+                    return "sheet", parent
+        raise LookupError(f"window {number} cannot be found")
 
     def _ax_window(self, pid: int, number: int):
         from ApplicationServices import AXUIElementCreateApplication
@@ -225,6 +245,7 @@ class WorkingWindow:
     strip_seen: set = field(default_factory=set)   # numbers of windows whose tab strip was located (D7)
     active: bool = False  # a task is running: a read with no process named is refused (D8)
     blank_titles: dict = field(default_factory=dict)  # number -> its front tab's title at the first read (D7)
+    key_window: tuple | None = None  # (pid, number) of the window with the keyboard at the last read that could tell
 
     def own_tab(self, position: int, ref) -> None:
         """The tab at `position` (element `ref`) is the task's: the one it works in, never taken for his (D5)."""
@@ -418,8 +439,8 @@ class WorkingWindowParts:
                     number = self.desktop.focused(pid)
             except Exception:  # noqa: BLE001 - not known: taken as his below
                 number = None
-            if not settled and (number is None or (not consented and self._is_his_window(pid, number))
-                                or number in ww.refused):
+            if number in ww.refused or not settled and (number is None or (
+                    not consented and self._is_his_window(pid, number))):
                 self._withhold_window(pid)
                 return False
         info = next((w for w in windows if w.number == number), None)
@@ -658,15 +679,13 @@ class WorkingWindowParts:
             # a key with no element goes to the app's focused window; one aimed at an element of the working
             # window's read goes there (the input lanes make its window main first)
             if not other and keyless:
-                try:
-                    focused = self.desktop.focused(ww.pid)
-                except Exception:  # noqa: BLE001 - cannot tell where a key would go
-                    focused = None
+                focused = self._key_window(ww.pid, held=action.kind in ("key_down", "key_up", "hold"))
                 if focused is None:
-                    return ("Aim the keys at an element of the window I am working in: I cannot tell which of the "
-                            "app's windows has the keyboard, so I send no keys there")
+                    return NO_KEY_WINDOW
                 other = focused != ww.number
-                landing = focused if other else None
+                landing = focused
+            if landing is not None and landing in ww.refused:
+                return "you said no to changes in that window in this task"  # a no sticks at every layer
             if other and landing is not None and landing in ww.mine:
                 other = False  # a window the task opened, or one that appeared after its action
             if other and landing is not None and not self._names_window(obs.pid, landing, said) and (

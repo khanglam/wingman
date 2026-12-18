@@ -357,6 +357,7 @@ class TaskSession:
         page in a browser: with that page in front only a new tab or window may be opened (open_url, open_app, cmd+t
         / cmd+n, the browser's own buttons); typing (the address bar too), clicks, scrolls and keys on it are
         refused."""
+        self._windows_appeared()  # a window its last action opened is known before this one runs
         why = self._guard_pages(action, target, obs)  # every task, both brains: his other windows and tabs
         if why:
             self.log(f"🛡  not done: {why}")

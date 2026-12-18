@@ -5,6 +5,7 @@ below, each with why it may."""
 
 import ast
 import pathlib
+import re
 
 SRC = pathlib.Path(__file__).parent.parent / "src" / "wingman"
 # the modules that ARE the way actions are carried out
@@ -30,28 +31,58 @@ ALLOWED = {
     ("live/popover.py", "event.type"): "reading an AppKit event's type",
     ("pixels.py", "select.select"): "the select() system call on a pipe",
     ("control.py", "self.key_event"): "the input watcher handling a key HE pressed (an event tap), not sending one",
+    ("browsers.py", "browsers.send"): "open_in, which only the executor's open_url calls (after the runner)",
+    ("live/settings_window.py", "NSWorkspace.sharedWorkspace().openURL_"): "a link he clicked in Settings, no task",
 }
 
 
+# the same reached another way: AppleScript that types for him, a page opened in a browser, a backend under a driver
+SCRIPT_TEXT = re.compile(r'tell application "System Events"|\bkeystroke\s+"|\bkey code\s+\d', re.IGNORECASE)
+PICKERS = {"getattr", "methodcaller", "attrgetter", "__getattribute__"}
+# action methods with names that are not also everyday attributes: kept or passed on uncalled, they are flagged too
+ALIASED = ACTION_METHODS - {"key", "type", "hold", "select", "scroll", "menu", "press", "execute", "click", "perform"}
+OTHER_WAYS = {"openURL_", "openURLs_withApplicationAt_configuration_completionHandler_"}
+
+
+def _picked(node: ast.Call):
+    """The name a getattr / methodcaller / attrgetter / __getattribute__ call picks, or None if it is not one."""
+    f = node.func
+    name = f.attr if isinstance(f, ast.Attribute) else f.id if isinstance(f, ast.Name) else ""
+    if name not in PICKERS or len(node.args) < (2 if name == "getattr" else 1):
+        return None
+    return node.args[1] if name == "getattr" else node.args[0]
+
+
 def _calls():
+    """(module, the call or reference as written, line) for everything that may reach an app without the runner."""
     for path in sorted(SRC.rglob("*.py")):
         rel = path.relative_to(SRC).as_posix()
         if rel in OWNERS:
             continue
         tree = ast.parse(path.read_text(), filename=str(path))
+        called = {id(n.func) for n in ast.walk(tree) if isinstance(n, ast.Call)}
         for node in ast.walk(tree):
+            if isinstance(node, ast.Attribute) and node.attr in ALIASED | RAW_CALLS and id(node) not in called:
+                yield rel, ast.unparse(node), node.lineno  # a bound method kept or passed on (an alias, a partial)
+            elif isinstance(node, ast.Name) and node.id in RAW_CALLS | {"NSAppleScript"}:
+                yield rel, node.id, node.lineno
+            elif isinstance(node, ast.Constant) and isinstance(node.value, str) and SCRIPT_TEXT.search(node.value):
+                yield rel, repr(node.value[:40]), node.lineno  # osascript keystrokes
             if not isinstance(node, ast.Call):
                 continue
             f = node.func
-            if isinstance(f, ast.Attribute) and f.attr in ACTION_METHODS:
+            whole = ast.unparse(f.value) if isinstance(f, ast.Attribute) else ""
+            owner = whole.split(".")[-1]
+            if isinstance(f, ast.Attribute) and (
+                    f.attr in ACTION_METHODS | RAW_CALLS | OTHER_WAYS or (f.attr, owner) in {
+                        ("run", "driver"), ("_execute", "runner"), ("send", "browsers")} or whole.endswith(".b")):
                 yield rel, ast.unparse(f), node.lineno
-            elif isinstance(f, ast.Name) and f.id in RAW_CALLS:
-                yield rel, f.id, node.lineno
-            elif isinstance(f, ast.Call) and isinstance(f.func, ast.Name) and f.func.id == "getattr" and \
-                    len(f.args) >= 2:
-                name = f.args[1]
-                if not isinstance(name, ast.Constant) or name.value in ACTION_METHODS:
-                    yield rel, ast.unparse(f), node.lineno  # a method picked at run time: could be any of them
+            if (picked := _picked(node)) is not None and isinstance(picked, ast.Constant) and \
+                    picked.value in ALIASED | RAW_CALLS:
+                yield rel, ast.unparse(node), node.lineno  # a method picked by its name
+            elif isinstance(f, ast.Call) and (picked := _picked(f)) is not None and not isinstance(picked,
+                                                                                               ast.Constant):
+                yield rel, ast.unparse(f), node.lineno  # a method picked at run time and called: could be any
 
 
 def test_no_action_reaches_the_executor_except_through_the_runner():

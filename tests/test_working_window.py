@@ -126,13 +126,15 @@ class Windows(FakeApp):
         self.reads: list[int] = []
         self.opens_tab = False  # open_url adds an "Example Domain" tab to the focused window, as browsers.open_in does
 
-    def window(self, number, title, x=0, page=(), tabs=(), selected=None, kind=None, on=True):
+    def window(self, number, title, x=0, page=(), tabs=(), selected=None, kind=None, on=True, role="standard",
+               parent=None):
         els = [Element(0, role, label, value, x + 20, 40 + 30 * i, 120, 20) for i, (role, label, value) in
                enumerate(page)]
         refs = [TabRef(t) for t in tabs]
         self.wins[number] = {"title": title, "box": (x, 0, 800, 600), "els": els, "tabs": refs,
                              "selected": next((r for r in refs if r.title == selected), None),
-                             "kind": kind if kind is not None else ("page" if self.browser else ""), "on": on}
+                             "kind": kind if kind is not None else ("page" if self.browser else ""), "on": on,
+                             "role": role, "parent": parent}
         if self.focus is None:
             self.focus = number
         return els
@@ -213,6 +215,10 @@ class Desk:
 
     def off_screen(self, pid, number):
         return self.app.wins[number].get("off", "minimised")
+
+    def role(self, pid, number):
+        w = self.app.wins[number]  # KeyError (a LookupError) when it is not open: cannot be told
+        return w["role"], w["parent"]
 
     def bundle(self, pid):
         return self.app.bundle
@@ -969,7 +975,7 @@ class Apps:
         return True
 
     def __getattr__(self, name):  # the desktop's methods, by the pid they are given
-        if name in ("windows", "focused", "capture", "content", "off_screen", "bundle", "tabs", "new_item_keys"):
+        if name in ("windows", "focused", "capture", "content", "off_screen", "bundle", "tabs", "new_item_keys", "role"):
             return lambda pid, *a: getattr(self.desks[pid], name)(pid, *a) if pid in self.desks else (
                 [] if name == "windows" else None)
         raise AttributeError(name)
@@ -1606,7 +1612,7 @@ def test_a_key_with_no_element_goes_only_to_the_working_window_and_none_while_no
     why = sess._guard_pages(Action("type", text="hello"), None, obs)
     assert "another of your windows has the keyboard" in why and why.startswith("Aim the keys at an element")
     app.focus = None  # which window has the keyboard cannot be told
-    assert "cannot tell which" in sess._guard_pages(Action("key", keys="space"), None, obs)
+    assert "can't tell which window has the keyboard" in sess._guard_pages(Action("key", keys="space"), None, obs)
 
 
 def test_a_stop_typed_while_it_waits_for_a_launch_is_taken_between_polls(tmp_path):
