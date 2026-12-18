@@ -18,7 +18,7 @@ from wingman.live import change, engine_parts
 from wingman.live import events as ev
 from wingman.live.brains import BrainEvent, Frame, Observation
 from wingman.live.engine_parts import (AUTH_FAILURE, CURSOR_QUIET_S, DROP_WORDS, ERRORS_BACKOFF, ERRORS_STOP,
-                                       GATING_HEARTBEAT_S, IDLE_AFTER_S, POINT_AREA_PT, SETTLE_S, STALL_DROPS,
+                                       GATING_HEARTBEAT_S, IDLE_AFTER_S, SETTLE_S, STALL_DROPS,
                                        STALL_S, TIMED_WINDOW_S, TYPED_QUIET_S, _cause, _pct, _said, _split,
                                        _page_words, _TaskState, _window_name)
 from wingman.live.frames import Shot, pad, view_of
@@ -31,24 +31,17 @@ def sorted_keys(combo: str) -> tuple[int, tuple[str, ...]]:
     return code, tuple(sorted(mods))
 
 
-def _depends_on(obs, a: Action | None, shape) -> "np.ndarray":
-    """The grid cells (change.py, over the window box obs.box) a decision depends on: around the action's point
-    when it has one (POINT_AREA_PT each way, at least the cell under it), else the region the model was shown
-    (obs.frame.geometry). The whole window when the box or the shown region is not known."""
+def _shown(obs, shape) -> "np.ndarray":
+    """The grid cells (change.py, over the window box obs.box) of the region the model was shown (obs.frame.geometry):
+    what its decision can depend on. The whole window when the box or the shown region is not known."""
     rows, cols = shape[:2]
     mask = np.zeros((rows, cols), dtype=bool)
     box = getattr(obs, "box", None)
     geo = obs.frame.geometry if obs.frame is not None else None
-    if box is None or box[2] <= 0 or box[3] <= 0:
+    if box is None or box[2] <= 0 or box[3] <= 0 or geo is None:
         mask[:] = True
         return mask
-    if a is not None and a.x is not None and a.y is not None:
-        x, y, w, h = float(a.x) - POINT_AREA_PT, float(a.y) - POINT_AREA_PT, 2 * POINT_AREA_PT, 2 * POINT_AREA_PT
-    elif geo is not None:
-        x, y, w, h = geo.origin_x, geo.origin_y, geo.points_w, geo.points_h
-    else:
-        mask[:] = True
-        return mask
+    x, y, w, h = geo.origin_x, geo.origin_y, geo.points_w, geo.points_h
     bx, by, bw, bh = box
     c0, c1 = math.floor((x - bx) / bw * cols), math.ceil((x + w - bx) / bw * cols)
     r0, r1 = math.floor((y - by) / bh * rows), math.ceil((y + h - by) / bh * rows)
@@ -401,7 +394,7 @@ class FramesLoop:
             return "stale"
         if frame.ts < st.handled_ts:
             return "out of order"
-        if st.diff is not None and self._changed(st, event.obs, event.action, st.diff._prev):
+        if st.diff is not None and self._changed(st, event.obs, st.diff._prev):
             return "changed"
         if not self._timed(st):
             return ""
@@ -409,19 +402,26 @@ class FramesLoop:
             return "old"
         return ""
 
-    def _changed(self, st, obs, a: Action | None, now_fp) -> bool:
-        """The window print `now_fp` differs from the one `obs` was decided on where the decision depends on it
-        (_depends_on), cells that always change masked. A difference only ever cancels a decision."""
+    def _changed(self, st, obs, now_fp) -> bool:
+        """The decision `obs` led to is stale: a cell of the region the model was shown (_shown) differs in the window
+        print `now_fp` from the frame it decided on, and that cell was stable before (FrameDiff.noisy: a clock, a
+        ticker or an animation that kept changing in the frames leading up to the decision is ignored). A cell that
+        was stable and then changed counts wherever it is in what the model saw (a status lamp far from the click
+        point). A constantly animated target cannot be protected this way. A difference only ever cancels."""
         diff = st.diff
         if diff is None or obs is None or obs.fp is None or now_fp is None or diff._prev is None:
             return False
         moved = change.moving(obs.fp, now_fp)
-        return moved is not None and bool((moved & ~diff.always() & _depends_on(obs, a, moved.shape)).any())
+        if moved is None:
+            return False
+        noise = diff.noisy(obs.frame.ts, moved.shape) if obs.frame is not None else np.zeros(moved.shape, bool)
+        return bool((moved & ~noise & _shown(obs, moved.shape)).any())
 
     def _stall(self, st, why: str) -> None:
         """A decision was dropped (`why`): once every decision of the run has been for STALL_S, STALL_DROPS or more
-        in a row, a stall is said in one line, written ("reactive" "stall") and published (on_stall) for the
-        Planner side to act on, instead of spending on it silently. Once per stretch: a kept decision ends it."""
+        in a row, a stall is said in one line, written ("reactive" "stall"), shown as the status, and published
+        (on_stall) for the Planner side to act on; a cloud model's run pauses with one line instead of spending on it.
+        Once per stretch: a decision acted on ends it."""
         st.dropped_row[why] = st.dropped_row.get(why, 0) + 1
         n, since = sum(st.dropped_row.values()), st.started if st.kept_at is None else st.kept_at
         seconds = self.clock() - since
@@ -435,6 +435,12 @@ class FramesLoop:
         self.log(f"⚠️  stalled: none of the reactive model's last {n} decisions was acted on in {seconds:.0f}s: "
                  f"{reasons}")
         self.record(stall)
+        self._status("waiting", f"stalled: none of the last {n} decisions was acted on")
+        brain = st.brain or self.reactive
+        if brain is not None and brain.cloud:  # not spending on decisions that are all dropped
+            st.stall_paused = True  # the run pauses (_stop_reason "stalled"); resume carries on
+            self.log(f"⏸  Paused: the reactive model's decisions keep being dropped, so I am not spending more on "
+                     f"it ({brain.provider}). Say resume to carry on.")
         self.on_stall(stall)
 
     def _timed(self, st) -> bool:
@@ -631,7 +637,7 @@ class FramesLoop:
                 return "you used the mouse or keyboard, so I did not click"
             if stage != "press" and obs is not None and obs.frame is not None and st.frames is not None:
                 shot = st.frames.next(obs.frame.ts, 0.0)  # the newest frame since the one it decided on
-                if shot is not None and self._changed(st, obs, a, change.fingerprint(shot.image)):
+                if shot is not None and self._changed(st, obs, change.fingerprint(shot.image)):
                     return "the window changed since the frame I decided on, so I did not click"
             return ""
 

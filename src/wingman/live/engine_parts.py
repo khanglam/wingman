@@ -20,10 +20,6 @@ ELEMENTS_EVERY_S = 1.0    # the window is read for password fields this often wh
 ELEMENTS_FRESH_S = 3.0    # a cloud brain is sent nothing without a read this recent
 GATING_HEARTBEAT_S = 1.0  # with gating on, an unchanged frame is asked about again after this long
 SETTLE_S = 0.5            # after an action (gating on), frames are asked about once one differs, or after this
-# The part of the window a decision depends on, for the frame-change check (engine_frames._changed): around an
-# action's point, this far each way (a clicked element and its neighbours, with a grounding model's pointing error);
-# without a point, the region the model was shown.
-POINT_AREA_PT = 40.0
 # Every decision dropped for this long and at least this many in a row: a stall, said and published (on_stall)
 STALL_S = 10.0
 STALL_DROPS = 10
@@ -115,6 +111,7 @@ class _TaskState:
     kept_at: float | None = None     # when a decision last passed the age and change checks (None: none yet)
     dropped_row: dict = field(default_factory=dict)  # decisions dropped since then, by reason
     stalled: bool = False            # a stall was published for this stretch
+    stall_paused: bool = False       # ... and a cloud model's run pauses on it
 
     def latency(self) -> float:
         recent = self.latencies[-10:]
