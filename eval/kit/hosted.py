@@ -12,7 +12,8 @@ frames, per-model options and the scoring are unchanged; the provider is a param
   realtime-sim  the reaction simulation over k Realtime sockets
   floor         where the time goes: TCP connect, a warm GET with no model, text-only 1-token completions
 
-Every hosted command takes --max-spend (default $0.25) and stops before the call that would pass it.
+Every hosted command takes --max-spend (default $0.25) and stops before the call that would pass it; every call is
+also admitted and charged by Wingman's spend ledger, so the owner's hourly and daily caps stop it too (common.Ledger).
 """
 
 from __future__ import annotations
@@ -60,7 +61,7 @@ def answer_of(text: str) -> str:
 
 
 def decide(chat: Chat, state: str, size: int, o: dict) -> dict:
-    parts = [{"text": PROMPT}, image_part(F.hosted_png(state, size), detail=o.get("detail"))]
+    parts = [{"text": PROMPT}, image_part(F.hosted_png(state, size), detail=o.get("detail"), origin="synthetic")]
     r = chat.call(parts, o.get("max_tokens"), o, watch="click")
     r.update(state=state, size=size)
     if not r.get("error"):
@@ -249,6 +250,28 @@ def _rt_price(model, price):
     return p
 
 
+def _rt_profile(model, price, max_tokens):
+    """What the owner's spend ledger prices one realtime response by."""
+    from types import SimpleNamespace
+
+    return SimpleNamespace(name=f"openai/{model} realtime (evaluation)", model=f"openai/{model}",
+                           input_usd_per_mtok=price[0], output_usd_per_mtok=price[1], cached_input_usd_per_mtok=None,
+                           max_tokens=max_tokens or 16)
+
+
+def _rt_tokens(png: bytes) -> int:
+    from wingman.live.spend import request_tokens
+
+    return request_tokens(PROMPT, PROMPT) + request_tokens(image=png)
+
+
+def _rt_usage(u: dict | None):
+    from wingman.models import Usage
+
+    u = u or {}
+    return Usage(input_tokens=u.get("input_tokens"), output_tokens=u.get("output_tokens"))
+
+
 def _ssl():
     from wingman import net
 
@@ -283,9 +306,10 @@ def cmd_realtime(a):
         first = True
         for size in sizes:
             for i in range(a.n):
-                ledger.allow()
                 st = F.HOSTED_STATES[i % 4]
-                url = "data:image/png;base64," + __import__("base64").b64encode(F.hosted_png(st, size)).decode()
+                png = F.hosted_png(st, size)
+                ticket = ledger.allow(_rt_profile(a.model, price, a.max_tokens), _rt_tokens(png))
+                url = "data:image/png;base64," + __import__("base64").b64encode(png).decode()
                 content = [{"type": "input_image", "image_url": url}, {"type": "input_text", "text": PROMPT}]
                 r = {"model": a.model, "route": "realtime-ws", "state": st, "size": size, "cold": first,
                      "connect_ms": t_conn if first else None}
@@ -294,28 +318,34 @@ def cmd_realtime(a):
                 await ws.send(json.dumps({"type": "response.create", "response": {
                     "conversation": "none", "output_modalities": ["text"], "max_output_tokens": a.max_tokens, **reason,
                     "input": [{"type": "message", "role": "user", "content": content}]}}))
-                text = ""
-                while True:
-                    ev = json.loads(await ws.recv())
-                    t = ev["type"]
-                    if t == "response.output_text.delta":
-                        r.setdefault("ttft", (time.perf_counter() - ts) * 1000)
-                        text += ev.get("delta", "")
-                        if "click" in text.lower() and "t_click" not in r:
-                            r["t_click"] = (time.perf_counter() - ts) * 1000
-                    elif t == "response.created" and "ttfb" not in r:
-                        r["ttfb"] = (time.perf_counter() - ts) * 1000
-                    elif t == "error":
-                        r["error"] = json.dumps(ev.get("error"))[:300]
-                        break
-                    elif t == "response.done":
-                        r["t_done"] = (time.perf_counter() - ts) * 1000
-                        u = ev["response"].get("usage") or {}
-                        r["tin"], r["tout"], r["usage"] = u.get("input_tokens", 0), u.get("output_tokens", 0), u
-                        break
+                text, settled = "", False
+                try:
+                    while True:
+                        ev = json.loads(await ws.recv())
+                        t = ev["type"]
+                        if t == "response.output_text.delta":
+                            r.setdefault("ttft", (time.perf_counter() - ts) * 1000)
+                            text += ev.get("delta", "")
+                            if "click" in text.lower() and "t_click" not in r:
+                                r["t_click"] = (time.perf_counter() - ts) * 1000
+                        elif t == "response.created" and "ttfb" not in r:
+                            r["ttfb"] = (time.perf_counter() - ts) * 1000
+                        elif t == "error":
+                            r["error"] = json.dumps(ev.get("error"))[:300]
+                            r["cost"] = ledger.charge(ticket, None, answered=False)
+                            settled = True
+                            break
+                        elif t == "response.done":
+                            r["t_done"] = (time.perf_counter() - ts) * 1000
+                            u = ev["response"].get("usage") or {}
+                            r["tin"], r["tout"], r["usage"] = u.get("input_tokens", 0), u.get("output_tokens", 0), u
+                            r["cost"] = ledger.charge(ticket, _rt_usage(u))
+                            settled = True
+                            break
+                finally:
+                    if not settled:  # cut off mid-response: the provider may have read it, so it is charged
+                        ledger.charge(ticket, None)
                 r["text"] = text
-                if "tin" in r:
-                    r["cost"] = ledger.charge(a.model, r["tin"] * price[0] / 1e6 + r["tout"] * price[1] / 1e6)
                 r["answer"] = answer_of(text)
                 r["correct"] = r["answer"] == expected(st)
                 res.row(r)
@@ -362,27 +392,33 @@ def cmd_realtime_sim(a):
         return ws
 
     async def decide_rt(ws, st):
-        ledger.allow()
-        url = "data:image/png;base64," + base64.b64encode(F.hosted_png(st, a.size)).decode()
+        png = F.hosted_png(st, a.size)
+        ticket = ledger.allow(_rt_profile(a.model, price, a.max_tokens), _rt_tokens(png))
+        url = "data:image/png;base64," + base64.b64encode(png).decode()
         content = [{"type": "input_image", "image_url": url}, {"type": "input_text", "text": PROMPT}]
         ts = time.perf_counter()
         await ws.send(json.dumps({"type": "response.create", "response": {
             "conversation": "none", "output_modalities": ["text"], "max_output_tokens": a.max_tokens, **reason,
             "input": [{"type": "message", "role": "user", "content": content}]}}))
-        text, t_click, cost = "", None, 0.0
-        while True:
-            ev = json.loads(await ws.recv())
-            if ev["type"] == "response.output_text.delta":
-                text += ev.get("delta", "")
-                if t_click is None and "click" in text.lower():
-                    t_click = time.perf_counter()
-            elif ev["type"] == "response.done":
-                u = ev["response"].get("usage") or {}
-                cost = ledger.charge(a.model, u.get("input_tokens", 0) * price[0] / 1e6
-                                     + u.get("output_tokens", 0) * price[1] / 1e6)
-                break
-            elif ev["type"] == "error":
-                raise RuntimeError(json.dumps(ev.get("error"))[:200])
+        text, t_click, cost, settled = "", None, 0.0, False
+        try:
+            while True:
+                ev = json.loads(await ws.recv())
+                if ev["type"] == "response.output_text.delta":
+                    text += ev.get("delta", "")
+                    if t_click is None and "click" in text.lower():
+                        t_click = time.perf_counter()
+                elif ev["type"] == "response.done":
+                    cost = ledger.charge(ticket, _rt_usage(ev["response"].get("usage")))
+                    settled = True
+                    break
+                elif ev["type"] == "error":
+                    ledger.charge(ticket, None, answered=False)
+                    settled = True
+                    raise RuntimeError(json.dumps(ev.get("error"))[:200])
+        finally:
+            if not settled:  # cut off mid-response: the provider may have read it, so it is charged
+                ledger.charge(ticket, None)
         if t_click is None and text.strip().lower().startswith("click"):
             t_click = time.perf_counter()
         return ts, t_click, time.perf_counter() - ts, cost

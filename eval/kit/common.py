@@ -1,4 +1,5 @@
-"""Shared pieces of the evaluation kit: the machine record, the dated result file, percentiles, the spend cap.
+"""Shared pieces of the evaluation kit: the machine record, the dated result file, percentiles, the run's limit
+over Wingman's spend ledger.
 
 Every test writes one JSON file under eval/results/<date>/ with the same top-level keys (see `Result`), so runs from
 different machines can be laid side by side. Nothing here records the host name, the user name or a home path.
@@ -14,7 +15,6 @@ import platform
 import re
 import subprocess
 import threading
-import time
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[2]
@@ -145,45 +145,105 @@ class Result:
 
 
 class SpendCapReached(RuntimeError):
-    pass
+    """A hosted call was not sent: this run's own limit (`cap`: "run" or "calls") or one of the owner's caps in
+    Wingman's spend ledger ("hourly", "daily", or "ledger" when its record cannot be read) is reached."""
+
+    def __init__(self, line: str, cap: str = "run"):
+        super().__init__(line)
+        self.cap = cap
+
+
+ROLE = "evaluation"  # what the owner's ledger files the kit's calls under (task spend, the panel)
+
+
+def owner_spend():
+    """Wingman's own spend ledger with the owner's caps (wingman.live.spend, <home>/spend.json): the one spend
+    authority. Kit runs count toward the same hourly and daily caps as the app, and the app sees what they spent."""
+    from wingman.config import load_settings
+    from wingman.live import spend
+
+    return spend.configure(load_settings())
 
 
 class Ledger:
-    """A spend cap for one run. `allow()` before a call refuses once the next call would likely cross the cap
-    (spent + the largest call so far); `charge()` after it adds the metered cost. With k calls in flight the overshoot
-    is at most k calls. The per-hour figure is spend over wall time since the first charge (the owner's budget is
-    $5/h): it is recorded and flagged, not enforced, because the cap per run is what bounds an evaluation."""
+    """This run's own limit (`--max-spend` dollars, `--max-calls` requests), a thin layer over Wingman's spend
+    ledger. Every hosted call is admitted twice before it is sent, first here and then by the owner's ledger
+    (which reserves the most the call can cost against the hourly and daily caps and refuses at a cap), and charged
+    once, by the owner's ledger, from the usage the provider returned; this layer only adds up what that charge was
+    for the run. So the tighter of the two limits always wins, and the day total in <home>/spend.json includes every
+    evaluation call. A call is refused here when this run's spend, plus the calls in flight, plus this call's
+    reservation could pass `cap_usd`. A call's reservation is the larger of its request size with its whole output
+    cap at the model's price and the dearest call of that model so far in this run."""
 
-    def __init__(self, cap_usd: float, per_hour_budget: float = 5.0, max_calls: int | None = None):
-        self.cap, self.budget, self.max_calls = float(cap_usd), per_hour_budget, max_calls
-        self.spent, self.largest, self.calls, self.sent = 0.0, 0.0, 0, 0
+    def __init__(self, cap_usd: float | None = None, max_calls: int | None = None, spend=None):
+        self.cap = None if cap_usd is None else float(cap_usd)
+        self.max_calls = max_calls
+        self._spend = spend
+        self.spent, self.calls, self.sent, self.pending = 0.0, 0, 0, 0.0
         self.by_model: dict[str, float] = {}
-        self.t0: float | None = None
+        self._reserved: dict[int, float] = {}  # ticket id -> this run's reservation
+        self._largest: dict[str, float] = {}   # model -> its dearest call so far
         self._lock = threading.Lock()
 
-    def allow(self) -> None:
+    @property
+    def spend(self):
+        if self._spend is None:
+            self._spend = owner_spend()
+        return self._spend
+
+    def allow(self, profile=None, input_tokens: int = 0):
+        """Before a request is sent. Returns the owner's ledger ticket (None for a call that costs nothing: no
+        profile, a local model, an OpenRouter :free model); raises SpendCapReached and sends nothing at a limit."""
+        reserve = 0.0
+        if profile is not None:
+            reserve = max(self.spend.estimate(input_tokens, int(getattr(profile, "max_tokens", 0) or 16), profile),
+                          self._largest.get(str(getattr(profile, "model", "")), 0.0))
         with self._lock:
             if self.max_calls is not None and self.sent >= self.max_calls:
-                raise SpendCapReached(f"call cap: {self.sent} requests sent (--max-calls {self.max_calls})")
-            if self.spent + self.largest > self.cap:
-                raise SpendCapReached(f"spend cap: ${self.spent:.4f} spent, next call could pass ${self.cap:.2f}")
+                raise SpendCapReached(f"call cap: {self.sent} requests sent (--max-calls {self.max_calls})", "calls")
+            if self.cap is not None and profile is not None and self.spent + self.pending + reserve > self.cap:
+                raise SpendCapReached(f"spend cap: ${self.spent:.4f} spent, the next call could pass this run's "
+                                      f"${self.cap:.2f} (--max-spend)", "run")
             self.sent += 1
+            self.pending += reserve
+        if profile is None:
+            return None
+        from wingman.live.spend import CapReached
 
-    def charge(self, model: str, usd: float) -> float:
+        try:
+            ticket = self.spend.admit(profile, input_tokens, ROLE)
+        except CapReached as e:  # the owner's hourly or daily cap: nothing was sent
+            with self._lock:
+                self.sent -= 1
+                self.pending -= reserve
+            raise SpendCapReached(str(e), e.cap) from None
         with self._lock:
-            if self.t0 is None:
-                self.t0 = time.monotonic()
-            self.spent += usd
-            self.calls += 1
-            self.largest = max(self.largest, usd)
-            self.by_model[model] = self.by_model.get(model, 0.0) + usd
-        return usd
+            self._reserved[ticket.id] = reserve
+        return ticket
+
+    def charge(self, ticket, usage=None, answered: bool = True) -> float:
+        """After the call: the owner's ledger charges it (from `usage`, a wingman.models.Usage; an estimate, never
+        $0, where the provider returned no token counts; nothing when the server refused it or was never reached)
+        and this run adds the same amount to its own total. Returns what was charged."""
+        if ticket is None:
+            return 0.0
+        cost = self.spend.settle(ticket, usage, answered=answered)
+        model = str(getattr(ticket.profile, "model", "") or "?")
+        with self._lock:
+            self.pending -= self._reserved.pop(ticket.id, 0.0)
+            if answered:
+                self.spent += cost
+                self.calls += 1
+                self.by_model[model] = self.by_model.get(model, 0.0) + cost
+                self._largest[model] = max(self._largest.get(model, 0.0), cost)
+        return cost
 
     def record(self) -> dict:
-        hours = (time.monotonic() - self.t0) / 3600 if self.t0 else 0
-        rate = self.spent / hours if hours > 1 / 60 else None
-        return {"usd": round(self.spent, 6), "cap_usd": self.cap, "calls": self.calls, "requests_sent": self.sent,
-                "max_calls": self.max_calls,
-                "by_model": {k: round(v, 6) for k, v in self.by_model.items()},
-                "wall_rate_usd_per_hour": round(rate, 3) if rate is not None else None,
-                "over_hourly_budget": bool(rate and rate > self.budget), "hourly_budget_usd": self.budget}
+        out = {"usd": round(self.spent, 6), "cap_usd": self.cap, "calls": self.calls, "requests_sent": self.sent,
+               "max_calls": self.max_calls, "by_model": {k: round(v, 6) for k, v in self.by_model.items()},
+               "authority": "wingman.live.spend (the owner's ledger): every hosted call admitted and charged there"}
+        if self._spend is not None:
+            st = self._spend.state()
+            out.update(owner_hour_usd=st["hour"], owner_day_usd=st["day"], owner_hourly_cap=st["hourly_cap"],
+                       owner_daily_cap=st["daily_cap"])
+        return out

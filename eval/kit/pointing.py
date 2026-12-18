@@ -334,7 +334,8 @@ def _parts(content):
             out.append({"text": c["text"]})
         else:
             url = c["image_url"]["url"]
-            out.append({"image": base64.b64decode(url.split(",", 1)[1]), "mime": "image/png", "detail": None})
+            out.append({"image": base64.b64decode(url.split(",", 1)[1]), "mime": "image/png", "detail": None,
+                        "origin": "synthetic"})  # every pointing frame is drawn from a fixed seed
     return out
 
 

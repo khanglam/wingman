@@ -59,7 +59,7 @@ def test_openrouter_request_shape_and_stream():
     net = {}
     chat = P.Chat("openrouter", "nvidia/nemotron-3.5-super-vl:free", http=rec.client(), tls_check=lambda h: False,
                   network=net, ledger=Ledger(0.25))
-    r = chat.call([{"text": "Reply with exactly `click` if the box is green, otherwise `wait`."}, P.image_part(PNG)],
+    r = chat.call([{"text": "Reply with exactly `click` if the box is green, otherwise `wait`."}, P.image_part(PNG, origin="synthetic")],
                   2, {"temperature": 0}, watch="click")
     req = rec.requests[0]
     assert str(req.url) == "https://openrouter.ai/api/v1/chat/completions"
@@ -76,15 +76,23 @@ def test_openrouter_request_shape_and_stream():
     assert net == {"openrouter.ai": "public roots verify (not inspected)"}
 
 
-def test_openrouter_paid_model_is_metered_by_its_usage_cost():
+def test_openrouter_paid_model_needs_a_price_and_is_charged_by_the_owners_ledger():
+    from wingman.live import spend
+
     stream = OR_STREAM[:2] + [{"choices": [], "usage": {"prompt_tokens": 900, "completion_tokens": 3,
                                                         "cost": 0.00042}}]
+    rec = Recorder(lambda r: sse(*stream))
+    with pytest.raises(P.Refused, match="--price"):  # the ledger cannot reserve a call it cannot price
+        P.Chat("openrouter", "google/gemini-flash-lite", http=rec.client(), tls_check=lambda h: False)
     ledger = Ledger(0.25)
-    chat = P.Chat("openrouter", "google/gemini-flash-lite", http=Recorder(lambda r: sse(*stream)).client(),
-                  tls_check=lambda h: False, ledger=ledger)  # no price table entry: OpenRouter meters it
+    chat = P.Chat("openrouter", "google/gemini-flash-lite", price=(0.1, 0.4), http=rec.client(),
+                  tls_check=lambda h: False, ledger=ledger)
     r = chat.call([{"text": "x"}], 2)
-    assert r["cost"] == pytest.approx(0.00042)
-    assert ledger.spent == pytest.approx(0.00042)
+    want = 900 * 0.1 / 1e6 + 3 * 0.4 / 1e6
+    assert r["cost"] == pytest.approx(want) and r["provider_cost"] == pytest.approx(0.00042)
+    assert ledger.spent == pytest.approx(want)
+    assert spend.ledger().today() == pytest.approx(want) and spend.ledger().calls == 1
+    assert spend.ledger().task_spend()["by"][0]["role"] == "evaluation"
 
 
 def test_blocked_host_is_refused_before_any_connection(monkeypatch):
@@ -143,14 +151,14 @@ def test_openai_body_is_the_one_measured_on_2026_12_17():
     rec = Recorder(lambda r: sse({"choices": [{"delta": {"content": "wait"}, "finish_reason": "stop"}]},
                                  {"choices": [], "usage": {"prompt_tokens": 48, "completion_tokens": 1}}))
     chat = P.Chat("openai", "gpt-4.1-mini", http=rec.client(), tls_check=lambda h: False)
-    r = chat.call([{"text": "p"}, P.image_part(PNG)], 2, {"temperature": 0})
+    r = chat.call([{"text": "p"}, P.image_part(PNG, origin="synthetic")], 2, {"temperature": 0})
     body = json.loads(rec.requests[0].content)
     assert body["max_completion_tokens"] == 2 and body["temperature"] == 0
     assert body["stream_options"] == {"include_usage": True} and "usage" not in body
     assert r["cost"] == pytest.approx(48 * 0.40 / 1e6 + 1 * 1.60 / 1e6)
 
 
-def test_spend_cap_stops_before_the_call_that_would_pass_it():
+def test_the_runs_own_cap_stops_before_the_call_that_would_pass_it():
     usage = {"choices": [], "usage": {"prompt_tokens": 1_000_000, "completion_tokens": 0}}  # $0.40 a call
     ledger = Ledger(1.00)
     chat = P.Chat("openai", "gpt-4.1-mini", ledger=ledger, http=Recorder(lambda r: sse(usage)).client(),
@@ -175,7 +183,7 @@ def test_anthropic_stream_and_system_slot():
               {"type": "message_delta", "delta": {"stop_reason": "end_turn"}, "usage": {"output_tokens": 1}}]
     rec = Recorder(lambda r: sse(*events, done=False))
     chat = P.Chat("anthropic", "claude-haiku-5-5", price=(1.0, 5.0), http=rec.client(), tls_check=lambda h: False)
-    r = chat.call([{"text": "p"}, P.image_part(PNG)], 4, system="be brief")
+    r = chat.call([{"text": "p"}, P.image_part(PNG, origin="synthetic")], 4, system="be brief")
     body = json.loads(rec.requests[0].content)
     assert str(rec.requests[0].url) == "https://api.anthropic.com/v1/messages"
     assert body["system"] == "be brief" and body["messages"][0]["content"][1]["type"] == "image"
@@ -189,7 +197,7 @@ def test_google_stream(monkeypatch):
                "usageMetadata": {"promptTokenCount": 260, "candidatesTokenCount": 1}}]
     rec = Recorder(lambda r: sse(*events, done=False))
     chat = P.Chat("google", "gemini-flash-lite", price=(0.1, 0.4), http=rec.client(), tls_check=lambda h: False)
-    r = chat.call([{"text": "p"}, P.image_part(PNG)], 4)
+    r = chat.call([{"text": "p"}, P.image_part(PNG, origin="synthetic")], 4)
     assert ":streamGenerateContent?alt=sse" in str(rec.requests[0].url)
     assert rec.requests[0].headers["x-goog-api-key"] == "g" * 30
     assert r["text"] == "wait" and r["tin"] == 260
@@ -203,7 +211,7 @@ def test_ollama_cloud_and_local_ndjson():
     rec = Recorder(resp)
     chat = P.Chat("ollama-cloud", "qwen3-vl:235b-cloud", price=(0.0, 0.0), http=rec.client(),
                   tls_check=lambda h: False)
-    r = chat.call([{"text": "p"}, P.image_part(PNG)], 3)
+    r = chat.call([{"text": "p"}, P.image_part(PNG, origin="synthetic")], 3)
     assert str(rec.requests[0].url) == "https://ollama.com/api/chat"
     body = json.loads(rec.requests[0].content)
     assert body["messages"][0]["images"] and body["options"]["num_predict"] == 3 and body["think"] is False
@@ -214,7 +222,7 @@ def test_openrouter_free_models_are_paced_at_the_free_tier_rate():
     chat = P.Chat("openrouter", "google/gemma-4-26b-a4b-it:free", http=Recorder(lambda r: sse(*OR_STREAM)).client(),
                   tls_check=lambda h: False)
     assert chat.min_interval == pytest.approx(60 / P.FREE_RPM)
-    paid = P.Chat("openrouter", "google/gemini-flash-lite", http=Recorder(lambda r: sse()).client(),
+    paid = P.Chat("openrouter", "google/gemini-flash-lite", price=(0.1, 0.4), http=Recorder(lambda r: sse()).client(),
                   tls_check=lambda h: False)
     assert paid.min_interval == 0
 

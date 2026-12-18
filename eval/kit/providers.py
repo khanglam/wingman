@@ -14,6 +14,12 @@ Before the first call to a hosted provider, `guard()` refuses the host when
     (wingman.net.tls_inspected, a handshake only), unless the run was started with --allow-inspected HOST.
 Keys come only from wingman.secrets (the Keychain, then the provider's environment variable) or, for Google, an
 environment variable. A key is never printed or written; error text goes through wingman.secrets.redact.
+
+Spend: every hosted call goes through Wingman's own spend ledger (wingman.live.spend, the owner's hourly and daily
+caps, <home>/spend.json) via the run's `common.Ledger`, which adds the run's tighter `--max-spend` / `--max-calls`.
+The ledger needs the model's prices to reserve a call before it is sent, so a hosted model has to have a price
+(the table below or --price IN,OUT); only OpenRouter's ":free" models cost nothing and are not metered.
+Privacy: a hosted call carries only synthetic or recorded-for-evaluation inputs (privacy.check_hosted).
 """
 
 from __future__ import annotations
@@ -27,6 +33,7 @@ from dataclasses import dataclass, field
 
 import httpx
 
+from . import privacy
 from .common import Ledger
 
 
@@ -63,8 +70,9 @@ PROVIDERS: dict[str, Provider] = {p.id: p for p in (
 )}
 
 # USD per 1M input / output tokens. OpenAI: standard tier, developers.openai.com/api/docs/pricing, read 2026-12-17
-# (the figures today's runs were metered with). Anything else: pass --price IN,OUT, or the provider's own metering
-# (OpenRouter's usage.cost) is used. A model id ending ":free" costs 0. Local providers cost 0.
+# (the figures today's runs were metered with). Anything else: pass --price IN,OUT (the spend ledger charges at it;
+# OpenRouter's own usage.cost is kept beside it in each row as provider_cost). An OpenRouter model id ending ":free"
+# costs 0. Local providers cost 0.
 PRICES: dict[tuple[str, str], tuple[float, float]] = {
     ("openai", "gpt-6-luna"): (0.10, 0.50), ("openai", "gpt-5.6-luna"): (0.20, 1.20),
     ("openai", "gpt-5.4-nano"): (0.20, 1.25), ("openai", "gpt-4o-mini"): (0.15, 0.60),
@@ -153,8 +161,12 @@ def _redact(text: str) -> str:
         return text
 
 
+def is_free(pid: str, model: str) -> bool:
+    return pid == "openrouter" and model.endswith(":free")
+
+
 def price_of(pid: str, model: str, override: tuple[float, float] | None = None) -> tuple[float, float] | None:
-    if PROVIDERS[pid].local or model.endswith(":free"):
+    if PROVIDERS[pid].local or is_free(pid, model):
         return (0.0, 0.0)
     return override or PRICES.get((pid, model))
 
@@ -166,8 +178,10 @@ def parse_price(s: str | None) -> tuple[float, float] | None:
     return float(a), float(b)
 
 
-def image_part(png: bytes, mime: str = "image/png", detail: str | None = None) -> dict:
-    return {"image": png, "mime": mime, "detail": detail}
+def image_part(png: bytes, mime: str = "image/png", detail: str | None = None, *, origin: str) -> dict:
+    """An image to attach. `origin` says where it came from: "synthetic" or "recorded-for-eval" may go to a hosted
+    model; anything else (a live screen capture: "screen") only to a local one (privacy.check_hosted)."""
+    return {"image": png, "mime": mime, "detail": detail, "origin": origin}
 
 
 def _b64(b: bytes) -> str:
@@ -266,7 +280,7 @@ class Chat:
         self.min_interval = 60.0 / rpm if rpm else 0.0
         self._next_send = 0.0
         self._pace = threading.Lock()
-        self.ledger = ledger
+        self.ledger = ledger if ledger is not None else Ledger()  # no run limit: still the owner's ledger
         self.price = price_of(pid, model, price)
         if self.p.kind == "mlx":
             self._mlx = None
@@ -274,9 +288,9 @@ class Chat:
         if not self.p.local:
             guard(self.p, allow_inspected, tls_check, network)
             self.key = api_key(self.p)
-            if self.price is None and pid != "openrouter":
+            if self.price is None:
                 raise Refused(f"no price known for {pid}/{model}: pass --price IN,OUT (USD per 1M tokens) so the "
-                              "spend cap can work")
+                              "spend ledger can reserve and charge its calls")
         else:
             self.key = ""
         if http is None:
@@ -313,8 +327,10 @@ class Chat:
         opts = opts or {}
         if self.p.kind == "mlx":
             return self._call_mlx(([{"text": system}] if system else []) + parts, max_tokens, watch)
-        if self.ledger is not None and not self.p.local:
-            self.ledger.allow()
+        ticket = None
+        if not self.p.local:
+            privacy.check_hosted(parts, system)
+            ticket = self.ledger.allow(self._spend_profile(max_tokens), self._request_tokens(parts, system))
         if self.min_interval:
             with self._pace:  # requests per minute: space the sends out (timings start after the wait)
                 wait = self._next_send - time.monotonic()
@@ -343,6 +359,7 @@ class Chat:
                 r["status"] = resp.status_code
                 if resp.status_code != 200:
                     r["error"] = _redact(resp.read().decode(errors="replace"))[:300]
+                    self._meter(r, ticket, answered=False)
                     return r
                 for line in resp.iter_lines():
                     if self.p.kind == "ollama":
@@ -369,9 +386,13 @@ class Chat:
                 r["t_end"] = ms()
         except httpx.HTTPError as e:  # never include headers
             r["error"] = _redact(f"{type(e).__name__}: {str(e)[:200]}")
+            self._meter(r, ticket, answered="status" in r)  # the server took it if its headers came back
             return r
+        except BaseException:
+            self._meter(r, ticket, answered="status" in r)
+            raise
         r["text"] = text
-        self._meter(r)
+        self._meter(r, ticket)
         return r
 
     def _event(self, ev: dict, r: dict, got, ms) -> None:
@@ -408,22 +429,35 @@ class Chat:
                 r["tin"] = u.get("promptTokenCount", 0)
                 r["tout"] = u.get("candidatesTokenCount", 0) + u.get("thoughtsTokenCount", 0)
 
-    def _meter(self, r: dict) -> None:
-        if self.p.local:
+    def _spend_profile(self, max_tokens: int | None):
+        """What the owner's ledger prices this call by (None: it costs nothing and is not metered)."""
+        if self.p.local or is_free(self.p.id, self.model):
+            return None
+        from types import SimpleNamespace
+
+        return SimpleNamespace(name=f"{self.p.id}/{self.model} (evaluation)", model=f"{self.p.id}/{self.model}",
+                               input_usd_per_mtok=self.price[0], output_usd_per_mtok=self.price[1],
+                               cached_input_usd_per_mtok=None, max_tokens=max_tokens or 16)
+
+    @staticmethod
+    def _request_tokens(parts: list[dict], system: str) -> int:
+        from wingman.live.spend import request_tokens
+
+        n = request_tokens(system, *(x["text"] for x in parts if "text" in x))
+        return n + sum(request_tokens(image=x["image"]) for x in parts if "image" in x)
+
+    def _meter(self, r: dict, ticket=None, answered: bool = True) -> None:
+        """The call's cost, as the owner's spend ledger charged it (from the returned token counts at the model's
+        price; an estimate, never $0, when none came back; nothing for a refused or unreached request)."""
+        if ticket is None:
             r["cost"] = 0.0
             return
-        if "provider_cost" in r:
-            cost = r["provider_cost"]
-        elif self.price is not None and "tin" in r:
-            cost = r.get("tin", 0) * self.price[0] / 1e6 + r.get("tout", 0) * self.price[1] / 1e6
-        else:
-            cost = None
-        if cost is None:
-            r["error"] = r.get("error") or "no usage returned: cost unknown"
-            return
-        r["cost"] = cost
-        if self.ledger is not None:
-            self.ledger.charge(f"{self.p.id}/{self.model}", cost)
+        from wingman.models import Usage
+
+        if answered and "tin" not in r:
+            r["cost_estimated"] = True  # no usage returned: the ledger charged its conservative estimate
+        r["cost"] = self.ledger.charge(ticket, Usage(input_tokens=r.get("tin"), output_tokens=r.get("tout")),
+                                       answered=answered)
 
     # -- local mlx-vlm (pointing with local grounding models, the decision set)
     def _call_mlx(self, parts, max_tokens, watch):
@@ -463,11 +497,11 @@ class Chat:
 class CompleteClient:
     """`complete(system, text)` over a Chat, for wingman.decide.decide (the decision regression set)."""
 
-    def __init__(self, chat: Chat, max_tokens: int = 1000):
-        self.chat, self.max_tokens, self.calls = chat, max_tokens, []
+    def __init__(self, chat: Chat, max_tokens: int = 1000, origin: str = "synthetic"):
+        self.chat, self.max_tokens, self.calls, self.origin = chat, max_tokens, [], origin
 
     def complete(self, system: str, text: str, image_jpeg: bytes | None = None, **_):
-        parts = [{"text": text}] + ([image_part(image_jpeg, "image/jpeg")] if image_jpeg else [])
+        parts = [{"text": text}] + ([image_part(image_jpeg, "image/jpeg", origin=self.origin)] if image_jpeg else [])
         r = self.chat.call(parts, self.max_tokens, {"temperature": 0}, system=system)
         self.calls.append({k: r.get(k) for k in ("t_done", "tin", "tout", "cost", "error")})
         if r.get("error"):

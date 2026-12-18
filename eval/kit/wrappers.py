@@ -4,7 +4,8 @@ The scripts are run as they are (scripts/reactive_bench.py, scripts/e2e_first_ac
 scripts/speech_first_action.py); the kit adds the machine record and writes their output into a dated result.
 
 (e) shows a Chrome window on the real desktop (a corner stays on screen) and posts keys to that Chrome: it needs
---yes-window, and should run only when the Mac's owner agreed, ideally while away. Real page, key lane.
+--yes-window, and should run only when the Mac's owner agreed, ideally while away. Real page, key lane. Its model
+sees live captures of the desktop, so it runs the local Reactive Models only (privacy.py).
 (f) touches nothing on the desktop (a fake app); it uses the configured local brain and triage (qwen4).
 """
 
@@ -19,9 +20,7 @@ from pathlib import Path
 
 from .common import REPO, Result
 
-# Measured cost per trial of the OpenAI reactive model on the page (docs/experiments.md, Phase 2 S1): $0.00021 at
-# 1 in flight, $0.00035 at 2, $0.00046 at 3. The wrapper refuses a run whose estimate (twice that) passes --max-spend.
-OPENAI_PER_TRIAL = {1: 0.00021, 2: 0.00035, 3: 0.00046}
+LOCAL_BRAINS = ("holo", "lfm")
 
 
 def cmd_page(a):
@@ -30,22 +29,14 @@ def cmd_page(a):
                          "--yes-window once the Mac's owner has agreed")
     res = Result("page", {"script": "scripts/reactive_bench.py", "trials": a.trials, "overlap": a.overlap,
                           "gating": a.gating, "goal": a.goal, "load35b": a.load35b}, a.out, a.tag)
-    res.data["spend"]["cap_usd"] = a.max_spend
     for brain in a.models.split(","):
-        if brain == "openai":
-            est = 2 * OPENAI_PER_TRIAL.get(a.overlap, 0.0005) * a.trials
-            if est > a.max_spend:
-                res.note(f"openai skipped: estimated ${est:.3f} > --max-spend {a.max_spend}")
-                print(res.data["notes"][-1])
-                continue
-            from .providers import PROVIDERS, Refused, guard
-
-            try:
-                guard(PROVIDERS["openai"], a.allow_inspected, network=res.data["network"])
-            except Refused as e:
-                res.note(f"openai refused: {e}")
-                print(e)
-                continue
+        if brain not in LOCAL_BRAINS:
+            # The page test feeds the model live captures of the desktop, so it runs local models only: the kit
+            # never attaches a live screen capture to a hosted call (eval/kit/privacy.py). The hosted Reactive
+            # Model is measured on synthetic frames instead: `hosted timing` / `hosted sim`.
+            res.note(f"{brain} refused: the page test sends live screen captures; hosted models are not run on it")
+            print(res.data["notes"][-1])
+            continue
         out = Path(tempfile.mkstemp(suffix=".jsonl")[1])
         goal = a.goal if a.goal != "auto" else ("g2" if brain == "holo" else "g1")  # each model's own wording
         cmd = [sys.executable, "scripts/reactive_bench.py", "--brain", brain, "--trials", str(a.trials),
@@ -57,9 +48,8 @@ def cmd_page(a):
         p = subprocess.run(cmd, cwd=REPO, capture_output=True, text=True)
         lines = [json.loads(l) for l in out.read_text().splitlines() if l.strip()] if out.exists() else []
         out.unlink(missing_ok=True)
-        res.model("openai" if brain == "openai" else "mlx", {"holo": "mlx-community/Holo-3.1-4B-4bit",
-                                                             "lfm": "mlx-community/LFM2.5-VL-450M-8bit",
-                                                             "openai": "gpt-4.1-mini"}.get(brain, brain))
+        res.model("mlx", {"holo": "mlx-community/Holo-3.1-4B-4bit",
+                          "lfm": "mlx-community/LFM2.5-VL-450M-8bit"}[brain])
         for line in lines:
             line["brain"], line["goal"] = brain, goal
             res.row(line)
@@ -103,16 +93,14 @@ def cmd_first_action(a):
 
 def add_parser(sub):
     p = sub.add_parser("page", help="(e) the live reaction page through the engine (shows a window: --yes-window)")
-    p.add_argument("--models", default="holo,lfm", help="comma list of holo | lfm | openai")
+    p.add_argument("--models", default="holo,lfm", help="comma list of holo | lfm (local only: live captures)")
     p.add_argument("--trials", type=int, default=20)
     p.add_argument("--overlap", type=int, default=1)
     p.add_argument("--gating", action="store_true")
     p.add_argument("--goal", default="auto", choices=["auto", "g1", "g2"],
-                   help="auto (as measured): Holo g2, LFM and OpenAI g1. g1: LFM's wording; g2: Holo's wording")
+                   help="auto (as measured): Holo g2, LFM g1. g1: LFM's wording; g2: Holo's wording")
     p.add_argument("--load35b", action="store_true")
     p.add_argument("--yes-window", action="store_true")
-    p.add_argument("--max-spend", type=float, default=0.25)
-    p.add_argument("--allow-inspected", action="append", default=[], metavar="HOST")
     p.add_argument("--out")
     p.add_argument("--tag")
     p.set_defaults(fn=cmd_page)
