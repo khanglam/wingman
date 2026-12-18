@@ -85,7 +85,7 @@ reviewed (spend, closing models and wording come after):
       its element read drops the page; Planner tasks are only protected during setup)
 - [ ] A cloud Reactive Model keeps getting frames when the page title changes or is empty (review: it goes idle)
 - [ ] Planner screenshots sent to a hosted model are password-masked (today nothing is masked)
-- [ ] Calls that return no usage are charged an estimate, never $0 (review: the estimate path is dead)
+- [~] Calls that return no usage are charged an estimate, never $0 (review: the estimate path is dead)
 - [ ] With gating off, decide and test the rule after an action (the S1 "wait for a changed frame or 0.5 s" is gone)
 - [ ] The runner's Back press after a click leaves the site skips the guard, the human check and confirmation
       (`runner.py:175-201`); route it through the same checks as any action
@@ -93,10 +93,10 @@ reviewed (spend, closing models and wording come after):
 - [ ] Doctor warns that qwen4 needs a newer Ollama even when no role uses qwen4
 - [ ] Tests for the untested paths: secure-input and typing refusals, auth and errors-in-a-row pauses, 3-read
       masking, typed task and model events, call events from Metered
-- [ ] Models closed after a task
-- [ ] Back off and stop a failing model
-- [ ] Cost per task; tighter cap accounting
-- [ ] Spend caps as a safeguard over every hosted call (Reactive, Planner, helper, advisor): the hourly cap, plus a
+- [~] Models closed after a task
+- [~] Back off and stop a failing model (tests; the same for a hosted Planner and helper)
+- [~] Cost per task; tighter cap accounting
+- [~] Spend caps as a safeguard over every hosted call (Reactive, Planner, helper, advisor): the hourly cap, plus a
       total cap per day (default $10, a setting); pause with one plain line at either; shown in the panel
 - [ ] Per-model instruction wording (checked on the real model, numbers recorded)
 - [ ] `runner.stop` and `runner.notice` wired, so a human-verification refusal ends the task
@@ -135,8 +135,8 @@ Stage 3, before any real-cursor run (handoff section 7), in progress on `wip/s2-
 
 ## 2. Panel (Track B)
 
-- [ ] Merge `wip/face-panel` on top of S2; suite green
-- [ ] Fix: the demonstration read-back shows labelled as the planner
+- [~] Bring `wip/face-panel` onto main (it was built on the old loop); render from the event stream; suite green
+- [~] Fix: the demonstration read-back shows labelled as the planner; and U8, U9 from UAT
 - [ ] Screenshots of every panel state for Khang; consistency pass over wording and layout
 - [!] Khang looks at it on a real screen
 
@@ -226,7 +226,12 @@ Results in `eval/results/<date>-uat/`; each failure becomes a bug below with its
 
 ## Open bugs
 
-From UAT round 1 (most damaging first). U2 to U5 are fixed on `wip/uat-fixes` and under review:
+From UAT round 1 (most damaging first). U2 to U5 fixed on `wip/uat-fixes`, reviewed (2026-12-18: fine to merge,
+second round under way with the merge of main):
+- Review of the fixes: opening a page can report success with no new tab and then act in a tab that was already
+  open; with no browser of its own the task follows the page into his browser; redirects and non-web addresses
+  always fail after 8 s; the consent dialog can block for 60 s mid-task; a config-file "never" is lost in the
+  panel; the forced action line makes question tasks repeat their answer without ending
 - Working-window review (same night): the near-miss still happens in other wordings (an app that is not running,
   "type this text: …", a new tab assumed to have opened); windows that appear during a task (alerts, open
   panels, compose windows) were unreadable, which would break a large share of ordinary tasks; his tabs were
