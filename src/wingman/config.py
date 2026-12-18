@@ -21,7 +21,6 @@ KEY_PROVIDERS = {"ANTHROPIC_API_KEY": "anthropic", "OPENAI_API_KEY": "openai", "
                  "OLLAMA_API_KEY": "ollama-cloud"}
 ADVISOR_WHEN = ("auto", "ask", "never")
 ADVISOR_VIEW = ("screen", "window")
-SPEEDS = {"deliberate": 1.0, "balanced": 0.5, "fast": 0.2}
 CONFIRM_MODES = ("risky", "all", "never")
 ROLES = ("reactive", "deliberate", "coder", "triage", "verify")
 LOCAL_HOSTS = ("localhost", "127.0.0.1", "::1")
@@ -119,8 +118,6 @@ BUILTIN_MODELS: dict[str, dict] = {
     # off a reply ran away to 831 lines). docs/experiments.md, "Coder without thinking".
     "qwen4-code": {"provider": "ollama", "model": "qwen4:35b-a3b-q4_K_M", "vision": True, "think": False,
                    "temperature": 0.7, "top_p": 0.8, "presence_penalty": 1.5, "max_tokens": 4000},
-    "qwen3-vl-fast": {"provider": "ollama", "model": "qwen3-vl:30b-a3b-instruct-q4_K_M", "vision": True,
-                      "coord_scale": 1000},
     # Thinking cannot be turned off on Opus 5.5; low effort keeps it short for time to first action.
     "claude": {"provider": "anthropic", "model": "claude-opus-5-5", "api_key_env": "ANTHROPIC_API_KEY", "vision": True,
                "effort": "low", "fallbacks": "default", "input_usd_per_mtok": 4.0, "output_usd_per_mtok": 20.0,
@@ -180,11 +177,6 @@ class Settings:
     uncover_target: str = "auto"        # a fully covered Chrome window stops updating: "auto" brings it forward
                                         # once per task, "ask" asks first, "never" only warns
     confirm: str = "risky"
-    screenshot_width: int = 1280        # screenshots in the terminal live mode
-    # Read by nothing since run/chat moved onto the live engine; accepted so older config files still load.
-    max_steps: int = 40
-    speed: str = "balanced"
-    history_steps: int = 8
     max_elements: int = 150             # elements read from an app
     step_max_controls: int = 120        # a step's prompt: controls inside the page/window, in reading order
     step_max_text: int = 40             # ... lines of static text, each shortened to step_text_chars
@@ -227,10 +219,6 @@ class Settings:
     voice_model: str = "mlx-community/whisper-large-v3-turbo"
     models: dict[str, ModelProfile] = field(default_factory=dict)
 
-    @property
-    def settle_seconds(self) -> float:
-        return SPEEDS[self.speed]
-
     def profile(self, name: str | None = None) -> ModelProfile:
         name = name or self.default_model
         try:
@@ -252,8 +240,6 @@ class Settings:
         return self.profile(self.coder_deep_model) if self.coder_deep_model else None
 
     def validate(self) -> None:
-        if self.speed not in SPEEDS:
-            raise ValueError(f"speed must be one of {list(SPEEDS)}, got {self.speed!r}")
         if self.vision not in ("auto", "always", "never"):
             raise ValueError(f"vision must be auto, always or never, got {self.vision!r}")
         if self.uncover_target not in ("auto", "ask", "never"):
@@ -274,7 +260,7 @@ class Settings:
 
 # Settings of features that were removed, ignored when an older config file still has them.
 RETIRED = {"practice_confirm_runs", "practice_margin", "score_from_screen", "ui", "scout", "scout_actions",
-           "scout_seconds"}
+           "scout_seconds", "screenshot_width", "max_steps", "speed", "history_steps"}
 RETIRED_PROVIDERS = {"mlx-omni"}  # the local audio-hearing brain (Qwen3-Omni through mlx-vlm)
 
 

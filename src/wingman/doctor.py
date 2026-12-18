@@ -13,8 +13,9 @@ import tomllib
 from dataclasses import asdict, dataclass
 from pathlib import Path
 
+from wingman.config import RETIRED
+
 PRIVACY = "System Settings → Privacy & Security → {} → enable your terminal app, then restart it"
-STALE_SETTINGS = ("max_steps", "speed", "history_steps")  # read by nothing since run/chat use the live engine
 OLLAMA_REPORTED_MIN = "0.40.21"  # the version qwen4 was run on here; reported as needed, not established
 
 
@@ -183,10 +184,10 @@ def run_checks(settings, config_path: Path, probes: Probes | None = None) -> lis
             keys = set()
         else:
             add(Check("Config", True, f"{config_path}", "", "config"))
-        stale = sorted(keys & set(STALE_SETTINGS))
+        stale = sorted(keys & RETIRED)
         if stale:
-            add(Check("Config", None, f"{', '.join(stale)} no longer do anything (run and chat use the live engine)",
-                      "remove them; live_max_steps limits passes", "config"))
+            add(Check("Config", None, f"{', '.join(stale)} no longer do anything (their features were removed)",
+                      "remove them from the file", "config"))
     else:
         add(Check("Config", None, f"{config_path} does not exist: built-in defaults are used",
                   "copy config.example.toml there to change a setting", "config"))

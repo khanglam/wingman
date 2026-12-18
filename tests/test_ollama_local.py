@@ -56,7 +56,8 @@ def test_a_built_in_model_is_edited_by_an_override_and_reset_restores_it(tmp_pat
 
 def test_rows_all_offer_the_same_controls_and_list_what_is_pulled_but_not_in_the_list():
     s = settings()
-    prefs = Prefs(models={"gemma": ml.entry("ollama-cloud", "gemma4:31b", True)}, hidden_models=["qwen3-vl-fast"])
+    s.models["vl"] = ModelProfile(name="vl", provider="ollama", model="qwen3-vl:30b-a3b-instruct-q4_K_M")  # config
+    prefs = Prefs(models={"gemma": ml.entry("ollama-cloud", "gemma4:31b", True)}, hidden_models=["vl"])
     ml.apply(s, prefs)
     local = [ml.Available("qwen4:35b-a3b-q4_K_M", True, size=37 * GB),
              ml.Available("llama3.2:3b", False, size=2 * GB),
@@ -67,7 +68,7 @@ def test_rows_all_offer_the_same_controls_and_list_what_is_pulled_but_not_in_the
     assert [a for _, a in sm.row_actions(rows["qwen4"])] == ["page", "finder", "remove", "delete"]
     assert [a for _, a in sm.row_actions(rows["gemma"])] == ["page", "remove"]
     assert [a for _, a in sm.row_actions(rows["claude"])] == ["page", "remove"]  # built in: removable too
-    assert [a for _, a in sm.row_actions(rows["qwen3-vl-fast"])] == ["page", "pull", "show"]  # removed, not pulled
+    assert [a for _, a in sm.row_actions(rows["vl"])] == ["page", "pull", "show"]  # removed, not pulled
     assert not rows["llama3.2:3b"].listed and rows["llama3.2:3b"].tag == "llama3.2:3b"
     assert [a for _, a in sm.row_actions(rows["llama3.2:3b"])] == ["page", "finder", "delete"]
     cloud = rows["glm-5.3-flash:cloud"]  # a cloud tag's small entry is on disk too, and can be deleted

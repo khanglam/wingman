@@ -2,7 +2,7 @@
 are fed back into later runs on the same app and site (lessons.py).
 
 Runs are JSONL under ~/.wingman/runs/ (also the training data if you later fine-tune a model on its best runs).
-Lessons live in ~/.wingman/lessons.json (`wingman lessons`). Live mode appends one line per finished task to ~/.wingman/scores.jsonl
+Lessons live in ~/.wingman/lessons.json (`wingman memory`). Live mode appends one line per finished task to ~/.wingman/scores.jsonl
 (how it was done, whether it worked, how long it took), which is how improvement is measured. Which input methods
 work in which app (lanes.Capability) is kept in ~/.wingman/capabilities.json, so it is not relearned.
 """
@@ -17,22 +17,15 @@ from pathlib import Path
 
 from wingman.lessons import Lesson, LessonStore
 
-__all__ = ["CapabilityStore", "Lesson", "Memory", "RunLog"]
+__all__ = ["CapabilityStore", "Memory", "RunLog"]
 
 
 class Memory:
+    """The lessons (lessons.LessonStore) and the one-line-per-task scores of a home."""
+
     def __init__(self, home: Path):
         self.home = home
-        self.runs_dir = home / "runs"
-        self.lessons_path = home / "lessons.json"
         self.scores_path = home / "scores.jsonl"
-
-    def start_run(self, goal: str, model: str) -> "RunLog":
-        self.runs_dir.mkdir(parents=True, exist_ok=True)
-        path = self.runs_dir / f"{time.strftime('%Y%m%d-%H%M%S')}-{int(time.time() * 1000) % 1000:03d}.jsonl"
-        log = RunLog(path)
-        log.write({"event": "start", "goal": goal, "model": model})
-        return log
 
     @property
     def lesson_store(self) -> LessonStore:
@@ -40,11 +33,6 @@ class Memory:
 
     def lessons(self) -> list[Lesson]:
         return self.lesson_store.all()
-
-    def add_lessons(self, app: str, texts: list[str], success: bool) -> int:
-        """Lessons given directly, with no run behind them (lessons.LessonStore.add)."""
-        return self.lesson_store.add(app, texts, success)
-
 
     def add_score(self, record: dict) -> None:
         self.home.mkdir(parents=True, exist_ok=True)

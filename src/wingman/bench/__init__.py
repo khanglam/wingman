@@ -1,7 +1,7 @@
 """Wingman's benchmark suite: local task pages that report ground truth, scoring per task, and a harness.
 
     from wingman.bench import run_suite
-    run_suite(["tictactoe", "reaction"], run_request=my_agent_runner, label="qwen3-vl-fast")
+    run_suite(["tictactoe", "reaction"], run_request=my_agent_runner, label="qwen4")
 
 See tasks.py for the task list and scoring rules, pages/ for the pages, harness.py for running and reporting.
 """

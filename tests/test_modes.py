@@ -260,5 +260,12 @@ def test_settings_of_removed_features_still_load_and_are_ignored(tmp_path):
     (tmp_path / "c.toml").write_text('ui = "pill"\npractice_margin = 1.0\nscore_from_screen = true\n')
     s = load_settings(tmp_path / "c.toml")
     assert s.marker is True and not any(hasattr(s, k) for k in RETIRED)
-    (tmp_path / "prefs.json").write_text('{"ui": "pill", "show_transcript": true, "cursor": "never"}')
+    (tmp_path / "prefs.json").write_text('{"ui": "pill", "show_transcript": true, "cursor": "never", "live_model": '
+                                         '"qwen3-vl-fast", "hidden_models": ["qwen3-vl-fast"], "models": {"omni": '
+                                         '{"provider": "mlx-omni", "model": "x"}}}')
     assert Prefs.load(tmp_path).cursor == "never"
+    (tmp_path / "c.toml").write_text(f'home = "{tmp_path}"\n[models.omni]\nprovider = "mlx-omni"\nmodel = "x"\n')
+    from wingman.prefs import user_settings
+
+    s, _, notes = user_settings(tmp_path / "c.toml")  # removed profiles: left out, said, the rest loads
+    assert s.live_model == "qwen4" and "omni" not in s.models and len(notes) == 2

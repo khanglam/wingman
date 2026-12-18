@@ -145,10 +145,10 @@ tried (pressing a disabled button through Accessibility reports success and does
 | coder (`coder_model`) | repairs routines, fast | `qwen4-code` (thinking off, temperature 0.7, top_p 0.8, presence_penalty 1.5) |
 | deliberate (`deliberate_model`) | lessons, skill names, advice when stuck | `qwen4-think` |
 | verify (`verify_model`) | checks "it is done" from the screen | the deliberate model |
-| triage (`triage_model`) | steps, routine, watch or answer: one short call, only when the request hints at one of the last three or follows up the previous one | the reactive model |
+| triage (`triage_model`) | steps, routine or answer: one short call, only when the request hints at one of the last two or follows up the previous one | the reactive model |
 
-All Qwen4 profiles are the same weights (`qwen4:35b-a3b-q4_K_M` in Ollama), so only one model is loaded. Other
-built-in profiles: `qwen3-vl-fast` and `claude` (`wingman models` lists them and whether each is reachable).
+All Qwen4 profiles are the same weights (`qwen4:35b-a3b-q4_K_M` in Ollama), so only one model is loaded. The other
+built-in profile is `claude` (`wingman doctor` lists every profile and whether each is reachable).
 
 Why two coders, in this order (`docs/experiments.md`, "The coder's sampling settings", "Coder without thinking"
 and "Full benchmark on the two-speed coder, fast first"): on simulated tasks a fast attempt takes 5-22 s and a thinking one 40-140 s.

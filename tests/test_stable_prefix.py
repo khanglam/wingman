@@ -25,7 +25,7 @@ def test_the_stable_part_goes_separately_and_does_not_change_within_a_task(tmp_p
     app = counter_app()
     store = SkillStore(tmp_path)
     store.save(Skill(name="count_up", kind="macro", app="Counter", request="count up by clicking Add"))
-    Memory(tmp_path).add_lessons("Counter", ["Add increases the count"], True)
+    Memory(tmp_path).lesson_store.add("Counter", ["Add increases the count"], True)
     sess, brain, logs = live_session(tmp_path, CLICKS, app)
     sess.run_log = RunLog(tmp_path / "run.jsonl")
     sess.submit_text("count to two by clicking Add")
@@ -33,7 +33,7 @@ def test_the_stable_part_goes_separately_and_does_not_change_within_a_task(tmp_p
     def change_the_store(n):  # mid-task: a skill's record changes and a lesson arrives; the prompt must not
         if n == 2:
             store.record_run("count_up", True, 3.0)
-            Memory(tmp_path).add_lessons("Counter", ["A new lesson"], True)
+            Memory(tmp_path).lesson_store.add("Counter", ["A new lesson"], True)
 
     brain.on_pass = change_the_store
     run_until_idle(sess)

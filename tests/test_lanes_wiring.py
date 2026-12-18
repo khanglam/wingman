@@ -225,9 +225,9 @@ def test_wingman_apps_lists_methods_lessons_and_skills(tmp_path, capsys):
     CapabilityStore(tmp_path).merge([Capability("com.google.Chrome", "click", "ax_press", BACKGROUND, True, 1.0),
                                      Capability("com.google.Chrome", "type", "ax_selected_text", BACKGROUND, False, 2.0)],
                                     {"com.google.Chrome": "Google Chrome"})
-    Memory(tmp_path).add_lessons("Google Chrome", ["Squares are buttons"], True)
+    Memory(tmp_path).lesson_store.add("Google Chrome", ["Squares are buttons"], True)
     SkillStore(tmp_path).save(Skill(name="win", kind="routine", app="Google Chrome", request="win"))
-    Memory(tmp_path).add_lessons("Notes", ["cmd+n makes a note"], True)
+    Memory(tmp_path).lesson_store.add("Notes", ["cmd+n makes a note"], True)
     assert main(["apps", "--config", str(config)]) == 0
     out = capsys.readouterr().out
     assert "Google Chrome  (com.google.Chrome)\n   works: click: ax_press\n   does nothing there: type: ax_selected_text\n" \

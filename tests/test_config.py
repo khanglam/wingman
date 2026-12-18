@@ -9,7 +9,7 @@ def test_builtin_defaults_without_a_file(tmp_path):
     assert s.role_profile("deliberate").name == "qwen4-think" and s.role_profile("coder").name == "qwen4-code"
     assert s.deep_coder_profile().name == "qwen4-think" and s.coder_deep_after == 3 and s.coder_first == "deep"
     assert s.role_profile("triage").name == "qwen4" and s.role_profile("verify").name == "qwen4-think"
-    assert set(s.models) == {"qwen4", "qwen4-think", "qwen4-code", "qwen3-vl-fast", "claude"}
+    assert set(s.models) == {"qwen4", "qwen4-think", "qwen4-code", "claude"}
     code = s.profile("qwen4-code")
     assert (code.think, code.temperature, code.top_p, code.presence_penalty, code.max_tokens) == (False, 0.7, 0.8,
                                                                                                   1.5, 4000)
@@ -24,23 +24,21 @@ def test_builtin_defaults_without_a_file(tmp_path):
 def test_file_overrides_and_adds_models(tmp_path):
     s = load_settings_from(tmp_path, """
 default_model = "mine"
-speed = "fast"
 [models.mine]
 provider = "openai"
 base_url = "http://localhost:8080/v1"
 model = "llava"
-[models.qwen3-vl-fast]
-model = "qwen3-vl:30b-a3b-instruct-q8_0"
+[models.qwen4]
+model = "qwen4:35b-a3b-q8_0"
 """)
     assert s.profile().model == "llava" and s.profile().base_url == "http://localhost:8080/v1"
-    assert s.profile("qwen3-vl-fast").model == "qwen3-vl:30b-a3b-instruct-q8_0"
-    assert s.profile("qwen3-vl-fast").coord_scale == 1000  # merged with the built-in
-    assert s.settle_seconds == 0.2
+    assert s.profile("qwen4").model == "qwen4:35b-a3b-q8_0"
+    assert s.profile("qwen4").think is False  # merged with the built-in
 
 
 @pytest.mark.parametrize("body, msg", [
     ('default_model = "nope"', "unknown model"),
-    ('speed = "warp"', "speed must be"),
+    ('vision = "x"', "vision must be"),
     ('colour = "red"', "unknown settings"),
     ('[models.x]\nprovider = "acme"\nmodel = "m"', "provider must be"),
 ])
