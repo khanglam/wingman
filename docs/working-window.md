@@ -1,99 +1,161 @@
-# Which window Wingman works in
+# Which window Wingman works in, and what it may change there
 
-Every task works in one window, its **working window**. Wingman never reads or changes your other windows and
-tabs unless your request points at them, and when it cannot tell what you mean, **it asks** — it never falls back
-to the window in front. Code: `src/wingman/live/where.py` (the words), `place.py` (settling the place, the per-app
-table), `yours.py` (changes and pictures), `working_window.py` (the pin and the guard). Tests:
-`tests/test_where.py` (184 requests), `test_asking_where.py`, `test_changes_ask_first.py`,
-`test_windows_that_appear.py`, `test_cloud_pictures.py`, `test_working_window.py`.
+Every task works in one window, its **working window**. Two separate things decide what happens there:
 
-## The rules
+1. **Where it starts** is worked out from your words (`src/wingman/live/where.py`, `place.py`). Words can be
+   misread, so they only choose a place; they never give permission to change anything.
+2. **The gate** (`yours.py`, inside `ActionRunner.run`) asks before the first change in a task to any window the
+   task did not make and you did not point at by an act. Nothing in it comes from your words.
 
-**D1. Fail toward asking.** Nothing of a window that was open before the task is read until the place is settled.
+Tests: `tests/test_where.py` (about 400 requests), `test_asking_where.py`, `test_acts_not_words.py`,
+`test_changes_ask_first.py`, `test_no_bypass.py`, `test_windows_that_appear.py`, `test_cloud_pictures.py`.
 
-- The window in front only on positive evidence: a pointing word with a window noun ("this page", "the current
-  document", "that email"), "here", an on-screen question ("what does this say", "what's on my screen"), or a direct
-  UI instruction with no app, site or making in it ("click Save", "scroll down", "close this", "type hi in the
-  search box").
-- A window, tab or file you name (a quote, "my YouTube tab", "the document called Budget", "notes.txt"): that one;
-  if no such window is open, it asks.
-- A web address or a site: a window of its own in the browser. An app it can resolve: a place of its own there.
-- Everything else asks one question with the concrete choices, and reads nothing meanwhile: *"Where should I do
-  this? 1 – in a new TextEdit document, 2 – in the window in front (TextEdit: your open document), or tell me the
-  app."* The window in front is named by app and kind only, never its title. Your answer (a number, "the window in
-  front", "new", an app, an address) settles it and the request goes on without retyping.
-- A colon marks text to type only after a typing verb or "this X:" ("type: …", "write this note: …"); "Please do
-  this: …" and "Note: …" are not text to type.
+## Where it starts
 
-**D2. Follow-ups keep their place.** "try again", "now make it bold", "undo that" (and any short request right after
-another) work in the previous task's window if it is still open; if it is gone, the previous request's decision is
-made again. With no previous request they are asked about.
+| Your request | Where |
+|---|---|
+| A question that needs no window ("what time is it in Tokyo", "how do I take a screenshot", "thanks") | **No window**: answered from what it knows; nothing is adopted or read. To look something up it opens a window of its own. |
+| A question about the screen ("what does this error mean", "what is this?") | The window in front. |
+| Anything that makes nothing and names no app or site ("click the blue button", "check my email", "summarise this"), or names the app in front ("In TextEdit, make the title bold" with TextEdit in front) | The window in front. Reading it is free; the first change is asked about. A browser in front named for a page ("open Chrome and search for cats") gets a window of its own instead. |
+| Making something in a named app ("Open TextEdit and write hello", even "…from here" with TextEdit in front) | A new document or window of its own in that app. |
+| Another app that is not in front ("in Mail, archive the first email") | That app's main window, adopted (not a new message); a browser gets a new window unless the request acts on what it shows or quits it. "quit Safari" never opens a window first. |
+| A web address or a site ("go to example.com", "play lo-fi on YouTube") | A new window of its own in the browser. |
+| A window, tab or file you name ("my YouTube tab", "notes.txt", 'the "Budget" window') | That one; if none matches, it asks. |
+| Making something with no app it can tell ("make a new note saying hi"), an app it does not know ("open Flurble"), or a bare "try again" with nothing before it | It **asks where** (below). |
 
-**D3. App names.** One function (`where.app_in`) for everyone. An app is named after "open", "launch", "in", "on",
-"use", "with", "switch to"…, as "the X app", or written as its proper name; words that are also app names (notes,
-messages, mail, music, photos, maps, home, clock, preview, pages…) are just words otherwise. "Text Edit",
-"textedit", "Brave", "Chrome", "VS Code", "Word" all resolve; ties are broken the same way every time (running,
-then shorter, then alphabetical). "X.txt", "X.app" and e-mail addresses are never apps or sites. "open Flurble"
-with no Flurble asks ("I don't know an app called “Flurble” on this Mac…").
+With two apps, the one holding what you point at is the source: "copy this from Safari into Notes" works in the
+Safari page in front, and Notes gets its place when the task goes there. "search for X" searches for X; X is never
+an app.
 
-**D4. Changes to your windows ask first, whatever the wording.** The first typing, value change, editing key or
-button, paste, save or send into a window that was open before the task and holds your content asks once for that
-window: *"I'm about to type into your open document in TextEdit. OK?"* — unless you pointed at it (a window noun,
-"here", a name, choosing it when asked, resume after being asked, "watch me", a harness pin). "No" withholds it and
-asks where instead. Reading the window in front after a "front" decision stays allowed. It sits in
-`ActionRunner.run`, so every brain, skill, script and the instant table is held to it.
+**Follow-ups** ("try again", "again", "now make it bold", "undo that", "also …", "the same for …") keep the
+previous task's window only if that task ended less than 2 minutes ago (`where.FOLLOW_UP_S`) and the same app is
+still in front. "make it bigger" or "send it" (a dummy "it", or just short) is not a follow-up. A follow-up keeps
+the place, never a yes or a pointing: its first change in a window it did not make is asked about again.
 
-**D5. Windows and tabs that appear.** A new window is the task's only if it appeared within 1 s of the task's own
-action ending (2 s after its own cmd+n), you gave no input meanwhile, and it is the focused one. A long action does
-not widen that. Anything else is yours: not read, captured or acted in. Tabs are tracked by identity on every read:
-one you open later, in any window, is yours.
+## Asking where
 
-**D6. Apps.** Each app gets a place of its own by its own means (table below). Mail gets a new message window. A
-library or chat app's main window is adopted with one line saying what it shows ("Working in Notes' main window; it
-shows your notes."). An app not in the table is never sent a New command; it asks once *"I haven't worked in Stocks
-before. Use its window?"* and remembers per app (`~/.wingman/capabilities.json`, shown by `wingman memory`, forgotten
-by `wingman memory forget --place APP`).
+> Where should I do this? 1 – in a new TextEdit document, 2 – in the window in front (TextEdit: your open
+> document), or tell me the app.
 
-**D7. Pictures for models off the Mac fail closed.** Only the working window, password fields masked, nothing while
-you type. A window of yours: only for an app you allowed (asked once: *"May I send pictures of your Safari windows to
-models that run off this Mac? I'll remember this for Safari."*), with the tab strip located and blacked out, never
-with one of your tabs in front. A browser window the task made: nothing of its start page (your most-visited sites,
-account, bookmarks) until its own page has loaded. The bookmarks bar is blacked out, or nothing is sent.
+The window in front is named by app and kind only, never by its title, and is not offered if you said no to
+changing it. An unknown app adds *"I don't know an app called “Brave” on this Mac."* in front. With Wingman's own
+terminal in front: *"The window in front is the terminal I'm running in — tell me the app."* Nothing is read while
+it waits, and it waits without asking again.
 
-**D8. Smaller guarantees.** No read with no app named while anything is withheld or a task is active. With your
-terminal (where Wingman runs) in front it says so: *"The window in front is the terminal I'm running in — tell me
-the app."* A sheet on the working window counts as that window for keys. "remember …" files its lesson from the
-window's title and address, not a read of it. Input goes only to the working window (`docs/real-cursor-checklist.md`).
+Answers: a number it offered; "the front one", "this one", "the window in front" (that window is then pointed at);
+"a new one", "new document"; an app's name ("TextEdit please", "in Notes"); "never mind", "forget it", "cancel" or
+"no" (it ends: *"OK, I won't do that."*). "yes", "ok", "resume", "continue" or the panel's Resume choose nothing:
+*"Which one? Say 1 or 2, or the app's name."* A number it did not offer: *"That isn't one of the choices. Say 1 or 2,
+or the app's name."* A word or two it cannot place: *"I don't know an app called “Flurble”. Say 1 or 2, or the app's
+name."* A new request of three words or more replaces the waiting one (*"Leaving that request for your new one."*);
+the old request never runs. `wingman run` with no terminal attached ends at once with the question as its ending
+and a non-zero exit status.
 
-## Ten requests and what happens
+## Pointing, which only an act does
+
+A window is **pointed** (changed without asking) only when:
+(a) you chose it in answer to a question of Wingman's (a number, "the window in front", "use it");
+(b) you showed it with "watch me";
+(c) a harness pinned it (`pin_target`; the bench pins the window it put in front);
+(d) its title matches a name you gave in quotes or as a file name ('the "Budget" window', "notes.txt"), and then
+only that window.
+"this document", "here", "click Save", a follow-up, resuming, or a window adopted because it was in front are not
+pointing.
+
+## The gate: changes ask first
+
+Before the first change in a task to a window that the task did not make itself and that is not pointed, it asks
+once for that window:
+
+> I'm about to type into your open document in TextEdit. OK?
+
+(the verb names the change: "press “Save” in", "click in", "paste into", "save", "close", "reload", "go back in",
+"change a setting in"…; the kind is "document", "page" (a browser) or "window"). A yes covers that window for this
+task only. A no refuses that window for every change for the rest of the task, and it asks where to work instead
+without offering it again. No answer in time counts as no for that action, but the window is not refused.
+
+- **A change** is typing, choosing or adjusting a value, pasting, any press or click on a control except a link, a
+  tab the task opened, or a text field it focuses (so unlabelled icon buttons, checkboxes, radio buttons, pop-up
+  menus, menu items are changes), a click at a point, every key or shortcut except moving the caret or selection,
+  scrolling, finding, switching tabs and copying (so Return, Delete, Space, Tab, Escape, cmd+w/q/z/v/s/x/r/[/t/n are
+  changes). Scrolling, reading and copying are not.
+- **The task made it** only if it appeared within 1 s after the task's own action (2 s after its own new-window
+  command), with no input of yours in between, and is the focused window. A window you opened during the task is
+  yours.
+- **Exempt apps** are a short list of tools by bundle id: Calculator, Dictionary, Chess. Everything else, Calendar,
+  Reminders, Contacts, Photos, Finder and chat apps included, holds your content.
+- **Fail closed**: an unreadable window list, a `content()` that raises, no window number (then it asks every
+  time), nothing settled yet, an unreadable app id: all count as yours.
+- The one action let through unasked is the engine's own new-window command (cmd+n in an app whose table entry is
+  cmd+n) while nothing of yours is the target. The same key from a model, in your window, is asked about.
+- A dry run says where it would ask: "…; it would ask you first: I'm about to …".
+
+**No path around it**: every action of every model, skill, script, macro and demonstration replay goes through
+`ActionRunner.run`; a script's held keys (`w.key_down`) too, with no Accessibility read per key.
+`tests/test_no_bypass.py` reads all of `src/` and fails on any direct call to an executor or driver action method,
+except a short list each justified there (letting go of held keys on stop, the bench harness's own setup).
+
+## Windows that appear
+
+After every action of the task's that can open a window (a press, a click, a key, a choice), the app's windows are
+polled for up to the bound for a new focused one. A dialog that shows 300 ms after a click is the task's: the task
+works there while it is open, then goes back. A window that shows later, unfocused, or after your own input is not
+the task's; if an action meets it, it says *"A window opened that I can't be sure is mine — say “use it” or point
+me at it."* and waits. (The Reactive Model's and scripts' actions are not polled after: for them such a window is
+simply not acted in.) Tabs are told apart by their Accessibility element: one you open is yours.
+
+## Pictures for models off the Mac
+
+One rule (`yours._cloud_frame_why`) for the text brain's pictures and the Reactive Model's frames: only the working
+window; password fields masked; nothing while you type or secure input is on. A window the task made: nothing until
+its own page has loaded. Any other window: only for an app you allowed (*"May I send pictures of your Safari windows
+to models that run off this Mac? I'll remember this for Safari."*), with the tab strip located and blacked out (or
+nothing sent), never with one of your tabs in front. The bookmarks bar is blacked out, or nothing is sent.
+
+## Per-app answers
+
+"I haven't worked in Stocks before. Use its window?" (an app not in the table below) and the pictures question are
+remembered per app in `~/.wingman/capabilities.json`, shown by `wingman memory` and forgotten by
+`wingman memory forget --place APP`. Only your own yes or no is kept: never an answer from a run that confirms by
+itself (the bench, a dry run, tests), and never a timeout ("not now": asked again next time).
+
+## The confirmation card
+
+The panel's card shows the gate's own sentence. It does not take a keystroke you were typing: the panel is not made
+the key window if you typed in the last 3 seconds (then a click answers), and Return counts as Allow only after the
+card has been up for 1 second.
+
+## Ten requests and what happens (your TextEdit document in front unless said)
 
 | You say | What happens |
 |---|---|
-| "summarise this page" | Reads the page in front (pointing). |
-| "click the blue button" | Works in the window in front; before a change there it asks once (D4). |
-| "Open TextEdit and write hello" | A new TextEdit document of its own; yours are never read. |
-| "Please do this: open TextEdit and write hello" | The same: the colon is not text to type. |
-| "make a new note saying hi" | Asks where (1 – new document in the app in front, 2 – the window in front, or an app). |
-| "open Brave and search for cats" (no Brave) | "I don't know an app called “Brave” on this Mac." and the same question. |
-| "summarize my Slack messages" | Never the Messages app; a window or tab named Slack, else it asks. |
-| "try again" after a task | The previous task's window; if it closed, that task's decision again; never the front one. |
-| "go to example.com" | A new window of its own in the browser, the page there; your tabs untouched. |
-| "In Stocks, show Apple" | Asks once whether it may use Stocks' window, and remembers. |
+| "what time is it in Tokyo" | Answered; no window read, nothing asked. |
+| "summarise this page" (Safari in front) | Reads the page in front; nothing changes, nothing asked. |
+| "click the blue button" (Safari in front) | Asks *"I'm about to press “blue” in your open page in Safari. OK?"* |
+| "Open TextEdit and write hello from here" | A new TextEdit document of its own; yours is not read; nothing asked. |
+| "check my email" | Reads the window in front; before typing there: *"I'm about to type into your open document in TextEdit. OK?"* |
+| "make a new note saying hi" | *"Where should I do this? 1 – in a new TextEdit document, 2 – in the window in front (TextEdit: your open document), or tell me the app."* |
+| "open Brave and search for cats" (no Brave) | *"I don't know an app called “Brave” on this Mac. Where should I do this? …"* |
+| 'in the "Secret plan" window, add a line' | That window, pointed by the quoted name: changed without asking. |
+| "go to example.com" | A new browser window of its own, the page there; your tabs untouched. |
+| "In Stocks, show Apple" | *"I haven't worked in Stocks before. Use its window?"*, remembered; the first change there is asked about. |
 
 ## How each app gives it a place of its own
 
-| App | What it does |
-|---|---|
-| TextEdit, Script Editor, Word, Excel, PowerPoint, Terminal, iTerm, Finder, Stickies, Mail | cmd+n: a new document, window or message |
-| Chrome, Safari, Firefox, Edge, Brave, Arc, Vivaldi, Opera | cmd+n: a new window of its own; its pages open as tabs there |
-| Calculator, System Settings, Notes, Messages, Calendar, Reminders, Music, Photos, Podcasts, App Store, Maps, Weather, Clock, Activity Monitor, Contacts, FaceTime, TV, Books, Home, Shortcuts, Slack, Discord, Telegram, WhatsApp, Teams, Zoom, Spotify | its main window is adopted, and what it shows is said |
-| Preview, Pages, Numbers, Keynote, VS Code, Sublime Text, BBEdit, Xcode | asks: no empty document of its own, or a new one opens in your window |
-| any other app | asks once whether to use its window (remembered); never a New command |
+| App | When the request makes something | Otherwise |
+|---|---|---|
+| TextEdit, Script Editor, Word, Excel, PowerPoint, Terminal, iTerm, Finder, Stickies, Mail | cmd+n: a new document, window or message | its window in front, adopted |
+| Chrome, Safari, Firefox, Edge, Brave, Arc, Vivaldi, Opera | cmd+n: a new window; its pages open as tabs there | the same, unless the request acts on the page or quits: then the window in front |
+| Calculator, System Settings, Notes, Messages, Calendar, Reminders, Music, Photos, Podcasts, App Store, Maps, Weather, Clock, Activity Monitor, Contacts, FaceTime, TV, Books, Home, Shortcuts, Slack, Discord, Telegram, WhatsApp, Teams, Zoom, Spotify | its main window, adopted, and what it shows is said ("Working in Notes' main window; it shows your notes.") | the same |
+| Preview, Pages, Numbers, Keynote, VS Code, Sublime Text, BBEdit, Xcode | it says it cannot open a new one of its own there and waits | its window in front, adopted |
+| any other app | asks once whether to use its window (remembered); never a New command | the same |
+
+An adopted window is never pointed: its first change is asked about (except in Calculator, Dictionary, Chess).
 
 ## What was checked on a real Mac, and what was not
 
 Checked read-only on a Chrome started for the purpose: tabs are `AXRadioButton`s under an `AXTabGroup`, the same
-tab's element compares equal across reads, tab titles change by themselves (so tabs are told by element, never
-title), File menus and their shortcuts can be read. Not checked, because it needs input sent to an app: that a sheet
-reports `AXRole` `AXSheet` with its window as `AXParent`; how long apps take to show a window after cmd+n (the 2 s
-bound); how each browser labels its bookmarks bar (looked for as a toolbar or group named Bookmarks or Favorites).
+tab's element compares equal across reads, tab titles change by themselves, File menus and their shortcuts can be
+read. Not checked, because it needs input sent to an app or the panel shown: that a sheet reports `AXSheet` with
+its window as parent; how long apps take to show a window after cmd+n or a click (the 1 s and 2 s bounds); how each
+browser labels its bookmarks bar; the card's focus and arming behaviour; `wingman run` from a script.
