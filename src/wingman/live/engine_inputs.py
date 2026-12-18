@@ -136,7 +136,9 @@ class Inputs:
             if self.pin_target is not None:
                 self.target_pid = self.pin_target
             # where it works is settled before anything of a window that was there before the task is read
-            place = self._settle_start(text) if self.desktop is not None and self.pin_target is None else None
+            # (a resumed long task continues in the place it had: resume_saved finds it, or asks)
+            place = (self._settle_start(text) if self.desktop is not None and self.pin_target is None
+                     and self._resume_saved is None else None)
             self._announce_target()
             self.events(ev.TaskStart(request=text, app=self._app_name(), window=self.target_title))
             self._announce_model("--brain fast" if self.picked is self.reactive else "default")

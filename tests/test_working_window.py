@@ -1584,3 +1584,37 @@ def test_a_message_typed_while_it_waits_for_its_new_tab_is_taken_and_said(tmp_pa
     assert any("I stopped waiting for my new window or tab" in line for line in logs)
     assert not any("none appeared" in line for line in logs)
     assert real is not None
+
+
+def _resume_session(tmp_path, app):
+    sess, brain, logs = session(tmp_path, [[{"action": "wait", "seconds": 0.1}]] * 3, app)
+    opened = []
+    real = sess._own_place_in
+    sess._own_place_in = lambda pid, launched=False: (opened.append(pid), real(pid, launched))
+    sess._open_url_place = lambda url, pid: opened.append(url)
+    return sess, logs, opened
+
+
+def test_a_resumed_long_task_carries_on_in_the_window_it_had_and_opens_no_new_place(tmp_path):
+    app = Windows()
+    app.window(1, "Mail", tabs=["Mail"], selected="Mail")
+    app.window(2, "Game", x=900, tabs=["Game"], selected="Game")
+    app.focus = 1  # his mail in front after the restart
+    sess, logs, opened = _resume_session(tmp_path, app)
+    tabs = len(app.wins[2]["tabs"]) + len(app.wins[1]["tabs"])
+    sess.resume_saved({"goal": "grind XP on example.com until I stop you", "minutes": 0, "app": "Google Chrome",
+                       "title": "Game - Google Chrome", "window": 2})
+    assert opened == [] and len(app.wins[2]["tabs"]) + len(app.wins[1]["tabs"]) == tabs and len(app.wins) == 2
+    assert sess.working.number == 2 and not sess.working.withheld
+
+
+def test_a_resumed_long_task_whose_window_cannot_be_found_asks_and_reads_nothing_of_his(tmp_path):
+    app = Windows()
+    app.window(1, "Mail", tabs=["Mail"], selected="Mail")
+    sess, logs, opened = _resume_session(tmp_path, app)
+    sess.resume_saved({"goal": "grind XP on example.com until I stop you", "minutes": 0, "app": "Google Chrome",
+                       "title": "Game - Google Chrome", "window": 2})
+    assert opened == [] and len(app.wins) == 1 and len(app.wins[1]["tabs"]) == 1
+    assert sess.working.withheld and sess.control.paused.is_set()
+    assert any("I could not find the Google Chrome window “Game”" in line for line in logs)
+    assert app.reads == []

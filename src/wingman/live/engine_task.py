@@ -525,12 +525,44 @@ class TaskSession:
         task.kinds[task.goal] = "steps"
         self.skills.start_ongoing(float(state.get("minutes") or 0.0), saved=state)
         app = state.get("app") or ""
+        pid = None
         if app and self.windows is not None:
             pid = next((p for n, p in self.windows.running() if n == app), None)
-            if pid is not None and pid != self.target_pid:
-                self.target_pid = pid
-                self._announce_target("resumed", consented=True)  # he resumed it: where it left off
+        if self.desktop is not None:
+            self._resume_place(pid, state)
+        elif pid is not None and pid != self.target_pid:
+            self.target_pid = pid
+            self._announce_target("resumed", consented=True)  # he resumed it: where it left off
         self._resume_saved = None
+
+    def _resume_place(self, pid: int | None, state: dict) -> None:
+        """A resumed long task works in the window it had, never a new place of its own: the saved window number if
+        that window is still open with the saved title, else the one window of the app with that title; else it
+        asks (nothing of a window of his is read meanwhile)."""
+        from wingman.live.engine_parts import _window_name
+
+        title = _window_name(str(state.get("title") or ""))
+        number = state.get("window")
+        try:
+            windows = self.desktop.windows(pid) if pid is not None else []
+        except Exception:  # noqa: BLE001 - cannot tell: it asks
+            windows = []
+        same = [w for w in windows if title and _window_name(w.title) == title]
+        found = next((w.number for w in same if w.number == number), None)
+        if found is None and len(same) == 1:
+            found = same[0].number
+        if found is not None:
+            self.target_pid = pid
+            self._resolved_number = found
+            self._announce_target("resumed where it left off")
+            return
+        if pid is not None:
+            self.target_pid = pid
+        self._withhold_window(self.target_pid)
+        app = str(state.get("app") or "") or "app's"
+        where = f"the {app} window “{title}”" if title else f"the {app} window it worked in"
+        self._ask_for_a_window(f"I could not find {where} to carry on the long task there. Bring it to the front and "
+                               "say resume, or say which window to use.", "which window")
 
     def compact_history(self, summary: str, keep: int) -> None:
         """The task's step history down to a summary line and its last `keep` lines (a long task's checkpoint), so

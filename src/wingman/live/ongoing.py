@@ -112,6 +112,7 @@ class Ongoing:
         return {"goal": self.goal, "requests": list(self.task.requests), "minutes": self.minutes,
                 "active_s": round(self.active, 1), "last_checkpoint_s": round(self.last_cp, 1),
                 "checkpoints": self.checkpoints, "app": self.app, "site": self.site, "title": self.driver.session.target_title,
+                "window": getattr(getattr(self.driver.session, "working", None), "number", None),
                 "goal_kind": self.goal_kind, "strategy_key": self.key, "strategy_v": self.strategy_v,
                 "unit": self.unit, "trackers": self.tracking.to_json(), "summary": self.summary,
                 "history": list(self.history), "notes_pending": self.pending[-20:],
