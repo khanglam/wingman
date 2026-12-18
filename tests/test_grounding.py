@@ -118,9 +118,8 @@ def test_precheck_holds_a_program_back_only_when_nothing_it_looks_for_is_known()
     assert grounding.precheck(code, {"Next": None}, {}, request='open the row "Invoice 4242"') == []
     assert grounding.precheck(code, {"Next": None}, {}) == ['line 2: w.find(text="Submit")',
                                                            'line 3: w.find(text="Invoice 4242")', 'line 4: "Thanks"']
-    # seen by an earlier run of the task, or by trying the first actions: known
+    # seen by an earlier run of the task: known
     assert grounding.precheck(code, {"Next": None}, {}, seen=["Thanks for your order"]) == []
-    assert grounding.precheck(code, {"Next": None}, {}, observed='1. click (carried out) -> added "Submit"') == []
 
 
 def test_later_state_texts_run_when_anything_else_is_on_screen():
@@ -132,11 +131,10 @@ def test_later_state_texts_run_when_anything_else_is_on_screen():
 
 def test_the_humanbenchmark_program_refused_on_the_real_run_is_accepted():
     # Routine attempt 2 of the owner's run at 12:41 on 2026-12-17: refused unrun for w.find(text="Click to start"),
-    # a text of a later state of the page. Its screen showed the last result; the scout had seen the rest.
+    # a text of a later state of the page. Its screen showed the last result.
     code = (Path(__file__).parent / "data" / "humanbenchmark_reaction_attempt2.py").read_text()
     labels = {t: None for t in ("HUMAN BENCHMARK", "DASHBOARD", "SIGN UP", "LOGIN", "Reaction Time", "9291 ms")}
     assert grounding.precheck(code, labels, {}, "get under 100 milliseconds on the reaction test") == []
-    assert grounding.precheck(code, {}, {}, "", observed='before: texts "Click to keep going"') == []
 
 
 # ---------------------------------------------------------------- the write/run/repair loop

@@ -306,12 +306,9 @@ def suggested_texts(request: str) -> list[str]:
 
 
 def write_routine_prompt(request: str, screen_text: str, app: str, tried: list[str], lessons: list[str],
-                         note: str = "", observed: str = "", facts: str = "") -> str:
-    """observed: what trying the first actions showed (scout.py); facts: what the last program's run found, for a
-    fresh write after failures."""
+                         note: str = "", facts: str = "") -> str:
+    """facts: what the last program's run found, for a fresh write after failures."""
     parts = [f"REQUEST: {request}", screen_block(app, screen_text)]
-    if observed:
-        parts.append(observed)
     changing = changing_texts(screen_text)
     if changing:
         parts.append("THESE TEXTS WILL PROBABLY CHANGE once you start (do not rely on them staying):\n"
@@ -332,15 +329,13 @@ def write_routine_prompt(request: str, screen_text: str, app: str, tried: list[s
 
 def repair_routine_prompt(request: str, code: str, problem: str, trace: list[str], screen_text: str,
                           app: str = "", notes: list[str] | None = None, grounding: str = "",
-                          under_way: str = "", observed: str = "") -> str:
+                          under_way: str = "") -> str:
     numbered = "\n".join(f"{i:>3}| {line}" for i, line in enumerate(code.rstrip("\n").split("\n"), start=1))
     parts = [f"REQUEST: {request}", f"YOUR PROGRAM:\n{numbered}", f"PROBLEM: {problem}"]
     if under_way:
         parts.append(under_way)
     if grounding:
         parts.append(grounding)
-    if observed:
-        parts.append(observed)
     steps = [t for t in trace if not t.startswith("note: ")]
     if steps:
         parts.append("WHAT IT DID (last steps):\n" + "\n".join(steps[-20:]))
@@ -484,18 +479,17 @@ def complete(client, system: str, text: str, temperature: float | None = None) -
 
 def write_routine(client, request: str, screen_text: str, app: str = "", tried: list[str] | None = None,
                   lessons: list[str] | None = None, note: str = "", temperature: float | None = None,
-                  observed: str = "", facts: str = "") -> str:
+                  facts: str = "") -> str:
     """note: what was wrong with the last reply, when there was no program to repair (it was cut off)."""
     reply = complete(client, WRITE_SYSTEM, write_routine_prompt(request, screen_text, app, tried or [], lessons or [],
-                                                                note, observed, facts), temperature)
+                                                                note, facts), temperature)
     return _code_from(reply)
 
 
 def repair_routine(client, request: str, code: str, problem: str, trace: list[str], screen_text: str,
                    app: str = "", notes: list[str] | None = None, grounding: str = "",
-                   temperature: float | None = None, under_way: str = "", observed: str = "") -> str:
-    prompt = repair_routine_prompt(request, code, problem, trace, screen_text, app, notes, grounding, under_way,
-                                   observed)
+                   temperature: float | None = None, under_way: str = "") -> str:
+    prompt = repair_routine_prompt(request, code, problem, trace, screen_text, app, notes, grounding, under_way)
     reply = complete(client, REPAIR_SYSTEM, prompt, temperature)
     return _code_from(reply)
 

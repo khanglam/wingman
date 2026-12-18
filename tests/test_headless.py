@@ -53,7 +53,6 @@ def test_a_run_reports_the_sessions_own_record_and_a_warm_rerun_uses_the_saved_s
     a, logs = agent(tmp_path, [[{"action": "automate", "goal": "click Add until Count 2"}], [COMPLETE], [COMPLETE]],
                     app, coder=FakeModel([COUNT_TO_2], name="coder"))
     a.session.skills.triager = FakeModel(lambda system, text: '{"kind": "routine", "reason": "fake"}', "triage")
-    a.session.s.scout = False  # its tries would take the brain's scripted passes
     try:
         cold = a.run(request, timeout=10, app="Google Chrome")
         assert cold["success"] and cold["method"] == "routine" and not cold["timed_out"]

@@ -1,6 +1,5 @@
-"""Four changes after two failed real runs on a reaction-time page (docs/experiments.md, 2026-12-17 09:24 and
-09:30): try the first actions before writing a routine and tell the coder what they changed (scout); a deep write
-can never think for minutes without code; a follow-up ("try again") carries the previous request; and a repair that
+"""Changes after two failed real runs on a reaction-time page (docs/experiments.md, 2026-12-17 09:24 and
+09:30): a deep write can never think for minutes without code; a follow-up ("try again") carries the previous request; and a repair that
 repeats a search which found nothing is not run. Fakes only: no desktop, no model server."""
 
 import json
@@ -99,100 +98,6 @@ GIVES_UP = '```python\ndef run(w):\n    w.note("looking")\n    w.fail("not yet")
 REQUEST = "Try the reaction time test on this page and get the best score you can"
 
 
-# ---------------------------------------------------------------- 1. explore before writing
-
-
-def test_the_scout_tries_the_first_actions_and_every_coder_call_gets_what_they_changed(tmp_path):
-    coder = FakeModel([GIVES_UP, CLICK_BOX])
-    passes = [[{"action": "click", "label": "Click to start"}], [{"action": "click", "label": "Click!"}]]
-    sess, brain, logs, page = reaction_session(tmp_path, passes, coder, scout=True)
-    sess.submit_text(REQUEST)
-    run_until_idle(sess)
-
-    assert len(brain.calls) == 2 and "TRY IT FIRST, only this: do the first action" in brain.calls[0]["prompt"]
-    assert "do the next action" in brain.calls[1]["prompt"] and REQUEST in brain.calls[0]["prompt"]
-    write, repair = coder.prompts[0][1], coder.prompts[1][1]
-    block = write[write.index(author_header()):].split("\n\n")[0]
-    for prompt in (write, repair):  # the first write and the repair both get it
-        assert block in prompt
-    lines = block.splitlines()
-    assert lines[1].startswith('before: texts "Reaction Time Test", "Click to start", "Statistics"; colours blue 70 %')
-    assert lines[2] == '1. click on StaticText "Click to start" at 10,10 (carried out) ->'
-    assert lines[3].startswith('   +0.2 s: added "Wait for green"; removed "Click to start"; colours now red 70 %')
-    assert lines[4].startswith('   +3.0 s: added "Click!"; removed "Wait for green"; colours now green 70 % (75, 219,')
-    assert lines[5] == '2. click on StaticText "Click!" at 10,10 (carried out) ->'
-    assert lines[6].startswith('   +0.2 s: added "312 ms"; removed "Click!"; colours now blue 70 %')
-    assert len(block) // 4 < 350  # capped
-
-    scouted = [e for e in events(tmp_path / "run.jsonl") if e["event"] == "scout"]
-    assert [e.get("step") for e in scouted] == [1, 2, None] and scouted[-1]["stage"] == "done"
-    assert scouted[0]["changes"][1]["added"] == ["Click!"] and scouted[0]["nothing"] is False
-    assert sum(l.startswith("🔭 try 1: click") for l in logs) == 2
-    assert sum(l.startswith("🔭 try 2:") for l in logs) == 1
-
-
-def author_header():
-    from wingman.live.scout import HEADER
-
-    return HEADER
-
-
-def test_an_action_that_changed_nothing_is_said_plainly(tmp_path):
-    coder = FakeModel([CLICK_BOX])
-    passes = [[{"action": "click", "label": "Statistics"}], [{"action": "done", "summary": "x", "success": True}]]
-    sess, brain, logs, page = reaction_session(tmp_path, passes, coder, scout=True, scout_seconds=10)
-    sess.submit_text(REQUEST)
-    run_until_idle(sess)
-    written = coder.prompts[0][1]
-    # nothing was observed: one line that says so, and no "OBSERVED BY TRYING" claim
-    assert "OBSERVED BY TRYING" not in written
-    assert ("TRIED FIRST, NOTHING OBSERVED: Wingman's 1 first action(s) changed nothing, so nothing is known yet "
-            'about how the task behaves (click on Heading "Statistics" at 10,10: carried out, nothing changed in '
-            "6.0 s).") in written
-    assert "(stopped trying after 1 action(s): the brain's next action was done, not one to watch)" in written
-    nothing = '🔭 try 1: click on Heading "Statistics" at 10,10: nothing changed in 6.0 s'
-    assert any(l.startswith(nothing) for l in logs)
-
-
-def test_the_scout_is_bounded_in_time(tmp_path):
-    coder = FakeModel([CLICK_ONCE])
-    passes = [[{"action": "click", "label": "Click to start"}], [{"action": "click", "label": "Click!"}]]
-    sess, brain, logs, page = reaction_session(tmp_path, passes, coder, scout=True, scout_seconds=2)
-    started = sess.clock()
-    sess.submit_text(REQUEST)
-    sess.tick(0)  # triage, scout, routine
-    tries = [c for c in brain.calls if "TRY IT FIRST" in c["prompt"]]
-    assert len(tries) == 1  # the time was up after the first action's watch
-    [done] = [e for e in events(tmp_path / "run.jsonl") if e.get("stage") == "done" and e["event"] == "scout"]
-    assert done["seconds"] <= 2.5 and sess.clock() - started < 10
-
-
-def test_no_scout_for_a_steps_task_or_when_turned_off(tmp_path):
-    for kind, on in (("steps", True), ("routine", False)):
-        home = tmp_path / f"{kind}{on}"
-        home.mkdir()
-        coder = FakeModel([CLICK_ONCE])
-        passes = [[{"action": "click", "label": "Click to start"}], [{"check": "done", "complete": True}]]
-        sess, brain, logs, page = reaction_session(home, passes, coder, triage_and_verify(kind), scout=on)
-        sess.submit_text(REQUEST)
-        run_until_idle(sess)
-        assert not any(l.startswith("🔭") for l in logs)
-        assert not any(e["event"] == "scout" for e in events(home / "run.jsonl"))
-        assert all("TRY IT FIRST" not in c["prompt"] for c in brain.calls)
-
-
-def test_no_scout_before_a_saved_skill_replays(tmp_path):
-    store = SkillStore(tmp_path)
-    store.save(Skill(name="react", kind="routine", description=REQUEST, app="Google Chrome", request=REQUEST,
-                     code=CLICK_ONCE.split("\n", 1)[1].rsplit("```", 1)[0]))
-    coder = FakeModel([])
-    sess, brain, logs, page = reaction_session(tmp_path, [], coder, scout=True)
-    sess.submit_text(REQUEST)
-    run_until_idle(sess)
-    assert any(l.startswith("⚡ I know this one: react") for l in logs)
-    assert brain.calls == [] and coder.prompts == [] and not any(l.startswith("🔭") for l in logs)
-
-
 # ---------------------------------------------------------------- 2. the deep coder cannot burn minutes
 
 
@@ -257,21 +162,20 @@ def test_once_the_code_has_started_the_limits_no_longer_apply():
     assert reply.startswith("```python\ndef run(w):") and clock.now > 80
 
 
-def test_an_aborted_deep_write_hands_over_to_the_fast_coder_with_the_scout_block():
+def test_an_aborted_deep_write_hands_over_to_the_fast_coder():
     clock = SimClock()
     app = FakeApp(name="Counter")
     app.add("AXButton", "Add")
     deep = bounded(Thinker(clock), clock, tokens=50)
     fast = FakeModel(['```python\ndef run(w):\n    w.click(w.find(role="Button", text="Add")[0])\n'
                       '    w.done("added")\n```'], name="fast")
-    observed = "OBSERVED BY TRYING (...):\n1. click on Button \"Add\" (carried out) ->\n   +0.2 s: added \"Count 1\""
     logs, records = [], []
     dev = develop(fast, "press Add", lambda memory: make_world(app), 4, deep=deep, coder_first="deep",
-                  observed=observed, log=logs.append, record=records.append)
+                  log=logs.append, record=records.append)
     assert dev.success and dev.deep_off
     assert [a.coder for a in dev.attempts] == ["deep", "fast"]
     assert dev.attempts[0].problem.startswith("stopped before any code: it thought for")
-    assert observed in fast.prompts[0][1] and fast.prompts[0][0] == author.WRITE_SYSTEM
+    assert fast.prompts[0][0] == author.WRITE_SYSTEM
     assert "ABOUT YOUR LAST REPLY" not in fast.prompts[0][1]  # the deep coder's overrun is not the fast one's fault
     assert any(l.startswith("⏱  the deep coder was stopped after") for l in logs)
     assert records[0]["ended"] == "aborted"
@@ -286,7 +190,6 @@ def test_the_session_gives_the_deep_coder_its_limits_from_the_settings(tmp_path)
     driver = SkillDriver(sess, coder=FakeModel([]), coder_deep=FakeModel([], name="deep"))
     assert (driver.coder_deep.limits.think_tokens, driver.coder_deep.limits.first_code_seconds) == (1234, 45)
     assert Settings().coder_think_tokens == 2500 and Settings().coder_first_code_seconds == 60
-    assert Settings().scout and Settings().scout_actions == 2 and Settings().scout_seconds == 30
 
 
 def test_ollama_counts_streamed_thinking_apart_from_the_answer():
@@ -406,9 +309,7 @@ def test_a_repeated_search_that_found_nothing_is_refused_then_written_afresh_by_
     fast = FakeModel([NO_HEADING, NO_HEADING_AGAIN, NO_HEADING_THIRD], name="fast")
     deep = FakeModel([USES_THE_BUTTON], name="deep")
     logs = []
-    observed = "OBSERVED BY TRYING (...):\n1. click on Button \"Add\" (carried out) ->"
-    dev = develop(fast, "press Add", new_world, 6, deep=deep, coder_first="fast", observed=observed,
-                  log=logs.append)
+    dev = develop(fast, "press Add", new_world, 6, deep=deep, coder_first="fast", log=logs.append)
     assert dev.success and len(runs) == 2  # the first program and the fresh one ran; the two repeats did not
     ended = [a.problem.split(":")[0] if a.result is None else ("done" if a.result.success else "failed")
              for a in dev.attempts]
@@ -419,7 +320,7 @@ def test_a_repeated_search_that_found_nothing_is_refused_then_written_afresh_by_
     repair = fast.prompts[2][1]  # the fast coder is told exactly that, once
     assert fast.prompts[2][0] == author.REPAIR_SYSTEM and "PROBLEM: not run: it repeats the search" in repair
     system, fresh = deep.prompts[0]
-    assert system == author.WRITE_SYSTEM and observed in fresh and "YOUR PROGRAM" not in fresh
+    assert system == author.WRITE_SYSTEM and "YOUR PROGRAM" not in fresh
     assert "ABOUT YOUR LAST REPLY: earlier programs for this failed" in fresh and "not run: it repeats" in fresh
     assert any(l.startswith("⚠️  the routine was not run: it repeats a search that found nothing") for l in logs)
     assert "   (it repeated it again: the next program is written afresh)" in logs
@@ -486,19 +387,6 @@ def test_a_same_search_after_a_different_action_runs():
     tally = {grounding.find_key(role="Heading"): [3, 0]}
     assert grounding.repeated_empty_searches(find_old.replace('"x"', '"y"'), find_old, {}, tally)
     assert not grounding.repeated_empty_searches(find_new, find_old, {}, tally)
-
-
-def test_a_same_search_for_what_the_scout_saw_appear_runs():
-    repeat = CLICK_AND_POLL.replace("w.wait(0.1)", "w.wait(0.05)")
-    observed = ("OBSERVED BY TRYING (...):\nbefore: texts \"Click to start\"; colours blue 70 % (43, 135, 209)\n"
-                "1. click on StaticText \"Click to start\" at 640,410 (carried out) ->\n"
-                "   +3.0 s: added \"Click!\"; removed \"Wait for green\"; colours now green 70 % (75, 219, 106)")
-    assert not grounding.repeated_empty_searches(repeat, CLICK_AND_POLL, TALLY, {}, observed)
-    blue_only = observed.replace("colours now green", "colours now red")
-    assert grounding.repeated_empty_searches(repeat, CLICK_AND_POLL, TALLY, {}, blue_only)  # green never appeared
-    find_old = 'def run(w):\n    w.find(text="Click!")\n    w.fail("x")\n'
-    tally = {grounding.find_key(text="Click!"): [3, 0]}
-    assert not grounding.repeated_empty_searches(find_old.replace('"x"', '"y"'), find_old, {}, tally, observed)
 
 
 def test_in_develop_a_repair_that_changes_the_action_before_the_search_is_run():

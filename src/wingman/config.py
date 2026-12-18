@@ -147,11 +147,6 @@ class Settings:
     # fast coder writes the program. Thinking tokens are counted where the provider streams them apart (Ollama).
     coder_think_tokens: int = 2500
     coder_first_code_seconds: float = 60.0
-    # Before the first program of a routine task (no saved skill), the step brain does the first actions itself
-    # and Wingman records what each one changed; the coder is told what was observed.
-    scout: bool = True
-    scout_actions: int = 2
-    scout_seconds: float = 30.0
     triage_model: str = ""              # steps or routine? one short call per request; empty = the reactive model
     # The triage call is made only when the request hints at something other than steps (a timed task, a
     # question, a follow-up) or the brain asks for a routine; otherwise the task is stepped with no call first.
@@ -281,7 +276,8 @@ class Settings:
 
 
 # Settings of features that were removed, ignored when an older config file still has them.
-RETIRED = {"practice_confirm_runs", "practice_margin", "score_from_screen", "ui"}
+RETIRED = {"practice_confirm_runs", "practice_margin", "score_from_screen", "ui", "scout", "scout_actions",
+           "scout_seconds"}
 
 
 def load_settings(path: Path | None = None) -> Settings:

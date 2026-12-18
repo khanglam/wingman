@@ -177,7 +177,6 @@ def live_session(tmp_path, passes, app, *, coder=None, deliberate=None, store=Tr
     from wingman.memory import Memory
     from wingman.skills import SkillStore
 
-    settings.setdefault("scout", False)  # trying first takes brain passes: tests of it turn it on (test_scout.py)
     s = Settings(home=tmp_path, **settings)
     brain = ScriptedBrain(passes, on_pass=on_pass)
     logs = []

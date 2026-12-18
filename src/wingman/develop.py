@@ -123,7 +123,7 @@ def develop(coder, goal: str, new_world: Callable[[dict | None], World], attempt
             tried: list[str] | None = None, lessons: list[str] | None = None,
             verify: Callable[[], str | None] | None = None, stop: Callable[[], bool] = lambda: False,
             retry_temperature: float | None = 0.7, deep=None, deep_after: int = 3, fast_fails: int = 0,
-            deep_off: bool = False, coder_first: str = "fast", observed: str = "",
+            deep_off: bool = False, coder_first: str = "fast",
             failed_run: tuple[str, World] | None = None,
             log: Callable[[str], None] = lambda _: None,
             status: Callable[[str, str], None] = lambda state, detail: None,
@@ -142,9 +142,8 @@ def develop(coder, goal: str, new_world: Callable[[dict | None], World], attempt
     carry that state across calls; the result hands it back. A deep write that thinks or waits past the client's
     limits before any code (author.Overrun) is aborted and hands over the same way.
 
-    observed: what trying the first actions showed (scout.py), given to every coder call. A program written after a
-    failed run (this call's, or `failed_run`: its code and World) that repeats a search which matched nothing there,
-    after the same actions, is not run (unless `observed` shows what it searches for appearing); the repair is told
+    A program written after a failed run (this call's, or `failed_run`: its code and World) that repeats a search
+    which matched nothing there, after the same actions, is not run; the repair is told
     so, and if the next program repeats it too, the one after is written afresh (by the
     deep coder when it may still write) with the last run's facts."""
     dev = Development(code=code, fast_fails=fast_fails, deep_off=deep_off or deep is None)
@@ -175,13 +174,13 @@ def develop(coder, goal: str, new_world: Callable[[dict | None], World], attempt
     def ask(client, temperature: float | None = None, fresh: bool = False) -> str:
         if fresh:  # the deep coder: the request, the screen and what went wrong, never the failed program
             return author.write_routine(client, goal, screen, app, tried or [], lessons or [], note=so_far(),
-                                        temperature=temperature, observed=observed,
+                                        temperature=temperature,
                                         facts=last_facts if last_run is not None else "")
         if previous is not None:
             return author.repair_routine(client, goal, previous, problem, trace, screen, app, notes, facts,
-                                         temperature=temperature, under_way=under_way, observed=observed)
+                                         temperature=temperature, under_way=under_way)
         return author.write_routine(client, goal, screen, app, tried or [], lessons or [], note=problem,
-                                    temperature=temperature, observed=observed)
+                                    temperature=temperature)
 
     def so_far() -> str:
         """What went wrong in the attempts so far, in a few hundred characters (or the problem given at the start)."""
@@ -281,7 +280,7 @@ def develop(coder, goal: str, new_world: Callable[[dict | None], World], attempt
             continue
         previous = dev.code = new
         repeats = grounding.repeated_empty_searches(new, last_run[0], last_run[1].pixel_searches,
-                                                    last_run[1].find_searches, observed) if last_run else []
+                                                    last_run[1].find_searches) if last_run else []
         if repeats:
             refused += 1
             shown = last_run[1].pixel_report()
@@ -297,11 +296,11 @@ def develop(coder, goal: str, new_world: Callable[[dict | None], World], attempt
             continue
         told = " | ".join([goal, *author.suggested_texts(goal)])  # what the request and its guidance name
         # Refused only when nothing it looks for can be grounded (not on screen, not in the request, not seen by
-        # trying or by an earlier run of this task); then warned once, and the same program runs if it insists.
+        # an earlier run of this task); then warned once, and the same program runs if it insists.
         # Texts of later states (absent now, searched after an action or in a loop) are not held against it: which
         # of them never appeared is in the facts after the run.
         unfounded = grounding.precheck(new, look.seen_labels, look.seen_values, told, look.seen_roles,
-                                       seen=sorted(seen_before), observed=observed)
+                                       seen=sorted(seen_before))
         guessed = grounding.unseen_messages(new, look.seen_labels, look.seen_values, told)
         if unfounded and not warned:
             warned = warned_now = True

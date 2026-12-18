@@ -189,7 +189,7 @@ def test_nothing_changed_marks_the_action_and_refusals_are_notes():
                                                  "the page changed while it was thinking"]
 
 
-def test_instant_requests_setup_scout_and_routines():
+def test_instant_requests_setup_and_routines():
     t, clock = started("play tic tac toe")
     t.event({"event": "acting", "said": "Scrolling down"})
     t.event({"event": "instant", "intent": "scroll", "action": "scroll", "outcome": "ok", "said": "Scrolling down",
@@ -199,10 +199,6 @@ def test_instant_requests_setup_scout_and_routines():
     assert rows(t)[-1] == ("Setting up: open tic tac toe in a new tab", ACTIVE)
     t.event({"event": "setup", "stage": "done", "goal": "open tic tac toe in a new tab", "evidence": "board shown"})
     assert rows(t)[-1] == ("Set up: open tic tac toe in a new tab", DONE)
-    t.status("thinking", "trying it first")
-    t.event({"event": "scout", "step": 1, "action": "click", "target": " [4]", "outcome": "ok", "nothing": True})
-    t.event({"event": "scout", "stage": "done", "actions": 1, "seconds": 3.0})
-    assert [r.text for r in t.card.rows[-2:]] == ["Tried it first", "Tried click [4]"]
     t.status("thinking", "writing a routine (deep)")
     assert rows(t)[-1] == ("Writing a routine (deep coder)", ACTIVE)
     clock.tick(60)

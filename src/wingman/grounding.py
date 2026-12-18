@@ -169,24 +169,22 @@ def check(code: str, labels, values) -> Grounding:
     return Grounding(missing, appeared, hints)
 
 
-def precheck(code: str, labels, values, request: str = "", roles: dict | None = None, seen=(),
-             observed: str = "") -> list[str]:
+def precheck(code: str, labels, values, request: str = "", roles: dict | None = None, seen=()) -> list[str]:
     """Problems found before running, only for a program that cannot be grounded at all: NONE of the texts it looks
     for (w.find filters, has_text / wait_for messages, comparisons with el.text) is on the screen now, in the
-    request, among `seen` (texts earlier runs in this task saw) or in `observed` (what trying the first actions
-    showed). A program for a page that changes state must look for texts of later states that are not on screen
+    request, or among `seen` (texts earlier runs in this task saw). A program for a page that changes state must look for texts of later states that are not on screen
     yet ("Click to start", "Too soon"): when anything it looks for is grounded, the rest are taken as later-state
     texts and it runs; which of them never appeared is reported after the run (check). With `roles`, a filter with
     a role is grounded only by an element of that role. [] when it may run."""
     lits = [l for l in screen_literals(code) if re.search(r"\w", l.text)]
     if not lits:
         return []
-    told, known, watched = request.lower(), [str(t) for t in seen], observed.lower()
+    told, known = request.lower(), [str(t) for t in seen]
 
     def grounded(lit: Literal) -> bool:
         if found(lit, labels, values, roles if lit.kind == "filter" else None) or lit.text.lower() in told:
             return True
-        if lit.text.lower() in watched or found(replace(lit, role=""), known, known):
+        if found(replace(lit, role=""), known, known):
             return True
         return False
 
@@ -346,28 +344,11 @@ def _leading(actions: list[tuple[int, str]], line: int) -> tuple[str, ...]:
     return tuple(a for at, a in actions if at < line)
 
 
-def seen_by_trying(observed: str, color: str = "", text: str = "") -> bool:
-    """The scout's block (live/scout.py) shows the colour appearing, or the text added, after one of its actions."""
-    for line in observed.splitlines():
-        line = line.strip()
-        if not line.startswith("+"):
-            continue
-        if color and "colours now" in line:
-            shown = line.split("colours now", 1)[1]
-            if re.search(rf"(?<!\w){re.escape(color)} \d+ %", shown, re.IGNORECASE):
-                return True
-        if text and "added " in line:
-            added = line.split("added ", 1)[1].split(";")[0]
-            if any(text.lower() in q.lower() for q in re.findall(r'"([^"]*)"', added)):
-                return True
-    return False
-
-
-def repeated_empty_searches(new: str, old: str, pixel_tally: dict, find_tally: dict, observed: str = "") -> list[str]:
+def repeated_empty_searches(new: str, old: str, pixel_tally: dict, find_tally: dict) -> list[str]:
     """Searches in `new` that matched nothing in the failed run of `old` and that nothing could make match now: the
     same colour(s) in the same region (the same literal or the same expression), or the same w.find filters, AND the
     same actions before it (kind, target expression, order). A search after changed actions may find its thing now
-    (the click that starts the test was fixed), and so may one for a colour or text the scout saw appear (`observed`).
+    (the click that starts the test was fixed).
     pixel_tally / find_tally: the failed run's counts, key -> [searches, matches]."""
     problems = []
     old_acts, new_acts = actions_before(old), actions_before(new)
@@ -379,8 +360,7 @@ def repeated_empty_searches(new: str, old: str, pixel_tally: dict, find_tally: d
                 for region in regions:
                     before.setdefault((key, region), set()).add(_leading(old_acts, line))
         for key, regions, method, line in pixel_searches(new):
-            names = re.findall(r'"([a-z]+)"', key)
-            if key not in empty or (names and all(seen_by_trying(observed, color=c) for c in names)):
+            if key not in empty:
                 continue
             lead = _leading(new_acts, line)
             same = sorted(r for r in regions if lead in before.get((key, r), set()))
@@ -393,8 +373,6 @@ def repeated_empty_searches(new: str, old: str, pixel_tally: dict, find_tally: d
     for key, shown, line in find_searches(new):
         n, hit = find_tally.get(key, (0, 0))
         if not n or hit or _leading(new_acts, line) not in old_finds.get(key, set()):
-            continue
-        if any(t and seen_by_trying(observed, text=t) for t in key[1:3]):
             continue
         problems.append(f"line {line}: {shown} after the same actions found nothing in any of its {n} reads in the "
                         "last run")

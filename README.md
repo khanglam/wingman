@@ -110,30 +110,20 @@ A saved routine that fails in a task being stepped (the brain called it) is not 
 counted and the brain carries on step by step. It is repaired at once only in a task that needs a routine (above);
 when the task got done anyway, the repair is written in the background.
 
-**Trying before writing.** A routine's first program is not written from one read of the screen alone. Before
-it, the step brain does the first actions of the task itself, one at a time (`scout_actions`, 2), and Wingman (not
-a model) watches the window for a few seconds after each: which texts appeared and went, how the window's main
-colours changed and when ("+3.0 s: colours now green 70 %"), what was acted on and through which input lane, or
-that nothing changed. Every coder call of the task gets that as an "OBSERVED BY TRYING" block. It is bounded
-(`scout_seconds`, 30) and off with `scout = false`; it never runs before a saved skill or for a task triaged as
-steps, and its actions go through the same guards as any step.
-
 **A repair must use the evidence.** A repaired program in which nothing that could change a failed search's
 outcome has changed is not run: the same search that matched nothing (the same colour in the same region, or the
 same `w.find` filters) after the same actions (kind, target expression, order). The coder is told which search and
 what the region showed instead; if the next program repeats it again, the one after is written afresh. A search
-after a changed action runs (the fixed click may be what makes the colour appear), and so does one for a colour or
-text the scout saw appear. The facts of a failed run lead with what was there ("the regions you captured showed blue 92 %").
+after a changed action runs (the fixed click may be what makes the colour appear). The facts of a failed run lead with what was there ("the regions you captured showed blue 92 %").
 
 **Texts of later states are allowed.** A program for a page that changes state has to look for texts that are not
 on screen yet ("Click to start", "Too soon"). It is held back only when nothing it looks for is known at all: not on
-screen, not in the request, not seen while trying the first actions, not seen by an earlier run of the task. Then
+screen, not in the request, not seen by an earlier run of the task. Then
 the coder is warned once, and the same program runs if it sends it again. Which of its texts never appeared is told
-to the repair after the run. When the first actions tried were all refused or changed nothing, the coder is told that
-in one line instead of being given "observations".
+to the repair after the run.
 
 **Follow-ups.** Triage is shown the previous request and how it ended, and restates a follow-up ("try again") as
-a request that stands alone; the setup, the scout, the coder, the verifier and the skills work on that, never on
+a request that stands alone; the setup, the coder, the verifier and the skills work on that, never on
 the follow-up's own words.
 
 Routines find things on a canvas by colour name (`grid.box("red")`, any shade, in any colour space) or by an

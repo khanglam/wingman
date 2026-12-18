@@ -151,8 +151,6 @@ class Task:
     pending: tuple | None = None          # (skill, args): a saved skill that replays once the setup is confirmed
     window: str = ""                      # the window title it ended in (kept with a skill learned from it)
     restated: dict = field(default_factory=dict)  # request -> triage's self-contained goal for it (a follow-up)
-    scouted: bool = False                 # the first actions were tried before the first program (scout.py)
-    observed: str = ""                    # ... and what they showed: given to every coder call of the task
     dry_run: bool = False                 # it ran (partly) in dry-run mode: nothing scored, credited or learned
     advisor_calls: int = 0                # calls to the cloud advisor in this task (advisor.py), all purposes
     advisor_ok: bool | None = None        # advisor_when "ask": your answer, asked once per task (None: not asked)
@@ -1613,31 +1611,7 @@ class SkillDriver:
         task.learnable = False
         goal = goal or task.goal or "; ".join(self.session.requests[-1:])
         self.session.record_event({"event": "ladder", "step": "automate", "goal": goal})
-        if self.should_scout():
-            self.scout(goal)
-            if self.session._interrupted() or not self.session.task_active:
-                return 1
         return self._routine_loop(goal)
-
-    def should_scout(self) -> bool:
-        """Try the first actions before the first program: only for a task triaged "routine" with no saved skill
-        involved, once, with a step brain to ask."""
-        task, s = self._task(), self._s
-        return (s.scout and s.scout_actions > 0 and s.scout_seconds > 0 and task.realtime and not task.scouted
-                and not task.used_skills and task.pending is None and task.routine_attempts == 0
-                and getattr(self.session.brain, "stream", None) is not None)
-
-    def scout(self, goal: str) -> None:
-        from wingman.live.scout import Scout
-
-        task = self._task()
-        task.scouted = True
-        try:
-            task.observed = Scout(self.session).run(goal)
-        except Halt:
-            raise
-        except Exception as e:  # noqa: BLE001 - the routine is written without it
-            self.session.log(f"(no scout: {e})")
 
     def unverified(self, check: str) -> int:
         """The brain looked after a routine said it finished, and the request is not complete."""
@@ -1676,7 +1650,7 @@ class SkillDriver:
                       verify=verify, stop=sess._interrupted, log=sess.log, status=sess._status,
                       retry_temperature=self._s.retry_temperature, deep=deep,
                       deep_after=deep_after, fast_fails=task.fast_fails, deep_off=task.deep_off,
-                      coder_first=coder_first, observed=task.observed, failed_run=failed,
+                      coder_first=coder_first, failed_run=failed,
                       record=sess.record_event)
         task.fast_fails, task.deep_off = dev.fast_fails, dev.deep_off
         task.routine_attempts += len(dev.attempts)

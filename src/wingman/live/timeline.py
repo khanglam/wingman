@@ -41,7 +41,7 @@ STATE_WORDS = {"idle": "Idle", "listening": "Listening", "thinking": "Thinking",
 READ_LINES = 4  # what it said to you and how the task ended: lines shown before the row is opened
 RESULT_SHOWN_S = 6.0  # "Done" / "Error" stay in the header and on the marker this long, then it is Idle again
 
-TIMED = {"action", "instant", "routine", "run", "setup", "scout"}  # kinds whose duration is worth showing
+TIMED = {"action", "instant", "routine", "run", "setup"}  # kinds whose duration is worth showing
 PROVIDER_NAMES = {"anthropic": "Anthropic", "openai": "OpenAI", "openrouter": "OpenRouter", "ollama": "Ollama Cloud"}
 
 # friendly() in session.py words an action as "Clicking “Search”"; a finished one reads "Clicked “Search”", one not
@@ -69,7 +69,6 @@ ROUTINE_ENDS = {  # a routine attempt's "ended" (develop.py) -> (row text, state
 STATUS_ROWS = {  # a "thinking" status detail -> (row kind, row text) while that model call runs
     "checking it is really done": ("verify", "Checking it is done"),
     "rethinking": ("rethink", "Asking for a second opinion"),
-    "trying it first": ("scout", "Trying it first"),
     "checkpoint": ("checkpoint", "Checkpoint: looking back at the last stretch"),
 }
 TRIAGE_WORDS = {"routine": "Taken as a timed task: a routine will do it", "answer": "Taken as a question"}
@@ -193,7 +192,7 @@ def _quote(text: str, limit: int = 48) -> str:
 
 @dataclass
 class Row:
-    kind: str     # request, action, instant, think, setup, scout, routine, verify, rethink, say, note, end, confirm
+    kind: str     # request, action, instant, think, setup, routine, verify, rethink, say, note, end, confirm
     text: str
     state: str    # DONE | ACTIVE | UPCOMING | FAILED | WAITING | NOTE
     started: float
@@ -567,22 +566,6 @@ class Timeline:
                 row.finish(at, DONE, f"Set up: {goal}", short(r.get("evidence") or "", 70))
             else:
                 row.finish(at, FAILED, "Setup not done", short(r.get("why") or goal, 80))
-
-    def _on_scout(self, r: dict, at: float) -> None:
-        if not self._card():
-            return
-        if r.get("stage") == "done":
-            row = self._active("scout")
-            if row is not None:
-                n = r.get("actions") or 0
-                row.finish(at, DONE, "Tried it first", f"{n} action{'s' if n != 1 else ''}")
-                row.seconds = r.get("seconds")
-            return
-        what = f"{r.get('action') or ''} {r.get('target') or ''}".strip()
-        ok = not str(r.get("outcome") or "ok").startswith(("not done", "error"))
-        note = "nothing changed" if r.get("nothing") else ("" if ok else short(r.get("outcome"), 60))
-        self._add(Row("scout", f"Tried {short(what, 50)}", DONE if ok else FAILED, at, at, note=note,
-                      warn=bool(r.get("nothing"))))
 
     def _on_routine_attempt(self, r: dict, at: float) -> None:
         if not self._card():
