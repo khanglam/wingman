@@ -209,14 +209,7 @@ def run_panel_app(s: Settings, model: str | None, dry_run: bool, confirm_flag: s
         deliberate, coder = role_clients(s, log)
         triager, verifier = checker_clients(s, log)
 
-        def swap(sess):
-            from wingman.live.skill_driver import stoppable
-
-            k = sess.skills
-            k.deliberate, k.coder = deliberate, coder or deliberate
-            k.verifier = stoppable(verifier) or deliberate
-            k.triager = stoppable(triager) or deliberate or coder
-        with_session(swap)
+        with_session(lambda sess: sess.skills.set_roles(deliberate, coder, triager, verifier))
 
     def marker_toggled(on: bool) -> None:
         prefs.show_marker = on

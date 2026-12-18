@@ -66,6 +66,22 @@ def test_without_skills_or_models_the_prompt_is_unchanged(tmp_path):
     assert not (tmp_path / "scores.jsonl").exists()
 
 
+def test_changing_the_careful_brain_and_coder_mid_session_applies_them_stoppable(tmp_path):
+    """Settings' Careful brain / Coder change (app.apply_roles) once raised ImportError and changed nothing."""
+    from wingman import author
+
+    app, _ = counter_app()
+    sess, _, _ = live_session(tmp_path, [], app, store=False, memory=False, deliberate=FakeModel([], "old"))
+    careful = FakeModel([], "sol")
+    sess.skills.set_roles(careful, None, None, None)
+    k = sess.skills
+    assert isinstance(k.deliberate, author.Interruptible) and k.deliberate.inner is careful  # Stop still ends it
+    assert k.coder is k.verifier is k.triager is k.deliberate  # the missing roles fall back to it
+    coder = FakeModel([], "coder")
+    k.set_roles(careful, coder, None, None)
+    assert k.coder.inner is coder and k.triager is k.deliberate
+
+
 def test_fast_path_runs_a_known_skill_without_asking_the_brain_for_the_actions(tmp_path):
     app = note_app()
     SkillStore(tmp_path).save(NOTE_MACRO)

@@ -204,20 +204,12 @@ class SkillDriver:
                             "learned before sites were recorded, and the run logs do not show it clearly)")
         self.memory = memory
 
-        def stoppable(client):  # every model call made for a task ends at once when you stop
-            if client is None or isinstance(client, author.Interruptible):
-                return client
-            return author.Interruptible(client, session.interrupter)
-
-        deliberate, coder, coder_deep = stoppable(deliberate), stoppable(coder), stoppable(coder_deep)
+        coder_deep = stoppable(coder_deep, session.interrupter)
         if isinstance(coder_deep, author.Interruptible) and coder_deep.limits is None:  # no minutes for nothing
             s = session.s
             coder_deep.limits = author.CodeLimits(s.coder_think_tokens, s.coder_first_code_seconds)
-        self.deliberate = deliberate
-        self.coder = coder or deliberate
         self.coder_deep = coder_deep  # writes first programs, and fresh ones after failed repairs (develop)
-        self.verifier = stoppable(verifier) or deliberate  # checks completion claims from the screen
-        self.triager = stoppable(triager) or deliberate or coder
+        self.set_roles(deliberate, coder, triager, verifier)
         self.task: Task | None = None
         self.fast: tuple[Skill, dict] | None = None  # a known skill to run before the next pass
         self._start_obs: Observation | None = None  # the window the request found it in (for the skill's readiness)
@@ -228,6 +220,16 @@ class SkillDriver:
         self.previous = ""  # the last request and how it ended, for reading a follow-up ("try again")
         self.last_learned: list[str] = []  # what the last finished task taught (Learned.lines), for display
         self.last_noted = ""  # "Noted for <site>: ..." for the last thing you said that became a lesson
+
+    def set_roles(self, deliberate, coder, triager, verifier) -> None:
+        """The Careful brain, Coder and checkers: at startup, and again when Settings changes them (used from their
+        next call). Each is wrapped so that a stop ends its calls at once; a missing one falls back to another."""
+        stop = self.session.interrupter
+        deliberate, coder = stoppable(deliberate, stop), stoppable(coder, stop)
+        self.deliberate = deliberate
+        self.coder = coder or deliberate
+        self.verifier = stoppable(verifier, stop) or deliberate  # checks completion claims from the screen
+        self.triager = stoppable(triager, stop) or deliberate or coder
 
     # ------------------------------------------------------------------ task lifecycle
 
@@ -1795,6 +1797,13 @@ class _Executing:
 
     def __getattr__(self, name):  # executor, host_pid, ...: the runner's
         return getattr(self.runner, name)
+
+
+def stoppable(client, interrupter):
+    """The client wrapped so that its calls end at once when you stop the task (None stays None)."""
+    if client is None or isinstance(client, author.Interruptible):
+        return client
+    return author.Interruptible(client, interrupter)
 
 
 def _jpeg(image, quality: int = 80) -> bytes:
