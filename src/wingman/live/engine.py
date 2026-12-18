@@ -338,6 +338,7 @@ class Engine(Inputs, FramesLoop, LooksLoop, TaskSession, WorkingWindowParts, Pla
             runner.stop = self._human_check  # a human-verification check: the task ends and says why
         if hasattr(getattr(runner, "executor", None), "stopped"):
             runner.executor.stopped = self._interrupted  # a stop ends the wait for a page to show
+            runner.executor.own_windows = lambda: set(self.working.made)
             runner.executor.request = lambda: self._goal or ""  # an address that is not a web page must be in it
         confirm = getattr(runner, "confirm", None)
         if callable(confirm):

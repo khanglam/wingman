@@ -180,6 +180,8 @@ class Inputs:
             self.events(ev.TaskStart(request=text, app=self._app_name(), window=self.target_title))
             self._announce_model("--brain fast" if self.picked is self.reactive else "default")
             if place is not None:  # its own place: launched, a new window or tab, or it says why not and waits
+                if self.inputs.empty():
+                    self.cancel.clear()  # set by this very request: it must not stop its own page from opening
                 place()
         if self.uncover is not None and not was_active:
             self.uncover.new_task()

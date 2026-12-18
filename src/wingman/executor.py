@@ -611,6 +611,7 @@ class MacExecutor:
         self.browsers = browsers
         self.task_browser: int | None = None  # the browser process the task's pages went to (open_url)
         self.stopped = lambda: False  # a stop or Esc Esc: ends open_url's wait (the engine sets it)
+        self.own_windows = lambda: set()  # numbers of the windows this task made itself (the engine sets it)
         self.his_input = his_input  # his_input(since): he used the keyboard or mouse since then; None: unknown
         self.request = lambda: ""  # what he asked for this task: open_url opens a non-web address only if named there
         self._late: dict = {}  # pages sent that showed no new tab in time (browsers.open_in)
@@ -651,7 +652,7 @@ class MacExecutor:
             browser = pid if pid is not None and self.browsers.is_browser(pid) else self.task_browser
             receiver, win, how = open_in(self.browsers, action.url or "", browser, self.driver.background_only,
                                          stopped=self.stopped, late=self._late, his_input=self.his_input,
-                                         request=self.request())
+                                         request=self.request(), own=self.own_windows)
             if receiver is not None and self.browsers.is_browser(receiver):
                 self.task_browser = receiver
             self.last_outcome = Opened(True, k, how, BACKGROUND, receiver=receiver,

@@ -329,8 +329,8 @@ class MacBrowsers:
 def open_in(browsers, url: str, pid: int | None, background: bool, clock: Callable[[], float] = time.monotonic,
             sleep: Callable[[float], None] = time.sleep, timeout: float = SHOWN_TIMEOUT,
             stopped: Callable[[], bool] = lambda: False, late: dict | None = None,
-            his_input: Callable[[float], bool | None] | None = None, request: str | None = None
-            ) -> tuple[int | None, Win | None, str]:
+            his_input: Callable[[float], bool | None] | None = None, request: str | None = None,
+            own: Callable[[], set] | None = None) -> tuple[int | None, Win | None, str]:
     """Open `url` and find where it went: (process, the new window or the window with the new tab, how it was
     opened). With `pid` a browser (the task's working browser), a web page goes to that process only, in a new tab.
     Otherwise it opens as `open` does, in the app macOS opens it with. Success is a tab or window that this action
@@ -400,6 +400,12 @@ def open_in(browsers, url: str, pid: int | None, background: bool, clock: Callab
         same = next(((p, w) for p, w in found if shows(w.address)), None)
         if same is not None:
             return same[0], same[1], how
+        if own is not None:  # the page loaded in a window the task made itself (a browser reuses its empty new-tab
+            mine = own()     # page instead of adding a tab): that window shows it
+            there = next(((p, w) for p in candidates() for w in browsers.shown(p)
+                          if w.number in mine and shows(w.address)), None)
+            if there is not None:
+                return there[0], there[1], how
         if found and not (web or inside):  # another app's window (mailto: in Mail): no site to compare
             return found[0][0], found[0][1], how
         if over and found:
