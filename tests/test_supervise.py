@@ -126,3 +126,41 @@ def test_the_count_reached_asks_the_planner_who_answers_through_the_result_check
     assert 3 <= sum(1 for x in app.log if x[0] == "key") <= 4  # a reply in flight may still land
     assert len(planner.prompts) == 2 and "the count the request asks for" in planner.prompts[1]
     assert any("Your average is 250 ms" in line and "✅" in line for line in logs)
+
+
+def test_an_answer_the_check_rejects_stops_the_reactive_model_and_counts_as_an_intervention(tmp_path):
+    """Once the Planner answers, no Reactive action until it looks again (none while the check runs); every
+    rejected answer is one more look, and the bound ends the task."""
+    a, app, planner, logs = agent(tmp_path, [{"instruction": "Answer press when the box is green", "count": 3},
+                                             {"answer": "Your average is 250 ms"}], start=False, idle=30)
+    e = a.session.engine
+    keys = lambda: sum(1 for x in app.log if x[0] == "key")  # noqa: E731
+    checks = []
+
+    def verify(claim, **kw):
+        before = keys()
+        time.sleep(0.2)  # the check takes a while: the Reactive model must not act meanwhile
+        checks.append((before, keys(), len(planner.prompts)))
+        return {"complete": False, "evidence": "", "missing": "five trials not seen"}
+
+    e.skills.verify = verify
+    result = run(a)
+    assert not result["timed_out"]
+    assert len(checks) == 4 and all(b == after for b, after, _ in checks)
+    assert len({b for b, _, _ in checks}) == 1  # no action at all between the first answer and the end
+    assert len(planner.prompts) == 2 + 3 and "did not accept your answer" in planner.prompts[2]
+    assert any("I'm stuck" in line for line in logs)
+
+
+def test_the_same_action_ten_times_with_no_change_calls_the_planner_at_once(tmp_path):
+    a, app, planner, logs = agent(tmp_path, [{"instruction": "Answer press when the box is green"}, {}],
+                                  start=False, idle=60)
+    a.session.engine.frames_for = lambda pid, title, fps: StartFrames(app, start=False, green_after=0)
+    seen = []
+    planner.stream = (lambda inner: lambda *args, **kw: (seen.append(len(app.log)), (yield from inner(*args, **kw))))(
+        planner.stream)
+    result = run(a, timeout=20)
+    assert not result["timed_out"]
+    assert "repeated the same action 10 times" in planner.prompts[1]
+    assert 10 <= seen[1] <= 12  # at the tenth press, not at a later check
+    assert any("I'm stuck" in line for line in logs)

@@ -24,6 +24,8 @@ from wingman.live.reactive import offered
 from wingman.runner import succeeded
 from wingman.world import Halt
 
+REPEATS = 10  # the same action this many times in a row with nothing changing on screen: the Planner looks at once
+
 SYSTEM = """You supervise a fast vision model that watches one window and answers every frame with one word.
 It cannot plan, scroll or read; it reacts. Its prompt is: "Look at the screen. <instruction>. Reply with exactly one word: ...".
 You get the user's request, the words it may answer, why you are asked, and the window (elements, maybe a picture).
@@ -47,6 +49,7 @@ class Supervisor:
         self.calls = self.checks = self.tries = 0
         self.actions = 0          # the Reactive model's actions in this task, across runs
         self.counted = False      # the count was reached and a look was taken for it
+        self.rep, self.rep_key, self.rep_changes = 0, "", None  # the same action in a row with no change on screen
         self._reset(None)
 
     def _reset(self, st) -> None:
@@ -73,6 +76,10 @@ class Supervisor:
         if st.actions != self.seen_actions:
             self.actions += st.actions - self.seen_actions
             self.seen_actions, self.acted_at = st.actions, now
+            if self._repeats(st):  # at once, not at the next check
+                self._stuck(st, f"it repeated the same action {REPEATS} times with nothing changing on screen: "
+                                f"{self.rep_key}")
+                return
         if self.count and self.actions >= self.count and not self.counted:
             self.counted = True
             self._look(st, f"it has acted {self.actions} times, the count the request asks for: is it finished?")
@@ -90,26 +97,55 @@ class Supervisor:
             self.tries = 0  # it acted and the screen changed since the last look: progress
         waited = now - max(self.acted_at, self.since) >= k.idle_s
         futile = now - max(self.changed_at, self.since) >= k.idle_s
-        if not (waited or futile):
-            return
-        if self.tries >= k.tries:
+        if waited or futile:
+            self._stuck(st, f"it has only answered wait for {k.idle_s:.0f} s" if waited else
+                        f"it keeps acting but nothing changes on screen for {k.idle_s:.0f} s")
+
+    def _stuck(self, st, why: str) -> None:
+        """One more look as an intervention; after `tries` of them with no progress, the task ends stuck."""
+        if self.tries >= self.e.k.tries:
             self.e._give_up(f"The fast model made no progress after I stepped in {self.tries} times.")
             return
         self.tries += 1
-        self._look(st, f"it has only answered wait for {k.idle_s:.0f} s" if waited else
-                   f"it keeps acting but nothing changes on screen for {k.idle_s:.0f} s")
+        self._look(st, why)
         self.since, self.fp = self.e.clock(), None
+
+    def _repeats(self, st) -> bool:
+        """The same action again (its result line, outcome left out) with no frame differing on screen since the
+        first of them (FrameDiff.changes, counted per frame): True at REPEATS in a row."""
+        key = st.results[-1].split(": ")[0] if st.results else ""
+        changes = st.diff.changes if st.diff is not None else None  # frames that differed from the one last shown
+        if key and key == self.rep_key and changes is not None and changes == self.rep_changes:
+            self.rep += 1
+        else:
+            self.rep, self.rep_key, self.rep_changes = 1, key, changes
+        if self.rep < REPEATS:
+            return False
+        self.rep = 0
+        return True
 
     # --- one Planner look
 
     def _look(self, st, why: str) -> None:
+        """The Planner looks (the frame loop waits: no Reactive action while it and any result check run); replies
+        to frames from before the look are then dropped as stale (the instruction may have changed)."""
+        try:
+            self._looked(st, why)
+        finally:
+            st.acted_at = self.e.clock()
+
+    def _looked(self, st, why: str) -> None:
         e = self.e
         read = e.read(st.pid) if e.read is not None else None
         reply = self._ask(st, read, why)
         if not reply or not e.task_active:
             return
         answer = str(reply.get("answer") or "").strip()
-        if answer and e._claim_complete(answer):
+        if answer:
+            if e._claim_complete(answer) or not e.task_active:
+                return
+            missing = getattr(e, "_rejected_missing", "") or "not done yet"
+            self._stuck(st, f"the result check did not accept your answer ({answer}): {missing}")  # at once
             return
         end = str(reply.get("end") or "").strip()
         if end:
