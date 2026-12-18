@@ -19,6 +19,7 @@ import subprocess
 import time
 import unicodedata
 from contextlib import contextmanager
+from dataclasses import dataclass
 
 from wingman.actions import Action
 from wingman.lanes import BACKGROUND, TEXT_ROLES, Capability, Driver, Outcome, Refused, Target
@@ -447,13 +448,26 @@ class MacBackend:
                 _activate(previous, wait=0.0)
 
 
+@dataclass
+class Opened(Outcome):
+    """open_url's outcome: the process and window that were seen showing the page (browsers.open_in)."""
+
+    receiver: int | None = None
+    window: str = ""
+
+
 class MacExecutor:
     def __init__(self, on_acting=None, restore_cursor: bool = True, on_foreground=None, restore_focus: bool = True,
-                 backend: MacBackend | None = None):
+                 backend: MacBackend | None = None, browsers=None):
         """on_foreground(kind, method) is called just before the foreground lane takes the real cursor/keyboard."""
         self.restore_cursor = restore_cursor
         self.backend = backend or MacBackend(on_acting, restore_cursor, restore_focus)
         self.driver = Driver(self.backend, on_foreground)
+        if browsers is None:
+            from wingman.browsers import MacBrowsers
+
+            browsers = MacBrowsers()
+        self.browsers = browsers
         self.last_outcome: Outcome | None = None
         self._key_pid: int | None = None  # raw key()/type_text(): send keystrokes to this process directly
         self._key_targets: dict[int, Target] = {}
@@ -480,8 +494,12 @@ class MacExecutor:
         behind = ["-g"] if self.driver.background_only else []  # Background mode: open it without bringing it forward
         if k == "open_app":
             subprocess.run(["open", *behind, "-a", action.app], check=True, capture_output=True)
-        elif k == "open_url":
-            subprocess.run(["open", *behind, action.url], check=True, capture_output=True)
+        elif k == "open_url":  # in the task's browser process when it has one, and only where a window shows it
+            from wingman.browsers import open_in
+
+            receiver, window, how = open_in(self.browsers, action.url or "", pid, self.driver.background_only)
+            self.last_outcome = Opened(True, k, how, BACKGROUND, receiver=receiver, window=window)
+            return self.last_outcome
         elif k == "wait":
             time.sleep(action.seconds or 1)
         self.last_outcome = Outcome(True, k, "system", BACKGROUND)

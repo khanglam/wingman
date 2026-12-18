@@ -165,10 +165,13 @@ class TaskSession:
             if pid is not None:
                 self.target_pid = pid
         elif action.kind == "open_url":
-            time.sleep(0.4)
-            name, pid = self._frontmost() if not self.background_only else ("", self._pid_for_url(action.url or ""))
-            if pid is not None and pid not in (self.runner.host_pid, os.getpid()):
-                self.target_pid = pid
+            # the process and window seen showing the page (browsers.open_in); never a guess from the app's name
+            last = getattr(self.runner, "last", None)
+            pid = getattr(last[2], "receiver", None) if last else None
+            if pid is None or pid in (self.runner.host_pid, os.getpid()):
+                self.log(f"   (no window could be seen showing {action.url}: still working in {self._app_name()})")
+                return
+            self.target_pid = pid
         if action.kind in ("open_app", "open_url") and (self.target_pid != before or action.kind == "open_url"):
             self._announce_target("opened")
 
@@ -499,12 +502,6 @@ class TaskSession:
         from wingman.perception import pid_for_app
 
         return pid_for_app(name)
-
-    def _pid_for_url(self, url: str) -> int | None:
-        """The running app that opens `url` (Background mode opens it behind, so it is not the app in front)."""
-        from wingman.perception import pid_for_url
-
-        return pid_for_url(url)
 
     def _grab_window(self, pid: int):
         from wingman.live.screen_stream import grab_app_window

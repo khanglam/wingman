@@ -119,13 +119,17 @@ def test_the_runner_reports_a_refused_foreground_action_to_the_brain():
 
 def test_background_opens_apps_and_pages_without_bringing_them_forward(monkeypatch):
     ran = []
+    from test_open_url import HIS, FakeBrowsers
+
     monkeypatch.setattr("wingman.executor.subprocess.run", lambda cmd, **kw: ran.append(cmd))
-    ex = MacExecutor(backend=FakeBackend())
+    browsers = FakeBrowsers({HIS: [["his thread", "https://reddit.com/"]]})
+    ex = MacExecutor(backend=FakeBackend(), browsers=browsers)
     ex.execute(Action("open_app", app="Notes"), None)
     ex.driver.background_only = True
     ex.execute(Action("open_app", app="Notes"), None)
     ex.execute(Action("open_url", url="https://example.com"), None)
-    assert ran == [["open", "-a", "Notes"], ["open", "-g", "-a", "Notes"], ["open", "-g", "https://example.com"]]
+    assert ran == [["open", "-a", "Notes"], ["open", "-g", "-a", "Notes"]]
+    assert browsers.opened == [("https://example.com", True)]  # `open -g`
 
 
 def test_background_only_warns_about_a_covered_window_and_never_raises_one():

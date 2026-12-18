@@ -649,25 +649,6 @@ def pid_for_app(name: str, timeout: float = 3.0) -> int | None:
         time.sleep(0.1)
 
 
-def pid_for_url(url: str, timeout: float = 3.0) -> int | None:
-    """The process of the app that opens `url` (the default browser for a web address), waiting for it to launch."""
-    from AppKit import NSURL, NSBundle, NSDate, NSRunLoop, NSRunningApplication, NSWorkspace
-
-    target = NSURL.URLWithString_(url if "://" in url else f"https://{url}")
-    app_url = NSWorkspace.sharedWorkspace().URLForApplicationToOpenURL_(target) if target is not None else None
-    bundle = NSBundle.bundleWithURL_(app_url).bundleIdentifier() if app_url is not None else None
-    if not bundle:
-        return None
-    deadline = time.monotonic() + timeout
-    while time.monotonic() < deadline:
-        NSRunLoop.currentRunLoop().runUntilDate_(NSDate.dateWithTimeIntervalSinceNow_(0.05))
-        apps = NSRunningApplication.runningApplicationsWithBundleIdentifier_(bundle)
-        if apps:
-            return int(apps[0].processIdentifier())
-        time.sleep(0.1)
-    return None
-
-
 def running_apps() -> list[tuple[str, int]]:
     """Every regular app process: (name, pid). Two processes may share a name (a second Chrome, for a test)."""
     return _regular_apps()

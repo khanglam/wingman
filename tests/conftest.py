@@ -78,6 +78,10 @@ def _no_real_system(monkeypatch):
     monkeypatch.setattr(runner, "_frame_url", lambda el: "")
     monkeypatch.setattr(perception, "_web_area_above", never("Accessibility (perception._web_area_above)"))
     monkeypatch.setattr(Quartz, "CGWindowListCopyWindowInfo", never("Quartz.CGWindowListCopyWindowInfo"))
+    from wingman.browsers import MacBrowsers
+
+    for name in ("is_browser", "handlers", "send", "open", "shown"):  # no test opens a page or reads a browser
+        monkeypatch.setattr(MacBrowsers, name, never(f"the real browsers (MacBrowsers.{name})"))
     for module in (engine, engine_parts):
         monkeypatch.setattr(module, "_focused_title", never("Accessibility (the focused window's title)"))
         monkeypatch.setattr(module, "_focused_frame", never("Accessibility (the focused window's frame)"))

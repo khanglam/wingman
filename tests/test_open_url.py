@@ -1,0 +1,137 @@
+"""open_url: the page goes to the task's own browser process when it has one (two Chrome processes: his, and one
+started with its own --user-data-dir for the task), in a new tab, and the engine works where a window was seen
+showing it, never in a process guessed from the app's name (UAT round 1, bug 3). A bare address gets https://
+(todos B8). Fakes only: no page is opened and no browser is read."""
+
+import pytest
+
+from test_lanes import FakeBackend
+from wingman.actions import Action
+from wingman.browsers import open_in, same_page, with_scheme
+from wingman.executor import MacExecutor, Opened
+from wingman.perception import Element, Observation
+from wingman.runner import ActionRunner
+
+HIS, TEST = 63663, 3177  # his Chrome (macOS hands `open <url>` to it) and the task's Chrome
+
+
+class FakeBrowsers:
+    """Browser processes and their windows: {pid: [[title, address], ...]}, front window first. `open` lands where
+    LaunchServices would: the first handler process."""
+
+    def __init__(self, windows, browsers=(HIS, TEST), lag=0):
+        self.windows = {pid: [list(w) for w in ws] for pid, ws in windows.items()}
+        self.browsers, self.lag, self.sent, self.opened, self.reads = set(browsers), lag, [], [], 0
+
+    def is_browser(self, pid):
+        return pid in self.browsers
+
+    def handlers(self, url):
+        return [p for p in self.windows if p in self.browsers]
+
+    def _new_tab(self, pid, url):
+        self.windows[pid][0] = [f"page at {url}", url]  # a new tab in front of its window: the window shows it
+
+    def send(self, pid, url):
+        self.sent.append((pid, url))
+        self._pending = (pid, url)
+
+    def open(self, url, background):
+        self.opened.append((url, background))
+        self._pending = (self.handlers(url)[0], url)
+
+    def shown(self, pid):
+        self.reads += 1
+        pending = getattr(self, "_pending", None)
+        if pending is not None and self.reads > self.lag:
+            self._new_tab(*pending)  # in the process it went to, whichever is read now
+            self._pending = None
+        return [tuple(w) for w in self.windows.get(pid, [])]
+
+
+def clock():
+    now = [0.0]
+
+    def tick():
+        return now[0]
+
+    def sleep(s):
+        now[0] += s
+
+    return tick, sleep
+
+
+def test_a_bare_address_gets_https_and_sites_match_across_www_and_redirects():
+    assert with_scheme("humanbenchmark.com/tests/reactiontime") == "https://humanbenchmark.com/tests/reactiontime"
+    assert with_scheme(" example.com ") == "https://example.com"
+    assert with_scheme("localhost:8080/x") == "https://localhost:8080/x"
+    assert with_scheme("http://a.b/c") == "http://a.b/c" and with_scheme("about:blank") == "about:blank"
+    assert same_page("https://www.example.com/", "https://example.com")
+    assert same_page("https://m.example.com/x?y", "https://example.com/z")
+    assert not same_page("https://example.org/", "https://example.com") and not same_page("", "https://a.b")
+
+
+def test_the_page_goes_to_the_tasks_browser_process_not_the_one_macos_would_pick():
+    browsers = FakeBrowsers({HIS: [["his thread - Google Chrome", "https://reddit.com/r/x"]],
+                             TEST: [["Example Domain", "https://example.com/"]]}, lag=3)
+    tick, sleep = clock()
+    pid, window, how = open_in(browsers, "humanbenchmark.com", TEST, background=True, clock=tick, sleep=sleep)
+    assert browsers.sent == [(TEST, "https://humanbenchmark.com")] and browsers.opened == []
+    assert (pid, window) == (TEST, "page at https://humanbenchmark.com") and how == "sent to that browser process"
+    assert browsers.windows[HIS] == [["his thread - Google Chrome", "https://reddit.com/r/x"]]  # his: untouched
+
+
+def test_with_no_browser_yet_it_opens_as_before_and_finds_the_window_that_shows_it():
+    browsers = FakeBrowsers({HIS: [["his thread", "https://reddit.com/"], ["Example Domain", "https://example.com/"]],
+                             TEST: [["Example Domain", "https://example.com/"]]})
+    tick, sleep = clock()
+    browsers._new_tab = lambda pid, url: browsers.windows[pid].insert(0, ["New page", url])
+    pid, window, how = open_in(browsers, "https://example.com", 42, background=False, clock=tick, sleep=sleep)
+    assert browsers.opened == [("https://example.com", False)] and browsers.sent == []
+    # his window that already showed example.com is not taken for the new one; the window that changed is
+    assert (pid, window, how) == (HIS, "New page", "opened")
+
+
+def test_nothing_is_guessed_when_no_window_shows_the_page():
+    browsers = FakeBrowsers({HIS: [["his thread", "https://reddit.com/"]], TEST: [["Example Domain", "https://example.com/"]]})
+    browsers._new_tab = lambda pid, url: None  # it never shows up anywhere
+    tick, sleep = clock()
+    with pytest.raises(RuntimeError, match="no browser window showed it within 8s"):
+        open_in(browsers, "https://humanbenchmark.com", None, background=True, clock=tick, sleep=sleep)
+
+
+def test_the_executor_and_runner_report_where_the_page_went_and_the_engine_moves_there_only(monkeypatch):
+    browsers = FakeBrowsers({HIS: [["his thread", "https://reddit.com/"]], TEST: [["Example Domain", "https://example.com/"]]})
+    ex = MacExecutor(backend=FakeBackend(), browsers=browsers)
+    ex.driver.background_only = True
+    runner = ActionRunner(ex, lambda d, r: True, "never", None, lambda line: None)
+    read = Observation("Google Chrome", [Element(1, "AXButton", "More", "", 0, 0, 10, 10)], pid=TEST, page=True)
+    assert runner.run(Action("open_url", url="humanbenchmark.com"), read) == "ok"
+    outcome = runner.last[2]
+    assert isinstance(outcome, Opened) and outcome.receiver == TEST and browsers.sent[0][0] == TEST
+    assert not any(pid == HIS for pid, _ in browsers.sent) and browsers.opened == []
+
+
+def test_the_engine_works_where_the_page_was_seen_and_stays_put_when_it_was_not(tmp_path):
+    from fakes import FakeApp, live_session, run_until_idle
+
+    class Chrome(FakeApp):
+        receiver = None
+
+        def execute(self, action, point, pid=None, ref=None):
+            super().execute(action, point, pid, ref)
+            if action.kind == "open_url" and self.receiver is not None:
+                return Opened(True, "open_url", "sent to that browser process", receiver=self.receiver)
+
+    for receiver, expected in ((TEST, TEST), (None, HIS)):
+        app = Chrome(name="Google Chrome", pid=HIS)
+        app.receiver = receiver
+        sess, brain, logs = live_session(tmp_path, [[{"action": "open_url", "url": "example.com"}],
+                                                    [{"action": "done", "summary": "opened"}]], app)
+        sess.submit_text("show me the example site")
+        run_until_idle(sess)
+        assert sess.target_pid == expected
+        if receiver is None:  # never a process guessed from the app's name or the one in front
+            assert any("no window could be seen showing example.com: still working in" in l for l in logs)
+        else:
+            assert sum(l.startswith("🎯 working in") for l in logs) == 2  # at the start, and where the page went

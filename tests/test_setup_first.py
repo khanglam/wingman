@@ -8,6 +8,7 @@ import json
 
 from fakes import FakeModel, live_session, run_until_idle
 from wingman import author
+from wingman.executor import Opened
 from wingman.memory import RunLog
 from wingman.perception import Element, Observation
 from wingman.routines import run_routine
@@ -62,6 +63,7 @@ class Browser:
         if action.kind == "open_url":
             self.tabs.append(("Counter - Google Chrome", self._counter()))
             self.active = len(self.tabs) - 1
+            return Opened(True, "open_url", "sent to that browser process", receiver=self.pid, window=self.title)
         if action.kind == "key" and action.keys == "cmd+t":
             self.tabs.append(("New Tab - Google Chrome", []))
             self.active = len(self.tabs) - 1
