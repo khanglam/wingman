@@ -4,7 +4,7 @@
                the model list: Add model… (add_model_sheet.py), Edit…, Remove, Hide / Show
     API keys   Anthropic, OpenAI, OpenRouter, Ollama Cloud: a secure field, Save, Remove, where the key is
     Advisor    on/off, when to ask it, what it sees, and what leaves the Mac when it is used
-    Behaviour  ask before, cursor use, dry run, talk key, speak replies, marker, interface
+    Behaviour  ask before, cursor use, dry run, talk key, speak replies, marker, panel text size
     Memory     where it is stored, the notebook per place with its strategy page (Reset), the numbers a long task
                tracks, lessons (Forget), saved skills (Forget)
     History    the last tasks, each with its detailed log
@@ -27,7 +27,7 @@ from PyObjCTools import AppHelper
 from wingman import model_list, secrets
 from wingman import settings_model as sm
 from wingman.live.drawing import Flipped
-from wingman.live.timeline import ago, duration, recent_runs
+from wingman.live.words import ago, duration, recent_runs
 
 WIN_W, WIN_H = 720, 760
 LABEL_W = 200
@@ -319,6 +319,8 @@ class SettingsWindow(NSObject):
         f.y += 30
         f.checkbox("Speak replies aloud", a.speak, "speak")
         f.checkbox("Show the on-screen marker where it works", a.marker_on, "marker")
+        f.popup("Panel text size", [("small", "Small"), ("medium", "Medium"), ("large", "Large")], pr.text_size,
+                "text_size")
         f.y += 14
         f.button("Quit Wingman", "quit", "quit:", X0)
 

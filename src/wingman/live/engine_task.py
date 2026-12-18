@@ -11,7 +11,7 @@ from wingman.actions import POINTER_KINDS, Action
 from wingman.live import events as ev
 from wingman.live.engine_parts import (PASSING_FAILURE, RECENT_CAP, RECENT_KEEP, REQUESTS_CAP, NEW_TAB_KEYS,
                                        TAB_ROLES, _named_app, _outcome, _quoted_title, _result_text, _short_text)
-from wingman.live.timeline import plain
+from wingman.live.words import plain
 from wingman.memory import RunLog
 from wingman.perception import TEXT_INPUT_ROLES, Element, Observation, resize_to_width
 from wingman.runs import run_dir, write_attempts

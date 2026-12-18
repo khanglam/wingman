@@ -185,18 +185,19 @@ def cross(cx, cy, s, colour: Colour, width: float):
 
 
 def draw_glyph(p: Palette, state: str, cx: float, cy: float, phase: float = 0.0, size: float = 16.0):
-    """A step's state: done ✓, in progress (a pulsing dot in a ring), waiting (amber ring), upcoming (hollow), failed
+    """A step's state: done ✓, in progress ⋯ (three pulsing dots), waiting (amber ring), upcoming (hollow), failed
     ✗, note (a small dot)."""
     r = size / 2
     if state == "done":
         ns(p.accent_soft).set()
         circle(cx, cy, r).fill()
         check(cx, cy, size * 0.42, p.accent, 1.6)
-    elif state == "active":
+    elif state == "active":  # ⋯ in progress: three dots that pulse in turn
         ns(p.accent_soft).set()
         circle(cx, cy, r).fill()
-        ns(p.accent, 0.55 + 0.45 * math.cos(phase * 4)).set()
-        circle(cx, cy, 3.2).fill()
+        for i, dx in enumerate((-3.6, 0.0, 3.6)):
+            ns(p.accent, 0.45 + 0.55 * max(0.0, math.cos(phase * 5 - i * 0.9))).set()
+            circle(cx + dx, cy, 1.4).fill()
     elif state == "waiting":
         ring = circle(cx, cy, r - 2)
         ring.setLineWidth_(2)
@@ -232,6 +233,9 @@ def draw_mark(cx: float, cy: float, size: float, fill: Colour, outline: Colour |
 
 
 # ---------------------------------------------------------------- text
+
+
+TEXT_SCALE = {"small": 0.9, "medium": 1.0, "large": 1.15}  # the panel's text size (Settings ▸ Behaviour)
 
 
 def font(size: float, weight: float = 0.0, mono: bool = False):

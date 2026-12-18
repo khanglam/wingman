@@ -2340,3 +2340,68 @@ api.openai.com (allowed): not inspected on this network, which matches what S1 f
 Tests: 1317 → 1353 passing (1 skipped). Not checked: a real Chrome omnibox (the Delete after an inline suggestion),
 real iframe addresses for Turnstile / hCaptcha through `perception._web_area_above`, and the Settings sheet on
 screen.
+
+## 2026-12-17 (night, later still): Phase 2 Track B, the face: one event stream, two renderers
+
+The panel and `agent.log` are now two renderers of the engine's one event stream (`live/events.py`, Track A's
+schema): `live/face.py` turns events into the panel's header, task card and flow (no AppKit), `live/log_text.py`
+writes the same events to `agent.log` as readable text (with timings, the acting model, lane and method, and every
+model call's reply and reasoning), and `log_text.Renderers` fans one event out to both. `live/timeline.py` (the old
+view-model fed by log lines, status details and legacy records) is gone; its plain-word helpers are in
+`live/words.py`. The panel shows only what an event carries: the acting model chip (from `model`), Now and Next as
+written (from `thought`), actions in plain verbs with repeats grouped and causes, a box per non-acting model call
+with role, model, cloud mark, measured seconds, conclusion and reasoning, his input as bubbles, and the ending whole.
+
+**Bounded growth** (fakes): 3,000 actions over three checkpoints with 50 live rows leave 50 rows and 3 summary lines,
+and the summaries' counts plus the rows add up to 3,000; 200 checkpoints keep at most 24 summary lines.
+**Coalescing:** 51 events from another thread schedule one main-thread call, which applies all 51 and draws once
+(drawing at most every 0.1 s). **Click-through:** order on -> click -> off, also when the action raises, never for
+background-lane work (fakes of the executor's `set_foreground_hooks` bracket, Track C's commit 0769926; on this
+branch alone the live app's hook is a no-op until that lands).
+
+**Renders**, offscreen only (the window drawn into a bitmap, never ordered front; `scripts/render_panel.py`): an
+ordinary task, a stuck task with the helper's box opened, a long task after three checkpoints (detached, 520 x 860),
+a demonstration with its read-back, and a failure ending, in both themes. Fixed from the first renders: the clock was
+cut to "30:…" past ten minutes, the acting-model tag sat under the overlay scroller, and a half-scrolled row showed
+cut just under Now and Next (the flow now starts at a whole row, and rows scrolled above its top edge fade out).
+
+**Not verified:** anything on screen (dragging the header, resizing from the edges, the chip's menu, the restored
+frame on a second display, click-through with real windows); the engine's own publishing (Track A's engine attaches
+with `session.events.sink`, which app.py sets when the session has it); the demonstration read-back is tagged
+"read-back" with Track A's `as_role` (engine.Metered, not on this branch yet; a fake checks the tag). Tests: 1,318 -> 1,316 selected (the
+timeline's 28 and the old per-execute click-through test went; 16 for the face and the log, 4 for click-through,
+7 more for the panel offscreen). UI source (timeline, popover, drawing, marker -> face, log_text, words, popover,
+drawing, marker, click_through): 2,458 -> 2,835 lines, the agent.log renderer included.
+
+## 2026-12-18: Track B brought onto the unified engine; last night's panel problems checked against the new panel
+
+`wip/face-panel` (one commit on the old base) merged with main. The panel and `agent.log` render the engine's typed
+stream: app.py passes `Renderers.publish` as the Engine's `sink`, turns the engine's own agent.log writing off, and
+sends the lines no event carries (the engine's detail lines, and notices such as a pause or using your cursor) to
+`LogFile.note`, so agent.log loses nothing. Click-through stays on the executor's foreground hooks (every real-cursor
+action, the Reactive Model's too), and switches only the panel and the marker's pill, each through
+`own_windows.set_passive`, as main's real-cursor rules expect (Settings or a dialog under a click still refuses it).
+
+Last night's screenshots (`eval/results/2026-12-18-uat-1/shots/`, old panel) against the new one, fakes and offscreen
+renders (`docs/panel/`, `scripts/render_panel.py`):
+- "Next" cut with "…": Now, Next, check lines, actions, causes and call conclusions are never cut (they wrap).
+- "Said:" and "Answered:" repeating one line: the ending's sentence is shown once. What it said just before (an
+  answer, a read-back) and a refusal that ended the task (a human check) are folded into the ending; the outcome's
+  own word is not repeated ("Answered: answered: …", "Stopped: stopped: …", "Waiting for your answer: waiting for your
+  answer" are gone). The newest check line is the card's Now, not a second row (the engine sends `now` = the line).
+- The last task's context in the next task: each event carries its task's number and the card takes only its own.
+  Two real leaks found in the stream: the next task's `run_dir` arrives before its `task_start` (the old card's
+  "Open log" was repointed to the new folder), and late `learned` lines. The words "Calculator result shown, but app
+  is Chrome" were the model's own first check line (the previous task's ending is in its prompt on purpose, for "try
+  again"): the panel shows it as written.
+- "Done" as an element dump: when the result is a dump, the ending reads as the working model's own claim that it
+  was done ("Done: Calculator shows 1,813 for 37×49."), or the dump made readable ("“Input” shows 1,813"), and
+  "▸ Show what the check saw" opens the evidence as written. The same for a call box's JSON reply.
+- The read-back: its box says "Read-back"; a "watch me" with no task running now publishes its own `task_start` and
+  `task_end` (it had none, so its read-back, steps and ending never reached a card). The skill-naming call right after
+  it is the Planner's and is labelled so.
+
+Renders looked at, and fixed after looking: the model chip was cut ("gpt-4.1-mini · …") next to "Waiting for you"
+(the name "Wingman" now gives way); a call's duration split over two lines ("3.3 / s"); boxes and bubbles ran under
+the overlay scroller; an action interrupted by Stop kept its present tense ("Clicking “Clear”" with ✗); a failed task
+said "Error" in the header and a stopped one was tinted as a failure.
