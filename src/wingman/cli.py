@@ -157,10 +157,15 @@ def cmd_doctor(args, probes=None) -> int:
     from wingman.doctor import as_json, report, run_checks
 
     path = args.config or DEFAULT_CONFIG_PATH
-    checks = run_checks(_user_settings(args), path, probes)
+    notes: list[str] = []
+    s = _user_settings(args, notes)
+    for note in notes:
+        if note not in s.load_notes:  # the config file's own notes are in the report
+            print(f"wingman: {note}", file=sys.stderr)
+    checks = run_checks(s, path, probes)
     print(json.dumps(as_json(checks), indent=1) if args.json else report(checks))
     if getattr(args, "models", False):
-        print(models_report(_user_settings(args)))
+        print(models_report(s))
     return 0 if all(c.ok is not False for c in checks) else 1
 
 

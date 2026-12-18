@@ -387,7 +387,7 @@ class SkillStore:
 
     @_locked
     def rename(self, name: str, new_name: str, description: str = "") -> Skill | None:
-        """Give a skill a better name (and description) in place: request, stats, memory and history stay. The new
+        """Give a skill a better name (and description) in place: request, stats and memory stay. The new
         file is written before the old one goes, so the skill is never missing. None if it was deleted meanwhile;
         a name taken by another skill gets a numbered suffix."""
         skill = self.get(name)

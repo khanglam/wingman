@@ -370,7 +370,7 @@ class View:
     url: str                    # the address as read, unreduced: only compared
     obs: Observation
     ended: int = 0              # the input events fed when the read's last part was done (Recorder._fed)
-    prints: dict = field(default_factory=dict)  # each text field -> how many characters it holds (none of them)
+    prints: dict = field(default_factory=dict)  # each text field -> how many characters it holds (None: unread)
     fresh: set | None = None    # the labels this read added to the clean set; None while it may not add any
 
     @property
@@ -601,7 +601,7 @@ class Recorder:
         prints, elements = {}, []
         for e in obs.elements:  # a field's content is counted, then dropped from what is kept of the read
             if is_field(e):
-                prints[self._field_key(e)] = utf16_len(e.value)
+                prints[self._field_key(e)] = None if e.unread else utf16_len(e.value)
                 e = replace(e, value="")
             elements.append(e)
         obs.hidden.clear()  # browser chrome left out of the read, with its fields' values: not kept anywhere
@@ -620,13 +620,14 @@ class Recorder:
     def _verdict(self, view: View, pid: int) -> str:
         """The one place that decides whether a read may add to the clean set: "add", "wait" (events fed before it
         ended are not all steps yet) or "drop" (an entry came at or before its end, or it is AFTER-ENTRY). A field whose
-        content changed since the page's last admitted read, with no key seen, is an entry at that read."""
+        content changed since the page's last admitted read, with no key seen, is an entry at that read; a count that
+        could not be read, then or now, counts as changed."""
         if not self.clean or self._entry <= view.ended:
             return "drop"
         if self._done < view.ended:
             return "wait"
         last = self._page_prints.get((pid, view.url))
-        if last is not None and any(last[1].get(k, v) != v for k, v in view.prints.items()):
+        if last is not None and any(v is None or last[1].get(k, v) != v for k, v in view.prints.items()):
             self._entry = min(self._entry, last[0] + 1)
             self.clean = False
             return "drop"
@@ -848,7 +849,7 @@ class Recorder:
             return
         if el is not None and el.role in POPUP_ITEMS and self._entered_field and el.label not in self.clean_labels:
             self.filled = True  # a suggestion from the field's autofill or autocomplete
-        self._entered_field = el is not None and (el.role in EDITABLE or el.masked)
+        self._entered_field = el is not None and is_field(el)
         if self._content_changed(event.get("field")) or event.get("in_field", True):
             self._enter()  # the focus in a field (or unknown) when clicking, or its content changed with no key seen
         known = el is not None and (not el.label or " ".join(el.label.split()) in self.clean_labels)
@@ -1190,7 +1191,8 @@ def macro_steps(steps: list[Shown]) -> tuple[list[dict], dict, str]:
             return [], {}, f"it {s.phrase()} before the page could be read again"
         if s.kind in POINTER or s.kind == "type":
             if s.target is None or not s.clean:
-                return [], {}, f"it {s.phrase()}, which has no name seen before you typed to find it by again"
+                return [], {}, f"it {s.phrase()}, and I have no name to find that by again (it had none, or I " \
+                               "did not see its name before your first entry)"
             action = {"kind": s.kind}
             if s.kind == "type":
                 if s.target in typed:
@@ -1276,7 +1278,7 @@ class Demonstration:
         request = task.goal if self.task_running and task is not None else ""
         typed_at = getattr(sess.control, "last_typed", None)
         typed_before = typed_at is not None and time.monotonic() - typed_at < TYPED_BEFORE_S
-        blind = bool(getattr(sess.control, "listen_only", False))
+        blind = sess.control.listen_only
         self.recorder = Recorder(self.probe, sess.clock, sess.skills._own_pids(), log=sess.detail, request=request,
                                  typed_before=typed_before, secure=secure_input, blind=blind)
         self.recorder.start()
@@ -1284,7 +1286,9 @@ class Demonstration:
         self.recorder.look(sess.target_pid)
         sess.record_event({"event": "demonstration", "stage": "start", "said": said})
         sess.log("👀 Watching you. Do it your way; say or type “done” when you're finished.")
-        if blind:
+        if not sess.control.tap_ok:
+            sess.log("   (Input Monitoring is off, so I can't see your clicks or keys: nothing you do will be recorded.)")
+        elif blind:
             sess.log("   (macOS only lets me listen to your input here, so I won't name anything on the screen.)")
         sess.say("OK, I'm watching.")
         sess._status("observing", "")

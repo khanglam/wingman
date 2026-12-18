@@ -149,7 +149,7 @@ class Settings:
     # Output caps for the short judgment calls, so a thinking profile cannot think for minutes on a yes/no.
     verify_max_tokens: int = 4000       # is it really done?
     deliberate_max_tokens: int = 4000   # advice when stuck, skill names, lessons
-    triage_max_tokens: int = 1000       # steps, routine or answer
+    triage_max_tokens: int = 1000       # steps, routine, answer or wait
     automate_after: int = 8             # passes before a task that needs a routine, being stepped, gets one
     routine_attempts: int = 6           # write + repair tries per routine (each failure so far was a different
                                         # shallow bug that the next repair fixed)

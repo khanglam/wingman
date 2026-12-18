@@ -25,8 +25,9 @@ DOUBLE_ESC_WINDOW = 1.0
 TAKEOVER_PIXELS = 25
 DRAG_PT = 6  # the mouse moved this far with its button held: a drag, not a click's jitter
 COMMAND, CONTROL = MODIFIER_FLAGS["Command"], MODIFIER_FLAGS["Control"]
-FN_KEYCODE = 63
-SYSTEM_DEFINED = 14  # NSEventTypeSystemDefined: media keys, the dictation (mic) key
+FN_KEYCODE = 63  # kVK_Function: Fn, and Globe on keyboards that have it
+FN_MASK = MODIFIER_FLAGS["SecondaryFn"]
+DOUBLE_FN_WINDOW = 1.0  # Fn pressed twice this close, nothing between: macOS's default dictation shortcut
 NON_PRINTING = {KEYCODES[k] for k in ("return", "tab", "delete", "escape", "forwarddelete", "home", "end", "pageup",
                                       "pagedown", "left", "right", "down", "up", *(f"f{i}" for i in range(1, 13)))}
 
@@ -66,6 +67,7 @@ class Control:
         self.observe: Callable[[dict], None] | None = None  # set only while you show it how: your input, as dicts
         self._dragged = False  # the mouse button held down has moved DRAG_PT since it went down
         self._down_at: tuple[float, float] | None = None
+        self._fn_at: float | None = None  # when you last pressed Fn with nothing since, while it watches you
         self.last_typed: float | None = None  # when you last pressed a printable key (time.monotonic), not in Wingman
         self.listen_only = False  # macOS gave a tap that only listens: keys still reach apps it cannot hold back
         self._talk_key_down = False
@@ -161,8 +163,7 @@ class Control:
 
         types = [Quartz.kCGEventKeyDown, Quartz.kCGEventKeyUp, Quartz.kCGEventMouseMoved, Quartz.kCGEventLeftMouseDown,
                  Quartz.kCGEventRightMouseDown, Quartz.kCGEventScrollWheel, Quartz.kCGEventLeftMouseDragged,
-                 Quartz.kCGEventFlagsChanged, Quartz.kCGEventOtherMouseDown, Quartz.kCGEventOtherMouseUp,
-                 SYSTEM_DEFINED]
+                 Quartz.kCGEventFlagsChanged, Quartz.kCGEventOtherMouseDown, Quartz.kCGEventOtherMouseUp]
         mask = 0
         for t in types:
             mask |= 1 << t
@@ -195,19 +196,15 @@ class Control:
                 Quartz.CGEventTapEnable(self._tap, True)
             self.tap_lost()  # what you did meanwhile was not seen
             return event
-        if etype == SYSTEM_DEFINED:  # a media, mic or dictation key: no key event of its own
-            if self.observe is not None:
-                self.observe({"kind": "dictation"})
-            return event
         swallow = False
         try:
             field = Quartz.CGEventGetIntegerValueField
             tagged = field(event, Quartz.kCGEventSourceUserData) == WINGMAN_TAG
             if etype == Quartz.kCGEventFlagsChanged:
                 keycode = field(event, Quartz.kCGKeyboardEventKeycode)
-                swallow = self.on_flags(keycode, Quartz.CGEventGetFlags(event), tagged)
-                if keycode == FN_KEYCODE and self.observe is not None and not tagged:
-                    self.observe({"kind": "dictation"})  # Fn (pressed twice) starts dictation
+                flags = Quartz.CGEventGetFlags(event)
+                swallow = self.on_flags(keycode, flags, tagged)
+                self.observed_flags(keycode, flags, tagged)
             elif etype == Quartz.kCGEventKeyDown:
                 # Only what the event itself carries is read here (no Accessibility read: a slow app would hold up
                 # every key and click on the Mac); what had the focus is read on the demonstration's own thread.
@@ -319,9 +316,26 @@ class Control:
             self.observed_key(keycode, chars, flags, tagged, secure)
         return swallow
 
+    def observed_flags(self, keycode: int, flags: int, tagged: bool) -> None:
+        """A modifier pressed or let go while it watches you. Fn pressed twice within DOUBLE_FN_WINDOW with no other
+        key, modifier or click between is handed on as dictation: macOS's default dictation shortcut. A lone Fn,
+        Fn with another key, and Globe pressed once are not; Globe pressed twice is (it is the same key code)."""
+        if self.observe is None or tagged:
+            return
+        if keycode != FN_KEYCODE:
+            self._fn_at = None
+        elif flags & FN_MASK:
+            now = time.monotonic()
+            if self._fn_at is not None and now - self._fn_at <= DOUBLE_FN_WINDOW:
+                self._fn_at = None
+                self.observe({"kind": "dictation"})
+            else:
+                self._fn_at = now
+
     def observed_key(self, keycode: int, chars: str, flags: int, tagged: bool, secure: bool = False) -> None:
         """A key you pressed while it watches you: handed on unless it went to Wingman's own panel. secure: macOS's
         secure input was on when it was pressed (a password field), and its character is not passed on."""
+        self._fn_at = None
         observe = self.observe
         if observe is None or tagged or self.dialog_open.is_set() or self.ui_owns(None):
             return
@@ -339,6 +353,7 @@ class Control:
 
     def observed_pointer(self, event: dict, pos: tuple[float, float], tagged: bool) -> None:
         """A click or scroll of yours while it watches you: handed on unless it was on Wingman's own panel or marker."""
+        self._fn_at = None
         observe = self.observe
         if observe is None or tagged or self.dialog_open.is_set() or self.ui_owns(pos):
             return

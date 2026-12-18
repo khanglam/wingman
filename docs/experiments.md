@@ -2140,3 +2140,27 @@ instant 0 / 0 s (all about 0.4 s slower than the earlier Phase 1 numbers for bot
 -> first action (`scripts/speech_first_action.py`, alternating): one round 1.96 / 2.09 s, 1.91 / 1.90 s and 0.25 /
 0.25 s; the next round, with the GPU busy (Whisper 0.31 s instead of 0.23 s), 3.63 / 3.53 s, 3.45 / 3.31 s and
 0.31 / 0.33 s. No change from this follow-up on either path: none of these requests hints at triage.
+
+## 2026-12-17 (night, later still): watching a demonstration, Phase 0 close-out: what counts as dictation
+
+The input watcher handed on every system-defined event (type 14) as dictation. macOS sends type 14 for mouse-button
+changes (`NX_SUBTYPE_AUX_MOUSE_BUTTONS`, 7) and for volume, brightness and media keys (`NX_SUBTYPE_AUX_CONTROL_BUTTONS`,
+8, with `data1 = (NX_KEYTYPE_* << 16) | (key state << 8)`), so an ordinary click could end the clean state. Based only
+on Apple's headers in the Command Line Tools SDK, with no recording of real input and no posted input:
+- `IOKit/hidsystem/ev_keymap.h` lists `NX_KEYTYPE_*` 0 to 23 and 25 (sound, brightness, caps lock, help, power,
+  mute, arrows, num lock, contrast, launch panel, eject, mirror, play, next, previous, fast, rewind, illumination,
+  menu): **no dictation key type**. `IOLLEvent.h`, `HIToolbox/Events.h` and `IOHIDUsageTables.h` have no dictation
+  entry either (`kHIDUsage_Csmr_VoiceCommand` 0xCF is a HID usage, not an event the tap sees).
+- So no type-14 event is dictation any more, and the tap no longer asks for them.
+- `Events.h` gives `kVK_Function` = 0x3F (63), and `IOLLEvent.h` `NX_SECONDARYFNMASK` = 0x800000
+  (`kCGEventFlagMaskSecondaryFn`). Fn and Globe are the same key code on keyboards with Globe.
+- Dictation now means Fn pressed twice within 1 s with no other key, modifier or click between (macOS's default
+  shortcut). A lone Fn or Globe, Fn with an arrow, and a slow second press do not count. Globe pressed twice does
+  count; it cannot be told apart from Fn twice at the tap.
+- Not seen as dictation: another dictation shortcut, and the mic key on newer keyboards (thought to arrive as an
+  ordinary key event, key code 176, which is not in the headers). What either puts in a field still counts as an
+  entry through the focus seen in a field or a changed character count.
+
+Hand checks for Khang on the real Mac, not done here: (1) Fn twice starts dictation and the watch turns after-entry;
+(2) a single click, a volume key and a brightness key leave it clean; (3) what the mic key sends (a key event, key
+code 176, or something else), and whether macOS's double-press window is inside 1 s.

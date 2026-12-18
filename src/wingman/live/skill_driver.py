@@ -1266,7 +1266,7 @@ class SkillDriver:
 
     def _repair_offline(self, skill: Skill, goal: str, evidence: dict, screen: str, app: str) -> None:
         """Learner thread: the task is done, so the repair is written from the failure's evidence without running it.
-        Saved as a new version; the previous one stays in the skill's history."""
+        Saved as a new version, replacing the previous one."""
         from wingman.develop import same_program
         from wingman.routines import RoutineError, validate
 

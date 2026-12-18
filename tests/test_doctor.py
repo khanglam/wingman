@@ -154,7 +154,9 @@ def test_doctor_reports_retired_data_falls_back_and_never_exits(tmp_path, capsys
     config.write_text(f'home = "{home}"\nlive_model = "qwen3-vl-fast"\ndeliberate_model = "omni"\n'
                       '[models.omni]\nprovider = "mlx-omni"\nmodel = "mlx-community/Qwen3-Omni"\n')
     code = cmd_doctor(Namespace(config=config, json=True, models=False), probes=FakeProbes())
-    out = json.loads(capsys.readouterr().out)
+    captured = capsys.readouterr()
+    out = json.loads(captured.out)
+    assert "'mlx-omni'" not in captured.err  # a config note is in the report once, not also on stderr
     details = [c["detail"] for c in out["checks"] if c["ok"] is None and c["name"] in ("Config", "Prefs")]
     assert any("'omni'" in d and "'mlx-omni'" in d and "left out" in d for d in details)
     assert any(d.startswith("live_model = 'qwen3-vl-fast'") and "using 'qwen4'" in d for d in details)

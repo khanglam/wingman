@@ -494,19 +494,24 @@ the steps as narration and starts no task.
 
 **What it records: what you did, not what the screen said once you began entering text** (limits below). Only while
 it watches, and not what you do in Wingman's own panel. It starts *clean* and stays so until your first entry, which
-is any of: a key that types, Tab, Return or an arrow while a text field has the focus, a paste (⌘V or any menu item whose
-shortcut is V), a fill (⌘\), undo or redo, a drag, the dictation key (Fn Fn or the mic key), secure input, a click
-into a text field or on something it cannot read or has not seen while clean, the focus seen in a text field (or not
-readable) at any moment it looks, whoever put it there (so a page that focuses a field itself is after entry from the
-start), a field whose character count changed with no key seen, a moment macOS switched the input watcher off, input
-that came too fast to read, or any read that failed or was late. While clean, what you click is named by its label
+is any of: a key that types, Tab, Return or an arrow with the focus in a text field (as read just after the key; a
+focus seen in a field earlier was already an entry), a paste (⌘V or any menu item whose shortcut is V), a fill (⌘\),
+undo or redo, a drag, Fn pressed twice with nothing between (macOS's default dictation shortcut; Globe is the same
+key; another dictation shortcut, or the mic key, is not seen as one, and what it puts in a field counts only through
+the focus or the character count below), secure input, a click into a text field or on something it cannot read or
+has not seen while clean, the focus seen in a text field (or not readable) at any moment it looks, whoever put it
+there (so a page that focuses a field itself is after entry from the start), a field whose character count changed
+(or could not be read) with no key seen, a moment macOS switched the input watcher off, input that came too fast to
+read, or a click whose element could not be read in time. A window read that fails only adds nothing to what is
+clean. While clean, what you click is named by its label
 and what changed may name new labels ("now on x.com; shows 'Start'"). *After entry*, to the end, an element is named
 only if its exact label was seen while clean and it is a control (button, link, tab, menu item, checkbox, radio button,
 pop-up) or the field you type into; anything else is told by role and place ("the second Row from the top"), and what
 changed is a kind only (a new page opened, the window title changed, the list grew, the page changed, nothing visible
 changed). Every event is numbered as the input watcher sees it, and a read of the window may add to what is clean
 only if it ended before any entry (one function decides this). If macOS gives only a listen-only input watcher, it
-is after entry from the start and says so. If you typed in the 2 minutes before it began (outside Wingman's own
+is after entry from the start and says so. With Input Monitoring off there is no input watcher: watching starts,
+records nothing, and the log says so. If you typed in the 2 minutes before it began (outside Wingman's own
 panel), nothing on screen then counts.
 
 **Privacy, in short.**

@@ -47,6 +47,7 @@ class Element:
     enabled: bool = True  # AXEnabled; False for a greyed-out control
     secure: bool = False  # a password field (role or subrole AXSecureTextField): its value is never read out
     editable: bool = False  # text can go into it: a field, a value it lets be set, or inside an editable region
+    unread: bool = False  # it has a value that could not be read (the app did not answer, or went away)
 
     @property
     def masked(self) -> bool:
@@ -373,6 +374,24 @@ def _ax(el, attr: str):
     return value if err == 0 else None
 
 
+AX_NO_VALUE = (-25205, -25212)  # kAXErrorAttributeUnsupported, kAXErrorNoValue: it has no value, not a failed read
+
+
+def _ax_value(el) -> tuple[object, bool]:
+    """AXValue, and whether it could not be read: any error but "it has none"."""
+    from ApplicationServices import AXUIElementCopyAttributeValue
+
+    err, value = AXUIElementCopyAttributeValue(el, "AXValue", None)
+    return (value, False) if err == 0 else (None, err not in AX_NO_VALUE)
+
+
+def _editable(el, role: str) -> bool:
+    """Text can go into it: a text role, a value it lets be set (not a slider's or a checkbox's), or an editable
+    region around it (a web page's contenteditable)."""
+    return role in TEXT_INPUT_ROLES or (role not in VALUE_ROLES | TOGGLE_ROLES and _settable(el, "AXValue")) \
+        or _ax(el, "AXEditableAncestor") is not None
+
+
 def _make_element(el, role: str, eid: int, interactive: bool) -> Element | None:
     from ApplicationServices import AXValueGetValue, kAXValueCGPointType, kAXValueCGSizeType
 
@@ -389,14 +408,16 @@ def _make_element(el, role: str, eid: int, interactive: bool) -> Element | None:
     # AXTextField with subrole AXSecureTextField (one extra read, text fields only). Its value is never kept: only
     # bullets for how many characters it holds, so no prompt, log or advisor request can carry it.
     secure = role == "AXSecureTextField" or (role == "AXTextField" and _ax(el, "AXSubrole") == "AXSecureTextField")
-    value = _ax(el, "AXValue")
+    value, unread = _ax_value(el)
     value = str(int(value)) if isinstance(value, bool) else str(value) if isinstance(value, (str, int, float)) else ""
     if secure:
         value = SECURE_MARK * min(len(value), 8)
-    if not interactive and not (label or value):
+    editable = (interactive or label or value or unread) and _editable(el, role)
+    if not interactive and not (label or value or editable):  # an editable one whose value failed is still counted
         return None
     enabled = _ax(el, "AXEnabled") is not False if interactive else True  # one extra read, controls only
-    return Element(eid, role, label, value, p.x, p.y, s.width, s.height, interactive, el, enabled, secure)
+    return Element(eid, role, label, value, p.x, p.y, s.width, s.height, interactive, el, enabled, secure,
+                   bool(editable), unread)
 
 
 LIGHT_READ_TIMEOUT_S = 0.25  # an app that does not answer a light read within this is not waited for
@@ -439,10 +460,8 @@ def light_element(el, deadline: float | None = None) -> Element | None:
                   if (v := _ax(el, a)) not in (None, "")), "")
     secure = role == "AXSecureTextField" or (role in ("AXTextField", "AXComboBox")
                                              and _ax(el, "AXSubrole") == "AXSecureTextField")
-    editable = role in TEXT_INPUT_ROLES or (role not in VALUE_ROLES | TOGGLE_ROLES and _settable(el, "AXValue")) \
-        or _ax(el, "AXEditableAncestor") is not None
     return Element(0, role, label, "", p.x, p.y, sz.width, sz.height, role in INTERACTIVE_ROLES, el, True, secure,
-                   editable)
+                   _editable(el, role))
 
 
 def _settable(el, attr: str) -> bool:
