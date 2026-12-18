@@ -359,3 +359,79 @@ def test_the_refusal_line_in_its_current_wording_is_told_to_you_in_plain_words()
 
     assert reason("not done: " + NEEDS_CURSOR.format(how="key by hid_keys")) == (
         "it needs your cursor, and cursor use is set to Never in Settings")
+
+
+# ---------------------------------------------------------------- one place decides background_only
+
+
+def test_never_chosen_during_a_reactive_run_stays_never_when_the_run_ends():
+    from test_engine import ColourBrain, engine, real_lane
+
+    e, app, logs, records = engine(ColourBrain())
+    real_lane(e)
+    driver = e.runner.executor.driver
+    assert e.runner.mode == "drive" and driver.background_only is False
+    seen = []
+
+    def stop():
+        if not seen:
+            e.runner.mode = "background"  # he picks "Never" in Settings mid-run
+            seen.append(driver.background_only)
+            return ""
+        return "enough"
+
+    e.run("Reaction test: press when it is green", 42, app="Google Chrome", title="Reaction - Google Chrome",
+          should_stop=stop)
+    assert seen == [True]
+    assert e.runner.mode == "background" and driver.background_only is True  # not the stale False from the start
+    e.runner.mode = "drive"  # and back to Drive outside a run: the foreground lane again
+    assert driver.background_only is False
+
+
+def test_drive_chosen_during_a_reactive_run_keeps_ordinary_actions_in_the_background():
+    ex = MacExecutor(backend=FakeBackend(), watcher=lambda since: "")
+    runner = ActionRunner(ex, lambda d, r: True, "risky", None, log=lambda *_: None)
+    runner.mode = "background"
+    runner.reactive_lane(True)
+    runner.mode = "drive"
+    assert ex.driver.background_only is True  # the run's own rule: the cursor is a switch
+    runner.real_cursor_lane(True)
+    assert ex.driver.background_only is False  # the engine's one real-cursor click
+    runner.mode = "background"
+    assert ex.driver.background_only is True  # Never wins even then
+    runner.real_cursor_lane(False)
+    runner.reactive_lane(False)
+    assert ex.driver.background_only is True
+
+
+def test_only_the_runner_writes_the_drivers_background_only():
+    """The flag that keeps the real cursor and keyboard out is set in one place (ActionRunner._apply_lane, from the
+    cursor setting in force); any other assignment could bring back a stale value. lanes.Driver only declares it."""
+    import ast
+    from pathlib import Path
+
+    import wingman
+
+    root = Path(wingman.__file__).parent
+    found = []
+    for path in root.rglob("*.py"):
+        tree = ast.parse(path.read_text(encoding="utf-8"))
+        scopes = {}
+        for node in ast.walk(tree):
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                for inner in ast.walk(node):
+                    scopes.setdefault(id(inner), node.name)
+        for node in ast.walk(tree):
+            targets = []
+            if isinstance(node, ast.Assign):
+                targets = node.targets
+            elif isinstance(node, (ast.AugAssign, ast.AnnAssign)):
+                targets = [node.target]
+            for t in targets:
+                for sub in ast.walk(t):
+                    if isinstance(sub, ast.Attribute) and sub.attr == "background_only":
+                        found.append((path.relative_to(root).as_posix(), scopes.get(id(node), "")))
+            if isinstance(node, ast.Call) and ast.unparse(node.func) == "setattr" and len(node.args) > 1 and \
+                    isinstance(node.args[1], ast.Constant) and node.args[1].value == "background_only":
+                found.append((path.relative_to(root).as_posix(), "setattr"))
+    assert sorted(found) == [("lanes.py", "__init__"), ("runner.py", "_apply_lane")]

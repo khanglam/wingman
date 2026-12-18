@@ -67,6 +67,8 @@ class ActionRunner:
         # or "". The live session uses it to keep a task that had to set itself up off the user's own page.
         self.guard: Callable[[Action, Element | None, Observation], str] | None = None
         self._mode = "drive"
+        self._reactive = False      # a Reactive run is on: ordinary actions stay on the background lane
+        self._real_cursor = False   # the engine is making one click with the real cursor now
         self.detail: Callable[[str], None] = log  # how an action was done (the session sends it to agent.log only)
         self._typed: tuple[int | None, Element] | None = None  # (pid, field) when the last action typed into a field
         # Stops the task (the live app: the same as Esc Esc), with the line said: a human-verification check.
@@ -91,9 +93,26 @@ class ActionRunner:
         if value not in MODES:
             raise ValueError(f"mode must be one of {MODES}, got {value!r}")
         self._mode = value
+        self._apply_lane()
+
+    def reactive_lane(self, on: bool) -> None:
+        """A Reactive run starts (on) or ends: during it ordinary actions stay on the background lane, and the real
+        cursor is only used through real_cursor_lane."""
+        self._reactive = bool(on)
+        self._apply_lane()
+
+    def real_cursor_lane(self, on: bool) -> None:
+        """The engine's one real-cursor click starts (on) or ends. Cursor use "Never" (Background mode) still wins."""
+        self._real_cursor = bool(on)
+        self._apply_lane()
+
+    def _apply_lane(self) -> None:
+        """The one place that sets the driver's background_only, from the current cursor setting (mode) and what the
+        engine is doing now; nothing else writes it (tests/test_modes.py checks), so no saved copy can bring back a
+        stale value."""
         driver = getattr(self.executor, "driver", None)
         if driver is not None and hasattr(driver, "background_only"):
-            driver.background_only = value == "background"
+            driver.background_only = self._mode == "background" or (self._reactive and not self._real_cursor)
 
     def run(self, action: Action, obs: Observation, coord_scale: int = 0) -> str:
         """Execute `action` against `obs`. Returns a short outcome for the model's history."""

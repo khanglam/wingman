@@ -666,7 +666,7 @@ class FramesLoop:
                     return "the window changed since the frame I decided on, so I did not click"
             return ""
 
-        driver.background_only = False
+        self.runner.real_cursor_lane(True)
         driver.last_moment = blocked
         task_window = driver.task_window
         watched = getattr(st.frames, "window_id", None)
@@ -676,7 +676,7 @@ class FramesLoop:
             with self.foreground.only_if(blocked) if self.foreground is not None else nullcontext():
                 outcome = self.runner.run(a, read)
         finally:
-            driver.background_only = True
+            self.runner.real_cursor_lane(False)
             driver.last_moment = None
             driver.set_task_window(task_window)
         st.cursor_at = checked  # Wingman's own events are tagged: any input of yours after the check is you

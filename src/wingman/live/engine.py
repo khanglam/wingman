@@ -770,16 +770,14 @@ class Engine(Inputs, FramesLoop, LooksLoop, TaskSession):
         self._clear_queue()  # anything still queued belongs to an earlier run
         st = _TaskState(goal=goal, pid=pid, app=app, started=self.clock(), run=self._run_no, title=title,
                         tools=getattr(brain, "tools", None), brain=brain, hosted=self.task_active)
-        driver = before_bg = None
+        lane = getattr(self.runner, "reactive_lane", None)
         if frames_brain:
             st.frames = self._frames = self.frames_for(pid, title, self.k.fps)
             st.diff = FrameDiff(self.clock)
             st.elements = (_Elements(self.read, pid, self.clock, self.key_window, self.window_frame)
                            if self.read is not None else None)
-            driver = getattr(self.runner.executor, "driver", None)
-            before_bg = getattr(driver, "background_only", None)
-            if driver is not None:
-                driver.background_only = True  # ordinary actions stay on the background lane; the cursor is a switch
+            if lane is not None:
+                lane(True)  # ordinary actions stay on the background lane; the cursor is a switch
             if st.hosted:
                 self._protect_for_task(pid)
             self.record({"event": "reactive", "stage": "start", "brain": brain.name, "provider": brain.provider,
@@ -817,8 +815,8 @@ class Engine(Inputs, FramesLoop, LooksLoop, TaskSession):
                     cancel()
                 if st.elements is not None:
                     st.elements.stop()
-                if driver is not None and before_bg is not None:
-                    driver.background_only = before_bg
+                if lane is not None:
+                    lane(False)  # from the cursor setting as it is now (Never chosen mid-run stays Never)
                 self._summary(st, reason)
             self._run_no += 1  # replies still on their way are from a run that is over
             self._clear_queue()
