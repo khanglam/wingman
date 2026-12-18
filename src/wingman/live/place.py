@@ -617,6 +617,7 @@ class PlaceParts(YoursParts):
                     self._tabs_opened[ww.pid] = self._tabs_opened.get(ww.pid, 0) + 1
                 self._resolved_number = ww.number  # the same window: never re-pinned from the focused one
                 ww.loaded.add(ww.number)  # its own page is there now (D7)
+                ww.page_loaded(ww.number)
                 self._announce_target("the page it opened")
                 return True
             if self._input_waiting():
