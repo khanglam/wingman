@@ -258,3 +258,107 @@ def test_triage_escalation_does_not_pick_a_routine_on_a_canvas_screen_when_react
         assert sk.can_escalate()  # no fast model to hand it to: a routine, as before
     finally:
         a.close()
+
+
+class SeeingChecker:
+    """The result check's model: it can see pictures, and records what it was given."""
+
+    def __init__(self, reply='{"complete": true, "evidence": "the picture shows the quest handed in", "missing": ""}'):
+        self.profile = ModelProfile(name="checker", provider="anthropic", model="m", vision=True)
+        self.reply, self.calls = reply, []
+
+    def complete(self, system, text, image_jpeg=None, **kw):
+        self.calls.append((text, image_jpeg))
+        return self.reply
+
+
+def canvas_agent(tmp_path, checker, picture_for):
+    app = FakeApp(name="Google Chrome", pid=42)
+    app.add("AXImage", "")  # a canvas game: one unlabeled image
+    logs = []
+    planner = Planner([[{"action": "key", "keys": "e"}],
+                       [{"check": "Tamsin confirmed the hand-in", "complete": True}]])
+    a = HeadlessAgent(Settings(home=tmp_path), log=logs.append, brain=planner, observer=app, executor=app,
+                      screen=FakeScreen(), control=Control(), clients=(None, None), checkers=(None, checker),
+                      frontmost=lambda: ("Google Chrome", 42), poll=0.005, windows=OneWindow())
+    e = a.session.engine
+    e._grab_window = lambda pid: None
+    e._pid_for_app = lambda name: app.pid
+    e.picture_for = lambda profile, view="window", read=None, fp=None: picture_for(e, profile)
+    return a, planner, logs
+
+
+def test_on_a_canvas_screen_the_result_check_is_given_the_picture_and_told_it_is_the_evidence(tmp_path):
+    from types import SimpleNamespace
+
+    from PIL import Image
+
+    from wingman.author import PICTURE_IS_EVIDENCE
+
+    checker = SeeingChecker()
+    a, planner, logs = canvas_agent(tmp_path, checker, lambda e, profile: SimpleNamespace(
+        image=Image.new("RGB", (400, 300), (30, 120, 40))))
+    result = run(a, timeout=10)
+    assert not result["timed_out"] and result["success"], logs
+    assert checker.calls and checker.calls[-1][1] is not None and checker.calls[-1][1][:2] == b"\xff\xd8"  # a JPEG
+    assert PICTURE_IS_EVIDENCE in checker.calls[-1][0]
+
+
+def test_on_a_canvas_screen_whose_picture_may_not_be_sent_the_claim_ends_unverified_without_a_loop(tmp_path):
+    checker = SeeingChecker()
+    a, planner, logs = canvas_agent(tmp_path, checker, lambda e, profile: e._withhold(
+        profile.name, "you have not allowed pictures of this app"))
+    began = time.monotonic()
+    result = run(a, timeout=10)
+    assert not result["timed_out"] and time.monotonic() - began < 5, logs
+    assert checker.calls == []  # nothing it could judge from
+    assert any("I believe it is done but could not verify" in line and "may not be sent" in line for line in logs)
+    assert len(planner.step_prompts) == 2  # the claim's pass was the last
+
+
+def test_the_bench_ends_the_agents_task_when_the_page_reports_it_finished():
+    from wingman.bench import harness
+    from wingman.bench.tasks import Task
+
+    reports = []
+
+    class Server:
+        def url(self, page, **kw):
+            return "http://127.0.0.1/x"
+
+        def wait(self, run_id, predicate, timeout, idle=None):
+            end = time.monotonic() + min(timeout, 5)
+            while time.monotonic() < end:
+                if predicate(list(reports)):
+                    return True
+                time.sleep(0.01)
+            return False
+
+        def add(self, run_id, report):
+            reports.append(report)
+
+        def reports(self, run_id):
+            return list(reports)
+
+        def expect(self, *a):
+            pass
+
+    stopped = []
+
+    def run_request(request, timeout):
+        reports.append({"type": "ready"})
+        reports.append({"type": "done", "wall": time.time() * 1000})  # the page: finished
+        end = time.monotonic() + 5
+        while not stopped and time.monotonic() < end:  # the agent goes on until it is stopped
+            time.sleep(0.01)
+        return {"passes": 1, "actions": 1}
+
+    reports.append({"type": "ready"})
+    task = Task("t", "t.html", "do it", 60, lambda r: {"success": bool(of_done(r)), "metrics": {}})
+    began = time.monotonic()
+    res = harness.run_task(task, run_request, lambda url: None, "x", Server(), stop=lambda: stopped.append(1))
+    assert stopped and time.monotonic() - began < 3 and res.success
+
+
+def of_done(reports):
+    return [r for r in reports if r.get("type") == "done"]

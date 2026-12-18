@@ -220,6 +220,10 @@ class HeadlessAgent:
             "spend": dict(getattr(sess, "last_spend", None) or {}),  # the task's hosted spend (live/spend.py)
         }
 
+    def stop(self) -> None:
+        """End the task it is working on (the bench: the page reported it finished)."""
+        self.session.stop_task()
+
     def close(self) -> None:
         self.session.runner.release_keys()
         self.session.skills.flush(wait=FLUSH_S, why="Wingman was closed")  # a task cut short keeps what it confirmed

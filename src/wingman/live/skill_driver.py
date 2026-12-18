@@ -1089,9 +1089,14 @@ class SkillDriver:
         try:
             look = self.world()
             screen, app = look.describe(), look.app()
+            image, unseen = self._verify_picture(getattr(look, "_obs", None))
+            if unseen:  # a canvas whose picture may not be sent: the claim cannot be checked here
+                sess.record_event({"event": "verdict", "claim": claim, "complete": False, "unverifiable": unseen})
+                return {"complete": False, "evidence": "", "missing": f"cannot be verified from here: {unseen}",
+                        "unverifiable": unseen}
             verdict = author.verify_completion(self.verifier, task.aim or "; ".join(sess.requests[-1:]), screen,
                                                sess.recent[task.recent_start:], claim, app, activity, nothing_done,
-                                               owner=self.owner_notes(app, task.site))
+                                               owner=self.owner_notes(app, task.site), image_jpeg=image)
         except Halt:
             return {"complete": False, "evidence": "", "missing": "interrupted"}
         except Exception as e:  # noqa: BLE001 - cannot check: accept, but do not learn from it
@@ -1107,6 +1112,39 @@ class SkillDriver:
         if not verdict["complete"]:  # a confirmed claim is said once, by the task's result line
             sess.log(f"💭 not done yet: {plain(verdict['missing'], 140)}")
         return verdict
+
+    def _verify_picture(self, read) -> tuple[bytes | None, str]:
+        """(the window's picture as JPEG for the result check, why it cannot be checked). Only on a screen with
+        (almost) no readable elements (text_brain.poor, the step prompt's canvas test): there the picture is the
+        evidence, made by the one picture function (picture_for: the cloud-picture rules). None and a reason when a
+        picture rule withheld it and the page shows no text at all; else (None, "") and the check goes from the text,
+        as always (a readable screen, a checking model that cannot see, a window that could not be captured)."""
+        from io import BytesIO
+
+        from wingman.live.text_brain import poor
+        from wingman.perception import resize_to_width
+
+        s, sess = self._s, self.session
+        if read is None or not poor(read, s.vision_min_elements):
+            return None, ""
+        profile = getattr(self.verifier, "profile", None)
+        if profile is None or not getattr(profile, "vision", False) or s.vision == "never":
+            return None, ""  # a checking model that cannot see: from the text, as always
+        try:
+            picture = sess.picture_for(profile)
+        except Exception as e:  # noqa: BLE001 - no picture: cannot be checked
+            picture, why = None, str(e)
+        else:
+            name = getattr(profile, "name", "") or getattr(profile, "model", "") or "the model"
+            why = sess._pictures_said.get(name, "") if picture is None else ""
+        if picture is None:
+            page = read.elements[:read.content] if read.content is not None else read.elements
+            if not why or any((e.label or e.value).strip() for e in page):
+                return None, ""  # not captured (no window), or some text to judge from: from the text, as always
+            return None, f"the screen has no readable elements and its picture may not be sent ({why})"
+        buf = BytesIO()
+        resize_to_width(picture.image, s.live_screenshot_width).convert("RGB").save(buf, "JPEG", quality=85)
+        return buf.getvalue(), ""
 
     def set_target(self, where: str, app: str = "") -> None:
         """The app and window the task now works in, as announced. Wingman's own window (its panel or console, in

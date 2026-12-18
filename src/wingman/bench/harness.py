@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import json
 import statistics
+import threading
 import time
 import uuid
 from dataclasses import asdict, dataclass, field
@@ -93,8 +94,10 @@ def _first_finished_wall(reports: Reports, finished: Callable[[Reports], bool]) 
 def run_task(task: Task, run_request: RunRequest, open_url: Callable[[str], None], label: str, server: TaskServer,
              seed: int = 1, ready_timeout: float = 20.0, idle_grace: float = 5.0,
              close_page: Callable[[str], None] | None = None, log: Callable[[str], None] = lambda _: None,
-             timeout_scale: float = 1.0) -> BenchResult:
-    """`timeout_scale` multiplies the task's time limit, for both the agent and the harness's own wait."""
+             timeout_scale: float = 1.0, stop: Callable[[], None] | None = None) -> BenchResult:
+    """`timeout_scale` multiplies the task's time limit, for both the agent and the harness's own wait. `stop`: ends
+    the agent's task, called once the page reports the task finished (the page's ground truth ends the run, whatever
+    the agent's own result check thinks)."""
     timeout = task.timeout * timeout_scale
     if task.native:
         return _run_native(task, run_request, label, seed, timeout, log)
@@ -119,12 +122,22 @@ def run_task(task: Task, run_request: RunRequest, open_url: Callable[[str], None
             return result
         t0 = time.time()
         server.add(run_id, {"type": "request_start", "wall": t0 * 1000, "payload": {"request": request}})
+        returned = threading.Event()
+
+        def watch() -> None:
+            if server.wait(run_id, lambda r: returned.is_set() or task.finished(r), timeout) and not returned.is_set():
+                log(f"{task.id} [{run_id}] the page reports it finished: ending the agent's task")
+                stop()
+
+        if stop is not None:
+            threading.Thread(target=watch, name="bench-finished", daemon=True).start()
         try:
             result.info = dict(run_request(request, timeout) or {})
             result.kept = str(result.info.get("kept") or "")
             result.timed_out = bool(result.info.get("timed_out"))
         except Exception as e:  # noqa: BLE001 - a crashing agent is a failed run, not a crashed suite
             result.error = f"run_request raised {type(e).__name__}: {e}"
+        returned.set()
         t_req = time.time()
         server.wait(run_id, task.finished, timeout=timeout - (t_req - t0), idle=idle_grace)
         reports = server.reports(run_id)
@@ -198,7 +211,7 @@ def run_suite(task_ids: Iterable[str], run_request: RunRequest,
               results_path: Path | None = None, *, server: TaskServer | None = None, seed: int = 1,
               ready_timeout: float = 20.0, idle_grace: float = 5.0, close_page: Callable[[str], None] | None = None,
               home: Path | None = None, log: Callable[[str], None] = lambda _: None, timeout_scale: float = 1.0,
-              sweep: Callable[[str], None] | None = None) -> list[BenchResult]:
+              sweep: Callable[[str], None] | None = None, stop: Callable[[], None] | None = None) -> list[BenchResult]:
     """Run each task `repeats` times (seeds seed, seed+1, ...) and append every result to results_path.
     Stops early, with a log line, after ABORT_AFTER_NOT_ACTING results in a row where the agent did not act. At
     the end, `sweep(origin)` closes whatever is still open under the server's own address; by default
@@ -215,7 +228,7 @@ def run_suite(task_ids: Iterable[str], run_request: RunRequest,
     try:
         for i, (task, r) in enumerate(planned):
             res = run_task(task, run_request, open_url, label, srv, seed + r, ready_timeout, idle_grace,
-                           close_page, log, timeout_scale)
+                           close_page, log, timeout_scale, stop)
             results.append(res)
             with path.open("a", encoding="utf-8") as f:
                 f.write(json.dumps(asdict(res), default=str) + "\n")
