@@ -1310,7 +1310,10 @@ class Popover(NSObject):
         with self._lock:
             queue, self._events = self._events, []
         for ev in queue:
-            self.face.apply(ev)
+            try:
+                self.face.apply(ev)
+            except Exception:  # noqa: BLE001 - one odd event must not lose the rest of the batch
+                pass
         self._draw_soon()
 
     @objc.python_method

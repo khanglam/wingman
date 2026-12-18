@@ -20,8 +20,10 @@ other renderer of the same events (log_text.py).
     ╰──────────────────────────────────────────────────╯
 
 Everything shown comes from an event: nothing here guesses what the engine did not say. Text is never cut here (the
-view wraps it). Each event carries its task's number: one stamped with another task's number (a late learning
-result, the next task's folder announced before that task starts) never lands on this task's card. Growth is
+view wraps it). Each event carries its task's number: one stamped with another task's number (the next task's
+folder, announced before that task starts) never lands on this task's card, and a call box needs its start seen on
+this card. The engine stamps an event with the task current when it is published, so learning that finishes after
+the next task has started is stamped with that task (docs/events.md has no way to say otherwise). Growth is
 bounded: the last LIVE_ROWS rows stay as rows; older ones fold into one summary per checkpoint stretch (the full
 detail is in the log). Times are the events' own wall-clock `ts`, so a run.jsonl read back gives the same rows.
 """
@@ -327,10 +329,8 @@ class Face:
         if not self._mine(ev) or ev.role in ACTING_ROLES:
             return
         row = self._open.pop(("c", ev.id), None)
-        if not self._running() and row is None:  # a call that began after the end is not this card's
-            return
         if row is None or row not in self.rows:
-            row = self._add(Row("call", "", RUNNING, at, id=str(ev.id)))
+            return  # its start was not on this card (another task's call, stamped late; or folded away)
         row.state = FAILED if ev.error else NOTE
         row.role, row.model, row.cloud = role_words(ev.role), ev.model, bool(ev.cloud)
         row.seconds = ev.seconds

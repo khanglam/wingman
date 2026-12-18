@@ -24,6 +24,12 @@ def at(seconds: float) -> dict:
     return {"ts": T0 + seconds}
 
 
+def call(**kw):
+    """A model call as the engine publishes it: its start, then its end."""
+    start = e.CallStart(id=kw["id"], role=kw["role"], model=kw["model"], cloud=kw["cloud"], ts=kw["ts"] - kw["seconds"])
+    return [start, e.Call(**kw)]
+
+
 def act(i, said, s, ok=True, cause="", cursor=False, model="qwen4"):
     return [e.ActionStart(id=i, said=said, **at(s)),
             e.ActionEnd(id=i, said=said, ok=ok, cause=cause, real_cursor=cursor, model=model, seconds=0.3,
@@ -42,13 +48,12 @@ def stuck():
         *act(3, "Clicking “Wait for green”", 14, ok=False, cause="not done: [9] not on screen; scroll first"),
         *act(4, "Clicking at 410, 220", 20, cursor=True),
         *act(5, "Clicking at 410, 220", 26, cursor=True),
-        e.CallStart(id=10, role="advisor", model="gpt-5", cloud=True, **at(40)),
-        e.Call(id=10, role="advisor", model="gpt-5", cloud=True, seconds=6.4,
+        *call(id=10, role="advisor", model="gpt-5", cloud=True, seconds=6.4,
                conclusion="The box is a canvas with no element to press. Wait until it turns green, then click its "
                           "centre once; clicking while it is red restarts the round.",
                reasoning="The element list has no button for the box, only the page heading. The screenshot shows "
                          "a red panel with 'Wait for green'. Clicking now is a false start.", **at(46.4)),
-        e.Call(id=11, role="careful", model="qwen4", cloud=False, seconds=2.1,
+        *call(id=11, role="careful", model="qwen4", cloud=False, seconds=2.1,
                conclusion="Watch for green before each click.", **at(50)),
         e.User(text="wait for it to turn green first", spoken=True, as_="correction", **at(60)),
         e.Thought(text="Red panel; waiting for green.", now="the panel is red", next="click as soon as it is green",
@@ -71,7 +76,7 @@ def long_task():
                                 "cave entrance; drink a potion under 30% HP; skip the wolves.",
                                 numbers={"XP/min": str(300 + checkpoint * 40), "Level": str(11 + checkpoint),
                                          "HP": "82%"}, **at(n * 2.5)))
-        evs.append(e.Call(id=1000 + checkpoint, role="careful", model="qwen4", cloud=False, seconds=4.2,
+        evs.extend(call(id=1000 + checkpoint, role="careful", model="qwen4", cloud=False, seconds=4.2,
                           conclusion="XP rate is still climbing; keep the east cave.", **at(n * 2.5 + 4)))
     evs += act(n + 1, "Clicking “Potion”", n * 2.5 + 6, model="qwen4")
     evs.append(e.Spend(model="gpt-4.1-mini", cost=0.1842, per_hour=0.24, **at(n * 2.5 + 7)))
@@ -87,7 +92,7 @@ def demonstration():
         e.Status(state="observing", **at(1)),
         e.User(text="done", spoken=True, as_="control", **at(30)),
         e.Demonstration(stage="end", steps=3, **at(30)),
-        e.Call(id=1, role="read-back", model="qwen4", cloud=False, seconds=3.3,
+        *call(id=1, role="read-back", model="qwen4", cloud=False, seconds=3.3,
                conclusion='{"readback": "You pressed ⌘L, typed humanbenchmark.com/tests/reactiontime and pressed '
                           'Return. I\'ll go there directly next time.", "lessons": []}', **at(33.3)),
         e.Demonstration(stage="understood", readback="You pressed ⌘L, typed humanbenchmark.com/tests/reactiontime "
@@ -108,7 +113,7 @@ def failure():
         e.RunDir(path="/tmp/wingman-run", **at(0)),
         *act(1, "Clicking “Number Memory”", 2),
         *act(2, "Clicking “Start”", 5),
-        e.Call(id=1, role="checking", model="gpt-4.1-mini", cloud=True, seconds=1.8,
+        *call(id=1, role="checking", model="gpt-4.1-mini", cloud=True, seconds=1.8,
                conclusion='{"complete": false, "missing": "The page shows the start button again and no level."}',
                reasoning="The heading reads Number Memory and only a Start button is visible.", **at(60)),
         e.TaskEnd(outcome="failed", result="I could not read your best level: the page shows only the start button "
@@ -131,7 +136,7 @@ def calculator(end):
     if end == "done":
         evs += [e.Thought(text="Calculator shows 1,813 for 37×49.", now="Calculator shows 1,813 for 37×49.",
                           complete=True, **at(8)),
-                e.Call(id=9, role="checking", model="qwen4", cloud=False, seconds=0.9,
+                *call(id=9, role="checking", model="qwen4", cloud=False, seconds=0.9,
                        conclusion='{"complete": true, "evidence": "StaticText label=\\"Input\\" value=\\"1,813\\""}',
                        **at(9)),
                 e.TaskEnd(outcome="done", result='StaticText label="Input" value="1,813"', **at(10))]
@@ -147,7 +152,7 @@ def answered():
         e.TaskStart(request="What app is in front?", app="Google Chrome", window="Example Domain - Google Chrome",
                     **at(0)),
         e.RunDir(path="/tmp/wingman-run", **at(0)),
-        e.Call(id=1, role="triage", model="qwen4", cloud=False, seconds=0.4, conclusion='{"kind": "answer"}', **at(1)),
+        *call(id=1, role="triage", model="qwen4", cloud=False, seconds=0.4, conclusion='{"kind": "answer"}', **at(1)),
         e.Say(text="The app in front is Google Chrome.", **at(3)),
         e.TaskEnd(outcome="answered", result="answered: The app in front is Google Chrome.", **at(3)),
     ]
@@ -160,7 +165,7 @@ def asks_you():
         e.RunDir(path="/tmp/wingman-run", **at(0)),
         *act(1, "Clicking “Inbox”", 2),
         *act(2, "Clicking “Reply”", 5, ok=False, cause="not done: 2 elements show “Reply”; pick one"),
-        e.Call(id=3, role="careful", model="qwen4", cloud=False, seconds=4.1,
+        *call(id=3, role="careful", model="qwen4", cloud=False, seconds=4.1,
                conclusion="Two messages from the landlord are open; ask which one.", **at(20)),
         e.Say(text="Two emails from your landlord are open. Which one should I reply to: the rent reminder or the "
                    "repair visit?", asking=True, **at(25)),

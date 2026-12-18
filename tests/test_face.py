@@ -68,7 +68,9 @@ def test_every_other_model_call_is_a_box_with_role_model_cloud_mark_duration_and
     long = "The article is open. " + "The title reads Voyager 1. " * 20
     f.apply(e.Call(id=8, role="checking", model="gpt-4.1-mini", cloud=True, seconds=1.8, conclusion=long,
                    reasoning="I looked at the title.", ts=4))
+    f.apply(e.CallStart(id=9, role="advisor", model="gpt-5", cloud=True, ts=5))
     f.apply(e.Call(id=9, role="advisor", model="gpt-5", cloud=True, seconds=3.0, conclusion="", error="401", ts=5))
+    f.apply(e.CallStart(id=10, role="read-back", model="qwen4", cloud=False, ts=6))
     f.apply(e.Call(id=10, role="read-back", model="qwen4", cloud=False, seconds=0.9,
                    conclusion="You pressed ⌘L and typed the address.", reasoning="  ", ts=6))
     box, failed, readback = f.rows
@@ -233,6 +235,7 @@ def run(*evs, task=1):
 def test_done_with_an_element_dump_as_evidence_reads_as_the_models_claim_with_the_evidence_kept():
     f = run(e.Thought(text="Calculator shows 1,813 for 37×49.", now="Calculator shows 1,813 for 37×49.",
                       complete=True, ts=5),
+            e.CallStart(id=3, role="checking", model="qwen4", cloud=False, ts=6),
             e.Call(id=3, role="checking", model="qwen4", cloud=False, seconds=0.8,
                    conclusion='{"complete": true, "evidence": "StaticText label=\\"Input\\" value=\\"1,813\\""}', ts=6),
             e.TaskEnd(outcome="done", result='StaticText label="Input" value="1,813"', ts=7))
@@ -343,3 +346,28 @@ def test_nothing_of_one_task_shows_on_the_next():
     assert card.now == "Google Chrome is in front."
     f.apply(e.TaskEnd(outcome="done", result="StaticText value=\"Chrome\"", ts=7, task=2))
     assert card.ending.line == "Done: “Chrome”"  # task 1's "done" claim is not task 2's
+
+
+def test_a_call_whose_start_was_on_another_card_is_not_drawn_on_this_one():
+    f = Face(clock=lambda: 100.0)
+    stream = e.Stream(sink=f.apply)
+    stream.task = 1
+    stream(e.TaskStart(request="open calculator", ts=1))
+    stream(e.TaskEnd(outcome="done", result="Calculator is open.", ts=2))
+    stream(e.CallStart(id=5, role="careful", model="qwen4", cloud=False, ts=3))  # the learner, after the end
+    stream.task = 2
+    stream(e.TaskStart(request="search wikipedia", ts=4))
+    stream(e.Call(id=5, role="careful", model="qwen4", cloud=False, seconds=2, conclusion="lessons", ts=5))
+    assert f.rows == []
+
+
+def test_the_log_never_writes_a_task_into_the_last_tasks_folder(tmp_path):
+    log = LogFile()
+    stream = e.Stream(sink=log)
+    stream.task = 1
+    stream(e.RunDir(path=str(tmp_path), ts=1))
+    stream(e.TaskStart(request="one", ts=1))
+    stream.task = 2
+    stream(e.TaskStart(request="two", ts=2))  # its folder could not be made: no run_dir
+    log.note("⏸  paused")
+    assert "two" not in (tmp_path / "agent.log").read_text() and "paused" not in (tmp_path / "agent.log").read_text()

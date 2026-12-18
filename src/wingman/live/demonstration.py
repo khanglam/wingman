@@ -1441,7 +1441,7 @@ class Demonstration:
             self._carry_on(kept)
             return
         if self.own_run:
-            self._own_end(f"✅ {readback}" if kept is not None else f"🛑 {readback}")
+            self._own_end(f"✅ {readback}" if kept is not None else f"stopped: {readback}")
             sess._status("done" if kept is not None else "stopped", readback)
         if kept is not None:
             steps, u = kept

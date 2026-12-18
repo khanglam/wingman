@@ -139,8 +139,10 @@ def test_a_long_title_wraps_to_two_lines_and_a_click_shows_it_all():
 def test_a_call_box_opens_to_show_what_the_model_wrote():
     p = build()
     feed(p, e.TaskStart(request="check it"),
+         e.CallStart(id=1, role="checking", model="gpt-4.1-mini", cloud=True),
          e.Call(id=1, role="checking", model="gpt-4.1-mini", cloud=True, seconds=1.8, conclusion="It is done.",
                 reasoning="The title reads Voyager 1."),
+         e.CallStart(id=2, role="careful", model="qwen4", cloud=False),
          e.Call(id=2, role="careful", model="qwen4", cloud=False, seconds=0.4, conclusion="Fine."))
     shown = " ".join(texts(p.dynamic))
     assert "Result check · gpt-4.1-mini · ☁ cloud · 1.8\u00a0s" in shown

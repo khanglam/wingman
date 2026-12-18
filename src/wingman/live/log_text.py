@@ -136,23 +136,23 @@ def render(ev) -> str:
     return "\n".join([f"{stamp(ts)}  {lines[0]}"] + [INDENT + x for x in rest])
 
 
-# Engine lines whose content an event already writes (its check line, your words, an action, what it said).
-SAID_BY_EVENTS = ("💭", "⌨️", "🗣", "▶ ", "💬")
-
-
 class LogFile:
     """Appends each event's block to agent.log in the task's run folder (from the run_dir event; nothing is written
     before a folder is known). note() adds the engine's own lines that no event carries (its detail lines, and
-    notices such as a pause or using your cursor). Thread-safe; a failed write is dropped, never raised."""
+    notices such as a pause or using your cursor; some repeat what an event wrote, none is dropped). Thread-safe; a failed write is dropped, never raised."""
 
     def __init__(self, path: Path | None = None, echo: Callable[[str], None] | None = None):
         self.path = Path(path) if path else None
         self.echo = echo          # the terminal (`wingman run`): the same text
         self._lock = threading.Lock()
+        self._task = None         # the task the folder belongs to
 
     def __call__(self, ev) -> None:
         if ev.kind == "run_dir":
             self.path = Path(ev.path) / "agent.log" if ev.path else None
+            self._task = ev.task
+        elif ev.kind == "task_start" and self._task is not None and ev.task != self._task:
+            self.path = None  # no folder for this task (it could not be made): never the last task's log
         text = render(ev)
         if not text:
             return
@@ -161,9 +161,9 @@ class LogFile:
         self._write(text)
 
     def note(self, line: str) -> None:
-        """An engine line for agent.log only, timestamped now; skipped when an event already says it."""
+        """An engine line for agent.log, timestamped now."""
         text = str(line or "").rstrip()
-        if not text.strip() or text.lstrip().startswith(SAID_BY_EVENTS):
+        if not text.strip():
             return
         lines = text.split("\n")
         self._write("\n".join([f"{stamp(time.time())}  {lines[0]}"] + [INDENT + x for x in lines[1:]]))
