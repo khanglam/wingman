@@ -78,8 +78,9 @@ In progress, on branches (see section 10 for the list at the stop):
   draft whose last part was lost at the stop. Next: finish the engine, delete `session.py`, switch app, headless,
   tests and scripts to it, get the suite green, then measure first-action and speech latency against the base commit.
 - **Track B** (`wip/face-panel`): the new panel, finished, held until S2 lands because it removes the old log path.
-- **Track E** (`wip/eval-kit`): a model-evaluation kit. The raw evidence is already on main under
-  `eval/evidence/2026-12-17/`.
+- **Track E** (`wip/eval-kit`): a model-evaluation kit. The test scripts are already on main under
+  `eval/evidence/2026-12-17/` (scripts and summaries only; raw results were trimmed, so three kit tests that compare
+  against them need adjusting).
 - **App bundle** (`wip/app-bundle`): `make app-adhoc` builds; `make app` (a local signing identity in its own
   keychain, so permissions survive rebuilds) is written and never run. Running it is his decision.
 
@@ -131,7 +132,7 @@ Further points settled:
 
 He delegated model choice: use whatever tests best; free and local first; pay only where free costs a lot of
 performance; hard cap $5 per hour. All numbers below are from an M3 Max with 64 GB and must be re-measured on any
-other machine. Raw data and scripts: `eval/evidence/2026-12-17/`.
+other machine. Scripts and summaries: `eval/evidence/2026-12-17/` (raw results are not kept; re-run to reproduce).
 
 Reaction, model deciding on every frame, our reaction page, real browser, keys delivered in the background
 (20 trials, typical / slow cases, frame gating off):
