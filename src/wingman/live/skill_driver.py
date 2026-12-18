@@ -277,8 +277,9 @@ class SkillDriver:
         app = site = ""
         if pid is not None and pid not in self._own_pids():
             try:
-                obs = self.session.observer.observe(vision=False, pid=pid)
-                app, site = obs.app, site_of(obs, self.session.target_title or "")
+                obs = self.session._read_front(pid)  # the window in front, which he means: not a pinned one
+                titles = self.session.windows.titles(pid)[:1] if self.session.windows is not None else []
+                app, site = obs.app, site_of(obs, titles[0] if titles else "")
             except Exception:  # noqa: BLE001 - an unreadable window: filed for every app
                 pass
         self._noted(app or "*", site, lesson, text, [], None)

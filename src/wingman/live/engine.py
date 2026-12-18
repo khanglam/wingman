@@ -274,6 +274,8 @@ class Engine(Inputs, FramesLoop, LooksLoop, TaskSession, WorkingWindowParts, Pla
         self._reply_executed = 0
         self._fresh_read: tuple[Read, float] | None = None  # a read just made for the instant check
         self.pixels = pixels
+        if desktop is not None and hasattr(pixels, "pinned"):  # skills' pixels: the working window by number only
+            pixels.pinned = lambda pid: None if self.working.withheld else self.working.number_for(pid)
         self.uncover = uncover
         self._last_app = ""
         self.task_no = 0

@@ -1265,3 +1265,88 @@ def test_a_new_window_asked_for_is_waited_for_until_it_shows(tmp_path):
     desk.windows = windows
     run(sess, "Open TextEdit and write a note")
     assert sess.working.number == 2 and not sess.control.paused.is_set()
+
+
+def test_nothing_is_captured_while_no_window_is_pinned_never_the_apps_front_window(tmp_path, monkeypatch):
+    """F15: with a desktop, a capture of the target app with nothing pinned, or while withheld, is None; the app's
+    front window (his) is never the fallback."""
+    from wingman.live import screen_stream
+
+    monkeypatch.setattr(screen_stream, "grab_app_window", lambda pid: (_ for _ in ()).throw(AssertionError("front")))
+    sess, brain, logs, app = _textedit(tmp_path, [])
+    app.execute = lambda action, point, pid=None, ref=None: None  # no window of its own can be made: withheld
+    run(sess, "Open TextEdit and write a note")
+    assert sess.working.withheld and sess._grab_window(app.pid) is None and sess.desktop.captured == []
+    assert "notes.txt" not in on_disk(tmp_path)  # his document's title is not written (R7)
+
+
+def test_skills_pixels_are_of_the_working_window_by_number_only(monkeypatch):
+    """F16: world.WindowPixelSource captured the app's first window; pinned, it captures the working window by its
+    number, and nothing when none is pinned."""
+    from wingman import pixels
+    from wingman.world import WindowPixelSource
+
+    made = []
+
+    class Fake:
+        def __init__(self, pid, follow=False, **kw):
+            self.pid, self.follow, self._wid = pid, follow, None
+            made.append(self)
+
+        def grab(self, region=None):
+            return ("frame of", self._wid)
+
+        def window(self):
+            return self._wid, (0, 0, 10, 10)
+
+    monkeypatch.setattr(pixels, "WindowPixels", Fake)
+    src = WindowPixelSource()
+    pinned = {7: 31}
+    src.pinned = pinned.get
+    assert src.grab(7) == ("frame of", 31) and made[-1].follow
+    pinned[7] = 32  # pinned again (a dialog it opened)
+    assert src.grab(7) == ("frame of", 32)
+    assert src.grab(8) is None and src.window(8) is None  # nothing pinned for that app: no capture at all
+
+
+def test_what_he_shows_it_is_read_from_the_window_he_is_in_and_becomes_the_working_window(tmp_path):
+    """F17: a demonstration is him pointing: it is read from the window he works in (not the task's pinned one),
+    and that window is the working window afterwards."""
+    app = Windows()
+    app.window(1, "Reaction", page=[("AXButton", "Start", "")])
+    app.window(2, "Shop", x=900, page=[("AXButton", "Buy", "")])
+    sess, brain, logs = session(tmp_path, [], app)
+    run(sess, "press Start on the reaction page")
+    sess.task_active = True
+    app.focus = 2  # he shows it how in the other window
+    probe = sess.demo._make_probe()
+    assert probe.read(app.pid).window == 2
+    sess.demo._carry_on(None)
+    assert sess.working.number == 2 and sess.target_title.startswith("Shop")
+
+
+def test_remember_files_the_lesson_for_the_window_in_front_not_the_last_tasks(tmp_path):
+    app = Windows(name="TextEdit", pid=9, browser=False)
+    app.window(1, "old.txt", page=[("AXTextArea", "", "")], kind="")
+    app.window(2, "plan.md", x=50, page=[("AXTextArea", "", "")], kind="")
+    sess, brain, logs = session(tmp_path, [], app)
+    run(sess, "add a line to this document")
+    sess._end_task("🛑 stopped for the test")
+    app.focus = 2
+    noted = []
+    sess.skills._noted = lambda app_, site, lesson, text, *a: noted.append((app_, site))
+    assert sess.skills.remember("remember to use headings")
+    assert noted == [("TextEdit", "*.md")] and app.reads[-1] == 2
+
+
+def test_his_page_is_taken_as_in_front_when_the_focused_window_cannot_be_told(tmp_path):
+    """Surviving mutant user_page_title_fallback: a setup's guard fails closed when the focused window cannot be
+    read."""
+    app = Windows()
+    app.window(1, "Inbox - Gmail", page=[("AXButton", "Compose", "")])
+    sess, brain, logs = session(tmp_path, [], app)
+    sess.target_pid = app.pid
+    sess.protect_user_pages()
+    assert sess._user_page_in_front() is True
+    sess.desktop.focused = lambda pid: (_ for _ in ()).throw(OSError("Accessibility did not answer"))
+    assert sess._user_page_in_front() is True

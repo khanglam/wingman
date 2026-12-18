@@ -314,23 +314,38 @@ class PixelGrid:
 
 
 class WindowPixelSource:
-    """Captures of an app's window (pixels.WindowPixels), one capturer per process."""
+    """Captures of an app's window (pixels.WindowPixels), one capturer per process. pinned(pid), when set (the live
+    engine with a desktop sets it): the task's working window number for that app, captured by that number only;
+    None (nothing pinned, or withheld): nothing is captured, never the app's front window."""
 
     def __init__(self):
         self._by_pid: dict = {}
+        self.pinned: Callable[[int], int | None] | None = None
 
     def _for(self, pid):
         from wingman.pixels import WindowPixels
 
+        if self.pinned is not None:
+            number = self.pinned(pid)
+            if number is None:
+                return None
+            have = self._by_pid.get(pid)
+            if have is None or not have.follow or have._wid != number:
+                have = WindowPixels(pid, follow=True)
+                have._wid = number  # that window and no other, whatever its title
+                self._by_pid[pid] = have
+            return have
         if pid not in self._by_pid:
             self._by_pid[pid] = WindowPixels(pid)
         return self._by_pid[pid]
 
     def grab(self, pid, region=None):
-        return None if pid is None else self._for(pid).grab(region)
+        px = None if pid is None else self._for(pid)
+        return None if px is None else px.grab(region)
 
     def window(self, pid):
-        found = None if pid is None else self._for(pid).window()
+        px = None if pid is None else self._for(pid)
+        found = None if px is None else px.window()
         return found[1] if found else None
 
 

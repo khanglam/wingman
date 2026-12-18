@@ -539,6 +539,26 @@ class PlaceParts:
         self.working.task_tab = (i, tab.ref)
         self.working.his_tabs = [(j, t.ref) for j, t in enumerate(tabs) if j != i]
 
+    def _point_at_front(self, why: str) -> None:
+        """He points at the window in front (he showed it how there): that window becomes the working window,
+        announced; one that cannot be told is not (R6)."""
+        self.aim()
+        pid = self.target_pid
+        number = self._focused(pid) if self.desktop is not None else None
+        if self.desktop is not None and number is None:
+            self._withhold_window(pid)
+            self._ask_for_a_window(f"I could not tell which {self._app_name() or 'app'} window you are in. Click it "
+                                   "and say resume.", "which window")
+            return
+        if number is not None:
+            self._adopt(number)
+        self._announce_target(why)
+
+    def _read_front(self, pid: int):
+        """A read of the app's focused window, not the pinned one: for what he points at by being there ("remember
+        ...", what he shows it)."""
+        return getattr(self.observer, "_inner", self.observer).observe(vision=False, pid=pid)
+
     # --- windows that appear during the task (R4)
 
     def _before_action(self, action) -> dict | None:

@@ -1274,7 +1274,7 @@ class Demonstration:
                 sess._notify({"event": "task_start", "request": said})
         sess.log(f"⌨️  {said}")
         if self.probe is None:
-            self.probe = MacProbe(sess.observer, sess.windows)
+            self.probe = self._make_probe()
         request = task.goal if self.task_running and task is not None else ""
         typed_at = getattr(sess.control, "last_typed", None)
         typed_before = typed_at is not None and time.monotonic() - typed_at < TYPED_BEFORE_S
@@ -1440,9 +1440,15 @@ class Demonstration:
             app, site = scope(steps)
             self.correcting = (sess.clock() + CORRECT_S, app, site, lines(steps), u.readback)
 
+    def _make_probe(self) -> "MacProbe":
+        """What it watches you in is the window you are in (you point at it by working there), not the task's pinned
+        working window: the session's observer without the pin."""
+        sess = self.session
+        return MacProbe(getattr(sess.observer, "_inner", sess.observer), sess.windows)
+
     def _carry_on(self, kept: tuple | None) -> None:
         """The task resumes from the screen as you left it, with your steps in its prompt, as after a take-over: the
-        runner forgets its last click and the target window is read and published again."""
+        runner forgets its last click, and the window you showed it in becomes its working window (published)."""
         sess = self.session
         task = sess.skills.task
         if kept is not None:
@@ -1457,7 +1463,8 @@ class Demonstration:
         sess.plan = sess.nudge = ""
         sess.skills.reset_ladder()
         sess.log("▶️  resuming" + sess._took_over_note())
-        sess._reestablish_target("you showed me how")  # you may have gone elsewhere: not its last click's doing
+        sess._forget_click()  # you may have gone elsewhere: not its last click's doing
+        sess._point_at_front("you showed me how")  # the window you showed it in is the one you meant
         sess._want_full = True
 
     def _correction(self, text: str) -> bool:
