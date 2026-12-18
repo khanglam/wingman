@@ -26,7 +26,7 @@ from PIL import Image
 
 from wingman.actions import POINTER_KINDS, Action
 from wingman.live.yours import NO_KEY_WINDOW
-from wingman.perception import Element, Geometry, Observation as Read
+from wingman.perception import TEXT_INPUT_ROLES, Element, Geometry, Observation as Read
 
 TAB_ROLES = {"AXRadioButton", "AXTab", "AXTabButton"}  # a browser's tabs (outside the page)
 KEY_KINDS = {"key", "type", "key_down", "key_up", "hold"}
@@ -795,8 +795,9 @@ class WorkingWindowParts:
             except Exception:  # noqa: BLE001 - nothing it can be masked from
                 return self._withhold(name, "cannot read the window it captures to black out password fields")
             after = self._grab_window(pid)
-            if after is None or tuple(after[1]) != tuple(shot[1]) or not _same_pixels(
-                    _print(shot[0]), after[0]):
+            risky = self._read_risky(pid, read)  # every read counts for the next (a field seen once is remembered)
+            if after is None or tuple(after[1]) != tuple(shot[1]) or (
+                    not _same_pixels(_print(shot[0]), after[0]) and risky):
                 return self._withhold(name, "the window changed while it was read, so a password field may be "
                                             "missed")
             shot = after
@@ -821,6 +822,22 @@ class WorkingWindowParts:
             self.log(f"🔒 this window shows no accessibility information, so no password field can be blacked out in "
                      f"what is sent to {name}")
         return Picture(img, geo, f"the {app} window", masked, read)
+
+    def _read_risky(self, pid: int, read: Read) -> bool:
+        """Pixels that changed between the read and the capture hide a password field only where there may be one:
+        the read (its page, not the browser's own bar), or the last read of this app's window, shows a text input, or
+        the read is incomplete. A complete
+        read with no text input (a canvas game repainting every frame) is not, and neither is anything once he chose
+        cloud_pictures "always"."""
+        page = read.elements[:read.content] if read.content is not None else read.elements  # not the address bar
+        inputs = any(e.role in TEXT_INPUT_ROLES or getattr(e, "masked", False) for e in page)
+        seen = getattr(self, "_inputs_seen", None)
+        if seen is None:
+            seen = self._inputs_seen = {}
+        before, seen[pid] = seen.get(pid, False), inputs
+        if getattr(self.s, "cloud_pictures", "ask") == "always":
+            return False
+        return inputs or before or bool(read.cut_short)
 
     def _mask_his_tabs(self, img, read: Read, geo: Geometry, box: tuple) -> str:
         """A window of his the task works in (he pointed at it) that holds tabs of his: the tab strip (the band from
