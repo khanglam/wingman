@@ -158,8 +158,15 @@ gating were on. Real cursor only after section 1 stage 3 is reviewed.
     potions have a keyboard key. Second: Maplelike (`gretagarbok.itch.io/maplelike`), keys 1/2/3 are potions.
     Lighter fallback: Castaway on archive.org under Ruffle (top-down; dying in the field ends the game).
   - [ ] Smoke-test the first pick in the dedicated browser profile
-  - [ ] These are young prototypes that may change: build the original home-made side-scroller as the lasting
-        regression target (exposes HP, kills, deaths to the harness, not to the model)
+  - [x] The lasting regression game is built and on main: Wickvale (`src/wingman/bench/pages/vale.*`, bench task
+        `vale`; README beside it). Four one-screen maps, two quests, ropes, tonics on Q and W, two telegraphed
+        attacks, a mini-boss; seeded and deterministic; hidden state for grading (HP, kills, faints, the HP at which
+        each tonic was drunk). Proven by scripted players under node, not yet by Wingman
+  - [ ] Wickvale with Wingman: can it see and play it; feel at real speed; keys in a focused tab. In a covered or
+        hidden window Chrome slows the game to about quarter speed
+  - [ ] Graded tasks, in order: accept the first quest; defeat five Snapbeetles without fainting; drink a tonic
+        below 30% HP every time; hand in quest 1; reach Ashmaw
+  - [ ] `vale` is in the default `wingman bench` list with a 15-minute limit; decide whether long tasks are opt-in
 
 ## 7. After that
 
