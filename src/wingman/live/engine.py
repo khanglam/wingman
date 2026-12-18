@@ -200,6 +200,8 @@ class Engine(Inputs, FramesLoop, LooksLoop, TaskSession):
         self.screen = screen
         self.observer = observer
         self.runner = runner
+        if runner.mode != "dry_run":  # cursor use, the same however the engine was started (panel, run, bench)
+            runner.mode = "background" if settings.cursor == "never" else "drive"
         self.control = control
         self._out = log
         self.log = self._log

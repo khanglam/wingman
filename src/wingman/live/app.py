@@ -66,7 +66,7 @@ def run_panel_app(s: Settings, model: str | None, dry_run: bool, confirm_flag: s
     chosen = model or (prefs.live_model if prefs.live_model in s.models else None) or s.live_model
     profile = s.profile(chosen)
 
-    mode = "dry_run" if dry_run else prefs.mode
+    mode = "dry_run" if dry_run or prefs.dry_run else "background" if s.cursor == "never" else "drive"  # s: prefs too
     marker_on = s.marker if prefs.show_marker is None else prefs.show_marker
 
     NSApplication.sharedApplication().setActivationPolicy_(NSApplicationActivationPolicyAccessory)
@@ -205,6 +205,7 @@ def run_panel_app(s: Settings, model: str | None, dry_run: bool, confirm_flag: s
         log(f"⚙️  speak replies: {'on' if on else 'off'}")
 
     def apply_mode() -> None:
+        s.cursor = prefs.cursor  # what Settings chose now wins over the config file
         new = "dry_run" if dry_run else prefs.mode
         runner.mode = new  # from the next action on, also mid-task
         panel.set_mode(new, locked=dry_run)

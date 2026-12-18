@@ -2,7 +2,8 @@
 Command-line flags still win for that run; a choice left unset (None) falls back to the config file.
 
 `user_settings` is how every entry point loads its settings (live, run, doctor, memory): the
-config file, then the models added and the roles chosen in Settings. Only the benchmark reads the config file alone.
+config file, then the models added and the roles chosen in Settings. Only the benchmark reads the config file alone,
+except cursor use: config.load_settings reads that choice for every entry point.
 
 API keys are never stored here: they are in the macOS Keychain (wingman.secrets)."""
 
@@ -12,9 +13,10 @@ import json
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
+from wingman.config import CURSOR_USE as CURSOR_CHOICES  # my cursor and keyboard: when nothing else works / never
+
 # Choices of removed features, still in older prefs.json files: ignored (kept in the file), and named by the doctor.
 RETIRED_PREFS = {"ui": "the slim pill interface", "show_transcript": "the pill's transcript"}
-CURSOR_CHOICES = ("fallback", "never")         # use my cursor and keyboard: when nothing else works / never
 ADVISOR_WHEN = ("auto", "ask", "never")
 ADVISOR_VIEW = ("screen", "window")
 

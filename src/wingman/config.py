@@ -22,6 +22,7 @@ KEY_PROVIDERS = {"ANTHROPIC_API_KEY": "anthropic", "OPENAI_API_KEY": "openai", "
 ADVISOR_WHEN = ("auto", "ask", "never")
 ADVISOR_VIEW = ("screen", "window")
 CONFIRM_MODES = ("risky", "all", "never")
+CURSOR_USE = ("fallback", "never")  # your cursor and keyboard: when nothing else works / never
 ROLES = ("reactive", "deliberate", "coder", "triage", "verify")
 LOCAL_HOSTS = ("localhost", "127.0.0.1", "::1")
 
@@ -244,6 +245,10 @@ class Settings:
     reactive_soft_per_hour: float = 0.50    # above this rate it sends fewer requests
     reactive_inspected_ok: list = field(default_factory=list)  # hosts you allowed although HTTPS is inspected
     reactive_max_age: float = 0.3       # s: in a timed phase, a reply whose frame is older than this is dropped
+    # Cursor use: "fallback" (your real cursor and keyboard when nothing else works) or "never" (Background mode).
+    # load_settings also takes Settings' choice from <home>/prefs.json; either one saying "never" means never. The
+    # engine puts its runner in that mode whatever started it (the panel, `wingman run`, the benchmark).
+    cursor: str = "fallback"
     home: Path = DEFAULT_HOME
     voice_model: str = "mlx-community/whisper-large-v3-turbo"
     models: dict[str, ModelProfile] = field(default_factory=dict)
@@ -284,6 +289,8 @@ class Settings:
             raise ValueError(f"advisor_when must be one of {ADVISOR_WHEN}, got {self.advisor_when!r}")
         if self.advisor_view not in ADVISOR_VIEW:
             raise ValueError(f"advisor_view must be one of {ADVISOR_VIEW}, got {self.advisor_view!r}")
+        if self.cursor not in CURSOR_USE:
+            raise ValueError(f"cursor must be one of {CURSOR_USE}, got {self.cursor!r}")
         if self.brain not in ("step", "fast"):
             raise ValueError(f"brain must be step or fast, got {self.brain!r}")
         if not 1 <= self.reactive_overlap <= 3:
@@ -300,6 +307,15 @@ RETIRED = {"practice_confirm_runs", "practice_margin", "score_from_screen", "ui"
 MODEL_SETTINGS = ("default_model", "live_model", "deliberate_model", "coder_model", "coder_deep_model", "triage_model",
                   "verify_model")
 RETIRED_PROVIDERS = {"mlx-omni"}  # the local audio-hearing brain (Qwen3-Omni through mlx-vlm)
+
+
+def _cursor_use(settings: Settings) -> str:
+    """Cursor use: "never" when the config file or Settings (prefs.json in the home) says never. Read here because
+    every way of loading settings comes through load_settings, the benchmark's config-file-only load included: a
+    choice that keeps his real cursor and keyboard out of it must not depend on how Wingman was started."""
+    from wingman.prefs import Prefs
+
+    return "never" if "never" in (settings.cursor, Prefs.load(settings.home).cursor) else settings.cursor
 
 
 def load_settings(path: Path | None = None) -> Settings:
@@ -340,6 +356,7 @@ def load_settings(path: Path | None = None) -> Settings:
             data.pop(attr)
     settings = Settings(**{k: v for k, v in data.items()})
     settings.home = Path(settings.home).expanduser()
+    settings.cursor = _cursor_use(settings)
     settings.models = {name: ModelProfile(name=name, **spec) for name, spec in raw_models.items()}
     settings.load_notes = notes
     settings.validate()

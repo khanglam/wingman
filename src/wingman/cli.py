@@ -296,7 +296,8 @@ def cmd_bench(args, make_agent=None, suite=None, log=print) -> int:
     from wingman.bench.tasks import TASKS, get_task
 
     # The config file alone, on purpose: a benchmark measures the configured models (and --model / --deliberate /
-    # --coder), not whatever is chosen in Settings at the time, so results stay comparable between runs.
+    # --coder), not whatever is chosen in Settings at the time, so results stay comparable between runs. Cursor use
+    # "Never" from Settings still holds (load_settings reads it): it is a safety choice, not a model.
     s = load_settings(args.config)
     if getattr(args, "passes", None) is not None:
         print(pass_report(Path(args.passes) if args.passes else newest_run(s.home / "runs")))
