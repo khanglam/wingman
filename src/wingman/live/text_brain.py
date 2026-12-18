@@ -330,8 +330,10 @@ class TextBrain:
                         r.refused_repeat = True
                         break  # the rest of this reply was written by the same plan
                     same = (item.kind, item.element, item.x, item.y, item.text, item.keys, item.app, item.url, item.dy)
-                    if same in done_here and (item.kind in IDEMPOTENT_KINDS or done_here[same] == state(view)):
+                    replaces = item.kind in IDEMPOTENT_KINDS and item.element is not None and not item.append
+                    if same in done_here and (replaces or done_here[same] == state(view)):
                         e.log(f"   (dropped a repeat in the same reply: {item.describe()})")
+                        e.recent.append(f"{item.describe()} -> not done: a repeat in the same reply")  # the check sees it
                         continue
                     ev = self._send("action", obs, action=item, raw=line, text=relabelled,
                                     first_token=checked_at)
@@ -543,7 +545,9 @@ DIALOG_NEW_ELEMENTS = 3
 STAYS_PUT = 4.0  # points: a target found again farther than this from where it was has moved
 INPUT_ROLES = {"AXTextField", "AXTextArea", "AXComboBox", "AXSearchField", "AXPopUpButton", "AXCheckBox",
                "AXRadioButton", "AXSlider"}
-IDEMPOTENT_KINDS = {"type", "select"}  # doing these twice with the same text changes nothing: a repeat is dropped
+# doing these twice to the same element with the same text changes nothing: a repeat is dropped (typing into the
+# focus or appending adds the text again: a second line of the same words is a real step)
+IDEMPOTENT_KINDS = {"type", "select"}
 
 
 def texts_of(el: Element) -> list[str]:
@@ -631,7 +635,10 @@ def by_label(item: Action, obs: Read) -> tuple[str, str]:
     if not item.label or item.kind not in POINTER_KINDS | {"type", "select", "adjust"}:
         return "", ""
     named = obs.element(item.element) if item.element is not None else None
-    hits = labelled(obs, item.label, item.kind) or by_role(obs, item.label, item.kind)
+    hits = labelled(obs, item.label, item.kind)
+    if not hits and (hits := by_role(obs, item.label, item.kind)) and item.kind == "type":
+        # a document named by its role ("TextArea"): writing in it adds lines, never replaces what is there
+        item.append = item.append or all(e.role == "AXTextArea" for e in hits)
     if named is not None and any(e.id == named.id for e in hits):
         return "", ""  # the number agrees with the label, or picks one of several that show it
     was = f'element {item.element} is "{(texts_of(named) or [""])[0][:40]}"' if named is not None else ""

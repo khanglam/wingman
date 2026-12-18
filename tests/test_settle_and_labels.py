@@ -417,3 +417,32 @@ def test_type_with_a_label_that_names_nothing_is_refused_among_two_inputs(tmp_pa
     run_until_idle(sess)
     assert 'no element shows "document body"' in brain.calls[1]["prompt"]
     assert all(e.value == "" for e in app.elements)
+
+
+class Document(FakeApp):
+    """A TextEdit document whose keyboard focus is its text area: keys typed without a target land there."""
+
+    def execute(self, action, point, pid=None, ref=None):
+        area = self.elements[0]
+        if action.kind == "type" and (ref is None or action.append):
+            area.value += action.text
+            ref = None
+        elif action.kind == "key" and action.keys == "enter":
+            area.value += "\n"
+        else:
+            return super().execute(action, point, pid, ref)
+        self.log.append((action.kind, None, action.text or action.keys))
+
+
+def test_the_same_line_typed_twice_in_one_reply_is_typed_twice(tmp_path):
+    for label in ("", "TextArea"):  # into the focus, and into the document named by its role
+        app = Document(name="TextEdit")
+        app.add("AXTextArea", "", "")
+        line = {"action": "type", "label": label, "text": "same words"}
+        sess, _, logs = live_session(tmp_path / (label or "focus"),
+                                     [[line, {"action": "key", "keys": "enter"}, line],
+                                      [{"action": "done", "summary": "x", "success": False}]], app)
+        sess.submit_text("write a two-line note saying same words")
+        run_until_idle(sess)
+        assert app.elements[0].value == "same words\nsame words", label
+        assert not any("dropped a repeat" in line for line in logs)
