@@ -77,6 +77,13 @@ reviewed (spend, closing models and wording come after):
       changes the shape: front window only on positive evidence, otherwise ask one question; follow-ups keep their
       place; a change to a window of his that was not pointed at is confirmed first, whatever the wording; windows
       and tabs he opens during a task are his; cloud pictures of adopted windows need his say per app
+- [~] Fourth review (2026-12-18, 41 mutations, ~200 requests): not mergeable. The write confirmation was switched
+      off by the same word rules it backs up ("Open TextEdit and write hello from here" typed into his document
+      with no question); "continue" as an answer adopted his window, even after he said no; scripts' held keys
+      skipped the gate; hosted Reactive frames skipped the cloud rule; it would ask on 25 to 35% of first requests.
+      Fourth round: the exemption comes only from acts (his choice, "watch me", a harness pin, an exact named
+      window), the gate is strict and fails closed, and in return the front window becomes the default for
+      requests that make nothing, so he is asked far less
 - [~] One working window per task, pinned by window number: the Planner reads and captures that window, not
       whichever is focused (review: with a hosted Planner, clicking over to another window of the same app sent
       that window, e.g. mail, to the cloud)
