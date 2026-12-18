@@ -587,9 +587,14 @@ class MacExecutor:
 
             browsers = MacBrowsers()
         self.browsers = browsers
+        self.task_browser: int | None = None  # the browser process the task's pages went to (open_url)
         self.last_outcome: Outcome | None = None
         self._key_pid: int | None = None  # raw key()/type_text(): send keystrokes to this process directly
         self._key_targets: dict[int, Target] = {}
+
+    def forget_task(self) -> None:
+        """The task ended: its browser is not the next task's."""
+        self.task_browser = None
 
     def set_foreground_hooks(self, enter, exit) -> None:
         """enter() / exit() around every action that uses the real cursor or keyboard (lanes.Driver)."""
@@ -616,7 +621,11 @@ class MacExecutor:
         elif k == "open_url":  # in the task's browser process when it has one, and only where a window shows it
             from wingman.browsers import open_in
 
-            receiver, win, how = open_in(self.browsers, action.url or "", pid, self.driver.background_only)
+            # the task's browser: the app it works in, else the browser its earlier pages went to in this task
+            browser = pid if pid is not None and self.browsers.is_browser(pid) else self.task_browser
+            receiver, win, how = open_in(self.browsers, action.url or "", browser, self.driver.background_only)
+            if receiver is not None and self.browsers.is_browser(receiver):
+                self.task_browser = receiver
             self.last_outcome = Opened(True, k, how, BACKGROUND, receiver=receiver,
                                        window=win.title if win else "", number=win.number if win else None,
                                        address=win.address if win else "")

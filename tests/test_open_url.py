@@ -189,7 +189,7 @@ def test_a_browser_that_starts_with_its_windows_restored_is_not_taken_on_its_add
 
     browsers.open = launch
     tick, sleep = clock()
-    with pytest.raises(RuntimeError, match="no new tab or window showed it"):
+    with pytest.raises(RuntimeError, match="could not tell which of its tabs or windows is new, so I am not working"):
         open_in(browsers, "https://example.com", None, background=True, clock=tick, sleep=sleep)
 
 
@@ -261,3 +261,81 @@ def test_an_address_handed_to_another_app_leaves_the_task_where_it_was_and_says_
     run_until_idle(sess)
     assert sess.target_pid == HIS
     assert any("(handed mailto:a@b.c to Mail; no new window of it was seen: still working in" in l for l in logs)
+
+
+def test_a_browser_started_for_the_page_with_one_window_and_one_tab_showing_it_is_used():
+    browsers = FakeBrowsers({}, browsers=(HIS,))
+    browsers.handlers = lambda url: [HIS] if HIS in browsers.windows else []
+
+    def launch(url, background):
+        browsers.windows[HIS] = [browsers._win("Example Domain", "https://example.com/")]
+
+    browsers.open = launch
+    tick, sleep = clock()
+    pid, win, _ = open_in(browsers, "https://example.com", None, background=True, clock=tick, sleep=sleep)
+    assert (pid, win.title) == (HIS, "Example Domain")
+
+
+def test_from_an_app_that_is_not_a_browser_the_page_opens_in_a_new_tab_and_the_task_goes_only_there(tmp_path):
+    """The task works in TextEdit: the page goes through `open` to whichever browser macOS chose, his. The task may
+    work only in the tab the action made, verified new; when that cannot be told (a window whose number cannot be
+    read), the action fails with one plain line and the task does not move (UAT review, item 2). The browser its
+    page went to is the task's browser for its later pages, even after it moved on to another app."""
+    EDITOR = 42
+    browsers = FakeBrowsers({HIS: [["Example Domain", "https://example.com/"]]}, browsers=(HIS,))
+    ex = MacExecutor(backend=FakeBackend(), browsers=browsers)
+    ex.driver.background_only = True
+    runner = ActionRunner(ex, lambda d, r: True, "never", None, lambda line: None)
+    editor = Observation("TextEdit", [Element(1, "AXTextArea", "", "", 0, 0, 10, 10)], pid=EDITOR)
+    assert runner.run(Action("open_url", url="example.com"), editor) == "ok"
+    outcome = runner.last[2]
+    assert browsers.opened == [("https://example.com", True)] and browsers.sent == []
+    assert (outcome.receiver, outcome.number) == (HIS, browsers.windows[HIS][0]["number"])
+    assert outcome.address == "https://example.com" and browsers.windows[HIS][0]["tabs"] == 2
+    assert runner.run(Action("open_url", url="example.org"), editor) == "ok"  # back in TextEdit: the same browser
+    assert browsers.sent == [(HIS, "https://example.org")] and len(browsers.opened) == 1
+    ex.forget_task()  # the next task starts without one
+    assert runner.run(Action("open_url", url="example.net"), editor) == "ok"
+    assert len(browsers.opened) == 2
+
+    browsers = FakeBrowsers({HIS: [["his thread", "https://reddit.com/"]]}, browsers=(HIS,))
+    real_shown = browsers.shown
+    browsers.shown = lambda pid: [w._replace(number=None) for w in real_shown(pid)]  # numbers cannot be read
+    tick, sleep = clock()
+    with pytest.raises(RuntimeError, match="could not tell which of its tabs or windows is new"):
+        open_in(browsers, "example.com", None, True, clock=tick, sleep=sleep)
+
+
+def test_a_page_that_could_not_be_placed_leaves_the_task_where_it_was_and_the_task_end_forgets_its_browser(tmp_path):
+    from fakes import FakeApp, live_session, run_until_idle
+
+    class Editor(FakeApp):
+        forgot = 0
+
+        def execute(self, action, point, pid=None, ref=None):
+            if action.kind == "open_url":
+                raise RuntimeError("opened https://example.com in Safari, but I could not tell which of its tabs or "
+                                   "windows is new, so I am not working in any of them")
+            return super().execute(action, point, pid, ref)
+
+        def forget_task(self):
+            self.forgot += 1
+
+    app = Editor(name="TextEdit", pid=42)
+    sess, brain, logs = live_session(tmp_path, [[{"action": "open_url", "url": "example.com"}],
+                                                [{"action": "done", "summary": "stopped"}]], app)
+    sess.submit_text("show me example.com")
+    run_until_idle(sess)
+    assert sess.target_pid == 42 and app.forgot == 1
+    assert any("could not tell which of its tabs or windows is new" in l for l in logs)
+
+
+@pytest.mark.parametrize("restored", [[("Example Domain", "https://example.com/", 3)],  # his tabs and the page's
+                                      [("his thread", "https://reddit.com/", 1)]])  # his one restored tab
+def test_a_browser_started_with_anything_but_one_window_of_one_tab_showing_the_page_is_not_used(restored):
+    browsers = FakeBrowsers({}, browsers=(HIS,))
+    browsers.handlers = lambda url: [HIS] if HIS in browsers.windows else []
+    browsers.open = lambda url, background: browsers.windows.__setitem__(HIS, [browsers._win(*w) for w in restored])
+    tick, sleep = clock()
+    with pytest.raises(RuntimeError, match="could not tell which"):
+        open_in(browsers, "https://example.com", None, background=True, clock=tick, sleep=sleep)

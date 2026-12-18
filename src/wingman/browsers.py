@@ -61,20 +61,24 @@ class Win(NamedTuple):
     tab: object = None  # the front tab's element (compared with ==), None when it cannot be read
 
 
-def new_windows(before: list[Win] | None, now: list[Win]) -> list[Win]:
-    """The windows in `now` that are new, or that show a new tab in front, since `before` (None: the process was not
-    running before, so nothing of it can be told apart from a restored session)."""
+def new_windows(before: list[Win] | None, now: list[Win], url: str = "") -> tuple[list[Win], bool]:
+    """(the windows in `now` that are new or show a new tab in front since `before`, whether some window could not be
+    told apart). before None: the process was not running before. Its windows may be his restored session, so only
+    one window with one tab, showing the site of `url`, counts as made by the action."""
     if before is None:
-        return []
+        if len(now) == 1 and now[0].tabs == 1 and now[0].number is not None and same_page(now[0].address, url):
+            return [now[0]], False
+        return [], bool(now)
     old = {w.number: w for w in before if w.number is not None}
-    out = []
+    out, unclear = [], False
     for w in now:
         if w.number is None:
-            continue  # cannot tell whether it is new
+            unclear = True  # cannot tell whether it is new
+            continue
         b = old.get(w.number)
         if b is None or (w.tabs > b.tabs and w.tab is not None and w.tab != b.tab):
             out.append(w)
-    return out
+    return out, unclear
 
 
 def _code(s: str) -> int:
@@ -183,7 +187,11 @@ def open_in(browsers, url: str, pid: int | None, background: bool, clock: Callab
     deadline = clock() + timeout
     while True:
         late = clock() >= deadline
-        found = [(p, w) for p in candidates() for w in new_windows(before.get(p), browsers.shown(p))]
+        found, unclear = [], False
+        for p in candidates():
+            new, unsure = new_windows(before.get(p), browsers.shown(p), url)
+            found += [(p, w) for w in new]
+            unclear = unclear or unsure
         if found:
             p, w = next(((p, w) for p, w in found if same_page(w.address, url)), found[0])
             if w.address or late or not web:  # a new tab's address may take a moment to be readable
@@ -191,6 +199,9 @@ def open_in(browsers, url: str, pid: int | None, background: bool, clock: Callab
         if late:
             if not web and not found:
                 return None, None, f"handed {url} to {_app_words(candidates())}; no new window of it was seen"
+            if unclear:  # one plain line; the task stays where it was
+                raise RuntimeError(f"{how} {url} in {_app_words(candidates())}, but I could not tell which of its "
+                                   "tabs or windows is new, so I am not working in any of them")
             raise RuntimeError(f"{how} {url}, but no new tab or window showed it within {timeout:.0f}s")
         sleep(0.2)
 

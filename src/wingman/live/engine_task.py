@@ -564,6 +564,9 @@ class TaskSession:
         self.runner.release_keys()
         self._forget_click()
         self.pin_task_window(None)
+        forget = getattr(getattr(self.runner, "executor", None), "forget_task", None)
+        if callable(forget):
+            forget()  # the browser its pages went to belongs to this task only
         if self.keep_awake is not None:
             self.keep_awake.release()
         self._paused_at = None
