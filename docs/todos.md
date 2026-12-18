@@ -62,13 +62,24 @@ Stage 1, the engine replaces the old loop:
       bench uses the wrong model attribute; Back can be pressed with no decision after a task ends; event ids not
       thread-safe and unpaired action events; a masking race; tests reaching the real system; the draft file
 - [x] Fresh read of the fix commits (2026-12-18): seven of eight sound, each new test fails without its fix
-- [~] Held for one gap: when "watch me" ends mid-task the remembered click is kept, so Back can be pressed on a page
-      he went to (`demonstration.py` `_carry_on`). Also the same bug shape on the instant path and in saved skills
-      after a human check. Then merge to local main
+- [x] The held gap and the related endings fixed and reviewed (2026-12-18): one ending per task on every path
+- [~] Last blocker before the merge: the guard armed for every task refuses ordinary Chrome tasks (any tab click
+      with two windows; every action on a title collision) and protects nothing with one window and many tabs.
+      The every-task arming comes back out; then merge to local main, with the local Planner's check-line prefill
 - [ ] Re-check the old-loop bugs against the engine: B1, B4, B5, B9, and the three in handoff section 6 (passes that
       think and do nothing, a missing screenshot costing a pass, losing the target window after he takes over)
 
-Stage 2, the S1 review items (safety and privacy part in progress; spend, closing models and wording after):
+Stage 2, the S1 review items. No hosted model sees a real screenshot until the working-window items are done and
+reviewed (spend, closing models and wording come after):
+- [~] One working window per task, pinned by window number: the Planner reads and captures that window, not
+      whichever is focused (review: with a hosted Planner, clicking over to another window of the same app sent
+      that window, e.g. mail, to the cloud)
+- [~] The guard rebuilt on identity: his other windows by number, his start-time tabs by title, except a tab he
+      names and tabs the task opened; never a refusal on a title collision
+- [~] One function for every picture that leaves the Mac, decided by where the receiving model runs: also the
+      advisor (its default view is the whole main display), the long-task tracker and "track X too"
+- [~] Cloud detection fails closed (today a renamed Ollama cloud model counts as local)
+- [~] Mask boxes from a read taken with the capture; a password field never dropped by an element cap
 - [ ] Cloud frames: none sent while he is typing or a secure field is active; fields read from the captured window;
       say when nothing can be masked
 - [ ] Guard on his pages armed for every task (review: for the Reactive Model it is armed but never fires, because
