@@ -320,6 +320,7 @@ class LooksLoop:
                    "working"
             self.log(f"   ({note})")
             self.recent.append(f"(not run) {note}")
+            self.skills.not_clean("later actions were dropped")
         self._consume_inputs()
         executed = r.executed
         if r.done or self._interrupted():

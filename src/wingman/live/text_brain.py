@@ -327,12 +327,14 @@ class TextBrain:
                             continue
                     repeat = e.refuse_repeat(item, read)  # the same action changed nothing twice: not a third time
                     if repeat:
+                        e.skills.not_clean("a repeated action was refused")
                         r.refused_repeat = True
                         break  # the rest of this reply was written by the same plan
                     same = (item.kind, item.element, item.x, item.y, item.text, item.keys, item.app, item.url, item.dy)
                     replaces = item.kind in IDEMPOTENT_KINDS and item.element is not None and not item.append
                     if same in done_here and (replaces or done_here[same] == state(view)):
                         e.log(f"   (dropped a repeat in the same reply: {item.describe()})")
+                        e.skills.not_clean("a repeat in the same reply was dropped")
                         e.recent.append(f"{item.describe()} -> not done: a repeat in the same reply")  # the check sees it
                         continue
                     ev = self._send("action", obs, action=item, raw=line, text=relabelled,

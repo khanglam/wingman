@@ -371,6 +371,17 @@ class SkillStore:
         return skill
 
     @_locked
+    def disable(self, name: str) -> Skill | None:
+        """A replay the result check found not done: the skill is not offered again until it is learned again."""
+        skill = self.get(name)
+        if skill is None:
+            return None
+        skill.fail_streak = max(skill.fail_streak, DISABLE_AFTER)
+        skill.updated = time.time()
+        self._write(skill)
+        return skill
+
+    @_locked
     def rewrite(self, name: str, code: str, needs: list | None = None) -> Skill | None:
         """A repaired routine replaces the skill's code as a new version. needs: what the new code looks for and was
         seen on screen (else it is read off the code when it replays)."""

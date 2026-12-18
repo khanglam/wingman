@@ -686,7 +686,10 @@ class SkillDriver:
         task.method = "step"
         task.candidate = None  # the brain acted on its own: whatever finishes the task now, it is not the routine
         self._trace(task, action, obs, outcome)
-        if not succeeded(outcome) or action.kind == "wait":
+        if not succeeded(outcome):
+            task.unclean = task.unclean or "an action was not done"
+            return
+        if action.kind == "wait":
             return
         target, _, _ = resolve(action, obs)
         if action.targets_screen and target is None:
@@ -698,6 +701,11 @@ class SkillDriver:
         task.batch.append(step)
         if len(task.steps) + len(task.batch) > MACRO_MAX_STEPS:  # too long to be a macro: stop recording
             task.learnable, task.steps, task.batch = False, [], []
+
+    def not_clean(self, why: str) -> None:
+        """Something went wrong along the way (an action dropped or refused): no macro is saved from this run."""
+        if self.task is not None:
+            self.task.unclean = self.task.unclean or why
 
     @staticmethod
     def _redo(task: Task, action: Action, target, step: dict) -> str:
@@ -826,7 +834,10 @@ class SkillDriver:
         verdict = self.verify(f"the skill {skill.name} did it", task.activity)
         if verdict["complete"]:
             self.session._end_task(f"✅ {verdict['evidence'] or 'done by ' + skill.name}")
-        else:
+        else:  # replayed and not done: failed, and not offered again for this request
+            task.skill_runs[skill.name][0] = False
+            if self.skills is not None and self.skills.disable(skill.name) is not None:
+                self.session.log(f"⚠️  skill {skill.name} did not do it: not offered again until it is learned again")
             self.advise(verdict["missing"])
 
     def fast_ready(self) -> bool:
@@ -967,6 +978,8 @@ class SkillDriver:
             return {"complete": True, "evidence": "", "missing": ""}
         task.verdict = verdict
         task.verified = verdict["complete"]
+        if not verdict["complete"]:
+            task.unclean = task.unclean or "the result check said not done along the way"
         sess.record_event({"event": "verdict", "claim": claim, **verdict, "thinking": thinking_of(self.verifier)})
         said = f"confirmed: {verdict['evidence']}" if verdict["complete"] else f"not done yet: {verdict['missing']}"
         sess.detail(f"🔎 {said}")

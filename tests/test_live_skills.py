@@ -315,6 +315,50 @@ def test_a_run_that_worked_is_saved_as_a_macro_and_replayed_next_time(tmp_path):
     assert SkillStore(tmp_path).get("make_note").successes == 1
 
 
+def test_a_run_with_an_action_that_failed_along_the_way_is_not_saved_as_a_skill(tmp_path):
+    app = note_app()
+
+    def broken(a, action):
+        raise RuntimeError("the button is broken")
+
+    app.add("AXButton", "Help", handler=broken)
+
+    def deliberate_reply(system, text):
+        if "really finished" in system:
+            return '{"complete": true, "evidence": "the editor shows the title", "missing": ""}'
+        if "reusable skill" in system:
+            return '{"reusable": true, "name": "make_note", "description": "Create a note", "params": {"title": "x"}}'
+        return '{"lessons": []}'
+
+    sess, brain, logs = live_session(tmp_path, [
+        [{"action": "click", "label": "Help"}],
+        [{"action": "click", "label": "New Note"}],
+        [{"action": "type", "text": "x", "label": "Title"}],
+        [COMPLETE]], app, deliberate=FakeModel(deliberate_reply, name="deliberate"))
+    sess.submit_text("make a note called x")
+    run_until_idle(sess)
+    assert app.log[0][:2] == ("click", "Help") and scores(tmp_path)[0]["success"] is True
+    assert SkillStore(tmp_path).all() == [] and not any("saved skill" in l for l in logs)
+
+
+def test_a_replayed_skill_the_result_check_finds_not_done_is_not_offered_again(tmp_path):
+    app = note_app()
+    SkillStore(tmp_path).save(NOTE_MACRO)
+
+    def deliberate_reply(system, text):
+        if "really finished" in system:
+            return '{"complete": false, "evidence": "", "missing": "the note has one line, not two"}'
+        return '{"lessons": []}'
+
+    sess, brain, logs = live_session(tmp_path, [], app, deliberate=FakeModel(deliberate_reply, name="deliberate"))
+    sess.submit_text("make a note titled groceries")
+    run_until_idle(sess)
+    assert app.log[:2] == [("click", "New Note", None), ("type", "Title", "groceries")]  # replayed once
+    store = SkillStore(tmp_path)
+    assert not store.get("make_note").enabled and store.exact("make a note titled groceries") is None
+    assert any("make_note did not do it" in l for l in logs)
+
+
 def test_steps_that_changed_nothing_are_not_recorded(tmp_path):
     app = note_app()
     sess, brain, logs = live_session(tmp_path, [
