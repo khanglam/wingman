@@ -76,7 +76,7 @@ def clock():
 def test_a_bare_address_gets_https_and_sites_match_across_www_and_redirects():
     assert with_scheme("humanbenchmark.com/tests/reactiontime") == "https://humanbenchmark.com/tests/reactiontime"
     assert with_scheme(" example.com ") == "https://example.com"
-    assert with_scheme("localhost:8080/x") == "https://localhost:8080/x"
+    assert with_scheme("localhost:8080/x") == "http://localhost:8080/x"
     assert with_scheme("http://a.b/c") == "http://a.b/c" and with_scheme("about:blank") == "about:blank"
     assert same_page("https://www.example.com/", "https://example.com")
     assert same_page("https://m.example.com/x?y", "https://example.com/z")
@@ -339,3 +339,34 @@ def test_a_browser_started_with_anything_but_one_window_of_one_tab_showing_the_p
     tick, sleep = clock()
     with pytest.raises(RuntimeError, match="could not tell which"):
         open_in(browsers, "https://example.com", None, background=True, clock=tick, sleep=sleep)
+
+
+def test_this_mac_private_addresses_and_dev_servers_get_http_and_a_bare_word_is_not_an_address():
+    """localhost:3000 became https://localhost:3000 (a dev server serves http), and "reddit" became https://reddit
+    (UAT review, item 8)."""
+    for given, wanted in (("localhost:3000", "http://localhost:3000"), ("127.0.0.1:8000/x", "http://127.0.0.1:8000/x"),
+                          ("10.0.0.5:8080", "http://10.0.0.5:8080"), ("192.168.1.20/admin", "http://192.168.1.20/admin"),
+                          ("172.20.0.3", "http://172.20.0.3"), ("printer.local/x", "http://printer.local/x"),
+                          ("[::1]:8080/", "http://[::1]:8080/"), ("devbox:8080", "http://devbox:8080"),
+                          ("localhost", "http://localhost"), ("example.com:8443/a", "https://example.com:8443/a"),
+                          ("8.8.8.8", "https://8.8.8.8"), ("chrome://settings", "chrome://settings")):
+        assert with_scheme(given) == wanted, given
+    for word in ("reddit", "calculator", "/tmp"):
+        with pytest.raises(ValueError, match="is not a web address"):
+            with_scheme(word)
+
+
+def test_a_page_inside_the_browser_goes_to_the_tasks_browser_and_never_through_open():
+    for page in ("chrome://settings", "about:blank"):
+        browsers = FakeBrowsers({TEST: [["Example Domain", "https://example.com/"]]})
+        tick, sleep = clock()
+        pid, win, how = open_in(browsers, page, TEST, background=True, clock=tick, sleep=sleep)
+        assert browsers.sent == [(TEST, page)] and browsers.opened == [] and (pid, win.address) == (TEST, page)
+        browsers = FakeBrowsers({TEST: [["Example Domain", "https://example.com/"]]})
+        with pytest.raises(RuntimeError, match="is a page inside a browser: it opens only in the task's browser"):
+            open_in(browsers, page, None, background=True, clock=tick, sleep=sleep)
+        assert browsers.opened == []
+    browsers = FakeBrowsers({TEST: [["Example Domain", "https://example.com/"]]})
+    browsers._new_tab = lambda pid, url: None
+    with pytest.raises(RuntimeError, match="no new tab or window showed it"):  # not "handed to" another app
+        open_in(browsers, "about:blank", TEST, background=True, clock=tick, sleep=sleep)

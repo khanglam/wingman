@@ -28,11 +28,49 @@ SEND_TIMEOUT = 60.0  # s: the first send waits while macOS asks him whether Wing
 EVENT_NOT_PERMITTED = -1743  # errAEEventNotPermitted: he said no (or the app's setting is off)
 
 
+# Pages inside a browser: only the browser itself opens them, `open` cannot (they go to the task's browser).
+BROWSER_PAGES = {"about", "chrome", "chrome-extension", "edge", "brave", "vivaldi", "opera", "arc", "view-source"}
+
+
 def with_scheme(url: str) -> str:
     """A web address with its scheme: "humanbenchmark.com/reaction" -> "https://humanbenchmark.com/reaction" (`open`
-    takes a bare one for a file path and fails)."""
+    takes a bare one for a file path and fails). This Mac, a private network address, a .local name, and a host with
+    a port and no dot (a dev server: "localhost:3000", "devbox:8080") get http://, which is what they serve. A bare
+    word that is none of these is not an address: ValueError."""
     url = url.strip()
-    return url if SCHEME.match(url) else f"https://{url.lstrip('/')}"
+    if SCHEME.match(url):
+        return url
+    bare = url.lstrip("/")
+    authority = re.split(r"[/?#]", bare, maxsplit=1)[0].rpartition("@")[2]
+    host, port = authority, ""
+    if authority.startswith("["):  # [::1]:8080
+        host, _, rest = authority[1:].partition("]")
+        port = rest.removeprefix(":")
+    elif authority.count(":") == 1:
+        host, port = authority.split(":")
+    host = host.lower().rstrip(".")
+    if _private(host) or (port and "." not in host):
+        return f"http://{bare}"
+    if "." not in host:
+        raise ValueError(f"{url!r} is not a web address: it has no domain (such as example.com) and is not this Mac")
+    return f"https://{bare}"
+
+
+def _private(host: str) -> bool:
+    """This Mac or a private network: localhost, a .local or .localhost name, a loopback, private or link-local IP."""
+    import ipaddress
+
+    if host == "localhost" or host.endswith((".localhost", ".local")):
+        return True
+    try:
+        ip = ipaddress.ip_address(host)
+    except ValueError:
+        return False
+    return ip.is_private or ip.is_loopback or ip.is_link_local
+
+
+def is_browser_page(url: str) -> bool:
+    return urlsplit(url).scheme.lower() in BROWSER_PAGES
 
 
 def is_web(url: str) -> bool:
@@ -174,8 +212,11 @@ def open_in(browsers, url: str, pid: int | None, background: bool, clock: Callab
     tab that was there before is never used. An address for another app (mailto:) that shows no new window is
     reported as handed to that app: (None, None, how)."""
     url = with_scheme(url)
-    web = is_web(url)
-    sent = pid is not None and web and browsers.is_browser(pid)
+    web, inside = is_web(url), is_browser_page(url)
+    sent = pid is not None and (web or inside) and browsers.is_browser(pid)
+    if inside and not sent:
+        raise RuntimeError(f"{url} is a page inside a browser: it opens only in the task's browser, and this task is "
+                           "not working in one")
     candidates = (lambda: [pid]) if sent else (lambda: browsers.handlers(url))
     before = {p: browsers.shown(p) for p in candidates()}
     if sent:
@@ -197,7 +238,7 @@ def open_in(browsers, url: str, pid: int | None, background: bool, clock: Callab
             if w.address or late or not web:  # a new tab's address may take a moment to be readable
                 return p, w, how
         if late:
-            if not web and not found:
+            if not (web or inside) and not found:
                 return None, None, f"handed {url} to {_app_words(candidates())}; no new window of it was seen"
             if unclear:  # one plain line; the task stays where it was
                 raise RuntimeError(f"{how} {url} in {_app_words(candidates())}, but I could not tell which of its "
