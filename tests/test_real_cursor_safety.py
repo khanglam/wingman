@@ -302,13 +302,28 @@ def test_a_press_dropped_because_he_took_the_cursor_back_is_counted_too():
     assert app.log == [] and st.drops == {"cursor": 1} and st.dropped_presses == 1
 
 
-def test_the_headless_run_reports_the_presses_dropped_during_it():
-    from wingman.live.headless import drops_since
+def test_the_headless_run_reports_the_presses_dropped_in_its_own_runs():
+    from wingman.live.headless import drops_of_runs
 
-    before = {"key": {"changed": 2}}
-    now = {"key": {"changed": 5, "old": 1}, "click_at": {"stale": 1}}
-    assert drops_since(before, now) == {"key": {"changed": 3, "old": 1}, "click_at": {"stale": 1}}
-    assert drops_since(now, now) == {}
+    by_run = {1: {"key": {"changed": 2}}, 3: {"key": {"changed": 3, "old": 1}}, 5: {"click_at": {"stale": 1}}}
+    assert drops_of_runs(by_run, after=2) == {"key": {"changed": 3, "old": 1}, "click_at": {"stale": 1}}
+    assert drops_of_runs(by_run, after=5) == {}
+
+
+def test_a_late_reply_to_an_earlier_run_counts_against_that_run_not_the_current_one():
+    from test_engine import _reply
+
+    e, app, logs, records = engine(ColourBrain())
+    now = time.monotonic()
+    go = Shot(page(GREEN, 200, 120), 0, 0, 200, 120, now - 0.1, 0)
+    st = _first_decision_state([go])
+    st.run = 3  # a later run (the next request) is running
+    late = _reply(st, go, 0.05)  # a press decided for run 1
+    e._handle(st, late, lambda w: False, False)
+    assert app.log == [] and st.drops == {} and st.dropped_presses == 0 and st.dropped_actions == {}
+    assert e.drops_by_run == {1: {"key": {"other run": 1}}}
+    [drop] = [r for r in records if r.get("event") == "reactive_drop"]
+    assert drop["run"] == 1 and drop["reason"] == "other run"
 
 
 def test_the_bench_puts_dropped_presses_next_to_false_starts(tmp_path):
@@ -442,6 +457,26 @@ def test_another_key_from_a_model_is_dropped_and_logged_once_and_the_set_key_sti
     reply.action = Action("key", keys="Space")  # the set key, however written
     e._handle(st, reply, lambda w: False, False)
     assert app.log == [("key", None, "Space")]
+
+
+def test_with_no_configured_key_only_the_key_the_model_was_offered_is_pressed_and_with_neither_none():
+    from test_engine import _reply
+
+    brain = ColourBrain()
+    brain.key = "return"  # the key its prompt offers
+    e, app, logs, records = engine(brain, knobs=Knobs(key=""))
+    assert e._set_key("return") and not e._set_key("space") and not e._set_key("cmd+q")
+    brain.key = ""
+    assert not e._set_key("return") and not e._set_key("space")  # no key for the task: none at all
+    now = time.monotonic()
+    go = Shot(page(GREEN, 200, 120), 0, 0, 200, 120, now - 0.1, 0)
+    st = _first_decision_state([go])
+    st.brain = brain
+    reply = _reply(st, go, 0.05)
+    reply.action = Action("key", keys="")  # "press" with nothing to press
+    e._handle(st, reply, lambda w: False, False)
+    assert app.log == [] and st.drops == {"not the set key": 1}
+    assert any("this task has no key set" in line for line in logs)
 
 
 def test_a_set_key_with_modifiers_matches_however_it_is_written_and_nothing_else():

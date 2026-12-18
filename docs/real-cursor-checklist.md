@@ -70,7 +70,8 @@ the operator has to make sure of.
   called (for the Planner side; nothing acts on it yet).
 - **Dropped presses are visible.** Each one is written as it happens: a `reactive_drop` record with the reason in
   run.jsonl, plus a line in agent.log. The end record has `dropped_presses` and `dropped_actions`, and the benches
-  report `dropped_presses` (the reaction task shows it next to `false_starts`).
+  report `dropped_presses` (the reaction task shows it next to `false_starts`). A late reply to an earlier run is
+  counted against the run it answered (its record names that run), never against the run or request now going.
 - **Keys go only to the watched window and the page it showed.** The focused window must have the watched window's
   number (the first one captured, pinned for the run, so a same-titled window brought forward never becomes it),
   and the words of its title (numbers, counters and marks left out) must be those of the title pinned for the run.
@@ -78,8 +79,9 @@ the operator has to make sure of.
   re-establishes and announces the target, and the next run pins its title. A counter or number changing in the
   title is the same page. A title that cannot be read gets no key. Without a window number, the title alone
   decides, said once per run. An unknown window gets no key.
-- **Only the configured key is pressed.** Any other key from a model is dropped ("not the set key"), logged once
-  per run and counted.
+- **Only the task's key is pressed.** That is the configured key (`reactive_key`); with none configured, the key
+  the Reactive model's prompt offers; with neither, no key at all. Any other key from a model, and a "press" with
+  nothing to press, is dropped ("not the set key"), logged once per run and counted.
 
 ## Not yet verified on a real machine
 

@@ -167,7 +167,7 @@ class HeadlessAgent:
         store = driver.skills
         before_skills = {s.name for s in store.all()} if store is not None else set()
         before, taken = driver.finished, sess.taken
-        drops_before = {k: dict(v) for k, v in getattr(sess, "drop_counts", {}).items()}
+        last_run = getattr(sess, "_run_no", 0)  # runs after this one are this request's
         started = self.clock()
         sess.submit_text(request)
         if not self._wait(lambda: sess.taken > taken, HANDOVER):  # never report a request nobody took up
@@ -186,7 +186,7 @@ class HeadlessAgent:
         score = driver.last_score if driver.finished > before else None
         after_skills = {s.name for s in store.all()} if store is not None else set()
         score = score or {}
-        dropped = drops_since(drops_before, getattr(sess, "drop_counts", {}))
+        dropped = drops_of_runs(getattr(sess, "drops_by_run", {}), after=last_run)
         return {
             "passes": score.get("passes", 0), "actions": score.get("actions", 0),
             "method": score.get("method", "none"), "skill": score.get("skill"),
@@ -224,14 +224,16 @@ class HeadlessAgent:
             time.sleep(self.poll)
         return True
 
-def drops_since(before: dict, now: dict) -> dict:
-    """A Reactive model's actions not acted on since `before` ({kind: {reason: n}}, Engine.drop_counts)."""
+def drops_of_runs(by_run: dict, after: int) -> dict:
+    """A Reactive model's actions not acted on in the runs numbered above `after` ({kind: {reason: n}}, from
+    Engine.drops_by_run): a late reply to an earlier request's run is counted there, never here."""
     out: dict = {}
-    for kind, reasons in now.items():
-        for why, n in reasons.items():
-            d = n - before.get(kind, {}).get(why, 0)
-            if d > 0:
-                out.setdefault(kind, {})[why] = d
+    for run, kinds in list(by_run.items()):
+        if run <= after:
+            continue
+        for kind, reasons in kinds.items():
+            for why, n in reasons.items():
+                out.setdefault(kind, {})[why] = out.get(kind, {}).get(why, 0) + n
     return out
 
 

@@ -312,40 +312,55 @@ class FramesLoop:
         if st.cursor_gone or self._cursor_back(st):  # input of yours since a click with your cursor: no more
             self._drop(st, event, entry, "cursor")
             return
-        if a.kind in ("key", "key_down", "key_up") and a.keys and not self._set_key(a.keys):
+        if a.kind in ("key", "key_down", "key_up") and not self._set_key(a.keys or self._task_key(st), st):
             self._drop(st, event, entry, "not the set key")  # enforced here, whatever a model or parser emits
             if not st.wrong_key_said:
                 st.wrong_key_said = True
-                self.log(f"⌨️  not pressing {a.keys}: this task's key is {self.k.key}")
+                key = self._task_key(st)
+                self.log(f"⌨️  not pressing {a.keys or 'a key'}: " +
+                         (f"this task's key is {key}" if key else "this task has no key set"))
             return
         self._act(st, a, event, entry)
 
-    def _set_key(self, keys: str) -> bool:
-        """`keys` is the task's configured key (the same key and modifiers however written). With no configured key
-        there is nothing to hold it to."""
-        if not self.k.key:
-            return True
+    def _task_key(self, st=None) -> str:
+        """The one key this task may press: the configured key, else the key the Reactive model's prompt offers
+        (its `key`); "" when neither says one: then no key at all."""
+        brain = (st.brain if st is not None else None) or self.reactive
+        return self.k.key or str(getattr(brain, "key", "") or "")
+
+    def _set_key(self, keys: str, st=None) -> bool:
+        """`keys` is the task's key (_task_key: the same key and modifiers however written). With no key for the
+        task, no key is."""
+        key = self._task_key(st)
+        if not key or not keys:
+            return False
         try:
-            return sorted_keys(keys) == sorted_keys(self.k.key)
+            return sorted_keys(keys) == sorted_keys(key)
         except ValueError:  # not a key at all: not the set key
             return False
 
     def _drop(self, st, event: BrainEvent, entry: dict | None, why: str) -> None:
         """A reply not acted on, counted by reason. A dropped action (a press, a click) is also written as it
         happens, a "reactive_drop" record with the reason (run log, panel) and a line in agent.log, and counted for
-        the bench (st.dropped_actions; self.drop_counts, by action kind then reason, across runs): a dropped press can hide a false start.
+        the bench (st.dropped_actions; self.drop_counts, by action kind then reason, across runs, and
+        self.drops_by_run, per run): a dropped press can hide a false start. A reply to an earlier run is counted
+        against the run it answered (drops_by_run), never in this run's counts.
         A dropped wait changes nothing and is only counted."""
         if entry is not None:
             entry["dropped"] = why
-        st.drops[why] = st.drops.get(why, 0) + 1
+        mine = event.obs.run == st.run  # a reply to an earlier run counts against that run, not this one
+        if mine:
+            st.drops[why] = st.drops.get(why, 0) + 1
         a = event.action
         if event.kind != "action" or a is None or a.kind == "wait" or event.invalid:
             return
-        st.dropped_actions[why] = st.dropped_actions.get(why, 0) + 1
-        if a.kind == "key":
-            st.dropped_presses += 1
-        kind = self.drop_counts.setdefault(a.kind, {})
-        kind[why] = kind.get(why, 0) + 1
+        if mine:
+            st.dropped_actions[why] = st.dropped_actions.get(why, 0) + 1
+            if a.kind == "key":
+                st.dropped_presses += 1
+        for counts in (self.drop_counts, self.drops_by_run.setdefault(event.obs.run, {})):
+            kind = counts.setdefault(a.kind, {})
+            kind[why] = kind.get(why, 0) + 1
         frame = event.obs.frame
         age = round((event.decided - frame.ts) * 1000) if frame is not None and event.decided else None
         self.record({"event": "reactive_drop", "reason": why, "action": a.kind, "keys": a.keys,
@@ -431,7 +446,7 @@ class FramesLoop:
         read = (st.elements.latest_read() if st.elements is not None else None) or Read(app=app, elements=[], pid=pid)
         frame = event.obs.frame
         kind = "click_at" if a.kind == "click" and a.element is None else a.kind
-        said = _said(a, self.k.key)
+        said = _said(a, self._task_key(st))
         aid = self.events.next_id()
         point = (a.x, a.y) if a.x is not None else None
         self.events(ev.ActionStart(id=aid, said=said, tool=a.kind, target="", point=point, model=brain.name,
@@ -446,7 +461,7 @@ class FramesLoop:
                 outcome = f"not done: {why}"
             else:
                 if a.kind == "key" and not a.keys:
-                    a.keys = self.k.key
+                    a.keys = self._task_key(st)
                 read.geometry = frame.geometry if frame is not None else None
                 outcome = self.runner.run(a, read)
                 entry["acting"], entry["acted"] = acting, self.clock()
