@@ -563,7 +563,7 @@ class Engine(Inputs, FramesLoop, LooksLoop, TaskSession):
         self.cancel.clear()  # set by the input that asked for this; anything newer is still queued
         brain = self.picked
         if brain is self.text:
-            self.run(self._goal, self.target_pid, brain=brain)
+            self._after_run(self.run(self._goal, self.target_pid, brain=brain))
             return
         self._want_full = False
         if self.target_pid is None:
@@ -578,11 +578,13 @@ class Engine(Inputs, FramesLoop, LooksLoop, TaskSession):
         except Exception as e:  # noqa: BLE001 - a brain that cannot start ends the task with the reason
             self._end_task(f"🛑 the reactive model could not start: {e}")
             return
-        self._after_reactive(why)
+        self._after_run(why)
 
-    def _after_reactive(self, why: str) -> None:
-        if why in ("paused", "new input", "stopped", "ended", "watching"):
-            return  # the pause, the new instruction or Esc Esc is handled by the next tick
+    def _after_run(self, why: str) -> None:
+        """Why a task's run stopped, for either brain: what the session does about it. A stop word of should_stop /
+        stop_when ends the task with it (left alone, the next tick would run again and stop at once, forever)."""
+        if why in ("idle", "paused", "new input", "stopped", "ended", "watching"):
+            return  # the next look, the pause, the new instruction or Esc Esc is handled by the next tick
         if why in ("budget", "cursor", "errors"):
             self.control.paused.set()  # paused with one plain line (already logged); resume carries on
             self._paused_announced = True

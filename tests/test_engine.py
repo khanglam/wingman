@@ -834,3 +834,19 @@ def test_a_frame_is_masked_and_judged_fresh_from_the_same_read(monkeypatch):
     for obs in brain.seen:  # every frame sent has the watched window's password field blacked out
         x, y = obs.frame.geometry.to_image(130, 70)
         assert obs.frame.image.getpixel((int(x), int(y))) == (0, 0, 0)
+
+
+def test_a_stop_word_from_stop_when_ends_a_text_brain_task_instead_of_spinning():
+    """stop_when (the bench's "page done") said during a text-brain task: the task ends with it, and no further look
+    is taken (before, run() returned it at once on every tick and the task never ended)."""
+    from test_live import session
+
+    sess, brain, ex, logs = session([[{"action": "key", "keys": "tab"}]] * 10)
+    sess.submit_text("write a letter")
+    sess.tick(0)
+    assert sess.task_active and len(brain.calls) == 1
+    sess.stop_when = lambda: "page done"
+    for _ in range(5):
+        sess.tick(0)
+    assert not sess.task_active and len(brain.calls) == 1
+    assert any("page done" in line for line in logs)
