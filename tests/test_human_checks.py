@@ -255,3 +255,12 @@ def test_after_you_take_over_and_navigate_resuming_never_presses_back():
     e.resume()
     _ticks(e, 2)
     assert "press cmd+[" not in ex.done
+
+
+def test_going_back_leaves_the_runners_record_of_the_last_action_as_it_was():
+    """runner.last feeds the no-effect verdict and the ActionEnd's lane: it stays the click's, not Back's."""
+    r, ex, _, _ = runner_with()
+    r.run(Action("click", element=16), page(el(16, "AXLink", "Sponsored")))
+    clicked = r.last
+    assert "I went Back" in r.notice(page(address="https://ads.example.net/landing"))
+    assert ex.done[-1] == "press cmd+[" and r.last is clicked

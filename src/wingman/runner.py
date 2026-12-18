@@ -204,7 +204,11 @@ class ActionRunner:
         guard on your own pages, confirmation), so undoing a click never does what an action could not."""
         if self._mode == "dry_run":
             return False
-        return succeeded(self.run(Action("key", keys=BACK_KEYS), obs))
+        last, typed = self.last, self._typed  # what the action being checked did stays its own (effect, ActionEnd)
+        try:
+            return succeeded(self.run(Action("key", keys=BACK_KEYS), obs))
+        finally:
+            self.last, self._typed = last, typed
 
     def _human_check(self, action: Action, target: Element | None, obs: Observation) -> str:
         frame = ""
