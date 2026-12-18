@@ -7,7 +7,7 @@ import sys
 import time
 from pathlib import Path
 
-from wingman.config import CONFIRM_MODES, Settings, load_settings
+from wingman.config import CONFIRM_MODES, MODEL_SETTINGS, Settings, load_settings
 
 
 def _common(p: argparse.ArgumentParser) -> None:
@@ -165,14 +165,18 @@ def cmd_doctor(args, probes=None) -> int:
 
 
 def models_report(s: Settings, reachable=None) -> str:
-    """Every model profile (* the default), what it is, and whether its provider answers."""
+    """Every model profile (* the default), what it is, and whether its provider answers. A cloud provider is
+    contacted only for a profile a role uses: a saved but unassigned cloud model is listed without a connection, so
+    the report never reaches a host he has not chosen to use."""
     if reachable is None:
         from wingman.models import check_reachable as reachable
+    in_use = {getattr(s, k) for k in MODEL_SETTINGS if getattr(s, k)}
     lines = ["", "models"]
     for name, p in sorted(s.models.items()):
         mark = "*" if name == s.default_model else " "
         kind = "vision" if p.vision else "text-only"
-        lines.append(f"{mark} {name:<12} {p.provider:<9} {p.model:<22} {kind:<9}  {reachable(p)}")
+        status = reachable(p) if p.local or name in in_use else "not checked (cloud, not used by a role)"
+        lines.append(f"{mark} {name:<12} {p.provider:<9} {p.model:<22} {kind:<9}  {status}")
     return "\n".join(lines)
 
 

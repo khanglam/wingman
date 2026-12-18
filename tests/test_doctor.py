@@ -163,3 +163,21 @@ def test_doctor_reports_retired_data_falls_back_and_never_exits(tmp_path, capsys
     assert code in (0, 1)  # judged on the checks, never a crash on the old data
     s = load_settings(config)
     assert (s.live_model, s.deliberate_model) == ("qwen4", "qwen4-think") and "omni" not in s.models
+
+
+def test_models_report_contacts_only_local_models_and_models_a_role_uses():
+    """A saved cloud model no role uses is listed without connecting to its provider."""
+    from dataclasses import replace
+
+    from wingman.cli import models_report
+    from wingman.config import ModelProfile, Settings
+
+    s = Settings()
+    s.models = dict(s.models)
+    s.models["idle-cloud"] = ModelProfile(name="idle-cloud", provider="openrouter", model="x/y", base_url="https://openrouter.ai/api/v1")
+    s.models["used-cloud"] = ModelProfile(name="used-cloud", provider="openai", model="gpt", base_url="https://api.openai.com/v1")
+    s = replace(s, advisor_model="", verify_model="used-cloud")
+    asked = []
+    out = models_report(s, reachable=lambda p: asked.append(p.model) or "ready")
+    assert "x/y" not in asked and "gpt" in asked
+    assert "not checked (cloud, not used by a role)" in out
