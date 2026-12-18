@@ -256,10 +256,27 @@ def test_another_processs_spend_is_read_again_before_a_call_is_admitted(tmp_path
     a = Spend(clock=lambda: now[0], path=path, hourly=0.5, soft=0.4, daily=10)
     b = Spend(clock=lambda: now[0], path=path, hourly=0.5, soft=0.4, daily=10)
     b.charge(Usage(input_tokens=500_000, output_tokens=0), profile=HOSTED)  # $0.50: the hour is spent
-    now[0] += spend.OTHERS_S + 1
-    with pytest.raises(CapReached) as got:
+    with pytest.raises(CapReached) as got:  # at once: the record changed, so it is read again before admitting
         a.admit(HOSTED, 10)
     assert got.value.cap == "hourly"
+
+
+def test_another_processs_calls_in_flight_count_against_the_cap(tmp_path):
+    path = tmp_path / "spend.json"
+    now = [1_000_000.0]
+    one = Spend(HOSTED).estimate(10, 100, HOSTED)  # what one call of HOSTED reserves
+    a = Spend(clock=lambda: now[0], path=path, hourly=one * 1.5, soft=one, daily=10)
+    b = Spend(clock=lambda: now[0], path=path, hourly=one * 1.5, soft=one, daily=10)
+    ticket = a.admit(HOSTED, 10)  # in flight in process a
+    assert json.loads(path.read_text())["runs"][a._run_id]["reserved"] == pytest.approx(one)
+    with pytest.raises(CapReached):
+        b.admit(HOSTED, 10)  # the two could pass the cap together
+    a.settle(ticket, None, answered=False)
+    b.admit(HOSTED, 10)  # the room is free again
+    # a process that died with a call in flight stops counting once its entry is old
+    c = Spend(clock=lambda: now[0], path=path, hourly=one * 1.5, soft=one, daily=10)
+    now[0] += spend.RESERVED_S + 1
+    c.admit(HOSTED, 10)
 
 
 @pytest.mark.parametrize("content", [

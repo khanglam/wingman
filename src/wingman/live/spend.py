@@ -48,7 +48,7 @@ START_OUTPUT_TOKENS = 16
 DEFAULT_PRICES = (15.0, 75.0)
 IMAGE_TOKENS = 1600         # an image whose size cannot be read: about a 1568 px screenshot
 FILE_NAME = "spend.json"
-OTHERS_S = 5.0              # another Wingman process's spend is read again this often before a call
+RESERVED_S = 600.0          # another process's calls in flight count this long after it last wrote (then: it died)
 BUCKET_S = 30.0             # the record keeps a run's last hour in buckets this long (a small file at 8 calls a second)
 HOURLY_CAP, SOFT_TARGET, DAILY_CAP = 5.00, 0.50, 10.00
 
@@ -132,7 +132,8 @@ class Spend:
         # last hour and their spend today. Each run keeps its own entry there (_save), so none is counted twice.
         self._others_hour: list[tuple[float, float]] = []
         self._others_day = 0.0
-        self._others_at = self.started
+        self._others_flight: list[tuple[float, float]] = []  # (as of, reserved): their calls in flight, per run
+        self._seen_sig = None        # the record as this process last read or wrote it (mtime, size)
         self._run_id = f"{os.getpid()}-{os.urandom(4).hex()}"
         self.broken = ""         # the line, when the record cannot be read: every hosted call is refused
         self._broken_sig = None
@@ -228,6 +229,7 @@ class Spend:
                 self._ids += 1
                 ticket = Ticket(self._ids, profile, role, input_tokens, amount)
                 self._reserved[ticket.id] = ticket
+                self._save(self.clock())  # other processes count this call's reservation too
         if line:
             self._tell("cap", line)
             raise refused
@@ -239,6 +241,7 @@ class Spend:
         if not answered:
             with self._lock:
                 self._reserved.pop(ticket.id, None)
+                self._save(self.clock())
             self._tell("spend")
             return 0.0
         return self._charge(usage, ticket.input_tokens, ticket.profile, ticket.role, ticket.id)
@@ -296,7 +299,7 @@ class Spend:
             b["estimated"] += estimated
             self._log.append((now, cost))
             self.own_day += cost
-            self._save(cost, now)
+            self._save(now)
             line, _ = self._blocked(0.0)
         self._tell("spend")
         if line:
@@ -356,7 +359,9 @@ class Spend:
         if off := self._off():
             return off, "off"
         hour, day = self.last_hour(), self.day_total
-        pending = self.reserved() + extra if extra else 0.0
+        now = self.clock()
+        flight = sum(r for at, r in self._others_flight if now - at <= RESERVED_S)  # a run that died stops counting
+        pending = self.reserved() + flight + extra if extra else 0.0
         if (hour + pending > self.hourly) if extra else hour >= self.hourly:
             near = "" if hour >= self.hourly else ", and the next call could pass it"
             return (f"⏸  Paused: hosted models reached the hourly cap ({money(self.hourly)}: {money(hour)} spent in "
@@ -450,6 +455,7 @@ class Spend:
         runs = data.get("runs") if isinstance(data, dict) else None
         if not isinstance(runs, dict):
             raise ValueError("it does not list Wingman's runs")
+        self._seen_sig = self._sig()
         for run in runs.values():
             if not isinstance(run, dict) or not isinstance(run.get("day"), str):
                 raise ValueError("a run in it does not say which day it is for")
@@ -459,14 +465,16 @@ class Spend:
             if not isinstance(hour, list) or not all(isinstance(x, list) and len(x) == 2 and all(map(amount, x))
                                                      for x in hour):
                 raise ValueError("a run's last hour in it is not a list of calls")
+            if not all(amount(run.get(k, 0)) for k in ("reserved", "at")):
+                raise ValueError("a run's calls in flight in it are not an amount of money")
         return data
 
     def _refresh_others(self) -> None:
-        """Before a call is admitted: what other Wingman processes spent, read again at most every OTHERS_S."""
+        """Just before a call is admitted: what other Wingman processes spent and have in flight, read again whenever
+        the record changed since this process last read or wrote it (a stat: cheap)."""
         now = self.clock()
-        if self.path is None or self.broken or now - self._others_at < OTHERS_S:
+        if self.path is None or self.broken or self._sig() == self._seen_sig:
             return
-        self._others_at = now
         try:
             self.path.stat()
             data = self._read_locked()
@@ -504,6 +512,8 @@ class Spend:
         self._others_hour = [(float(t), float(c)) for r in runs.values() for t, c in r.get("hour", [])
                              if now - t <= HOUR_S]
         self._others_day = sum(float(r["total"]) for r in runs.values() if r["day"] == today)
+        self._others_flight = [(float(r.get("at", 0)), float(r.get("reserved", 0))) for r in runs.values()
+                               if r.get("reserved")]
         # a run with nothing left in the last hour and from another day says nothing any more
         return {k: v for k, v in runs.items() if v["day"] == today or any(now - t <= HOUR_S for t, _ in v["hour"])}
 
@@ -554,10 +564,10 @@ class Spend:
             self._load()
         self._tell("spend")
 
-    def _save(self, cost: float, now: float) -> None:
+    def _save(self, now: float) -> None:
         """This run's entry in the record (its spend today, its calls in the last hour in BUCKET_S buckets, each
-        dated by its last call so it leaves the hour late, never early), written under a file lock beside the
-        other runs' entries, which are read again meanwhile."""
+        dated by its last call so it leaves the hour late, never early, and what its calls in flight reserve, as of
+        `at`), written under a file lock beside the other runs' entries, which are read again meanwhile."""
         if self.path is None or self.broken or self.read_only:
             return
         try:
@@ -573,10 +583,13 @@ class Spend:
                     b = buckets.setdefault(int(t // BUCKET_S), [t, 0.0])
                     b[0], b[1] = max(b[0], t), b[1] + c
                 runs[self._run_id] = {"day": self.day, "total": round(self.own_day, 8),
-                                      "hour": [[round(t, 3), round(c, 8)] for t, c in sorted(buckets.values())]}
+                                      "hour": [[round(t, 3), round(c, 8)] for t, c in sorted(buckets.values())],
+                                      "reserved": round(sum(t.amount for t in self._reserved.values()), 8),
+                                      "at": round(now, 3)}
                 tmp = self.path.with_name(self.path.name + ".tmp")
                 tmp.write_text(json.dumps({"runs": runs}), encoding="utf-8")
                 os.replace(tmp, self.path)
+                self._seen_sig = self._sig()
         except OSError as e:
             if not self._write_said:
                 self._write_said = True
