@@ -666,11 +666,6 @@ class MacExecutor:
 
     # --- background-lane extras ---
 
-    def press_element(self, ref) -> bool:
-        """Accessibility 'press': no pointer, no focus change, works with the app in the background. True if it
-        worked. The timeout stops a press that opens a modal dialog from blocking us."""
-        return self.backend.perform(ref, "AXPress")
-
     def key_down(self, keys: str, pid: int | None = None, ref=None) -> Outcome:
         """Hold a key (games). Released by key_up, release_all_keys, or automatically after lanes.MAX_HOLD_S."""
         return self.driver.key_down(self._key_target(pid, ref), keys)
@@ -892,6 +887,3 @@ class DryRunExecutor:
         where = f" at ({point[0]:.0f}, {point[1]:.0f}) pt" if point else ""
         self.log(f"   (dry run) would {action.describe()}{where}")
         return Outcome(True, action.kind, "dry_run", "")
-
-    def press_element(self, ref) -> bool:
-        return False

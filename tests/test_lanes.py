@@ -554,7 +554,7 @@ def test_window_frame_maps_points_to_pixels_at_2x():
     rgb[20:40, 100:120] = (255, 0, 0)
     f = WindowFrame(rgb, x=500, y=300, w=200, h=100, ts=0.0)
     assert f.scale == 2.0
-    assert f.to_pixel(555, 315) == (110, 30) and f.to_point(110, 30) == (555, 315)
+    assert f.to_pixel(555, 315) == (110, 30)
     assert f.pixel(555, 315) == (255, 0, 0) and f.pixel(501, 301) == (0, 0, 0)
     assert f.region(550, 310, 10, 10).shape == (20, 20, 3)
     assert close((234, 51, 35), (255, 0, 0), 60) and not close((0, 255, 0), (255, 0, 0))

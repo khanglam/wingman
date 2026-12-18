@@ -360,10 +360,6 @@ class WindowFrame:
         s = self.scale
         return int((px - self.x) * s), int((py - self.y) * s)
 
-    def to_point(self, ix: float, iy: float) -> tuple[float, float]:
-        s = self.scale
-        return self.x + ix / s, self.y + iy / s
-
     def pixel(self, px: float, py: float) -> tuple[int, int, int]:
         """Colour at a screen point."""
         ix, iy = self.to_pixel(px, py)
