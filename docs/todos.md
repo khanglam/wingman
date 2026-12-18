@@ -28,6 +28,13 @@ Reactive Model (fast, answers the current frame) · Planner Model (slow, goals, 
 - [x] Local qwen4 is out (`eval/results/2026-12-18-m5-planner-2/`): Ollama 0.40.13 refuses the pull (needs
       0.40.21), and the registry lists 36 GB of weights against 32 GB of memory. The handoff's "about 21 GB" does
       not match the current tag; unexplained
+- [!] The `qwen4:35b-a3b-q4_K_M` tag appears to have changed under us: the registry now shows a 56.4B model, 36 GB,
+      needing Ollama 0.40.21, where the M3 Max loaded 20.7 GiB. The code defaults (`config.py` qwen4, qwen4-think,
+      qwen4-code), the handoff's setup table and the 106 bar in `tests/test_decide.py` all point at that tag, so a
+      fresh install gets a different model or a refusal. The M3 Max's copy may be the only original left
+  - [!] Khang, on the M3 Max, before anything re-pulls it: record `ollama list` (the ID) and
+        `ollama show --modelfile qwen4:35b-a3b-q4_K_M`
+  - [ ] Pin the default by digest or an exact tag; mark the 106 bar as measured on the old weights
 - [ ] Local 30B check line: prefill the assistant turn with `{"check":` in the Ollama client for the live brain
       (measured 60 of 60 with usable replies, against 13 of 60 unchanged; about 0.4 to 0.7 s later first action).
       One-line wording `Line 1, always:` did as well, kept as the fallback where a server will not continue a turn
