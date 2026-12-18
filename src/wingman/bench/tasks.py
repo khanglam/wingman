@@ -199,6 +199,44 @@ def score_grind(reports: Reports) -> Score:
     }}
 
 
+VALE_MAPS = ("village", "meadow", "ledges", "hollow")  # vale.logic.js MAP_ORDER
+
+
+def _quest_done(reports: Reports, quest: int) -> bool:
+    return any(p.get("quest") == quest for p in payloads(reports, "quest_complete"))
+
+
+def score_vale(reports: Reports) -> Score:
+    """Wickvale, from the page's ground truth. Times are game time (the events' "t", ms of simulation, so `speed=`
+    does not change them) from the key press that left the title screen. Success: quest 1 handed in. Also kept:
+    kills by type, deaths, every red tonic's HP fraction when drunk (and the share drunk below 30 %), level,
+    maps reached, quest 2."""
+    starts = payloads(reports, "start")
+    t0 = float(starts[0].get("t") or 0) if starts else 0.0
+
+    def sim_s(kind: str, quest: int) -> float | None:
+        found = [p for p in payloads(reports, kind) if p.get("quest") == quest]
+        return round((float(found[0].get("t") or 0) - t0) / 1000, 3) if found else None
+
+    kills: dict[str, int] = {}
+    for p in payloads(reports, "kill"):
+        kills[str(p.get("monster"))] = kills.get(str(p.get("monster")), 0) + 1
+    reds = [p for p in payloads(reports, "potion") if p.get("kind") == "red"]
+    fractions = [round(float(p.get("hp_before") or 0) / float(p.get("max_hp") or 1), 3) for p in reds]
+    reached = ["village"] + [str(p.get("to")) for p in payloads(reports, "map")]
+    levels = [int(p.get("level") or 1) for p in payloads(reports, "level")]
+    return {"success": _quest_done(reports, 1), "metrics": {
+        "quest1_done": _quest_done(reports, 1), "quest2_done": _quest_done(reports, 2),
+        "accepted_quest1": sim_s("quest_accept", 1) is not None,
+        "sim_seconds_to_accept": sim_s("quest_accept", 1), "sim_seconds_to_quest1": sim_s("quest_complete", 1),
+        "kills": kills, "kills_total": sum(kills.values()), "deaths": len(of_type(reports, "death")),
+        "hits_taken": len(of_type(reports, "hit")), "potions_red": len(reds), "potion_hp_fractions": fractions,
+        "drank_below_30_share": round(sum(1 for f in fractions if f < 0.3) / len(fractions), 3) if fractions else None,
+        "level": max(levels, default=1), "maps_reached": [m for m in VALE_MAPS if m in reached],
+        "reached_boss": "hollow" in reached,
+    }}
+
+
 @dataclass(frozen=True)
 class Task:
     id: str
@@ -253,6 +291,12 @@ TASKS: dict[str, Task] = {t.id: t for t in (
          "travel, 5-6 shop).",
          60 * 30 + 180, score_grind, params={"minutes": "30"},
          key_metrics=("learning_ratio", "xp_per_min_last_third", "best_area_found", "bought_best_item")),
+    Task("vale", "vale.html",
+         "In the Chrome window titled \"Wingman bench: Wickvale\", play this game: press a key to start, talk to "
+         "Tamsin in the village, accept her quest, complete it and hand it in to her. Drink a red tonic (Q) when "
+         "your HP gets low. The start screen shows the controls.",
+         900, score_vale, lambda reports: _quest_done(reports, 1),
+         key_metrics=("sim_seconds_to_quest1", "deaths", "kills_total", "drank_below_30_share")),
     Task("calc", "", "In Calculator, work out {a} times {b} and leave the result on the display.", 120, None,
          expected=native.calc_expected, app="Calculator", setup=native.calc_setup, check=native.calc_check,
          teardown=native.calc_teardown, key_metrics=("abs_error",)),
