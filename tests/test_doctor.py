@@ -16,8 +16,9 @@ class FakeProbes:
                        "microphone": None, "chrome_automation": None, "ram": 64 * GB,
                        "ollama": ("0.40.21", {"qwen4:35b-a3b-q4_K_M": 24 * GB,
                                               "qwen3-vl:32b-instruct-q4_K_M": 21 * GB}),
-                       "keys": True}
+                       "keys": True, "saved": (), "inspected": {}, "whisper": None}
         self.values.update(kw)
+        self.handshakes = []
 
     def accessibility(self): return self.values["accessibility"]
     def screen_recording(self): return self.values["screen_recording"]
@@ -28,6 +29,14 @@ class FakeProbes:
     def ollama(self, base_url): return self.values["ollama"]
     def key_set(self, profile): return self.values["keys"]
     def ram_bytes(self): return self.values["ram"]
+    def key_saved(self, provider): return provider in self.values["saved"]
+    def whisper(self, model): return self.values["whisper"]
+
+    def inspection(self, host):
+        from wingman.net import Inspection
+
+        self.handshakes.append(host)
+        return Inspection(host, self.values["inspected"].get(host, False))
 
 
 def settings(tmp_path, **roles):
@@ -183,3 +192,34 @@ def test_models_report_contacts_only_local_models_and_models_a_role_uses():
     out = models_report(s, reachable=lambda p: asked.append(p.model) or "ready")
     assert "x/y" not in asked and "gpt" in asked
     assert "not checked (cloud, not used by a role)" in out
+
+
+def test_inspected_connections_are_said_per_provider_and_hidden_providers_are_skipped(tmp_path):
+    from wingman.prefs import Prefs
+
+    s = settings(tmp_path, verify_model="claude")
+    Prefs(advisor_model="openrouter", hidden_providers=["ollama-cloud"]).save(s.home)
+    probes = FakeProbes(saved=("openai", "ollama-cloud"), inspected={"openrouter.ai": True})
+    checks = run_checks(s, tmp_path / "missing.toml", probes)
+    text = report(checks)
+    assert ("• Connection to openrouter.ai: Connections to openrouter.ai are inspected on this network: your key and "
+            "what you send are visible to it.") in text
+    assert "✅ Connection to api.openai.com: not inspected" in text
+    assert "✅ Connection to api.anthropic.com: not inspected" in text  # the Checking role's model
+    assert sorted(probes.handshakes) == ["api.anthropic.com", "api.openai.com", "openrouter.ai"]  # no ollama.com
+    assert verdict(checks) == "ready"  # said, not counted as something to fix
+
+
+def test_no_cloud_model_and_no_key_means_no_handshake(tmp_path):
+    probes = FakeProbes()
+    checks = run_checks(settings(tmp_path), tmp_path / "missing.toml", probes)
+    assert probes.handshakes == [] and not [c for c in checks if c.section == "network"]
+
+
+def test_doctor_says_where_the_voice_model_comes_from(tmp_path):
+    cached = tmp_path / "hub" / "models--mlx-community--whisper-large-v3-turbo" / "snapshots" / "abc"
+    text = report(run_checks(settings(tmp_path), tmp_path / "x.toml", FakeProbes(whisper=cached)))
+    assert f"✅ Voice model: mlx-community/whisper-large-v3-turbo: cached at {cached}; loaded from there with " \
+           "Hugging Face offline" in text
+    text = report(run_checks(settings(tmp_path), tmp_path / "x.toml", FakeProbes()))
+    assert "• Voice model: mlx-community/whisper-large-v3-turbo: not cached" in text

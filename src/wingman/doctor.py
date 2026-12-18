@@ -3,6 +3,9 @@
 Each check gives a mark, what the thing is for, and the fix as a command or a settings path. Everything that
 touches the Mac or the network goes through `Probes`, so the checks can be tested with fakes. Nothing here
 prompts for a permission, and nothing spends model tokens: hosted models are checked by whether their key is set.
+The one contact with cloud hosts is the inspected-connection check (net.inspection): a TLS handshake with each
+cloud provider in use or with a saved key, no request and no key sent; providers in prefs.hidden_providers are
+skipped.
 """
 
 from __future__ import annotations
@@ -12,9 +15,13 @@ import tempfile
 import tomllib
 from dataclasses import asdict, dataclass
 from pathlib import Path
+from urllib.parse import urlsplit
 
 PRIVACY = "System Settings → Privacy & Security → {} → enable your terminal app, then restart it"
 OLLAMA_REPORTED_MIN = "0.40.21"  # the version qwen4 was run on here; reported as needed, not established
+# The host each cloud provider (secrets.PROVIDERS ids) is reached at.
+PROVIDER_HOSTS = {"anthropic": "api.anthropic.com", "openai": "api.openai.com", "openrouter": "openrouter.ai",
+                  "ollama-cloud": "ollama.com"}
 
 
 @dataclass
@@ -98,6 +105,23 @@ class Probes:
     def ram_bytes(self) -> int:
         return os.sysconf("SC_PAGE_SIZE") * os.sysconf("SC_PHYS_PAGES")
 
+    def key_saved(self, provider: str) -> bool:
+        from wingman import secrets
+
+        return secrets.has(provider)
+
+    def inspection(self, host: str):
+        """net.Inspection for `host`: TLS handshakes only, nothing sent."""
+        from wingman import net
+
+        return net.inspection(host)
+
+    def whisper(self, model: str) -> Path | None:
+        """The cached folder of the voice model, read from the disk (None: not cached)."""
+        from wingman.live.ears import whisper_cache
+
+        return whisper_cache(model)
+
 
 def run_checks(settings, config_path: Path, probes: Probes | None = None) -> list[Check]:
     probes = probes or Probes()
@@ -170,6 +194,12 @@ def run_checks(settings, config_path: Path, probes: Probes | None = None) -> lis
                   f"the roles use {len(weights)} different models at once ({each}): {_gb(total)} of {_gb(ram)} RAM",
                   "use the same model in more roles (e.g. qwen4 and qwen4-think share weights)", "models"))
 
+    from wingman.prefs import Prefs  # noqa: PLC0415
+
+    prefs = Prefs.load(Path(settings.home)) if settings.home is not None else Prefs()
+    checks += _network_checks(settings, prefs, roles, probes)
+    checks += _voice_checks(settings, probes)
+
     # --- what it has learned
     checks += _home_checks(settings.home)
 
@@ -186,11 +216,60 @@ def run_checks(settings, config_path: Path, probes: Probes | None = None) -> lis
                   "copy config.example.toml there to change a setting", "config"))
     for note in getattr(settings, "load_notes", []):  # retired settings and profiles, a role naming a gone model
         add(Check("Config", None, note, "remove it from the file (the default is used meanwhile)", "config"))
-    from wingman.prefs import Prefs  # noqa: PLC0415
-
-    for note in Prefs.load(Path(settings.home)).retired:
+    for note in prefs.retired:
         add(Check("Prefs", None, note, "nothing to do: the key is left in the file and does nothing", "config"))
     return checks
+
+
+def cloud_hosts(settings, prefs, roles: dict, key_saved) -> dict[str, str]:
+    """{host: provider id} of the cloud providers Wingman may reach: the roles' cloud models (a cloud tag of the local
+    Ollama is relayed to ollama.com by the Ollama app), the advisor, and every provider with a saved key; minus the
+    hidden providers."""
+    from wingman import advisor, secrets
+
+    found: dict[str, str] = {}
+    profiles = list(roles.values())
+    if getattr(prefs, "advisor_enabled", True):
+        profiles.append(advisor.profile_for(getattr(prefs, "advisor_model", "") or settings.advisor_model, settings))
+    for p in profiles:
+        if p is None or p.local:
+            continue
+        if p.provider == "ollama":
+            found.setdefault("ollama.com", "ollama-cloud")
+        elif host := urlsplit(p.base_url).hostname:
+            found.setdefault(host, p.key_provider or p.provider)
+    for provider in secrets.PROVIDERS:
+        if key_saved(provider):
+            found.setdefault(PROVIDER_HOSTS[provider], provider)
+    hidden = set(getattr(prefs, "hidden_providers", []) or [])
+    return {h: p for h, p in found.items() if p not in hidden}
+
+
+def _network_checks(settings, prefs, roles: dict, probes) -> list[Check]:
+    out = []
+    for host, provider in sorted(cloud_hosts(settings, prefs, roles, probes.key_saved).items()):
+        found = probes.inspection(host)
+        if found.inspected:
+            out.append(Check(f"Connection to {host}", None, found.line(),
+                             "use another network for it, or a model on this Mac", "network"))
+        elif found.inspected is False:
+            out.append(Check(f"Connection to {host}", True, "not inspected (its certificate verifies with the public "
+                             "roots)", "", "network"))
+        else:
+            out.append(Check(f"Connection to {host}", None, f"could not check: {found.problem}", "", "network"))
+    return out
+
+
+def _voice_checks(settings, probes) -> list[Check]:
+    model = getattr(settings, "voice_model", "")
+    if not model:
+        return []
+    cached = probes.whisper(model)
+    if cached is not None:
+        return [Check("Voice model", True, f"{model}: cached at {cached}; loaded from there with Hugging Face offline",
+                      "", "voice")]
+    return [Check("Voice model", None, f"{model}: not cached; the first start with voice downloads it (about 1.6 GB) "
+                  "from huggingface.co", "", "voice")]
 
 
 def _home_checks(home: Path) -> list[Check]:

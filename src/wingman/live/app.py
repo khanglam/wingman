@@ -83,6 +83,9 @@ def run_panel_app(s: Settings, model: str | None, dry_run: bool, confirm_flag: s
 
     for note in notes:
         log(f"⚙️  {note}")
+    from wingman import net
+
+    net.watch(log)  # before the first send to each cloud host: one line if its HTTPS is inspected on this network
 
     control = Control(moves_pause=False, takeover_pauses=False)
     control.set_talk_key(talk_key)

@@ -30,6 +30,9 @@ class Prefs:
     models: dict = field(default_factory=dict)       # models added in Settings: {name: ModelProfile fields}
     hidden_models: list = field(default_factory=list)  # built-in / config models left out of Settings' menus
     model_overrides: dict = field(default_factory=dict)  # built-in / config models edited in Settings: {name: fields}
+    # Providers left out of Settings ▸ Add model, the Advisor menu and doctor's checks ("openrouter", "ollama-cloud",
+    # "anthropic", "openai"); set by hand in prefs.json. Models already in the list stay usable.
+    hidden_providers: list = field(default_factory=list)
     confirm: str | None = None
     speak_replies: bool = False
     cursor: str = "fallback"             # "fallback": when nothing else works; "never": never (was "Background")
@@ -87,6 +90,9 @@ class Prefs:
         prefs.models = {str(k): v for k, v in prefs.models.items() if isinstance(v, dict)}
         if not isinstance(prefs.hidden_models, list):
             prefs.hidden_models = []
+        if not isinstance(prefs.hidden_providers, list):
+            prefs.hidden_providers = []
+        prefs.hidden_providers = [str(p).strip().lower() for p in prefs.hidden_providers if str(p).strip()]
         if not isinstance(prefs.model_overrides, dict):
             prefs.model_overrides = {}
         prefs.model_overrides = {str(k): v for k, v in prefs.model_overrides.items() if isinstance(v, dict)}

@@ -318,7 +318,28 @@ def advisor_options(s: Settings, prefs, current: str = "", defaults: dict[str, s
     return out
 
 
+def connection_note(provider: str = "", profile: ModelProfile | None = None) -> str:
+    """The inspected-connection line for a provider or a cloud model, from what this session already found (never a
+    check: opening Settings contacts nobody); "" when not inspected or not known yet."""
+    from wingman import net
+    from wingman.doctor import PROVIDER_HOSTS
+
+    if profile is not None:
+        if profile.local and not leaves_mac(profile):
+            return ""
+        host = "ollama.com" if profile.provider == "ollama" else urlsplit(profile.base_url).hostname or ""
+    else:
+        host = PROVIDER_HOSTS.get(provider, "")
+    found = net.known(host) if host else None
+    return found.line() if found is not None else ""
+
+
 def key_status(provider: str, source: Callable[[str], str | None] = secrets.source) -> str:
+    inspected = connection_note(provider)
+    return _key_words(provider, source) + (f" {inspected}" if inspected else "")
+
+
+def _key_words(provider: str, source: Callable[[str], str | None]) -> str:
     where = source(provider)
     if where == "keychain":
         return "Saved in Keychain"
@@ -338,6 +359,8 @@ def role_note(role: str, option: ModelOption | None, source: Callable[[str], str
         return "Runs on this Mac. Nothing leaves it."
     who = provider_name(p) if p is not None else secrets.PROVIDERS[option.key_provider].label
     said = f"Runs at {who}, which gets {SENDS.get(role, SENDS_OTHER)}."
+    if inspected := connection_note(option.key_provider, p):
+        said += f" {inspected}"
     if p is not None and p.provider == "ollama":
         return f"{said} Reached through the Ollama app on this Mac, signed in to ollama.com."
     if not option.needs_key():

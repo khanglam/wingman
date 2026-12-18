@@ -83,6 +83,7 @@ class Available:
 def _get_json(url: str, headers: dict, timeout: float) -> dict:
     from wingman import net
 
+    net.before_send(url)
     r = net.get(url, headers=headers, timeout=timeout)
     r.raise_for_status()
     return r.json()

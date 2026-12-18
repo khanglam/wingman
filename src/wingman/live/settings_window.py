@@ -281,7 +281,7 @@ class SettingsWindow(NSObject):
             remove = f.button("Remove", f"remove:{p.id}", "removeKey:", CTRL_X + CTRL_W - 72, 76)
             remove.setEnabled_(saved)
             f.y += 28
-            self._labels[f"key:{p.id}"] = f.note(sm.key_status(p.id, self.key_source), lines=1)
+            self._labels[f"key:{p.id}"] = f.note(sm.key_status(p.id, self.key_source), lines=2)
 
     @objc.python_method
     def _advisor(self, f: Form):

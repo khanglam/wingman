@@ -253,6 +253,10 @@ class _HttpClient:
                 sockets.append(info["return_value"].get_extra_info("socket"))
 
         retried = self.profile.local  # a cloud call gets one retry on a transient failure; a local model none
+        if not self._local:
+            from wingman import net
+
+            net.before_send(url)  # the live log says once if this host's HTTPS is inspected here
         tries = 0
         while tries < 4:
             tries += 1
