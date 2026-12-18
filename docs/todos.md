@@ -1,6 +1,9 @@
 # To do
 
 Open bugs and ideas from real runs. Runs are in `~/.wingman/runs/<folder>`; line numbers are `agent.log`'s.
+Terms: macro (recorded inputs, replayed) · script (a program with logic) · controller (a script run as a closed loop)
+· skill (any of these, saved) · tool (a function the model calls) · trigger ("when X, do Y", checked by the engine) ·
+Reactive Model (fast, answers the current frame) · Planner Model (slow, goals, progress, memory, escalation).
 Format: **Seen** (date, run) · **Evidence** (a log line or two) · **Cause** · **Fix** · **Status**.
 
 ## Bugs
@@ -78,11 +81,11 @@ Format: **Seen** (date, run) · **Evidence** (a log line or two) · **Cause** ·
 
 ## Enhancements
 
-**E1. Reflexes: triggers the model arms and the engine checks at frame rate**
-- Evidence: reaction test 158 ms with a routine (`175909:131`); 4,823–21,361 ms with the step loop, 2–4 s per pass
+**E1. Triggers: "when X is seen, do Y", armed by the model, checked by the engine at frame rate**
+- Evidence: reaction test 158 ms with a script (`175909:131`); 4,823–21,361 ms with today's step loop, 2–4 s per pass
   (`180233:84 ⏱ … total 2.67 s`).
-- Note: a fast brain deciding every frame can be quick (Fable, synthetic frames: Holo-3.1-4B ~170–210 ms, a 450M
-  model ~80 ms, gpt-4.1-mini 650–860 ms). Khang's rule: the reaction test is passed by the model reacting. Reflexes
+- Note: a Reactive Model (fast) deciding on every frame can be quick (Fable, synthetic frames: Holo-3.1-4B ~170–210 ms, a 450M
+  model ~80 ms, gpt-4.1-mini 650–860 ms). Khang's rule: the reaction test is passed by the model reacting. Triggers
   are for tens-of-milliseconds control and long play.
 
 **E2. Say what it cannot do, and answer questions about itself**
@@ -102,18 +105,18 @@ Format: **Seen** (date, run) · **Evidence** (a log line or two) · **Cause** ·
 **E5. Six timings per action** (after Freefall): observation, transport, inference, dispatch, app response, feedback.
 
 **E6. Agent-written game controllers**
-- Goal (Khang): handle any long, complex task, learn from it, and write routines, scripts, controllers or tools
+- Goal (Khang): handle any long, complex task, learn from it, and write macros, scripts, controllers or tools
   whenever they help; figure games out by watching, demonstration or trying. Controllers are first-class.
 - Lessons from Hooky (a MapleStory Classic bot, site only): a frame-rate engine plays in code while the AI only
   presses its buttons; exact reference images of the game's own art; position from the minimap; every action
   verified within a second; park safely on trouble; fixed window size.
-- Fable's design: a controller is one more brain on the loop (reflexes + state reading + a program in the routine
-  sandbox), written by the cloud helper, runs only in states it recognises and otherwise hands back; judged by
+- Fable's design: a controller (a script run as a closed loop: observe, act, repeat) is one more brain on the loop
+  (triggers + state reading + a script in the sandbox), written by the cloud helper, runs only in states it recognises and otherwise hands back; judged by
   engine facts (rate, deaths, stalls); saved after a verified run. Reference images: small regions cut from its own
   window captures before any text entry, kept in the skill's folder, never in prompts.
 - Scope: advice, not a rule (Khang wants complex RPGs as tests). Online games may ban automation. Our limit: no
   features meant to evade cheat detection. Open: which game is the "golden test"?
-- Order: after Phase 2's loop; E1 first, then controllers, then reference images.
+- Order: after Phase 2's loop; E1 (triggers) first, then controllers, then reference images.
 
 ## With Fable (pointers only)
 
@@ -126,4 +129,4 @@ Format: **Seen** (date, run) · **Evidence** (a log line or two) · **Cause** ·
 ## Done
 
 - 2026-12-17 · `a8dad67` · Changing the Careful brain or Coder in Settings raised ImportError (`stoppable`) and
-  changed nothing; now `SkillDriver.set_roles`.
+  changed nothing (the Planner Model's role); now `SkillDriver.set_roles`.
