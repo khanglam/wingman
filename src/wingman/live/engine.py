@@ -319,6 +319,9 @@ class Engine(Inputs, FramesLoop, LooksLoop, TaskSession):
         self._run_no = 0
         self.decisions: deque = deque(maxlen=50)  # a Reactive model's decision times (s), across runs: its max age
         self.drop_counts: dict = {}  # a Reactive model's actions not acted on: {kind: {reason: n}}, across runs
+        # A Reactive run whose every decision is dropped for a sustained stretch (engine_frames._stall): the stall
+        # record, for the Planner side to act on.
+        self.on_stall: Callable[[dict], None] = lambda stall: None
         self.pin_target: int | None = None   # a caller that knows the window's process (the bench) pins it
         self._goal = ""
         self._model_said: tuple | None = None

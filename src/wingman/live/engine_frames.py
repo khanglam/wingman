@@ -4,9 +4,12 @@ action through the ActionRunner, with the real cursor as one switch."""
 
 from __future__ import annotations
 
+import math
 import queue
 import time
 from contextlib import nullcontext
+
+import numpy as np
 
 from wingman.actions import Action
 from wingman.executor import parse_keys
@@ -14,8 +17,9 @@ from wingman.live import change, engine_parts
 from wingman.live import events as ev
 from wingman.live.brains import BrainEvent, Frame, Observation
 from wingman.live.engine_parts import (AUTH_FAILURE, CURSOR_QUIET_S, DROP_WORDS, ERRORS_BACKOFF, ERRORS_STOP,
-                                       GATING_HEARTBEAT_S, IDLE_AFTER_S, SETTLE_S, TIMED_WINDOW_S, TYPED_QUIET_S,
-                                       _cause, _pct, _said, _split, _TaskState, _window_name)
+                                       GATING_HEARTBEAT_S, IDLE_AFTER_S, POINT_AREA_PT, SETTLE_S, STALL_DROPS,
+                                       STALL_S, TIMED_WINDOW_S, TYPED_QUIET_S, _cause, _pct, _said, _split,
+                                       _TaskState, _window_name)
 from wingman.live.frames import Shot, pad, view_of
 from wingman.perception import Observation as Read
 from wingman.runner import succeeded
@@ -24,6 +28,31 @@ from wingman.runner import succeeded
 def sorted_keys(combo: str) -> tuple[int, tuple[str, ...]]:
     code, mods = parse_keys(combo)
     return code, tuple(sorted(mods))
+
+
+def _depends_on(obs, a: Action | None, shape) -> "np.ndarray":
+    """The grid cells (change.py, over the window box obs.box) a decision depends on: around the action's point
+    when it has one (POINT_AREA_PT each way, at least the cell under it), else the region the model was shown
+    (obs.frame.geometry). The whole window when the box or the shown region is not known."""
+    rows, cols = shape[:2]
+    mask = np.zeros((rows, cols), dtype=bool)
+    box = getattr(obs, "box", None)
+    geo = obs.frame.geometry if obs.frame is not None else None
+    if box is None or box[2] <= 0 or box[3] <= 0:
+        mask[:] = True
+        return mask
+    if a is not None and a.x is not None and a.y is not None:
+        x, y, w, h = float(a.x) - POINT_AREA_PT, float(a.y) - POINT_AREA_PT, 2 * POINT_AREA_PT, 2 * POINT_AREA_PT
+    elif geo is not None:
+        x, y, w, h = geo.origin_x, geo.origin_y, geo.points_w, geo.points_h
+    else:
+        mask[:] = True
+        return mask
+    bx, by, bw, bh = box
+    c0, c1 = math.floor((x - bx) / bw * cols), math.ceil((x + w - bx) / bw * cols)
+    r0, r1 = math.floor((y - by) / bh * rows), math.ceil((y + h - by) / bh * rows)
+    mask[max(r0, 0):max(min(r1, rows), 0), max(c0, 0):max(min(c1, cols), 0)] = True
+    return mask
 
 
 class FramesLoop:
@@ -189,7 +218,8 @@ class FramesLoop:
         st.new_result = False
         els = st.elements.latest() if st.elements is not None and getattr(brain, "wants_elements", False) else None
         return Observation(st.goal, guidance, version, list(st.results[-self.k.results:]) if self.k.results else [],
-                           frame, els, sent=self.clock(), run=st.run, fp=st.diff._prev)
+                           frame, els, sent=self.clock(), run=st.run, fp=st.diff._prev,
+                           box=(shot.x, shot.y, shot.w, shot.h))
 
     def _drain(self, st, on_propose_done, final: bool = False) -> None:
         if st.brain is self.text:
@@ -250,7 +280,10 @@ class FramesLoop:
             self.decisions.append(event.decided - event.obs.sent)
         if why:
             self._drop(st, event, entry, why)
+            if why != "stopping":
+                self._stall(st, why)
             return
+        st.kept_at, st.dropped_row, st.stalled = self.clock(), {}, False
         if frame is not None:
             st.handled_ts = max(st.handled_ts, frame.ts)
         if event.invalid:
@@ -349,13 +382,32 @@ class FramesLoop:
         return ""
 
     def _changed(self, st, obs, a: Action | None, now_fp) -> bool:
-        """The window print `now_fp` differs from the one `obs` was decided on (cells that always change masked).
-        A difference only ever cancels a decision."""
+        """The window print `now_fp` differs from the one `obs` was decided on where the decision depends on it
+        (_depends_on), cells that always change masked. A difference only ever cancels a decision."""
         diff = st.diff
         if diff is None or obs is None or obs.fp is None or now_fp is None or diff._prev is None:
             return False
         moved = change.moving(obs.fp, now_fp)
-        return moved is not None and bool((moved & ~diff.always()).any())
+        return moved is not None and bool((moved & ~diff.always() & _depends_on(obs, a, moved.shape)).any())
+
+    def _stall(self, st, why: str) -> None:
+        """A decision was dropped (`why`): once every decision of the run has been for STALL_S, STALL_DROPS or more
+        in a row, a stall is said in one line, written ("reactive" "stall") and published (on_stall) for the
+        Planner side to act on, instead of spending on it silently. Once per stretch: a kept decision ends it."""
+        st.dropped_row[why] = st.dropped_row.get(why, 0) + 1
+        n, since = sum(st.dropped_row.values()), st.started if st.kept_at is None else st.kept_at
+        seconds = self.clock() - since
+        if st.stalled or n < STALL_DROPS or seconds < STALL_S:
+            return
+        st.stalled = True
+        reasons = ", ".join(f"{DROP_WORDS.get(k, k)} ({v})" for k, v in sorted(st.dropped_row.items(),
+                                                                                key=lambda kv: -kv[1]))
+        stall = {"event": "reactive", "stage": "stall", "dropped": n, "seconds": round(seconds, 1),
+                 "reasons": dict(st.dropped_row), "run": st.run}
+        self.log(f"⚠️  stalled: none of the reactive model's last {n} decisions was acted on in {seconds:.0f}s: "
+                 f"{reasons}")
+        self.record(stall)
+        self.on_stall(stall)
 
     def _timed(self, st) -> bool:
         return st.last_action is not None and self.clock() - st.last_action <= TIMED_WINDOW_S

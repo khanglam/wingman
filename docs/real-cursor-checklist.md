@@ -60,8 +60,13 @@ the operator has to make sure of.
 - **His input around Wingman's own clicks counts.** Only Wingman's tagged events, and untagged mouse-moved events
   that did not move the pointer (at the point where Wingman put it), are ignored. His moves, clicks, scrolls and
   trackpad gestures count at any time.
-- **Every decision is checked against the window now,** the first decision of a run included. A frame difference
-  can only cancel a decision ("changed"), never cause one.
+- **Every decision is checked against the window now,** the first decision of a run included, where the decision
+  depends on it: around the action's point (40 points each way) when it has one, else the region the model was
+  shown. A frame difference can only cancel a decision ("changed"), never cause one. A clock ticking elsewhere no
+  longer cancels every decision; one inside what the model was shown (a model shown the whole window) still does.
+- **A run that drops everything says so.** When every decision has been dropped for 10 s and at least 10 in a row,
+  one "stalled" line names the reasons, a `reactive` `stall` record is written and the engine's `on_stall` hook is
+  called (for the Planner side; nothing acts on it yet).
 - **Dropped presses are visible.** Each one is written as it happens: a `reactive_drop` record with the reason in
   run.jsonl, plus a line in agent.log. The end record has `dropped_presses` and `dropped_actions`, and the benches
   report `dropped_presses` (the reaction task shows it next to `false_starts`).

@@ -6,6 +6,7 @@ no window server, no input events, no model."""
 import time
 from types import SimpleNamespace
 
+from PIL import Image
 from test_engine import GREEN, RED, ColourBrain, clicked, engine, page, real_lane
 
 from wingman.actions import Action
@@ -753,3 +754,75 @@ def test_the_real_window_lookup_skips_only_this_process_passive_windows_and_prun
     assert REAL_LANDING((10, 10), 10, 42) == ("", "")  # this process's passive window: the click reaches the target
     own_windows.set_passive(4, False)  # it takes clicks again (the pill with its stop button)
     assert "Wingman's own window" in REAL_LANDING((10, 10), 10, 42)[0]
+
+
+# --- the frame-change check looks only where the decision depends on, and a run that drops everything says so
+
+
+def _timer_page(colour, tick):
+    """The reaction page with a 1 Hz timer in its top-left corner showing `tick`."""
+    img = page(colour)
+    shade = 40 + (tick % 5) * 40
+    img.paste(Image.new("RGB", (30, 15), (shade, shade, shade)), (0, 0))
+    return img
+
+
+def _timer_decisions(e, region: bool, action, n=100, colour_now=GREEN, started_ago=0.0):
+    """The reviewer's scenario: frames at 10 Hz, a timer ticking once a second in a corner, each decision 1 s late
+    (the timer has ticked once since its frame). region: the model was shown the lamp's region, else the whole
+    window. Returns the task state and how many decisions _too_late let through."""
+    from wingman.live import change
+    from wingman.live.brains import BrainEvent, Observation
+    from wingman.live.engine import FrameDiff
+    from wingman.perception import Geometry
+
+    st = _TaskState("g", 42, "Google Chrome", e.clock() - started_ago, run=1, diff=FrameDiff(),
+                    title="Reaction - Google Chrome")
+    t0 = time.monotonic() - 100
+    for i in range(40):  # 4 s of history: the timer's cells change in one frame of ten, not "always"
+        st.diff.update(Shot(_timer_page(GREEN, i // 10), 0, 0, 200, 120, t0 + i / 10, 0))
+    passed = 0
+    geo = Geometry(100, 60, 100, 60, 50, 30) if region else Geometry(200, 120, 200, 120, 0, 0)
+    for k in range(n):
+        ts = time.monotonic()
+        st.diff._prev = change.fingerprint(_timer_page(colour_now, k + 1))  # now: the timer has ticked
+        frame = Frame(k + 1, _timer_page(GREEN, k), geo, ts, 0, True, region)
+        obs = Observation("g", frame=frame, run=1, fp=change.fingerprint(_timer_page(GREEN, k)), sent=ts,
+                          box=(0, 0, 200, 120))
+        event = BrainEvent("action", obs, Action(**action), decided=ts + 1.0, first_token=ts)
+        passed += e._too_late(st, event) == ""
+        e._handle(st, event, lambda w: False, False)
+    return st, passed
+
+
+def test_a_ticking_timer_outside_what_the_decision_depends_on_no_longer_cancels_every_decision():
+    e, app, logs, records = engine(ColourBrain(), knobs=Knobs(max_age=0.3))
+    st, passed = _timer_decisions(e, region=True, action={"kind": "key", "keys": "space"})
+    assert len(app.log) == 100 and st.drops == {}  # shown the lamp's region: the corner does not matter
+    e, app, logs, records = engine(ColourBrain(), knobs=Knobs(max_age=0.3))
+    st, passed = _timer_decisions(e, region=False, action={"kind": "click_at", "x": 100, "y": 60})
+    assert passed == 100  # a click at the lamp depends on the area around its point
+
+
+def test_a_change_where_the_decision_depends_still_cancels_it():
+    e, app, logs, records = engine(ColourBrain(), knobs=Knobs(max_age=0.3))
+    st, passed = _timer_decisions(e, region=True, action={"kind": "key", "keys": "space"}, n=5, colour_now=RED)
+    assert app.log == [] and st.drops == {"changed": 5}  # the lamp went red: the late press is not made
+    e, app, logs, records = engine(ColourBrain(), knobs=Knobs(max_age=0.3))
+    st, passed = _timer_decisions(e, region=False, action={"kind": "click_at", "x": 15, "y": 7}, n=5)
+    assert passed == 0  # a click on the timer itself depends on it
+
+
+def test_when_every_decision_is_dropped_for_a_sustained_stretch_a_stall_is_said_and_published():
+    e, app, logs, records = engine(ColourBrain(), knobs=Knobs(max_age=0.3))
+    stalls = []
+    e.on_stall = stalls.append
+    st, passed = _timer_decisions(e, region=False, action={"kind": "key", "keys": "space"}, n=30, started_ago=11)
+    assert app.log == [] and st.drops == {"changed": 30}  # shown the whole window, timer included: all dropped
+    assert len(stalls) == 1 and stalls[0]["dropped"] == 10 and stalls[0]["reasons"] == {"changed": 10}
+    assert [r for r in records if r.get("stage") == "stall"] == stalls
+    assert sum("stalled" in line for line in logs) == 1
+    e, app, logs, records = engine(ColourBrain(), knobs=Knobs(max_age=0.3))
+    e.on_stall = stalls.append
+    _timer_decisions(e, region=False, action={"kind": "key", "keys": "space"}, n=30, started_ago=1)
+    assert len(stalls) == 1  # a short stretch is not a stall
