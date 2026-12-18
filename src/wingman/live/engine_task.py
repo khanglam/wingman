@@ -236,6 +236,7 @@ class TaskSession:
             return
         self._resolved_number, self._resolved_title = number, title or None
         self._pin_working("the page it opened")
+        self.working.loaded.add(number)  # its own page shows there (D7)
         if self.desktop is not None:
             self.target_title = self.working.title or self.target_title
 

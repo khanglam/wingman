@@ -60,7 +60,53 @@ def changes(action: Action, target: Element | None) -> str:
 
 
 class YoursParts:
-    """Engine methods for the backstop on changes to his windows (D4)."""
+    """Engine methods for the backstop on changes to his windows (D4) and pictures of them off the Mac (D7)."""
+
+    def _cloud_window_why(self, pid: int, read) -> str:
+        """Why a picture of the working window must not go to a model off the Mac ("" when it may), D7. A window of
+        his (open before the task): only for an app he allowed (asked once, remembered per app), and in a browser
+        only once its tab strip was located (to black it out). A window the task made: only once its own page has
+        loaded (a new browser window shows his start page)."""
+        ww = self.working
+        number = ww.number
+        if number is None or self.desktop is None:
+            return ""
+        browser = self._is_browser(pid)
+        if number in ww.made:
+            if browser and number not in ww.loaded:
+                return "my new window has not loaded my page yet, and its start page shows things of yours"
+            return ""
+        if number not in ww.start_windows.get(pid, set()):
+            return ""  # appeared after its own action: the task's
+        try:
+            bundle = self.desktop.bundle(pid)
+        except Exception:  # noqa: BLE001
+            bundle = ""
+        app = self._app_name() or "the app"
+        if not self._app_choice(bundle, app, "cloud_view", f"May I send pictures of your {app} windows to models "
+                                f"that run off this Mac? I'll remember this for {app}."):
+            return f"you have not allowed pictures of your {app} windows for models off this Mac"
+        if browser and number not in ww.strip_seen:
+            return "its tab strip was never located, so the titles of your tabs could not be blacked out"
+        return ""
+
+    def _mask_bookmarks(self, img, read, geo, box: tuple) -> str:
+        """A browser window's bookmarks bar blacked out on `img` (D7); why not to send at all when the browser's own
+        bar is not in the read ("" when it may go)."""
+        from wingman.live.working_window import bookmarks_bar
+
+        if read is None or read.page is None:
+            return ""
+        bar = bookmarks_bar(read)
+        if bar is False:
+            return "the browser's own bar is not in the read, so your bookmarks could not be blacked out"
+        if bar:
+            from PIL import ImageDraw
+
+            x0, y0 = geo.to_image(box[0], bar[1])
+            x1, y1 = geo.to_image(box[0] + box[2], bar[1] + bar[3])
+            ImageDraw.Draw(img).rectangle([x0, y0 - 2, x1, y1 + 2], fill=(0, 0, 0))
+        return ""
 
     def _write_gate(self, action: Action, target: Element | None, obs: Observation) -> str:
         """"" when `action` may go; else why not (he said no). Asks once per window of his that he did not point

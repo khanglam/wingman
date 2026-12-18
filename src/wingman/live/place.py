@@ -598,6 +598,7 @@ class PlaceParts(YoursParts):
                     ww.own_tab(*found[1])  # a tab of the task's (in its own window none is his)
                     self._tabs_opened[ww.pid] = self._tabs_opened.get(ww.pid, 0) + 1
                 self._resolved_number = ww.number  # the same window: never re-pinned from the focused one
+                ww.loaded.add(ww.number)  # its own page is there now (D7)
                 self._announce_target("the page it opened")
                 return True
             if self._input_waiting():
@@ -733,6 +734,8 @@ class PlaceParts(YoursParts):
         new_window = tab is None or "windows" not in before or number not in before["windows"]
         if new_window:
             ww.made.add(number)  # a window the task made: none of its tabs is ever his
+            if opened is not None:
+                ww.loaded.add(number)  # the page open_url opened shows in it
         if tab is not None:
             ww.his_tabs = [] if number in ww.made else found[2]  # else every other tab is his
             ww.own_tab(*tab)

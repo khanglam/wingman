@@ -220,6 +220,7 @@ class WorkingWindow:
     task_tabs: list = field(default_factory=list)  # elements of the tabs that are the task's (D5)
     strip_seen: set = field(default_factory=set)   # numbers of windows whose tab strip was located (D7)
     active: bool = False  # a task is running: a read with no process named is refused (D8)
+    blank_titles: dict = field(default_factory=dict)  # number -> its front tab's title at the first read (D7)
 
     def own_tab(self, position: int, ref) -> None:
         """The tab at `position` (element `ref`) is the task's: the one it works in, never taken for his (D5)."""
@@ -279,6 +280,8 @@ class PinnedObserver:
         ww = self.working
         if n is None or read is None or read.page is None or read.window != n:
             return read
+        if n in ww.made and n not in ww.loaded:
+            read = _before_its_page(read, ww, n)  # D7: a browser's new window shows his start page until then
         tabs = tabs_of(read)
         if not tabs:
             if ww.his_tabs:  # the tab strip did not make it into the read (cut short): which tab is in front is
@@ -330,6 +333,39 @@ class Picture:
 
 
 # ---------------------------------------------------------------------------------------------- what he names
+
+BOOKMARKS = re.compile(r"(?:bookmarks?|favou?rites)(?:\s+bar)?", re.IGNORECASE)
+
+
+def bookmarks_bar(read: Read):
+    """The box (x, y, w, h) of the browser's bookmarks or favourites bar in a read; None when its own bar was read and
+    has none; False when the read holds none of the browser's own bar (it cannot be located)."""
+    content = read.content if read.content is not None else len(read.elements)
+    chrome = read.elements[content:]
+    if not chrome:
+        return False
+    bar = next((e for e in chrome if e.role in ("AXToolbar", "AXGroup", "AXList")
+                and BOOKMARKS.fullmatch((e.label or e.value or "").strip())), None)
+    return (bar.x, bar.y, bar.w, bar.h) if bar is not None else None
+
+
+def _before_its_page(read: Read, ww: "WorkingWindow", n: int) -> Read:
+    """A window the task made, before its own page loaded: only the browser's own bar (the address field, its tabs),
+    never the start page (his most-visited sites, account, bookmarks). Loaded once the tab in front shows another
+    title than it first had there (the task navigated)."""
+    tabs = tabs_of(read)
+    front = next((e for e in tabs if e.value == "1"), None)
+    title = _tab_title(front) if front is not None else ""
+    first = ww.blank_titles.setdefault(n, title)
+    if title and title != first:
+        ww.loaded.add(n)
+        return read
+    content = read.content if read.content is not None else len(read.elements)
+    bar = bookmarks_bar(read)
+    keep = [e for e in read.elements[content:]
+            if not (bar and _inside(bar, e.x + e.w / 2, e.y + e.h / 2)) and not BOOKMARKS.fullmatch(e.label or "")]
+    return Read(read.app, keep, pid=read.pid, window=read.window, page=read.page, content=0)
+
 
 def named(title: str, said) -> bool:
     """A page title one of his named pages means: the name as words of it ("YouTube" in "Lo-fi beats - YouTube")."""
@@ -711,7 +747,8 @@ class WorkingWindowParts:
         from wingman.advisor import mask_secure
 
         masked = mask_secure(img, read.elements, geo)
-        why = self._mask_his_tabs(img, read, geo, box)
+        why = self._cloud_window_why(pid, read) or self._mask_his_tabs(img, read, geo, box) or \
+            self._mask_bookmarks(img, read, geo, box)
         if why:
             return self._withhold(name, why)
         said = self._pictures_said
