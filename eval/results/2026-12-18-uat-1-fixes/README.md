@@ -102,6 +102,62 @@ Limits:
 - The prompts come from one round on two tasks.
 - Whole-task numbers (passes per task, check-only rate) need the next UAT round on the desktop.
 
+## Bug 5 (README bugs 7 and 8): actions re-proposed after a Background-mode refusal, and Calculator's mode
+
+### What the prompt tells the model after a refusal
+
+Run `-011649-…` is the one with five refused `cmd+space` presses. After a refusal, the only trace in the next prompt
+is the WHAT YOU DID line. Each line there is cut at `RECENT_CHARS` (140). The refusal text starts with the method
+detail, so the line the model saw was:
+
+```
+[Google Chrome] Pressing cmd+space -> not done: that needs your real cursor or keyboard (key by hid_keys, after ax_menu: no effect), and Ba…
+```
+
+"Background mode never uses them; do it another way" is cut off. Refused actions are not listed anywhere else, and
+the line scrolls out after `STEP_RECENT` (6) newer lines.
+
+The second opinion did get the full outcome strings (`sess.recent`, uncut), and still advised "use Spotlight
+(cmd+space)". Its advice then sat in the stable part as "ADVICE (you were stuck; follow this now)".
+
+The cascade started with README bug 4: "open app Calculator → ok", yet the target stayed on Chrome. The model
+was right that Calculator was not on screen. That is fixed separately: the app list is now read from LaunchServices
+by pid.
+
+### Replays of that run's passes 9–16 (`scripts/refused.py`, `scripts/refused2.py`)
+
+These are the 8 passes after the first refusal, 3 repetitions each, with the round's temperatures.
+
+Through the shipped `ClientBrain` (prefill and continuation), "proposes cmd+space again" was:
+
+| Variant | Proposes cmd+space | Reply acts |
+|---|---|---|
+| As logged | 24/24 | 24/24 |
+| Plus a stable-part line `REFUSED IN BACKGROUND MODE (they need the user's cursor or keyboard; never propose them again): press cmd+space` | 24/24 | 24/24 |
+| The refusal line reworded to say "Background mode never uses your real cursor or keyboard" first, so it survives the cut | 24/24 | 24/24 |
+
+With the prefill only (no continuation; `refused_replay_prefill_only.jsonl`), it was 19/24 as logged and 16/24
+with the line. The difference is replies that had no action at all, not replies that chose something else.
+
+For the second opinion, the call before pass 13 was rebuilt from the logged prompt and full outcome strings, 6
+times each way, with and without an "IT CANNOT DO THESE HERE (Background mode refused them …): press cmd+space"
+block. Neither version advised cmd+space. The rebuilt call does not reproduce the logged advice (the screen
+description it got then was not logged), so this says nothing either way.
+
+**Conclusion:** neither wording changes the choice on this model, so neither was kept in `src`.
+- Re-proposing a refused `cmd+space` is the model's judgment, reinforced by its own second opinion's advice.
+- The cut refusal line is a real defect in what the engine means to say. Fixing it is a one-line reorder of
+  `lanes.NEEDS_CURSOR`, measured above at no effect on this model. It was left out because another branch is
+  working in `lanes.py`.
+
+### Calculator in conversion mode (README bug 8)
+
+In `-011937-…`, passes 4–12 were check-only replies whose plan was "Click 'All Clear'". The model had the right
+next step, and the replies stopped before it (bug 4 above). Replayed with the continuation, those prompts click
+All Clear, and a later prompt keys 3, 7, ×, 4, 9 in one reply. What remains is the model's choice of "Mode"
+first, which is its judgment: three clicks on a popup button that changes nothing in the background, then the loop
+guard.
+
 ## Other findings
 
 - **The live output cap does not apply to `qwen3-vl-fast`.** `protocol.reactive_profile` caps the live brain at
