@@ -41,6 +41,7 @@ from urllib.parse import urlsplit
 
 VERSION = 3
 LESSON, NOTE = "lesson", "note"   # tiers: the always-shown block, or retrieved only (notebook.py)
+PLAYBOOK = "playbook"      # what worked in a place, offered whole to the same kind of request there (playbook.py)
 NOTES_PER_SCOPE = 400      # notes kept per app and site; past it the least used are retired
 ACTIVE, UNVERIFIED, RETIRED = "active", "unverified", "retired"
 PROMPT_TOKENS = 150         # lessons in one prompt, estimated at 4 characters a token
@@ -105,7 +106,7 @@ class Lesson:
     last_confirmed: float | None = None
     last_used: float | None = None
     retired_why: str = ""
-    tier: str = LESSON                   # lesson (the short block every prompt gets) | note (retrieved only)
+    tier: str = LESSON                   # lesson (the short block every prompt gets) | note (retrieved only) | playbook
     tags: list = field(default_factory=list)  # a few words it is about ("cave", "shop"), ranked with its text
     topic: str = ""                      # what part of the task it is about ("where to fight", "money")
 
@@ -300,6 +301,7 @@ class Step:
     outcome: str = "ok"
     foreground: bool = False             # it used your cursor or keyboard
     changed: bool | None = None          # the screen changed after it (None: not known)
+    said: str = ""                       # the action in plain words with its keys ("press right for 0.8s"): playbooks
 
     @property
     def ok(self) -> bool:
@@ -641,7 +643,8 @@ class LessonStore:
         facts = derive_facts(run)
         new: list[dict] = []
         for f in facts:
-            same_scope = [l for l in lessons if l.status != RETIRED and l.fact and l.app.lower() == f["app"].lower()
+            same_scope = [l for l in lessons if l.status != RETIRED and l.fact and l.tier != PLAYBOOK
+                          and l.app.lower() == f["app"].lower()
                           and l.site == f["site"] and l.fact.get("target", "").lower() == f["target"].lower()]
             for l in same_scope:
                 if l.fact.get("polarity") != f["polarity"] and l.fact.get("type") != "control":
@@ -770,7 +773,7 @@ class LessonStore:
         """An existing lesson in the same scope that says the same: by word overlap, the model breaking ties."""
         best, score = None, 0.0
         for l in lessons:
-            if l.status == RETIRED or l.app.lower() != f["app"].lower() or l.site != f["site"]:
+            if l.status == RETIRED or l.tier == PLAYBOOK or l.app.lower() != f["app"].lower() or l.site != f["site"]:
                 continue
             s = similarity(l.text, text)
             if s > score:
@@ -890,7 +893,7 @@ def format_summary(groups: list[dict], path: Path, include_all: bool = False, hi
                         tag = tag[:-1] + ", not shown to the model]"
                     who = ("shown by you" if d["source"] == SHOWN else "told by you") if d["told"] else \
                         f"confirmed {d['confirmed']}×"
-                    who += " · note" if d.get("tier") == NOTE else ""
+                    who += " · note" if d.get("tier") == NOTE else " · playbook" if d.get("tier") == PLAYBOOK else ""
                     lines.append(f"    {d['id']}  {who}, used {ago(d['last_used'], now)}  {d['text']}{tag}")
     lines.append("")
     lines.append(f"stored in {path}")

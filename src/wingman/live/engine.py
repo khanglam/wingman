@@ -392,6 +392,7 @@ class Engine(Inputs, FramesLoop, LooksLoop, TaskSession, WorkingWindowParts, Pla
         self.on_stall: Callable[[dict], None] = lambda stall: None
         self.pin_target: int | None = None   # a caller that knows the window's process (the bench) pins it
         self._stopped_by = "you pressed Esc twice"  # what ended the task when it is killed (the panel's Stop says so)
+        self._finished_by = ""  # the page reported the task finished (finish_task): it ends as a success
         self.can_ask = True       # someone can answer a question (`wingman run` piped: no; console.Console sets it)
         self.unanswered = False   # the task ended on a question nobody could answer (`wingman run` exits 2)
         self._goal = ""
@@ -640,6 +641,12 @@ class Engine(Inputs, FramesLoop, LooksLoop, TaskSession, WorkingWindowParts, Pla
             self._stopped_by = "you pressed Stop"
             self.control.killed.set()
 
+    def finish_task(self, report: str) -> None:
+        """The page itself reported the task finished (the bench): the task ends as a success, with the report as its
+        confirmation (SkillDriver.page_finished), so what worked is learned as from a passed result check."""
+        self._finished_by = report
+        self.stop_task()
+
     def end_unanswered(self) -> None:
         """Nobody can answer the question the task waits on (`wingman run` with no terminal): it ends at once, with
         the question as its ending."""
@@ -761,6 +768,11 @@ class Engine(Inputs, FramesLoop, LooksLoop, TaskSession, WorkingWindowParts, Pla
                 self.demo.finish("you pressed Esc twice", esc_end=True)
                 return
             by, self._stopped_by = self._stopped_by, "you pressed Esc twice"
+            finished, self._finished_by = self._finished_by, ""
+            if finished and self.task_active:
+                self.skills.page_finished(finished)
+                self._end_task(f"✅ {finished}", speak=False)
+                return
             self._end_task("💬 OK, I won't do that." if self._place_asked is not None else f"stopped: {by}")
             return
         try:

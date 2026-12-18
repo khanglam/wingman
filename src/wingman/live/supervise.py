@@ -14,6 +14,7 @@ Every step goes through the engine's runner (its gate); the picture through pict
 from __future__ import annotations
 
 import json
+from collections import Counter
 
 from wingman.actions import Action, ActionParseError, _extract_json
 from wingman.live import change
@@ -55,6 +56,9 @@ class Supervisor:
         # In a phase the Planner also looks every check_s (is `until` met?), and giving up or "end" ends the phase,
         # not the task: the step loop decides what next.
         self.until, self.ended, self.phase = "", "", False
+        self.met = ""             # what the Planner saw that met `until` ("" until then)
+        self.locked = False       # a saved instruction that worked here: rewritten only after the no-progress rule
+        self.presses = Counter()  # the fast model's actions by what they did ("Pressing a"), for the playbook
         self._reset(None)
 
     def _reset(self, st) -> None:
@@ -79,7 +83,9 @@ class Supervisor:
             return
         now = self.e.clock()
         if st.actions != self.seen_actions:
-            self.actions += st.actions - self.seen_actions
+            new = st.actions - self.seen_actions
+            self.presses.update(r.split(": ")[0] for r in (st.results[-new:] if new > 0 else []))
+            self.actions += new
             self.seen_actions, self.acted_at = st.actions, now
             if self._repeats(st):  # at once, not at the next check
                 self._stuck(st, f"it repeated the same action {REPEATS} times with nothing changing on screen: "
@@ -117,7 +123,7 @@ class Supervisor:
             self.e._give_up(f"The fast model made no progress after I stepped in {self.tries} times.")
             return
         self.tries += 1
-        self._look(st, why)
+        self._look(st, why, stuck=True)
         self.since, self.fp = self.e.clock(), None
 
     def _repeats(self, st) -> bool:
@@ -136,15 +142,15 @@ class Supervisor:
 
     # --- one Planner look
 
-    def _look(self, st, why: str) -> None:
+    def _look(self, st, why: str, stuck: bool = False) -> None:
         """The Planner looks (the frame loop waits: no Reactive action while it and any result check run); replies
         to frames from before the look are then dropped as stale (the instruction may have changed)."""
         try:
-            self._looked(st, why)
+            self._looked(st, why, stuck)
         finally:
             st.acted_at = self.looked_at = self.e.clock()
 
-    def _looked(self, st, why: str) -> None:
+    def _looked(self, st, why: str, stuck: bool = False) -> None:
         e = self.e
         read = e.read(st.pid) if e.read is not None else None
         reply = self._ask(st, read, why)
@@ -160,6 +166,7 @@ class Supervisor:
         met = str(reply.get("met") or "").strip()
         if self.phase and met:
             self.ended = f"{self.until} is reached: {met}" if self.until else met
+            self.met = met
             return
         end = str(reply.get("end") or "").strip()
         if end and self.phase:
@@ -169,7 +176,10 @@ class Supervisor:
             e.say(end)
             e._end_task(f"🛑 {end}")
             return
-        if reply.get("instruction"):
+        if reply.get("instruction") and self.locked and not stuck:
+            e.record({"event": "supervise", "kept": self.instruction, "why": "the saved instruction is making progress"})
+        elif reply.get("instruction"):
+            self.locked = False  # the no-progress rule fired: the Planner steps in
             self.instruction = st.goal = " ".join(str(reply["instruction"]).split()).rstrip(".")
             e.record({"event": "supervise", "instruction": self.instruction, "why": why})
             e.log(f"🧭 fast model: {self.instruction}")

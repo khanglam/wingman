@@ -19,7 +19,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Callable
 
-from wingman import author, grounding
+from wingman import author, grounding, playbook
 from wingman.actions import Action
 from wingman.develop import develop, loop_rate
 from wingman.lessons import TOLD, RunFacts, Step, explicit_lesson, lesson_site, scope_site, site_of
@@ -168,6 +168,11 @@ class Task:
     takeover_left: int = 0                # passes the advisor still drives
     ongoing: object = None                # live/ongoing.Ongoing: the task has no finish
     notes_shown: dict = field(default_factory=dict)  # (app, site) -> [ids, lines, pass]: notes in its prompt
+    phases: list = field(default_factory=list)  # its real-time phases, summed up as they ended (playbook.py)
+    facts: list = field(default_factory=list)   # what the Planner saw that the run confirmed (a phase's goal, a milestone)
+    playbook: object = None               # the playbook its prompt shows (lessons.Lesson), None if none fits
+    playbook_block: str = ""              # ... as the prompt shows it
+    phases_saved: int = 0                 # its phases that ran a saved instruction
     used_notes: list = field(default_factory=list)   # ids of notebook entries its prompts showed
     shown: str = ""                       # the steps you showed it mid-task (live/demonstration.py), for its prompts
 
@@ -428,6 +433,8 @@ class SkillDriver:
                 self._learn(task, success, summary)
             if task.advisor_advice is not None and self._trusted(task, success) and task.verified:
                 self._learn_advice(task)
+        if self._learning and not task.already_done and not task.answered and not dry:
+            self._end_playbook(task, success, seconds)
         if task.used_notes and self.memory is not None and self._learning and not dry:
             ids = list(dict.fromkeys(task.used_notes))
             self.learner.submit("notes used", lambda: self.memory.lesson_store.touch(used=ids))
@@ -447,7 +454,7 @@ class SkillDriver:
 
     def _learn(self, task: Task, success: bool, summary: str) -> None:
         if (self._trusted(task, success) and task.method == "step" and task.learnable and not task.corrected
-                and not self._not_clean(task) and self.skills is not None
+                and not task.phases and not self._not_clean(task) and self.skills is not None
                 and MACRO_MIN_STEPS <= len(task.steps) <= MACRO_MAX_STEPS and task.goal):
             self.learner.submit("learning a skill", lambda: self._learn_macro(task))
         if (task.actions or task.shown_lessons or task.utterances) and self.memory is not None and task.goal:
@@ -552,6 +559,7 @@ class SkillDriver:
             except Exception as e:  # noqa: BLE001 - a half-written file must not stop the pass
                 self.session.log(f"(skipped lessons/skills: {e})")
             task.prompt_cache[key] = (lessons, skills, owner)
+            self._find_playbook(task, app, place)
         lessons, skills, task.owner = task.prompt_cache[key]
         if task.advisor_stage == "driving":  # one more pass driven by the advisor, or the hand-back
             if task.takeover_left <= 0:
@@ -584,6 +592,8 @@ class SkillDriver:
             out["shown"] = task.shown
         if task.owner:
             out["owner"] = list(task.owner)
+        if task.playbook_block:
+            out["playbook"] = task.playbook_block
         ongoing = task.ongoing
         if ongoing is not None:
             out["ongoing"] = ongoing.rule()
@@ -752,6 +762,9 @@ class SkillDriver:
         if task is None or not task.trace or not self._may_learn(task):
             return
         task.confirmed_n = task.trace[-1].n
+        if task.last_check:
+            task.facts = [*task.facts, task.last_check][-12:]  # a long task's checkpoints: only the newest
+        self._save_playbook(task, "milestone")
         now = self.session.clock()
         last = task.milestone_at if task.milestone_at is not None else task.started
         due = now - last >= self._s.milestone_minutes * 60
@@ -762,6 +775,83 @@ class SkillDriver:
         run = self._slice(task, task.confirmed_n, why)
         if run is not None:
             self.learner.submit("lessons (milestone)", lambda: self._learn_lessons(run))
+
+    # ------------------------------------------------------------------ playbooks: what worked here, reused
+
+    def _find_playbook(self, task: Task, app: str, place: str) -> None:
+        """The first time a task looks at a place: the playbook saved there for this kind of request, if any."""
+        if task.playbook is not None or not app or not self._may_learn(task):
+            return
+        try:
+            found = playbook.find(self.memory.lesson_store, app, place, task.goal)
+        except Exception as e:  # noqa: BLE001 - a half-written file must not stop the pass
+            self.session.detail(f"(skipped the playbook: {e})")
+            return
+        if found is None:
+            return
+        task.playbook, task.playbook_block = found, playbook.prompt_block(found)
+        f = found.fact or {}
+        self.session.record_event({"event": "playbook", "stage": "shown", "id": found.id, "app": app, "site": place,
+                                   "steps": len(f.get("steps", [])), "phases": len(f.get("phases", [])),
+                                   "confirmed": found.confirmed})
+        self.session.log(f"📒 {found.text}: in the Planner's prompt")
+
+    def saved_phase(self, until: str) -> dict | None:
+        """The playbook's best instruction for a real-time phase that ends at `until`, or None."""
+        task = self.task
+        if task is None or task.playbook is None:
+            return None
+        return playbook.best_phase(task.playbook.fact or {}, until)
+
+    def phase_ended(self, summary: dict) -> None:
+        """A real-time phase ended (live/handoff.py): kept for the playbook, with where it ran among the actions; a
+        phase that reached its goal confirms what the Planner saw there."""
+        task = self._task()
+        task.phases.append({**summary, "after_n": task.trace[-1].n if task.trace else 0})
+        task.phases_saved += int(bool(summary.get("saved")))
+        if summary.get("met") and summary.get("seen"):
+            task.facts.append(summary["seen"])
+
+    def page_finished(self, report: str) -> None:
+        """The page itself reported the task finished (the bench): its report confirms success like a result check."""
+        task = self.task
+        if task is not None:
+            task.verified = True
+            task.verdict = {"complete": True, "evidence": report, "missing": ""}
+
+    def _save_playbook(self, task: Task, outcome: str, seconds: float = 0.0, was_followed: bool = False) -> None:
+        """Only for a task a macro cannot keep (one with a real-time phase, or steps that cannot be replayed or are too
+        many): a short clean task is saved as a macro instead."""
+        if not self._may_learn(task) or not task.app or (task.learnable and not task.phases and task.playbook is None):
+            return
+        try:
+            saved = playbook.record(self.memory.lesson_store, task.app, task.place, task.goal,
+                                    playbook.steps_from(task.trace, task.phases), task.phases, task.facts, seconds,
+                                    outcome, used=task.playbook.id if task.playbook is not None else "",
+                                    was_followed=was_followed)
+        except Exception as e:  # noqa: BLE001 - learning is best-effort
+            self.session.detail(f"(could not save the playbook: {e})")
+            return
+        if saved is not None:
+            self.session.record_event({"event": "playbook", "stage": outcome, "id": saved.id, "status": saved.status,
+                                       "text": saved.text})
+            if outcome != "milestone":
+                self.session.log(f"📒 {saved.text}" + (f" [{saved.retired_why}]" if saved.retired_why else ""))
+
+    def _end_playbook(self, task: Task, success: bool, seconds: float) -> None:
+        """After a run: a confirmed success saves or confirms the place's playbook; a failure that followed one counts
+        against it. The run log says whether a shown playbook was followed."""
+        steps = playbook.steps_from(task.trace, task.phases)
+        was = task.playbook is not None and playbook.followed(task.playbook.fact or {}, steps, task.phases_saved)
+        if task.playbook is not None:
+            self.session.record_event({"event": "playbook", "stage": "end", "id": task.playbook.id, "followed": was,
+                                       "phases_saved": task.phases_saved, "success": self._trusted(task, success)})
+        if self._trusted(task, success):
+            if task.last_check:
+                task.facts.append(task.last_check)
+            self._save_playbook(task, "success", seconds)
+        elif task.playbook is not None:
+            self._save_playbook(task, "failed", seconds, was_followed=was)
 
     def _recovered(self, task: Task) -> None:
         """An action failed, then another one worked (the first kind of lessons.derive_facts): recorded as soon as the
@@ -852,7 +942,8 @@ class SkillDriver:
                                site=lesson_site(obs, self.session.target_title or ""),
                                kind=action.kind, target=label, point=action.targets_screen and target is None,
                                text=(action.text or "")[:60] if action.kind == "select" else "",
-                               outcome=outcome, foreground="used your cursor" in outcome))
+                               outcome=outcome, foreground="used your cursor" in outcome,
+                               said=action.describe()[:120]))
 
     def commit_batch(self, changed: bool | None) -> None:
         """After the next read: keep the last batch's steps if the app changed, drop them if nothing did."""

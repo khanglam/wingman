@@ -23,8 +23,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Protocol, Sequence
 
-from wingman.lessons import (ACTIVE, LESSON, NOTE, RETIRED, STOPWORDS, Lesson, LessonStore, prompt_eligible,
-                             site_matches, tokens)
+from wingman.lessons import (ACTIVE, LESSON, NOTE, PLAYBOOK, RETIRED, STOPWORDS, Lesson, LessonStore,
+                             prompt_eligible, site_matches, tokens)
 
 K1, B = 1.2, 0.75
 RELATIVE_FLOOR = 0.3      # an entry scoring under this share of the best one is not shown
@@ -138,7 +138,7 @@ class Notebook:
             return []
         out = []
         for l in self.entries():
-            if l.status == RETIRED or not prompt_eligible(l) and l.tier == LESSON:
+            if l.status == RETIRED or l.tier == PLAYBOOK or not prompt_eligible(l) and l.tier == LESSON:
                 continue
             if l.app.lower() != app.lower() and not (l.app == "*" and l.status == ACTIVE):
                 continue
@@ -181,7 +181,7 @@ class Notebook:
         """Per scope: {"app", "site", "lessons", "notes", "told"} counts of what can still be shown, most first."""
         groups: dict[tuple[str, str], dict] = {}
         for l in self.entries():
-            if l.status == RETIRED:
+            if l.status == RETIRED or l.tier == PLAYBOOK:
                 continue
             g = groups.setdefault((l.app, l.site), {"app": l.app, "site": l.site, "lessons": 0, "notes": 0,
                                                     "told": 0})
