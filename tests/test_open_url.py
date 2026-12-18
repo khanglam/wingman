@@ -3,6 +3,8 @@ started with its own --user-data-dir for the task), in a new tab, and the engine
 showing it, never in a process guessed from the app's name (UAT round 1, bug 3). A bare address gets https://
 (todos B8). Fakes only: no page is opened and no browser is read."""
 
+import time
+
 import pytest
 
 from test_lanes import FakeBackend
@@ -30,6 +32,9 @@ class FakeBrowsers:
 
     def is_browser(self, pid):
         return pid in self.browsers
+
+    def permission(self, pid):
+        return getattr(self, "allowed", "allowed")
 
     def handlers(self, url):
         return [p for p in self.windows if p in self.browsers]
@@ -370,3 +375,75 @@ def test_a_page_inside_the_browser_goes_to_the_tasks_browser_and_never_through_o
     browsers._new_tab = lambda pid, url: None
     with pytest.raises(RuntimeError, match="no new tab or window showed it"):  # not "handed to" another app
         open_in(browsers, "about:blank", TEST, background=True, clock=tick, sleep=sleep)
+
+
+@pytest.mark.parametrize("state, says", [("not asked", "wingman doctor --ask-automation"),
+                                         ("not allowed", "Privacy & Security ▸ Automation")])
+def test_no_page_is_sent_mid_task_before_macos_allows_it_and_the_line_says_how(state, says):
+    """The send waited up to 60 s with interaction allowed, so macOS's consent question could appear in the middle of
+    a task, and Esc Esc could not end the wait (UAT review, item 5)."""
+    browsers = FakeBrowsers({TEST: [["Example Domain", "https://example.com/"]]})
+    browsers.allowed = state
+    tick, sleep = clock()
+    with pytest.raises(PermissionError, match=says):
+        open_in(browsers, "example.org", TEST, background=True, clock=tick, sleep=sleep)
+    assert browsers.sent == []
+
+
+def test_a_stop_ends_the_send_and_the_wait_and_a_page_that_arrives_late_is_used_on_the_next_try():
+    import threading
+
+    browsers = FakeBrowsers({TEST: [["Example Domain", "https://example.com/"]]})
+    stop, sending = threading.Event(), threading.Event()
+    real_send = browsers.send
+
+    def hung(pid, url):  # the browser does not answer: the send would wait out its timeout
+        sending.set()
+        real_send(pid, url)
+        browsers._pending = None  # nothing shows yet
+        time.sleep(1.0)
+
+    browsers.send = hung
+    threading.Timer(0.0, lambda: sending.wait(1) and stop.set()).start()
+    late, began = {}, time.monotonic()
+    tick, sleep = clock()
+    with pytest.raises(RuntimeError, match="stopped before a new tab or window showed"):
+        open_in(browsers, "example.org", TEST, background=True, clock=tick, sleep=sleep, stopped=stop.is_set,
+                late=late)
+    assert time.monotonic() - began < 0.5 and (TEST, "https://example.org") in late
+    browsers._new_tab(TEST, "https://example.org")  # the event arrives after all: a stray tab
+    browsers.send = real_send
+    pid, win, how = open_in(browsers, "example.org", TEST, background=True, clock=tick, sleep=sleep, late=late)
+    assert (pid, win.tabs, how) == (TEST, 2, "it had opened after the last try") and late == {}
+    assert len(browsers.sent) == 1  # not sent again: no duplicate tab
+
+    browsers = FakeBrowsers({TEST: [["Example Domain", "https://example.com/"]]})
+    browsers._new_tab = lambda pid, url: None
+    late = {}
+    with pytest.raises(RuntimeError, match="if it shows later, asking for it again uses that tab"):
+        open_in(browsers, "example.org", TEST, background=True, clock=tick, sleep=sleep, late=late)
+    assert (TEST, "https://example.org") in late  # given up on after the deadline: remembered too
+
+
+def test_the_engine_gives_the_executor_its_stop_and_the_executor_keeps_late_pages_per_task(tmp_path):
+    from fakes import FakeApp, live_session
+
+    class Chrome(FakeApp):
+        stopped = None
+
+    app = Chrome(name="Google Chrome", pid=TEST)
+    sess, _, _ = live_session(tmp_path, [], app)
+    assert app.stopped is not None and not app.stopped()
+    sess.cancel.set()
+    assert app.stopped()  # Esc Esc / stop ends open_url's wait
+
+    browsers = FakeBrowsers({TEST: [["Example Domain", "https://example.com/"]]})
+    browsers._new_tab = lambda pid, url: None
+    ex = MacExecutor(backend=FakeBackend(), browsers=browsers)
+    ex.driver.background_only = True
+    ex.stopped = lambda: True  # stopped while it waits for the tab
+    with pytest.raises(RuntimeError, match="stopped before a new tab or window showed"):
+        ex.execute(Action("open_url", url="example.org"), None, pid=TEST)
+    assert (TEST, "https://example.org") in ex._late
+    ex.forget_task()
+    assert ex._late == {}

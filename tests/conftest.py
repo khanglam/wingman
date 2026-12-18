@@ -47,7 +47,7 @@ def _no_real_handshakes(monkeypatch):
     net.watch(None)
 
 
-BROWSER_METHODS = ("is_browser", "handlers", "send", "open", "shown")
+BROWSER_METHODS = ("is_browser", "handlers", "permission", "send", "open", "shown")
 _REAL_BROWSERS: dict = {}
 
 

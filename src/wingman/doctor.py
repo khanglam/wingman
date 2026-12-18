@@ -2,7 +2,7 @@
 
 Each check gives a mark, what the thing is for, and the fix as a command or a settings path. Everything that
 touches the Mac or the network goes through `Probes`, so the checks can be tested with fakes. Nothing here
-prompts for a permission, and nothing spends model tokens: hosted models are checked by whether their key is set.
+prompts for a permission (except `--ask-automation`, which he runs to be asked), and nothing spends model tokens: hosted models are checked by whether their key is set.
 The one contact with cloud hosts is the inspected-connection check (net.inspection): a TLS handshake with each
 cloud provider in use or with a saved key, no request and no key sent; providers in prefs.hidden_providers are
 skipped.
@@ -18,6 +18,7 @@ from pathlib import Path
 from urllib.parse import urlsplit
 
 PRIVACY = "System Settings → Privacy & Security → {} → enable your terminal app, then restart it"
+ASK_HOW = "run `wingman doctor --ask-automation` while you are at the Mac and click OK for each browser"
 OLLAMA_REPORTED_MIN = "0.40.21"  # the version qwen4 was run on here; reported as needed, not established
 # The host each cloud provider (secrets.PROVIDERS ids) is reached at.
 PROVIDER_HOSTS = {"anthropic": "api.anthropic.com", "openai": "api.openai.com", "openrouter": "openrouter.ai",
@@ -82,6 +83,19 @@ class Probes:
 
     def chrome_automation(self) -> bool | None:
         return None  # cannot be read without the system asking; the fix line says how to look
+
+    def browser_automation(self, ask: bool = False) -> list[tuple[str, str]]:
+        """(browser, "allowed" | "not allowed" | "not asked" | "unknown") for each running browser: may Wingman send
+        it a web address (open_url). Read without asking; ask=True shows macOS's question for each one not asked."""
+        from wingman.browsers import MacBrowsers
+        from wingman.perception import running_apps
+
+        b = MacBrowsers()
+        out = []
+        for name, pid in running_apps():
+            if b.is_browser(pid) and (name, status := b.permission(pid, ask)) not in out:
+                out.append((name, status))
+        return out
 
     def ollama(self, base_url: str) -> tuple[str | None, dict[str, int]]:
         """(version, {model tag: size in bytes}); version None when Ollama does not answer."""
@@ -148,6 +162,18 @@ def run_checks(settings, config_path: Path, probes: Probes | None = None) -> lis
     add(Check("Automation for Google Chrome", None, "needed by `wingman bench` only (it opens and closes its tabs); "
               + {True: "allowed", False: "not allowed", None: "cannot be read without macOS asking"}[auto],
               "System Settings → Privacy & Security → Automation → your terminal app → Google Chrome", perm))
+
+    browsers = probes.browser_automation()
+    if not browsers:
+        add(Check("Automation for opening pages", None, "no browser is running: checked when one is", "", perm))
+    else:
+        said = "; ".join(f"{name}: {status}" for name, status in browsers)
+        states = {status for _, status in browsers}
+        ok = False if "not allowed" in states else None if states - {"allowed"} else True
+        fix = ("System Settings → Privacy & Security → Automation → Wingman (or your terminal app) → each browser"
+               if "not allowed" in states else ASK_HOW)
+        add(Check("Automation for opening pages", ok, f"open_url sends the task's browser its pages; {said}", fix,
+                  perm))
 
     # --- models
     roles = {role: settings.role_profile(role) for role in ("reactive", "deliberate", "coder", "triage", "verify")}

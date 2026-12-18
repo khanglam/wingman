@@ -588,13 +588,16 @@ class MacExecutor:
             browsers = MacBrowsers()
         self.browsers = browsers
         self.task_browser: int | None = None  # the browser process the task's pages went to (open_url)
+        self.stopped = lambda: False  # a stop or Esc Esc: ends open_url's wait (the engine sets it)
+        self._late: dict = {}  # pages sent that showed no new tab in time (browsers.open_in)
         self.last_outcome: Outcome | None = None
         self._key_pid: int | None = None  # raw key()/type_text(): send keystrokes to this process directly
         self._key_targets: dict[int, Target] = {}
 
     def forget_task(self) -> None:
-        """The task ended: its browser is not the next task's."""
+        """The task ended: its browser and its pages are not the next task's."""
         self.task_browser = None
+        self._late.clear()
 
     def set_foreground_hooks(self, enter, exit) -> None:
         """enter() / exit() around every action that uses the real cursor or keyboard (lanes.Driver)."""
@@ -623,7 +626,8 @@ class MacExecutor:
 
             # the task's browser: the app it works in, else the browser its earlier pages went to in this task
             browser = pid if pid is not None and self.browsers.is_browser(pid) else self.task_browser
-            receiver, win, how = open_in(self.browsers, action.url or "", browser, self.driver.background_only)
+            receiver, win, how = open_in(self.browsers, action.url or "", browser, self.driver.background_only,
+                                         stopped=self.stopped, late=self._late)
             if receiver is not None and self.browsers.is_browser(receiver):
                 self.task_browser = receiver
             self.last_outcome = Opened(True, k, how, BACKGROUND, receiver=receiver,

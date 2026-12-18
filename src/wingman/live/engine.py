@@ -306,6 +306,8 @@ class Engine(Inputs, FramesLoop, LooksLoop, TaskSession):
             runner.detail = self.detail  # how an action was done (method, lane) goes to agent.log, not the transcript
         if hasattr(runner, "stop"):
             runner.stop = self._human_check  # a human-verification check: the task ends and says why
+        if hasattr(getattr(runner, "executor", None), "stopped"):
+            runner.executor.stopped = self._interrupted  # a stop ends the wait for a page to show
         confirm = getattr(runner, "confirm", None)
         if callable(confirm):
             runner.confirm = self._confirm_with(confirm)

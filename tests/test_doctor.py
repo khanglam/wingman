@@ -26,6 +26,10 @@ class FakeProbes:
     def input_monitoring(self): return self.values["input_monitoring"]
     def microphone(self): return self.values["microphone"]
     def chrome_automation(self): return self.values["chrome_automation"]
+
+    def browser_automation(self, ask=False):
+        self.asked = ask
+        return self.values.get("browsers", [("Google Chrome", "allowed")])
     def ollama(self, base_url): return self.values["ollama"]
     def key_set(self, profile): return self.values["keys"]
     def ram_bytes(self): return self.values["ram"]
@@ -265,3 +269,30 @@ def test_the_real_download_passes_no_token(monkeypatch):
     monkeypatch.setitem(sys.modules, "huggingface_hub", hub)
     get_reactive_model("lfm", lambda line: None, lambda h: Inspection(h, False))
     assert seen == {"repo": "mlx-community/LFM2.5-VL-450M-8bit", "token": False}
+
+
+def test_the_doctor_says_whether_wingman_may_open_pages_in_each_running_browser_without_asking(tmp_path):
+    """open_url sends the task's browser an Apple Event. macOS's consent question is never raised mid-task: the doctor
+    reads the state without asking and says how to be asked (UAT review, item 5)."""
+    def line(browsers):
+        checks = run_checks(settings(tmp_path), tmp_path / "c.toml", FakeProbes(browsers=browsers))
+        [c] = by_name(checks, "Automation for opening pages")
+        return c
+
+    assert line([("Google Chrome", "allowed"), ("Safari", "allowed")]).ok is True
+    c = line([("Google Chrome", "allowed"), ("Safari", "not asked")])
+    assert c.ok is None and "Safari: not asked" in c.line() and "wingman doctor --ask-automation" in c.line()
+    c = line([("Google Chrome", "not allowed")])
+    assert c.ok is False and "Privacy & Security → Automation" in c.line()
+    assert line([]).ok is None and "no browser is running" in line([]).detail
+    probes = FakeProbes()
+    run_checks(settings(tmp_path), tmp_path / "c.toml", probes)
+    assert probes.asked is False  # the report never asks
+
+
+def test_ask_automation_is_the_one_way_the_question_is_shown(tmp_path, capsys):
+    from wingman.cli import cmd_doctor
+
+    probes = FakeProbes(browsers=[("Google Chrome", "allowed"), ("Safari", "not allowed")])
+    assert cmd_doctor(Namespace(config=None, json=False, ask_automation=True), probes=probes) == 1
+    assert probes.asked is True and capsys.readouterr().out == "Google Chrome: allowed\nSafari: not allowed\n"

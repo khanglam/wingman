@@ -7,7 +7,11 @@ kAEGetURL ("GURL") Apple Event addressed by process id. That is the event Launch
 `open <url>`, so every Mac browser handles it the way it handles a link from another app (a new tab; no existing tab
 is navigated), and because it is addressed by process id it reaches that process and no other, whichever profile
 or user-data-dir it runs. macOS asks him once per browser whether Wingman may send it Apple Events (Privacy &
-Security ▸ Automation). Afterwards the windows are read through Accessibility to see which one shows the page.
+Security ▸ Automation). That question is never raised during a task: permission is checked first without asking,
+and if it is not given yet the action says what to allow and how (`wingman doctor --ask-automation`). The event is
+sent with a short timeout and no interaction, and a stop ends the wait. Afterwards the windows are read through
+Accessibility to see which one shows the page; an event that arrived late, after the action gave up, is found on
+the next try for the same page instead of being sent again.
 
 The engine works only in a tab or window that the action itself made: one whose window number was not there before
 (a new window), or a window whose tab count went up and whose front tab is another element than before (a new tab
@@ -24,8 +28,11 @@ from urllib.parse import urlsplit
 
 SCHEME = re.compile(r"^[a-zA-Z][a-zA-Z0-9+.\-]*:(//|(?=[^0-9]))")  # "https://", "mailto:x"; not "localhost:8080"
 SHOWN_TIMEOUT = 8.0  # s: how long a page may take to show in a window (a browser that was not running launches)
-SEND_TIMEOUT = 60.0  # s: the first send waits while macOS asks him whether Wingman may send the browser events
+SEND_TIMEOUT = 2.0  # s: how long a send waits for the browser to take the event (it never shows a question)
 EVENT_NOT_PERMITTED = -1743  # errAEEventNotPermitted: he said no (or the app's setting is off)
+CONSENT_NEEDED = -1744  # errAEEventWouldRequireUserConsent: macOS has not asked him yet
+AE_TIMEOUT = -1712  # errAETimeout: no reply in time; the event may still arrive (the windows tell)
+ASK_HOW = "run `wingman doctor --ask-automation` while you are at the Mac and click OK"
 
 
 # Pages inside a browser: only the browser itself opens them, `open` cannot (they go to the task's browser).
@@ -150,21 +157,48 @@ class MacBrowsers:
         # the same process listing as perception's, current from any thread
         return pids_of_bundle(str(bundle)) if bundle else []
 
+    def permission(self, pid: int, ask: bool = False) -> str:
+        """May Wingman send this process a web address: "allowed", "not allowed", "not asked" or "unknown". Asks him
+        (macOS's own question) only with ask=True, which only `wingman doctor --ask-automation` uses."""
+        import ctypes
+
+        class AEDesc(ctypes.Structure):
+            _fields_ = [("descriptorType", ctypes.c_uint32), ("dataHandle", ctypes.c_void_p)]
+
+        lib = ctypes.CDLL("/System/Library/Frameworks/CoreServices.framework/CoreServices")
+        lib.AECreateDesc.argtypes = [ctypes.c_uint32, ctypes.c_void_p, ctypes.c_long, ctypes.POINTER(AEDesc)]
+        lib.AECreateDesc.restype = ctypes.c_int16
+        lib.AEDisposeDesc.argtypes = [ctypes.POINTER(AEDesc)]
+        determine = lib.AEDeterminePermissionToAutomateTarget
+        determine.argtypes = [ctypes.POINTER(AEDesc), ctypes.c_uint32, ctypes.c_uint32, ctypes.c_ubyte]
+        determine.restype = ctypes.c_int32
+        desc, target = AEDesc(), ctypes.c_int32(pid)
+        if lib.AECreateDesc(_code("kpid"), ctypes.byref(target), 4, ctypes.byref(desc)) != 0:  # typeKernelProcessID
+            return "unknown"
+        try:
+            status = determine(ctypes.byref(desc), _code("GURL"), _code("GURL"), 1 if ask else 0)
+        finally:
+            lib.AEDisposeDesc(ctypes.byref(desc))
+        return {0: "allowed", EVENT_NOT_PERMITTED: "not allowed", CONSENT_NEEDED: "not asked"}.get(status, "unknown")
+
     def send(self, pid: int, url: str) -> None:
-        """Hand `url` to this process only (kAEGetURL addressed by process id). Raises with the reason in words."""
+        """Hand `url` to this process only (kAEGetURL addressed by process id), waiting at most SEND_TIMEOUT and never
+        letting macOS show a question. Raises with the reason in words; no reply in time is not an error (the windows
+        tell whether it arrived)."""
         from Foundation import NSAppleEventDescriptor
 
         target = NSAppleEventDescriptor.descriptorWithProcessIdentifier_(pid)
         event = NSAppleEventDescriptor.appleEventWithEventClass_eventID_targetDescriptor_returnID_transactionID_(
             _code("GURL"), _code("GURL"), target, -1, 0)  # kAutoGenerateReturnID, kAnyTransactionID
         event.setParamDescriptor_forKeyword_(NSAppleEventDescriptor.descriptorWithString_(url), _code("----"))
-        # kAEWaitReply | kAECanInteract: a first send may show macOS's "allow Wingman to control ..." question
-        _, error = event.sendEventWithOptions_timeout_error_(0x3 | 0x20, SEND_TIMEOUT, None)
-        if error is not None:
-            if error.code() == EVENT_NOT_PERMITTED:
-                raise PermissionError("macOS does not allow Wingman to send this browser a web address (System "
-                                      "Settings ▸ Privacy & Security ▸ Automation)")
-            raise RuntimeError(f"the browser did not take the address: {error.localizedDescription()}")
+        _, error = event.sendEventWithOptions_timeout_error_(0x3 | 0x10, SEND_TIMEOUT, None)  # WaitReply, NeverInteract
+        if error is None or error.code() == AE_TIMEOUT:
+            return
+        if error.code() in (EVENT_NOT_PERMITTED, CONSENT_NEEDED):
+            raise PermissionError("macOS does not let Wingman send this browser a web address: " + (
+                ASK_HOW if error.code() == CONSENT_NEEDED else
+                "turn it on in System Settings ▸ Privacy & Security ▸ Automation"))
+        raise RuntimeError(f"the browser did not take the address: {error.localizedDescription()}")
 
     def open(self, url: str, background: bool) -> None:
         """Open `url` the usual way, in whichever process macOS picks (`open`)."""
@@ -202,7 +236,8 @@ class MacBrowsers:
 
 
 def open_in(browsers, url: str, pid: int | None, background: bool, clock: Callable[[], float] = time.monotonic,
-            sleep: Callable[[float], None] = time.sleep, timeout: float = SHOWN_TIMEOUT
+            sleep: Callable[[float], None] = time.sleep, timeout: float = SHOWN_TIMEOUT,
+            stopped: Callable[[], bool] = lambda: False, late: dict | None = None
             ) -> tuple[int | None, Win | None, str]:
     """Open `url` and find where it went: (process, the new window or the window with the new tab, how it was
     opened). With `pid` a browser (the task's working browser), a web page goes to that process only, in a new tab.
@@ -210,7 +245,9 @@ def open_in(browsers, url: str, pid: int | None, background: bool, clock: Callab
     made (new_windows), whatever address it ends up on (a site may send you on: gmail.com to mail.google.com); its
     address is recorded as seen. A web page that no new tab or window shows in time raises: nothing is guessed, and a
     tab that was there before is never used. An address for another app (mailto:) that shows no new window is
-    reported as handed to that app: (None, None, how)."""
+    reported as handed to that app: (None, None, how). `stopped()`: a stop ends the wait at once. `late`: the
+    caller's record of pages sent that showed no new tab in time ({(pid, url): the windows before}); a tab that has
+    appeared for one since is used instead of sending it again, and one that gave up is recorded there."""
     url = with_scheme(url)
     web, inside = is_web(url), is_browser_page(url)
     sent = pid is not None and (web or inside) and browsers.is_browser(pid)
@@ -218,16 +255,31 @@ def open_in(browsers, url: str, pid: int | None, background: bool, clock: Callab
         raise RuntimeError(f"{url} is a page inside a browser: it opens only in the task's browser, and this task is "
                            "not working in one")
     candidates = (lambda: [pid]) if sent else (lambda: browsers.handlers(url))
+    late = {} if late is None else late
+    if sent and (pid, url) in late:  # sent before and given up on: did it arrive after all?
+        arrived, _ = new_windows(late[(pid, url)], browsers.shown(pid), url)
+        if arrived:
+            del late[(pid, url)]
+            return pid, arrived[0], "it had opened after the last try"
     before = {p: browsers.shown(p) for p in candidates()}
     if sent:
         how = "sent to that browser process"
-        browsers.send(pid, url)
+        allowed = browsers.permission(pid)
+        if allowed in ("not asked", "not allowed"):  # never a question from macOS in the middle of a task
+            raise PermissionError(f"macOS does not let Wingman open pages in {_app_words([pid])} yet: " + (
+                ASK_HOW if allowed == "not asked" else
+                "turn it on in System Settings ▸ Privacy & Security ▸ Automation"))
+        _until_stopped(lambda: browsers.send(pid, url), stopped)
     else:
         how = "opened"
         browsers.open(url, background)
     deadline = clock() + timeout
     while True:
-        late = clock() >= deadline
+        if stopped():
+            if sent:
+                late[(pid, url)] = before[pid]
+            raise RuntimeError(f"stopped before a new tab or window showed {url}")
+        over = clock() >= deadline
         found, unclear = [], False
         for p in candidates():
             new, unsure = new_windows(before.get(p), browsers.shown(p), url)
@@ -235,16 +287,42 @@ def open_in(browsers, url: str, pid: int | None, background: bool, clock: Callab
             unclear = unclear or unsure
         if found:
             p, w = next(((p, w) for p, w in found if same_page(w.address, url)), found[0])
-            if w.address or late or not web:  # a new tab's address may take a moment to be readable
+            if w.address or over or not web:  # a new tab's address may take a moment to be readable
                 return p, w, how
-        if late:
+        if over:
+            if sent:
+                late[(pid, url)] = before[pid]  # it may still arrive: the next try for it looks first
             if not (web or inside) and not found:
                 return None, None, f"handed {url} to {_app_words(candidates())}; no new window of it was seen"
             if unclear:  # one plain line; the task stays where it was
                 raise RuntimeError(f"{how} {url} in {_app_words(candidates())}, but I could not tell which of its "
                                    "tabs or windows is new, so I am not working in any of them")
-            raise RuntimeError(f"{how} {url}, but no new tab or window showed it within {timeout:.0f}s")
+            raise RuntimeError(f"{how} {url}, but no new tab or window showed it within {timeout:.0f}s"
+                               + ("; if it shows later, asking for it again uses that tab" if sent else ""))
         sleep(0.2)
+
+
+def _until_stopped(call: Callable[[], None], stopped: Callable[[], bool]) -> None:
+    """Run `call` on a thread of its own and wait for it in slices, leaving at once on a stop (the call ends on its
+    own within SEND_TIMEOUT). Its error is raised here."""
+    import threading
+
+    box: dict = {}
+
+    def run() -> None:
+        try:
+            call()
+        except BaseException as e:  # noqa: BLE001 - handed to the caller
+            box["error"] = e
+
+    worker = threading.Thread(target=run, name="wingman-send-url", daemon=True)
+    worker.start()
+    while worker.is_alive():
+        if stopped():
+            return  # the wait for the new tab sees the stop next
+        worker.join(0.05)
+    if "error" in box:
+        raise box["error"]
 
 
 def _app_words(pids: list[int]) -> str:

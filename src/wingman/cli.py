@@ -37,6 +37,8 @@ def build_parser() -> argparse.ArgumentParser:
     doc.add_argument("--json", action="store_true", help="print the checks as JSON")
     doc.add_argument("--get-reactive-model", metavar="NAME", help="download a local reactive model (holo or lfm) into the "
                                                               "Hugging Face cache, no token sent")
+    doc.add_argument("--ask-automation", action="store_true", help="let macOS ask whether Wingman may send each "
+                                                                  "running browser web addresses (open_url)")
     doc.add_argument("--models", action="store_true", help="also list every model profile and whether it is "
                                                          "reachable (reads each provider's model list, no tokens)")
     bench = sub.add_parser("bench", help="run benchmark tasks through the live engine and record the scores")
@@ -174,6 +176,15 @@ def cmd_doctor(args, probes=None) -> int:
             print(f"wingman: could not download {args.get_reactive_model}: {e}", file=sys.stderr)
             return 1
         return 0
+    if getattr(args, "ask_automation", False):  # he asked to be asked: macOS's question for each running browser
+        from wingman.doctor import Probes
+
+        found = (probes or Probes()).browser_automation(ask=True)
+        for name, status in found:
+            print(f"{name}: {status}")
+        if not found:
+            print("no browser is running: start the one Wingman should use, then run this again")
+        return 0 if found and all(status == "allowed" for _, status in found) else 1
     path = args.config or DEFAULT_CONFIG_PATH
     notes: list[str] = []
     s = _user_settings(args, notes)
