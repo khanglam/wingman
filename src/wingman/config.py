@@ -203,7 +203,7 @@ class Settings:
     step_max_text: int = 40             # ... lines of static text, each shortened to step_text_chars
     step_text_chars: int = 60
     answer_max_text: int = 100          # for a question, lines of static text shown, each up to answer_text_chars
-    answer_text_chars: int = 80         # (about 2,000 tokens at most; the page's text is the point)
+    answer_text_chars: int = 300        # (about 2,000 tokens at most; the page's text is the point)
     learn: bool = True
     keep_runs: int = 50                 # run logs kept under <home>/runs, one folder per task (0 = none)
     speak: bool = False                 # say short replies aloud: questions, "done", "I'm stuck"

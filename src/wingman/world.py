@@ -383,7 +383,7 @@ class El:
         """The same literal line the live brain sees (perception.element_line): '[3] Button text="X" x=160 y=100',
         inputs with label and value (value="" when empty), checkboxes checked/unchecked, "disabled" when greyed."""
         return element_line(self.id, self.locator.role or "AX" + self.role, self.label, self.value, self.enabled,
-                            self.x, self.y)
+                            self.x, self.y, clip=300)  # the result check must be able to read a whole sentence
 
 
 class World:
