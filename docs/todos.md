@@ -142,6 +142,15 @@ Stage 3, before any real-cursor run (handoff section 7), in progress on `wip/s2-
 - [x] Seventeen off-screen renders in `docs/panel/` (no window shown); wording and layout pass done
 - [ ] Polish seen in the renders: "No reasoning returned" shown on every box that has none; the model chip ends in
       a stray "·"; a refused human check ends red as "Couldn't finish", though it is a hand-over, not a failure
+- [~] Review of the combined main (2026-12-18; 35 mutations, 26 caught), fixes under way:
+  - Money: a cancelled or failed Anthropic stream is charged one output token, not an estimate (the Reactive
+    loop cancels calls routinely); must be fixed before any hosted call. Every hosted path is metered, the caps
+    fail closed, and no code path raises a cap
+  - Cursor: choosing "Never" during a Reactive run is undone when the run ends
+  - Pages: a new tab that does not show the page can be accepted early (his own cmd+t during the wait); a page
+    opens as a tab in his own front window, so the task works beside his tabs. Decision: a browser task gets its
+    own new window
+  - Any address scheme is handed to `open` with no allowlist
 - [ ] Spend: two Wingman processes at once can each overshoot by their calls in flight; learning left over from
       the last task counts toward the next task's figure; compare the ledger with the provider's own total in UAT
 - [ ] Engine lines that never reach the panel (no event for them): using or giving back his cursor, budget pauses,
