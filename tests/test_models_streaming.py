@@ -580,3 +580,44 @@ def test_a_prefill_is_ignored_where_the_server_does_not_continue_an_assistant_tu
     seen, t = transport(httpx.Response(200, json={"choices": [{"message": {"content": "ok"}}]}))
     assert "".join(make_client(OPENAI, t).stream("sys", "p", prefill='{"check":')) == "ok"
     assert [m["role"] for m in seen[0][2]["messages"]] == ["system", "user"]
+
+
+def _ollama_reply(*texts, eval_count=30):
+    return httpx.Response(200, stream=Gated([b"".join(
+        ndjson(*[{"message": {"content": c}, "done": False} for c in texts],
+               {"message": {"content": ""}, "done": True, "done_reason": "stop", "eval_count": eval_count,
+                "prompt_eval_count": 900}))]))
+
+
+def test_a_reply_that_ends_after_its_check_line_is_continued_into_an_action_on_qwen3_vl_fast():
+    """UAT round 1: 49 of 99 Planner passes were the prefilled check line and nothing else (the model ended its turn
+    right after it; finish=stop, about 30 tokens). Such a reply is continued once from what it wrote plus '\\n{"action":'
+    and only the new text goes on, so the session gets the check line and then the action."""
+    from wingman.live import protocol
+
+    profile = ModelProfile(name="qwen3-vl-fast", **BUILTIN_MODELS["qwen3-vl-fast"])
+    check = ' "Calculator open", "complete": false, "next": "Click All Clear"}'
+    seen, t = transport(_ollama_reply(check, eval_count=25), _ollama_reply(' "click", "label": "All Clear"}',
+                                                                            eval_count=12))
+    brain = _live_brain(profile, t)
+    got = "".join(brain.stream("sys", "volatile", None, threading.Event()))
+    items = [protocol.parse_line(line) for line in protocol.lines([got])]
+    assert isinstance(items[0], protocol.Check) and not items[0].complete
+    assert items[1] == protocol.parse_line('{"action": "click", "label": "All Clear"}') and len(items) == 2
+    second = seen[1][2]["messages"]
+    assert second[-1] == {"role": "assistant", "content": '{"check":' + check + '\n{"action":'}
+    assert brain.continued and brain.client.last_usage.output_tokens == 37
+
+
+def test_a_reply_that_acts_or_says_it_is_complete_is_not_continued():
+    profile = ModelProfile(name="qwen3-vl-fast", **BUILTIN_MODELS["qwen3-vl-fast"])
+    for text in (' "page", "complete": false, "next": "x"}\n{"action": "wait"}', ' "all done", "complete": true}'):
+        seen, t = transport(_ollama_reply(text))
+        brain = _live_brain(profile, t)
+        assert "".join(brain.stream("sys", "volatile", None, threading.Event())) == '{"check":' + text
+        assert len(seen) == 1 and not brain.continued
+    seen, t = transport(_ollama_reply(' "page", "complete": false, "next": "x"}'))
+    other = _live_brain(ModelProfile(name="qwen4", **BUILTIN_MODELS["qwen4"]), t)  # not set for other profiles
+    list(other.stream("sys", "volatile", None, threading.Event()))
+    assert len(seen) == 1 and not other.continued
+    assert all(not spec.get("live_continue") for name, spec in BUILTIN_MODELS.items() if name != "qwen3-vl-fast")

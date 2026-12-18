@@ -195,6 +195,7 @@ class ClientBrain:
         # Live mode wants several JSON lines per reply; a JSON-only mode (Ollama's "format": "json") allows one.
         client.profile = replace(client.profile, json_mode=False)
         self.profile = client.profile
+        self.continued = False  # the last reply was continued after a check line with no action (live_continue)
 
     def stream(self, system: str, prompt: str, image: Image.Image | None, cancel: threading.Event, *,
                stable: str = "", temperature: float | None = None, max_tokens: int | None = None) -> Iterator[str]:
@@ -209,8 +210,32 @@ class ClientBrain:
         if getattr(self.profile, "live_prefill", ""):  # the reply starts with it, given back in front of the text
             extra["prefill"] = self.profile.live_prefill
         stream = getattr(self.client, "stream", None)
+        self.continued = False
         if stream is not None:
-            yield from stream(system, prompt, image_jpeg, cancel, **({"stable": stable} if stable else {}), **extra)
+            given = {"stable": stable} if stable else {}
+            said = ""
+            for chunk in stream(system, prompt, image_jpeg, cancel, **given, **extra):
+                said += chunk
+                yield chunk
+            more = getattr(self.profile, "live_continue", "")
+            first = getattr(self.client, "last_usage", None)
+            if not more or cancel.is_set() or getattr(first, "finish", None) == "length" or not _check_only(said):
+                return
+            # It ended after its check line with the task not complete and no action (UAT round 1: 49 of 99
+            # passes). Once more from what it wrote plus the start of an action line; only the new text goes on.
+            self.continued = True
+            lead, head = said.rstrip() + more, ""
+            for chunk in stream(system, prompt, image_jpeg, cancel, **given, **{**extra, "prefill": lead}):
+                if head is not None:  # the client gives the prefill back in front of the new text: drop what was said
+                    head += chunk
+                    if len(head) < len(lead):
+                        continue
+                    if not head.startswith(lead):
+                        break  # the server did not continue it (a fresh reply): nothing of it is used
+                    chunk, head = head[len(said.rstrip()):], None
+                if chunk:
+                    yield chunk
+            _add_usage(self.client, first)
             return
         if stable:
             prompt = f"{stable}\n\n{prompt}"
@@ -218,6 +243,27 @@ class ClientBrain:
         text = self.client.complete(system, prompt, image_jpeg, **extra)  # a client that cannot stream
         if not cancel.is_set():
             yield text
+
+
+def _check_only(text: str) -> bool:
+    """The reply is one check line saying the task is not complete, and nothing else."""
+    from wingman.live.protocol import Check, parse_line
+
+    rows = [line for line in text.splitlines() if line.strip()]
+    if len(rows) != 1:
+        return False
+    item = parse_line(rows[0])
+    return isinstance(item, Check) and not item.complete
+
+
+def _add_usage(client, first) -> None:
+    """The client's usage for both calls of a continued reply: tokens and time of both, the first text of the first."""
+    second = getattr(client, "last_usage", None)
+    if first is None or second is None or first is second:
+        return
+    second.output_tokens = (first.output_tokens or 0) + (second.output_tokens or 0)
+    second.first_text_s = first.first_text_s
+    second.total_s += first.total_s
 
 
 def make_brain(profile: ModelProfile) -> ClientBrain:
