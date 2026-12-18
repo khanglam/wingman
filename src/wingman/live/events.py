@@ -53,6 +53,11 @@ class TaskEnd(Event):
     outcome: str
     result: str
     learned: tuple[str, ...] = ()
+    # Hosted spend (USD, list prices; live/spend.py): the task's, by role and model ({"role", "model", "cost",
+    # "calls", "estimated"}; empty for a local-only task), and the day's running total after it.
+    cost: float = 0.0
+    spend: tuple = ()
+    day_cost: float = 0.0
 
 
 @dataclass(frozen=True)
@@ -149,6 +154,24 @@ class Spend(Event):
     model: str
     cost: float
     per_hour: float
+
+
+@dataclass(frozen=True)
+class Budget(Event):
+    """Spend on every hosted call and where it stands against the caps (USD, list prices): spent in the last hour and
+    today, the rate (the last minute as dollars an hour), the caps, and state: ok · throttled (at the soft target:
+    fewer requests, the local models preferred) · paused (cap: hourly · daily · ledger, the record unreadable; line:
+    the one plain line said)."""
+    kind: ClassVar[str] = "budget"
+    hour: float
+    day: float
+    per_hour: float
+    hourly_cap: float
+    soft_target: float
+    daily_cap: float
+    state: str
+    cap: str = ""
+    line: str = ""
 
 
 # --------------------------------------------------------------------------------------------- acting
@@ -249,7 +272,7 @@ class Demonstration(Event):
     readback: str = ""
 
 
-AnyEvent = Union[TaskStart, TaskEnd, Learned, Status, Target, RunDir, Model, Call, CallStart, Thought, Spend,
+AnyEvent = Union[TaskStart, TaskEnd, Learned, Status, Target, RunDir, Model, Call, CallStart, Thought, Spend, Budget,
                  ActionStart, ActionEnd, Say, Guidance, User, Confirm, Confirmed, Checkpoint, Demonstration]
 KINDS: dict[str, type] = {c.kind: c for c in AnyEvent.__args__}
 Sink = Callable[[Event], None]
@@ -273,7 +296,7 @@ def from_record(record: dict) -> Event | None:
     for k in ("point",):
         if isinstance(kw.get(k), list):
             kw[k] = tuple(kw[k])
-    for k in ("learned", "lines"):
+    for k in ("learned", "lines", "spend"):
         if isinstance(kw.get(k), list):
             kw[k] = tuple(kw[k])
     return cls(**kw)

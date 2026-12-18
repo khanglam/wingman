@@ -162,6 +162,8 @@ class OpenAIReactive(RequestBrain):
             from wingman.models import OpenAICompatClient
 
             self._client = OpenAICompatClient(self.profile)
+            self._client.role = "reactive model"  # its calls in the spend ledger
+            self._client.own_backoff = True       # the engine's loop backs off and stops it (engine_frames)
         return self._client
 
     def check_connection(self) -> None:

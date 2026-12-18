@@ -49,7 +49,8 @@ from wingman.live.keepawake import KeepAwake
 from wingman.live.screen_stream import ScreenStream
 from wingman.perception import Observation as Read
 from wingman.live.skill_driver import SkillDriver
-from wingman.live.spend import Spend
+from wingman.live import spend as ledgers
+from wingman.live.spend import CapReached, Spend  # noqa: F401 - Spend re-exported
 from wingman.live.text_brain import TextBrain
 from wingman.runner import ActionRunner
 from wingman.world import Halt
@@ -67,15 +68,13 @@ class Knobs:
     key: str = "space"
     max_actions: int = 0
     real_cursor: bool = False
-    budget_per_hour: float = 5.0
-    soft_per_hour: float = 0.5
     max_age: float = 0.3      # s: the floor of a reply's age limit in a timed phase (see Engine.max_age)
 
     @classmethod
     def of(cls, s) -> "Knobs":
         return cls(s.reactive_fps, s.reactive_max_hz, s.reactive_overlap, s.reactive_gating,
                    s.reactive_results, s.reactive_key, s.reactive_max_actions, s.reactive_real_cursor,
-                   s.reactive_budget_per_hour, s.reactive_soft_per_hour, s.reactive_max_age)
+                   max_age=s.reactive_max_age)
 
 
 class Metered:
@@ -313,7 +312,14 @@ class Engine(Inputs, FramesLoop, LooksLoop, TaskSession):
         self.key_window = key_window or _focused_title
         self.window_frame = window_frame or _focused_frame
         self.secure_input_pid: Callable[[], int | None] = secure_input_pid or engine_parts._secure_input_pid
-        self.spend = Spend(None, clock)  # a cloud Reactive model's cost, for the whole session (task_total per task)
+        # The process's spend ledger (live/spend.py): every hosted call, whatever makes it, against the caps
+        self.spend = ledgers.configure(settings)
+        self.spend.listen(self._spend_changed)
+        self._budget_at = 0.0          # when the last Budget event was published
+        self._budget_state = ""        # ... and the state it said
+        self._budget_line = ""         # why a cloud Reactive model's run stopped at a cap
+        self._spend_said: set[str] = set()  # plain spend lines said since the task began or you said resume
+        self.last_spend: dict = {"cost": 0.0, "by": [], "day": 0.0}  # the last ended task's hosted spend
         self.guidance, self.guidance_version = "", 0
         self._guidance_lock = threading.Lock()
         self._queue: queue.Queue = queue.Queue()  # events from brains on worker threads
@@ -365,7 +371,6 @@ class Engine(Inputs, FramesLoop, LooksLoop, TaskSession):
 
     def attach_reactive(self, brain) -> None:
         self.reactive = brain
-        self.spend = Spend(getattr(brain, "profile", None) if brain.cloud else None, self.clock)
         self._announced = False
 
     def leaves_mac(self, profile) -> bool:
@@ -392,14 +397,108 @@ class Engine(Inputs, FramesLoop, LooksLoop, TaskSession):
     def call_started(self, role: str, profile) -> _Call:
         name = getattr(profile, "model", "") or getattr(profile, "name", "") or ""
         call = _Call(self.events.next_id(), role, name, self.leaves_mac(profile), self.clock())
+        ledgers.push_role(role)  # a hosted call made on this thread until it ends is charged to this role
         self.events(ev.CallStart(id=call.id, role=role, model=name, cloud=call.cloud))
         return call
 
     def call_ended(self, call: _Call, conclusion: str, reasoning: str = "", error: str = "",
                    first_token_s: float | None = None) -> None:
+        ledgers.pop_role(call.role)
         self.events(ev.Call(id=call.id, role=call.role, model=call.model, cloud=call.cloud,
                             seconds=round(self.clock() - call.started, 3), conclusion=conclusion,
                             reasoning=reasoning or None, first_token_s=first_token_s, error=error[:300]))
+
+    # ------------------------------------------------------------------ spend (live/spend.py)
+
+    def _spend_changed(self, kind: str, line: str) -> None:
+        """The ledger changed (any thread): a plain line is said once (a cap reached, an unpriced model, a hosted
+        model turned off); the panel hears where spend stands (events.Budget) on a change of state, else at most
+        every 2 s."""
+        if kind in ("notice", "cap") and line:
+            self._say_spend(line)
+        now = self.clock()
+        state = self.spend.state()
+        if state["state"] != self._budget_state or now - self._budget_at >= 2.0 or kind == "cap":
+            self._publish_budget(state, now)
+
+    def _publish_budget(self, state: dict | None = None, now: float | None = None) -> None:
+        state = state or self.spend.state()
+        self._budget_at, self._budget_state = self.clock() if now is None else now, state["state"]
+        self.events(ev.Budget(**state))
+
+    def _say_spend(self, line: str) -> None:
+        key = ledgers.cap_of(line)  # a cap is said once, however its amounts move
+        if key in self._spend_said:
+            return
+        self._spend_said.add(key)
+        self.log(line)
+
+    def _spend_pause(self, line: str) -> None:
+        """A hard cap stopped the acting model's next call: the task pauses with that one line (said once); resume
+        tries again (the cap is only ever raised by you, in Settings)."""
+        self._say_spend(line)
+        self.record_event({"event": "paused", "why": "spend cap", "line": line})
+        self._status("paused", "a spend cap is reached")
+        self.control.paused.set()
+        self._paused_announced = True
+        self._pause_began("spend")
+        self._publish_budget()
+
+    def _spend_resumed(self) -> None:
+        """You said resume (or a new task began): a broken record is read again, paused hosted models are tried
+        again, and a line still true may be said again once."""
+        from wingman import models
+
+        self._spend_said.clear()
+        if self.spend.broken:
+            self.spend.reload()
+        models.health.resume()
+
+    def _write_event(self, record: dict) -> None:
+        """Every published event goes to run.jsonl (TaskSession); the ledger follows the task from its own events:
+        TaskStart begins the task's share (and tries paused hosted models again), a Target re-established on resume
+        clears the lines said (a broken record is read again)."""
+        super()._write_event(record)
+        kind = record.get("event")
+        if kind == "e:task_start":
+            self.spend.begin_task()
+            self._spend_resumed()
+        elif kind == "e:target" and "resume" in str(record.get("why", "")):
+            self._spend_resumed()
+
+    def _task_spend_ended(self) -> dict:
+        """The ended task's hosted spend (live/spend.py task_spend), kept for `wingman run`."""
+        self.last_spend = self.spend.task_spend()
+        return self.last_spend
+
+    def _release_models(self) -> None:
+        """A task ended and its learning is done (this runs on the learner's thread, after it): hosted clients let go
+        of their connections, and a local Ollama model this task loaded only for itself (the coder, the deep coder)
+        is unloaded. Kept loaded: the models the next task needs at once (the text brain, triage, checking, careful:
+        every task and its learning use them; a local Reactive model, in this process). A cloud Reactive model is
+        warmed again before its next task (a fresh TLS connection, paid outside a timed phase)."""
+        from wingman import models
+
+        keep: set[str] = set()
+        for profile in (getattr(self.brain, "profile", None),
+                        *(self._role_profile(r) for r in ("reactive", "deliberate", "triage", "verify"))):
+            if profile is not None:
+                keep.add(getattr(profile, "model", ""))
+        try:
+            unloaded = models.release_after_task(keep)
+        except Exception as e:  # noqa: BLE001 - letting go is best-effort
+            self.detail(f"(could not release models: {e})")
+            return
+        if unloaded:
+            self.detail(f"(unloaded {', '.join(unloaded)}: loaded only for the last task)")
+        if self.reactive is not None and self.reactive.cloud:
+            self._opened.discard(id(self.reactive))
+
+    def _role_profile(self, role: str):
+        try:
+            return self.s.role_profile(role)
+        except Exception:  # noqa: BLE001 - settings without that role
+            return None
 
     def _announce_model(self, reason: str) -> None:
         brain = self.picked
@@ -409,6 +508,7 @@ class Engine(Inputs, FramesLoop, LooksLoop, TaskSession):
         else:
             role, name, cloud = "reactive model", brain.name, bool(brain.cloud)
         self.events(ev.Model(role=role, name=name, where="cloud" if cloud else "local", reason=reason))
+        self._publish_budget()  # where spend stands, beside the model chip
 
     # ------------------------------------------------------------------ inputs (any thread)
 
@@ -528,7 +628,10 @@ class Engine(Inputs, FramesLoop, LooksLoop, TaskSession):
             self.close()
 
     def close(self) -> None:
-        """Quit: every brain closes (a local model's memory, an HTTP client, a worker thread)."""
+        """Quit: every brain closes (a local model's memory, an HTTP client, a worker thread), and every hosted
+        client lets go of its connections."""
+        from wingman import models
+
         for brain in (self.reactive, self.text):
             try:
                 if brain is not None:
@@ -536,6 +639,10 @@ class Engine(Inputs, FramesLoop, LooksLoop, TaskSession):
             except Exception:  # noqa: BLE001
                 pass
         self._opened.clear()
+        try:
+            models.release_after_task(keep={getattr(c.profile, "model", "") for c in list(models._CLIENTS)})
+        except Exception:  # noqa: BLE001 - quitting goes on
+            pass
 
     def tick(self, timeout: float = 0.1) -> None:
         self._take_inputs(timeout)
@@ -610,7 +717,7 @@ class Engine(Inputs, FramesLoop, LooksLoop, TaskSession):
         if why in ("budget", "cursor", "errors", "watcher", "window", "stalled"):
             self.control.paused.set()  # paused with one plain line (already logged); resume carries on
             self._paused_announced = True
-            self._status("paused", {"budget": "the reactive model's spend limit", "cursor": "you took the cursor back",
+            self._status("paused", {"budget": "a spend cap is reached", "cursor": "you took the cursor back",
                                     "errors": "the reactive model keeps failing",
                                     "watcher": "the input watcher is off: no clicks with your cursor",
                                     "window": "the watched window shows another page",
@@ -650,7 +757,6 @@ class Engine(Inputs, FramesLoop, LooksLoop, TaskSession):
             before_bg = getattr(driver, "background_only", None)
             if driver is not None:
                 driver.background_only = True  # ordinary actions stay on the background lane; the cursor is a switch
-            self.spend.begin_task()
             if st.hosted:
                 self._protect_for_task(pid)
             self.record({"event": "reactive", "stage": "start", "brain": brain.name, "provider": brain.provider,
@@ -695,6 +801,12 @@ class Engine(Inputs, FramesLoop, LooksLoop, TaskSession):
             self._clear_queue()
         return reason
 
+    def _spend_blocked(self, brain) -> bool:
+        """A cloud Reactive model may not be asked again: a hard cap is reached, or one more call could pass it on
+        top of the calls in flight (those the ledger holds, and those handed to the brain, counted again)."""
+        self._budget_line = self.spend.blocked(getattr(brain, "profile", None), more=brain.inflight())
+        return bool(self._budget_line)
+
     def record(self, record: dict) -> None:  # S1's name
         self.record_event(record)
 
@@ -703,9 +815,6 @@ class Engine(Inputs, FramesLoop, LooksLoop, TaskSession):
         if id(brain) not in self._opened:
             brain.open(self._answer if getattr(brain, "synchronous", False) else self._emit)
             self._opened.add(id(brain))
-            if brain is self.reactive:
-                for usage in getattr(brain, "warm_usage", []):  # warming the connection is paid for too
-                    self.spend.charge(usage)
         if brain is self.reactive and brain.cloud and not self._announced:
             self._announced = True
             self.log(f"☁ Live mode: sending this window to {brain.provider} ({brain.name})")
@@ -748,7 +857,7 @@ class Engine(Inputs, FramesLoop, LooksLoop, TaskSession):
         if self.k.max_actions and st.actions >= self.k.max_actions:
             return "actions"
         brain = st.brain or self.reactive
-        if brain.cloud and self.spend.last_hour() + brain.inflight() * self.spend.reserve() >= self.k.budget_per_hour:
+        if brain.cloud and self._spend_blocked(brain):
             return "budget"
         if self._cursor_back(st):
             return "cursor"

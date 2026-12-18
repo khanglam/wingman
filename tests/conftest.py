@@ -98,3 +98,20 @@ def _no_real_system(monkeypatch):
         monkeypatch.setattr(module, "_focused_frame", never("Accessibility (the focused window's frame)"))
     yield
     assert not reached, f"a test reached the real system: {reached}"
+
+
+@pytest.fixture(autouse=True)
+def _ledger_in_memory(monkeypatch):
+    """Every test starts with an empty spend ledger kept in memory (no <home>/spend.json is read or written unless a
+    test makes a ledger with a path of its own), hosted models' health afresh with no back-off waits, and no model
+    client counted as used by an earlier test."""
+    from wingman import models
+    from wingman.live import spend
+
+    monkeypatch.setattr(spend, "_path_for", lambda home: None)
+    spend.use(spend.Spend())
+    monkeypatch.setattr(models, "health", models.Health(backoff=()))
+    models.forget_clients()
+    yield
+    spend.use(None)
+    models.forget_clients()

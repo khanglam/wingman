@@ -44,6 +44,12 @@ CURSOR_LABELS = [("fallback", "When nothing else works"), ("never", "Never")]
 ADVISOR_WHEN_LABELS = [("auto", "Automatically when stuck"), ("ask", "Ask me first"), ("never", "Never")]
 ADVISOR_VIEW_LABELS = [("screen", "Whole screen"), ("window", "Only the window being worked in")]
 CONFIRM_LABELS = [("risky", "Risky actions only"), ("all", "Every action"), ("never", "Never")]
+# The spend caps' menus (live/spend.py; prefs spend_*): USD amounts offered, the current one added when it is another.
+SPEND_CHOICES = {"spend_hourly_cap": (0.0, 0.5, 1.0, 2.0, 5.0, 10.0, 20.0),
+                 "spend_soft_target": (0.1, 0.25, 0.5, 1.0, 2.0, 5.0),
+                 "spend_daily_cap": (0.0, 1.0, 2.0, 5.0, 10.0, 20.0, 50.0)}
+SPEND_LABELS = {"spend_hourly_cap": "Hard cap per hour", "spend_soft_target": "Slow down above, per hour",
+                "spend_daily_cap": "Hard cap per day"}
 THINK_LABELS = {  # the Add model sheet's Thinking menu: (stored value, title); Ollama's `think`, else `effort`
     "ollama": [(None, "Model's default"), (False, "Off"), (True, "On"), ("low", "Low"), ("medium", "Medium"),
                ("high", "High")],
@@ -602,3 +608,29 @@ def forget_skill(home: Path, name: str) -> bool:
     from wingman.skills import SkillStore  # noqa: PLC0415
 
     return SkillStore(home).delete(name)
+
+
+def spend_options(name: str, current: float) -> list[tuple[str, str]]:
+    """(value, title) for a spend cap's menu: the usual amounts, and the current one if it is another ("$0: no hosted
+    calls" for a hard cap of 0)."""
+    amounts = sorted(set(SPEND_CHOICES[name]) | {float(current)})
+
+    def title(v: float) -> str:
+        if v == 0 and name != "spend_soft_target":
+            return "$0 (no hosted model calls)"
+        return f"${v:.2f}"
+
+    return [(f"{v:g}", title(v)) for v in amounts]
+
+
+def spend_note(s: Settings) -> str:
+    """What the caps do, today's spend, and any cap set out of the usual order."""
+    from wingman.config import spend_cap_notes
+    from wingman.live import spend
+
+    ledger = spend.ledger()
+    words = (f"Every model call that leaves this Mac counts, whatever makes it. Spent: {spend.money(ledger.last_hour())} "
+             f"in the last hour, {spend.money(ledger.today())} today. At a hard cap no hosted call starts and the task "
+             "pauses with one line; local models carry on. Only you raise a cap.")
+    odd = spend_cap_notes(s.spend_hourly_cap, s.spend_soft_target, s.spend_daily_cap)
+    return words + ("" if not odd else " Note: " + "; ".join(odd) + ".")

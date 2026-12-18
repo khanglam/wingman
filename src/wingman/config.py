@@ -240,10 +240,15 @@ class Settings:
     reactive_key: str = "space"         # what "press" presses
     reactive_max_actions: int = 0       # actions per task (0 = no limit; a stop or the page ends it)
     reactive_real_cursor: bool = False  # may click with your cursor where nothing else can (it gives it back)
-    reactive_budget_per_hour: float = 5.00  # hard cap (USD in any hour) for a cloud reactive model: it pauses there
-    reactive_soft_per_hour: float = 0.50    # above this rate it sends fewer requests
     reactive_inspected_ok: list = field(default_factory=list)  # hosts you allowed although HTTPS is inspected
     reactive_max_age: float = 0.3       # s: in a timed phase, a reply whose frame is older than this is dropped
+    # Spend on every model call that leaves the Mac, whatever makes it (live/spend.py), in USD at list prices. Hard
+    # caps: a rolling hour and a calendar day (kept in <home>/spend.json): at either, no hosted call is started and
+    # the task pauses with one line. The soft target: past it in an hour the Reactive model asks less often and the
+    # advisor waits (the local models carry on). Settings (prefs.json) wins over these; only you raise them.
+    spend_hourly_cap: float = 5.00
+    spend_soft_target: float = 0.50
+    spend_daily_cap: float = 10.00
     home: Path = DEFAULT_HOME
     voice_model: str = "mlx-community/whisper-large-v3-turbo"
     models: dict[str, ModelProfile] = field(default_factory=dict)
@@ -288,12 +293,35 @@ class Settings:
             raise ValueError(f"brain must be step or fast, got {self.brain!r}")
         if not 1 <= self.reactive_overlap <= 3:
             raise ValueError(f"reactive_overlap must be 1, 2 or 3, got {self.reactive_overlap!r}")
+        for note in spend_cap_notes(self.spend_hourly_cap, self.spend_soft_target, self.spend_daily_cap):
+            if note not in self.load_notes:
+                self.load_notes.append(note)
         self.profile()
         for role in ROLES:
             self.role_profile(role)
         self.deep_coder_profile()
 
 
+def spend_cap_notes(hourly, soft, daily) -> list[str]:
+    """The spend caps checked: a negative or non-number cap is refused (ValueError); caps out of the usual order
+    (soft target <= hourly cap <= daily cap) are allowed, since he set them, with a warning line each."""
+    import math
+
+    for name, v in (("spend_hourly_cap", hourly), ("spend_soft_target", soft), ("spend_daily_cap", daily)):
+        if isinstance(v, bool) or not isinstance(v, (int, float)) or not math.isfinite(v) or v < 0:
+            raise ValueError(f"{name} must be an amount of dollars, 0 or more, got {v!r}")
+    notes = []
+    if soft > hourly:
+        notes.append(f"the spend soft target (${soft:.2f} an hour) is above the hourly cap (${hourly:.2f}): it "
+                     "pauses at the cap before it ever slows down")
+    if hourly > daily:
+        notes.append(f"the hourly spend cap (${hourly:.2f}) is above the daily cap (${daily:.2f}): the daily cap "
+                     "is reached first")
+    return notes
+
+
+# Settings renamed: an older config file's value is used under the new name.
+RENAMED = {"reactive_budget_per_hour": "spend_hourly_cap", "reactive_soft_per_hour": "spend_soft_target"}
 # Settings of features that were removed, ignored when an older config file still has them.
 RETIRED = {"practice_confirm_runs", "practice_margin", "score_from_screen", "ui", "scout", "scout_actions",
            "scout_seconds", "screenshot_width", "max_steps", "speed", "history_steps"}
@@ -321,6 +349,12 @@ def load_settings(path: Path | None = None) -> Settings:
             continue
         raw_models[name] = {**raw_models.get(name, {}), **spec}
 
+    for old, new in RENAMED.items():  # it caps every hosted call now, not only a cloud Reactive model's
+        if old in data:
+            value = data.pop(old)
+            data.setdefault(new, value)
+            notes.append(f"{old} in {path} is now {new} (it caps every hosted model call, not only the Reactive "
+                         f"model's): using {data[new]!r}")
     known = {f.name for f in fields(Settings)} - {"models", "load_notes"}
     retired = sorted(RETIRED & set(data))
     for key in retired:  # settings of removed features: an older config file still loads

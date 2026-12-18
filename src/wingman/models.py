@@ -37,6 +37,7 @@ import queue
 import socket
 import threading
 import time
+import weakref
 from dataclasses import dataclass
 from typing import Iterator, Protocol
 from urllib.parse import urlsplit
@@ -121,6 +122,7 @@ class Usage:
     finish: str | None = None  # how the reply ended: "stop", "length" (cut off at max_tokens), or the provider's word
     first_text_s: float | None = None  # seconds from sending the request to the first text
     total_s: float = 0.0
+    charged: float | None = None       # what the spend ledger charged for the call (live/spend.py); None: not metered
 
 
 def cost_usd(usage: Usage, profile: ModelProfile) -> float:
@@ -162,6 +164,13 @@ class ModelClient(Protocol):
 
 
 class _HttpClient:
+    # What the spend ledger files this client's calls under when the caller does not say (spend.role()).
+    role = ""
+    # Its caller backs off and stops it itself (the Reactive loop: engine_frames): no session-wide back-off here.
+    own_backoff = False
+    # Its caller says a refused key or a paused model in its own words (the text brain's end line, the advisor's).
+    says_own_errors = False
+
     def __init__(self, profile: ModelProfile, transport: httpx.BaseTransport | None = None):
         self.profile = profile
         # A server on this Mac gets a fresh connection per call (it costs nothing there), so a cancel can shut that
@@ -170,7 +179,12 @@ class _HttpClient:
         # cloud call's retry and errors.
         self._local = urlsplit(profile.base_url).hostname in LOCAL_HOSTS
         limits = httpx.Limits(max_keepalive_connections=0) if self._local else httpx.Limits()
-        self._http = http_client(timeout=profile.timeout, transport=transport, limits=limits)
+        # The connection pool, shared with copies of this client (the Reactive model copies it per call): calls in
+        # flight, and whether it was used since connections were last let go (release()).
+        self._box = {"http": http_client(timeout=profile.timeout, transport=transport, limits=limits),
+                     "make": lambda: http_client(timeout=profile.timeout, transport=transport, limits=limits),
+                     "busy": 0, "used": False, "stale": False, "lock": threading.Lock()}
+        _CLIENTS.add(self)
         self.last_usage: Usage | None = None
         self._dropped: set[str] = set()       # parameters this model rejected
         self._renamed: dict[str, str] = {}    # parameters it wants under another name
@@ -181,21 +195,44 @@ class _HttpClient:
         return "".join(self.stream(system, text, image_jpeg, stable=stable, temperature=temperature,
                                    max_tokens=max_tokens))
 
+    @property
+    def _http(self) -> httpx.Client:
+        return self._box["http"]
+
     def stream(self, system: str, text: str, image_jpeg: bytes | None = None,
                cancel: threading.Event | None = None, *, stable: str = "",
                temperature: float | None = None, max_tokens: int | None = None, prefill: str = "") -> Iterator[str]:
         """`stable` is text that comes before `text` and rarely changes between calls (empty: none).
         `temperature` and `max_tokens` override the profile's for this call (None: the profile's), e.g. to vary a
         retry or give a reply that was cut off more room. `prefill`: the reply is started with this text, where the
-        server continues an assistant turn (Ollama); it comes back in front of the reply's first text."""
+        server continues an assistant turn (Ollama); it comes back in front of the reply's first text.
+        A call that leaves the Mac is admitted by the spend ledger first (live/spend.py: CapReached at a hard cap, no
+        request sent), charged by it at the end, and goes through the session's back-off (health)."""
         url, payload = self._request(system, stable, text, image_jpeg, temperature, max_tokens)
         lead = prefill if prefill and self._prefill(payload, prefill) else ""
+        ticket = ledger = None
+        if not self.profile.local:
+            from wingman.live import spend
+
+            if not self.own_backoff:
+                health.before(self, cancel)
+            ledger = spend.ledger()
+            size = spend.request_tokens(system, stable, text, image=image_jpeg if self.profile.vision else None)
+            out = max_tokens or self.profile.max_tokens
+            profile = self.profile if out == self.profile.max_tokens else _with_max_tokens(self.profile, out)
+            ticket = ledger.admit(profile, size, spend.role() or self.role)
         usage = self.last_usage = Usage()
         state: dict = {}
+        seen: dict = {}  # "answered": the server took the request (an HTTP status below 400)
         started = time.monotonic()
+        box = self._box
+        with box["lock"]:
+            box["busy"] += 1
+            box["used"] = True
+        error: BaseException | None = None
         try:
             self._prime(system, stable, cancel)
-            for kind, data in self._pump(url, payload, cancel):
+            for kind, data in self._pump(url, payload, cancel, seen):
                 for delta in self._parse(kind, data, usage, state):
                     if delta:
                         if usage.first_text_s is None:
@@ -204,8 +241,40 @@ class _HttpClient:
                         yield delta
             if cancel is None or not cancel.is_set():
                 self._finish(state, usage.first_text_s is not None)
+        except Exception as e:
+            error = e
+            raise
         finally:
             usage.total_s = time.monotonic() - started
+            with box["lock"]:
+                box["busy"] -= 1
+                close = box["stale"] and box["busy"] == 0
+            if close:
+                self._swap_pool()
+            if ticket is not None:
+                ledger.settle(ticket, usage, answered=bool(seen.get("answered")))
+                if not self.own_backoff and not (cancel is not None and cancel.is_set() and error is None):
+                    health.after(self, error)
+
+    def release(self) -> None:
+        """Let go of this client's connections (a task ended): now if no call is in flight, else when the last one
+        ends. The next call opens a fresh connection."""
+        box = self._box
+        with box["lock"]:
+            box["used"] = False
+            if box["busy"]:
+                box["stale"] = True
+                return
+        self._swap_pool()
+
+    def _swap_pool(self) -> None:
+        box = self._box
+        with box["lock"]:
+            old, box["http"], box["stale"] = box["http"], box["make"](), False
+        try:
+            old.close()
+        except Exception:  # noqa: BLE001 - closing is best-effort
+            pass
 
     def _prime(self, system: str, stable: str, cancel: threading.Event | None) -> None:
         if not stable or self._primed == (system, stable):
@@ -305,7 +374,8 @@ class _HttpClient:
         except ValueError:
             return RETRY_WAIT
 
-    def _pump(self, url: str, payload: dict, cancel: threading.Event | None) -> Iterator[tuple[str, str]]:
+    def _pump(self, url: str, payload: dict, cancel: threading.Event | None,
+              seen: dict | None = None) -> Iterator[tuple[str, str]]:
         """Read the response on a worker thread, so a cancel returns at once even while the server is still
         reading the prompt (Ollama sends no headers until the first token). The worker closes the response the
         moment it sees the cancel, which is what makes the server stop generating."""
@@ -322,6 +392,8 @@ class _HttpClient:
             r = None
             try:
                 r = self._open(url, payload, sockets)
+                if seen is not None:
+                    seen["answered"] = True
                 ctype = r.headers.get("content-type", "")
                 if "json" in ctype and "ndjson" not in ctype:
                     out.put(("body", r.read().decode("utf-8", "replace")))
@@ -430,6 +502,18 @@ class OllamaClient(_HttpClient):
     def _headers(self, payload):
         key = self.profile.api_key()  # ollama.com (Ollama Cloud) only; a local Ollama needs none
         return {"Authorization": f"Bearer {key}"} if key else {}
+
+    def unload(self) -> bool:
+        """Ask the Ollama on this Mac to free this model's memory now (keep_alive 0). Local models only; True if it
+        said yes."""
+        if not self.profile.local:
+            return False
+        try:
+            r = self._http.post(f"{self.profile.base_url.rstrip('/')}/api/generate",
+                                json={"model": self.profile.model, "keep_alive": 0}, timeout=5.0)
+            return r.status_code < 400
+        except httpx.HTTPError:
+            return False
 
     def _parse(self, kind, data, usage, state):
         if not data.strip():
@@ -669,6 +753,138 @@ class AnthropicClient(_HttpClient):
             usage.input_tokens = u["input_tokens"] + usage.cache_write_tokens + usage.cache_read_tokens
         if u.get("output_tokens") is not None:
             usage.output_tokens = u["output_tokens"]
+
+
+def _with_max_tokens(profile: ModelProfile, max_tokens: int) -> ModelProfile:
+    from dataclasses import replace
+
+    return replace(profile, max_tokens=max_tokens)
+
+
+# ---------------------------------------------------------------------------------------------- hosted models' health
+
+HOSTED_BACKOFF = (0.5, 1.0, 2.0, 4.0)  # seconds before the next call to a hosted model after 1, 2, 3, 4+ failures
+HOSTED_FAILS_PAUSE = 4                 # failed calls in a row after which a hosted model is not called until resume
+
+
+def _key_print(profile: ModelProfile) -> str:
+    """A short hash of the key the profile uses now ("" without one): tells a new key from a refused one."""
+    import hashlib
+
+    try:
+        key = profile.api_key() or ""
+    except RuntimeError:
+        key = ""
+    return hashlib.sha256(key.encode()).hexdigest()[:16] if key else ""
+
+
+class Health:
+    """The session's view of each hosted model (Planner, helper and advisor calls; the Reactive loop keeps its own):
+    after a failure the next call waits HOSTED_BACKOFF; HOSTED_FAILS_PAUSE failures in a row pause the model until
+    resume() (you said resume, or a new task); a refused key (HTTP 401/403) turns it off for the session, until its
+    key changes. Each of those is said once, in one plain line (through the spend ledger's notices), and later calls
+    fail at once with that line, without a request."""
+
+    def __init__(self, backoff: tuple = HOSTED_BACKOFF, pause_after: int = HOSTED_FAILS_PAUSE, sleep=time.sleep):
+        self.backoff, self.pause_after, self.sleep = backoff, pause_after, sleep
+        self._lock = threading.Lock()
+        self._row: dict[tuple, int] = {}
+        self._paused: dict[tuple, str] = {}
+        self._off: dict[tuple, tuple[str, str, int]] = {}   # model -> (line, key print, status)
+
+    @staticmethod
+    def _key(profile: ModelProfile) -> tuple:
+        return (profile.provider, profile.base_url, profile.model)
+
+    def before(self, client, cancel: threading.Event | None = None) -> None:
+        p = client.profile
+        k = self._key(p)
+        with self._lock:
+            off, paused, row = self._off.get(k), self._paused.get(k), self._row.get(k, 0)
+        if off is not None:
+            if off[1] == _key_print(p):
+                raise ModelError(off[0], off[2])
+            with self._lock:
+                self._off.pop(k, None)  # another key: try it
+        if paused:
+            raise ModelError(paused)
+        if row:
+            wait = self.backoff[min(row, len(self.backoff)) - 1] if self.backoff else 0.0
+            if wait > 0:
+                if cancel is not None:
+                    cancel.wait(wait)
+                else:
+                    self.sleep(wait)
+
+    def after(self, client, error: BaseException | None) -> None:
+        from wingman.live import spend
+
+        p = client.profile
+        k = self._key(p)
+        if error is None:
+            with self._lock:
+                self._row.pop(k, None)
+            return
+        if isinstance(error, spend.CapReached):
+            return
+        status = getattr(error, "status", 0)
+        detail = str(error).lower()
+        line = ""
+        if status in (401, 403) and p.key_provider is not None and not ("moderation" in detail or
+                                                                      "guardrail" in detail):
+            # (a model the local Ollama app relays has no key of ours: signing in there is retried, not remembered)
+            line = f"⛔ Off for this session until its key changes: {' '.join(str(error).split())[:300]}"
+            with self._lock:
+                self._off[k] = (line, _key_print(p), status)
+                self._row.pop(k, None)
+        else:
+            with self._lock:
+                row = self._row[k] = self._row.get(k, 0) + 1
+                if row >= self.pause_after and k not in self._paused:
+                    first = " ".join(str(error).split())[:120]
+                    line = self._paused[k] = (f"⏸  {p.name} failed {row} times in a row ({first}), so Wingman stops "
+                                              "calling it until you say resume or start a new task.")
+        if line and not client.says_own_errors:
+            spend.ledger()._notice(line)
+
+    def resume(self) -> None:
+        """You said resume, or a new task began: paused models are tried again (a refused key stays off)."""
+        with self._lock:
+            self._paused.clear()
+            self._row.clear()
+
+
+health = Health()
+_CLIENTS: "weakref.WeakSet[_HttpClient]" = weakref.WeakSet()
+
+
+def release_after_task(keep: set[str] = frozenset()) -> list[str]:
+    """A task ended: every hosted client used since the last time lets go of its connections, and every local Ollama
+    model used since then that is not in `keep` (the models the next task needs at once) is unloaded. Returns the
+    local models unloaded. A client with a call in flight lets go when it ends; a local model in use is kept."""
+    unloaded = []
+    for client in list(_CLIENTS):
+        box = client._box
+        with box["lock"]:
+            used, busy = box["used"], box["busy"]
+        if not used:
+            continue
+        if not client.profile.local:
+            client.release()
+        elif client.profile.model not in keep and not busy and isinstance(client, OllamaClient):
+            if client.unload():
+                unloaded.append(client.profile.model)
+            with box["lock"]:
+                box["used"] = False
+        else:
+            with box["lock"]:
+                box["used"] = False
+    return sorted(set(unloaded))
+
+
+def forget_clients() -> None:
+    """Tests: no client made before counts as used by the next task."""
+    _CLIENTS.clear()
 
 
 def make_client(profile: ModelProfile, transport: httpx.BaseTransport | None = None) -> ModelClient:
