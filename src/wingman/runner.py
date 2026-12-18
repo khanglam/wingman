@@ -21,7 +21,7 @@ from typing import Callable
 from wingman.actions import POINTER_KINDS, Action
 from wingman.lanes import Outcome, Refused
 from wingman.perception import TEXT_INPUT_ROLES, Element, Observation
-from wingman.safety import needs_confirmation
+from wingman.safety import human_check, needs_confirmation
 
 HOST_BLOCKED_KINDS = POINTER_KINDS | {"type", "key", "scroll", "select", "adjust", "key_down", "key_up", "click_at"}
 # Where "it said it worked but nothing changed" points at the method, not at a no-op target: text that did not go
@@ -34,6 +34,14 @@ DRY_RUN = "ok (dry run: not carried out)"
 # Coordinates are read against the screenshot of the same look; a look sent without one (vision = "auto" sends one
 # only when the elements are not enough) has nothing to map them to. The session sends one on the next look.
 NO_SCREENSHOT = "coordinates need a screenshot, and this look had none; use an element id, or look again"
+# The one line said when an action would answer a human-verification check; the task stops there (runner.stop).
+HUMAN_CHECK = "That is {what}: those are for you. Please do it yourself, then tell me to carry on."
+# A link with no words: never a target by its id (ad pages are full of them; one led to an ad and a Cloudflare check).
+UNLABELED = ("element [{id}] is a link with no label: I do not click unnamed links by id; if it really is the one, "
+             "give its position (x, y) on purpose")
+# Actions that go somewhere on purpose. A click is not one: if the site changes after a click, that was not asked for.
+NAVIGATING_KINDS = {"open_url", "open_app"}
+BACK_KEYS = "cmd+["
 
 
 def succeeded(outcome: str) -> bool:
@@ -61,6 +69,12 @@ class ActionRunner:
         self._mode = "drive"
         self.detail: Callable[[str], None] = log  # how an action was done (the session sends it to agent.log only)
         self._typed: tuple[int | None, Element] | None = None  # (pid, field) when the last action typed into a field
+        # Stops the task (the live app: the same as Esc Esc), with the line said: a human-verification check.
+        self.stop: Callable[[str], None] | None = None
+        # The address of the web area an element lies in (its frame: an iframe has its own), "" when unknown.
+        self.frame_url: Callable[[Element], str] = _frame_url
+        # After a click in a browser: (pid, the site before, what was clicked), checked against the next read.
+        self._clicked: tuple[int | None, str, str] | None = None
         if capabilities is not None and hasattr(executor, "load_capabilities"):
             executor.load_capabilities(capabilities.load())
             self._saved = self._snapshot()
@@ -81,6 +95,9 @@ class ActionRunner:
 
     def run(self, action: Action, obs: Observation, coord_scale: int = 0) -> str:
         """Execute `action` against `obs`. Returns a short outcome for the model's history."""
+        moved = self.notice(obs, action)
+        if moved and action.kind not in NAVIGATING_KINDS:
+            return f"not done: {moved}"  # planned on a page it was not meant to reach
         if coord_scale and action.x is not None and obs.geometry is not None:
             action.x = action.x * obs.geometry.image_w / coord_scale
             action.y = action.y * obs.geometry.image_h / coord_scale
@@ -99,6 +116,15 @@ class ActionRunner:
             target = self._typed_field(obs)  # a plain key (Return, Tab, down), not an app's shortcut
         if not problem and action.element is None and point is not None:
             problem = _browser_chrome_at(obs, point, target)
+        if not problem and (challenge := self._human_check(action, target, obs)):
+            line = HUMAN_CHECK.format(what=challenge)
+            self.log(f"🛑 {line}")
+            if self.stop is not None:
+                self.stop(line)
+            return f"not done: {challenge}; stop and ask the user to do it (never answer these yourself)"
+        if (not problem and action.element is not None and target is not None and target.role == "AXLink"
+                and action.kind in POINTER_KINDS and not (target.label or target.value).strip()):
+            problem = UNLABELED.format(id=target.id)
         if not problem and self.guard is not None:
             problem = self.guard(action, target, obs) or None
         if problem:
@@ -132,6 +158,10 @@ class ActionRunner:
             return f"error: {e}"
         outcome = result if isinstance(result, Outcome) else None
         self.last = (obs.pid, obs.app, outcome)
+        if action.kind in POINTER_KINDS | {"click_at"} and (site := _site(obs)):
+            what = (target.label or target.value or target.role.removeprefix("AX")) if target is not None else \
+                "a point"
+            self._clicked = (obs.pid, site, what[:60])
         self._save_capabilities(obs)
         problem = self._typed_check(action, target, obs, outcome)
         if problem:
@@ -141,6 +171,46 @@ class ActionRunner:
             self.detail(f"    ✋ used your cursor/keyboard ({outcome.method})")
             return f"ok (used your cursor/keyboard: {outcome.method})"
         return "ok"
+
+    def notice(self, obs: Observation, action: Action | None = None) -> str:
+        """A read after a click: did the click take the browser to another site? Then say so in one line and go Back
+        (unless the next action navigates on purpose anyway), and return the line ("" when nothing moved). Called
+        with every action; a loop may also call it with each new read to notice it sooner."""
+        clicked, self._clicked = self._clicked, None
+        if clicked is None or clicked[0] != obs.pid or obs.page is None:
+            return ""
+        now = _site(obs)
+        if not now or _same_site(now, clicked[1]):
+            if not now:
+                self._clicked = clicked  # the address is not readable yet (a load): look at the next read
+            return ""
+        line = (f"clicking “{clicked[2]}” took the page from {clicked[1]} to {now}, and no action asked to go "
+                "there")
+        if action is not None and action.kind in NAVIGATING_KINDS:
+            self.log(f"↩️  {line}")
+            return line
+        undone = self._back(obs)
+        line += "; I went Back" if undone else "; going Back did not work"
+        self.log(f"↩️  {line}")
+        return line + ". Pick an element with a clear label on the page you meant"
+
+    def _back(self, obs: Observation) -> bool:
+        if self._mode == "dry_run":
+            return False
+        try:
+            result = self.executor.execute(Action("key", keys=BACK_KEYS), None, pid=obs.pid, ref=None)
+        except Exception:  # noqa: BLE001 - said in the line
+            return False
+        return not isinstance(result, Outcome) or result.ok
+
+    def _human_check(self, action: Action, target: Element | None, obs: Observation) -> str:
+        frame = ""
+        if target is not None and obs.page is not None and target.ref is not None:
+            try:
+                frame = self.frame_url(target)
+            except Exception:  # noqa: BLE001 - unknown frame: the words still count
+                frame = ""
+        return human_check(action, target, frame)
 
     def scroll_to(self, target: Element, obs: Observation) -> str:
         """Bring an element into view (the instant "find"), under the same guards as a scroll: never in Wingman's own
@@ -314,6 +384,25 @@ class ActionRunner:
             self._saved = now
         except OSError as e:
             self.log(f"⚠️  could not save what works in {obs.app}: {e}")
+
+
+def _site(obs: Observation) -> str:
+    from wingman.lessons import site_of
+
+    return site_of(obs) if obs.page is not None else ""
+
+
+def _same_site(a: str, b: str) -> bool:
+    """One site: equal, or one a subdomain of the other (www. is already dropped)."""
+    return a == b or a.endswith("." + b) or b.endswith("." + a)
+
+
+def _frame_url(el: Element) -> str:
+    """The address of the web area (page or iframe) an element lies in, from Accessibility; "" when it has none."""
+    from wingman.perception import LIGHT_READ_TIMEOUT_S, _url_of, _web_area_above
+
+    area = _web_area_above(el.ref, time.monotonic() + LIGHT_READ_TIMEOUT_S)
+    return _url_of(area) if area is not None else ""
 
 
 def _same_field(elements: list[Element], field: Element) -> Element | None:
