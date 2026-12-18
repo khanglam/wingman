@@ -23,6 +23,7 @@ from wingman.perception import WindowGone, Observation as Read
 from wingman.perception import to_jpeg
 from wingman.runner import resolve, succeeded
 
+REPEATING = "I was repeating the same action without getting anywhere."
 IDLE_KINDS = {"wait", "done", "ask_user"}  # actions that change nothing on the screen (_stuck_guard)
 IDLE_PASSES = 6     # replies in a row without a successful action that changes anything: a second opinion; twice: stop
 IDLE_SECONDS = 180.0  # ... or this long without one: stop
@@ -281,15 +282,9 @@ class LooksLoop:
         refused = getattr(self.runner, "refused", "") if not succeeded(outcome) else ""
         lenient = self._is_ongoing() or (event.obs.frame is not None and poor(read, self.s.vision_min_elements))
         if _going_in_circles(self.recent[self._guard_from:], lenient=lenient):
-            rung = self.skills.next_rung()
-            if rung == "automate":
+            event.halt = self._stuck_rung(REPEATING)  # the reply stops here; its pending work runs the rung
+            if event.halt == "automate":
                 self.log("🤖 I keep repeating myself: this looks like a job for a routine")
-                event.halt = "automate"
-            elif rung == "rethink":
-                event.halt = "rethink"
-            else:
-                self._give_up("I was repeating the same action without getting anywhere.")
-                event.halt = "stop"
             return
         self._out(action_line(said, outcome, acting_at - self._pass_at if self._reply_executed == 1 else None))
         self.detail(f"▶ {item.describe()}  ({at:.1f}s)  → {outcome}")  # agent.log: one line per action
@@ -355,12 +350,7 @@ class LooksLoop:
                     self._want_full = self.task_active
                     return
                 self._refusals = 0
-                rung = self.skills.next_rung()
-                if rung == "stop":
-                    self._give_up("I was repeating the same action without getting anywhere.")
-                    return
-                self._task_actions += self.skills.escalate() if rung == "automate" else self.skills.rethink()
-                self._want_full = self.task_active and not self._interrupted()
+                self._next_rung(REPEATING)
                 return
             if r.said and "?" not in r.said and self.skills.is_question():
                 self.skills.answered()  # the request was to be told something: the answer is the result
@@ -487,6 +477,21 @@ class LooksLoop:
         self._rejected_missing = verdict["missing"]
         return False
 
+    def _stuck_rung(self, why: str) -> str:
+        """The one decision when the run is not getting anywhere: the next rung of the ladder (automate, rethink),
+        or "stop", which ends the task "I'm stuck" with why. Every detector below asks here."""
+        rung = self.skills.next_rung()
+        if rung == "stop":
+            self._give_up(why)
+        return rung
+
+    def _next_rung(self, why: str) -> None:
+        """Between replies: take that rung now, and look again."""
+        rung = self._stuck_rung(why)
+        if rung != "stop":
+            self._task_actions += self.skills.escalate() if rung == "automate" else self.skills.rethink()
+            self._want_full = self.task_active and not self._interrupted()
+
     def _stuck_guard(self) -> None:
         """After every reply: a task that keeps passing without a successful action that changes anything (only
         thoughts, finds, looks, or actions refused or not done) asks for a second opinion after IDLE_PASSES such
@@ -507,11 +512,9 @@ class LooksLoop:
             self._give_up(f"I went {self._idle_passes} passes ({idle_for / 60:.0f} min) without an action that "
                           "changed anything.")
             return
-        if self._idle_passes == IDLE_PASSES:
-            rung = self.skills.next_rung()
-            if rung != "stop":
-                self._task_actions += self.skills.escalate() if rung == "automate" else self.skills.rethink()
-                self._want_full = self.task_active and not self._interrupted()
+        if self._idle_passes == IDLE_PASSES:  # the second opinion; nothing to ask: the ending is at 2 * IDLE_PASSES
+            if self.skills.next_rung() != "stop":
+                self._next_rung("")
 
     def _nothing_done(self) -> None:
         """A pass with no action does not end a task: the screen may still change (an opponent's move, a page
@@ -526,14 +529,9 @@ class LooksLoop:
             self._want_full = self.task_active
             return
         self._empty_passes = 0
-        rung = self.skills.next_rung()
-        if rung == "stop":
-            self._give_up("I didn't find anything to do for that. Try rephrasing, or pick a stronger model."
-                          if self._task_actions == 0 else
-                          "I found nothing more to do, but the request does not look complete.")
-            return
-        self._task_actions += self.skills.escalate() if rung == "automate" else self.skills.rethink()
-        self._want_full = self.task_active and not self._interrupted()
+        self._next_rung("I didn't find anything to do for that. Try rephrasing, or pick a stronger model."
+                        if self._task_actions == 0 else
+                        "I found nothing more to do, but the request does not look complete.")
 
     def _wait_for_change(self, timeout: float) -> bool:
         """Wait until the target app's state differs from what the last pass saw. True if it changed."""
