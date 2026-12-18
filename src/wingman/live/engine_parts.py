@@ -149,35 +149,35 @@ class _Elements:
             self._ready.set()
             self._stop.wait(ELEMENTS_EVERY_S)
 
-    def fresh(self, window: str = "") -> bool:
-        """A read of `window` (its own name, _window_name) in the last ELEMENTS_FRESH_S. An unknown window never
-        has one."""
+    def snapshot(self, window: str = "") -> tuple[bool, list[Element]]:
+        """(fresh, mask), taken together under one lock so a frame is never masked from one read and judged fresh
+        from another. fresh: a read of `window` (its own name, _window_name) in the last ELEMENTS_FRESH_S; an
+        unknown window never has one. mask: the password fields of the window last read, from its recent reads (one
+        read missing a field keeps it); when fresh, that window is `window`."""
         with self._lock:
-            if self._latest is None or self.clock() - self._at > ELEMENTS_FRESH_S:
-                return False
-            return bool(window) and self._window is not None and _window_name(self._window) == window
+            fresh = (self._latest is not None and self.clock() - self._at <= ELEMENTS_FRESH_S and bool(window)
+                     and self._window is not None and _window_name(self._window) == window)
+            return fresh, self._mask()
+
+    def _mask(self) -> list[Element]:
+        if not self._masked:
+            return []
+        name = self._masked[-1][0]
+        out, seen = [], set()
+        for window, fields in reversed(self._masked):
+            if window != name:
+                continue
+            for e in fields:
+                key = (round(e.x), round(e.y), round(e.w), round(e.h))
+                if key not in seen:
+                    seen.add(key)
+                    out.append(e)
+        return out
 
     def empty(self) -> bool:
         """The last read found no element at all (nothing can be masked in this window)."""
         with self._lock:
             return self._latest is not None and not self._latest.elements
-
-    def masked(self) -> list[Element]:
-        """Password fields of the window last read, from its recent reads (one read missing a field keeps it)."""
-        with self._lock:
-            if not self._masked:
-                return []
-            name = self._masked[-1][0]
-            out, seen = [], set()
-            for window, fields in reversed(self._masked):
-                if window != name:
-                    continue
-                for e in fields:
-                    key = (round(e.x), round(e.y), round(e.w), round(e.h))
-                    if key not in seen:
-                        seen.add(key)
-                        out.append(e)
-            return out
 
     def latest(self) -> list[Element] | None:
         with self._lock:

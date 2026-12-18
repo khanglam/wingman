@@ -781,3 +781,56 @@ def test_an_action_whose_runner_raises_still_ends_in_the_stream_text_brain():
     run_until_idle(sess, 3)
     starts, ends = _paired(published)
     assert starts and [x.id for x in ends] == starts and not ends[0].ok and "fell over" in ends[0].outcome
+
+
+def test_a_frame_is_masked_and_judged_fresh_from_the_same_read(monkeypatch):
+    """The window reader runs on its own thread: if a read of the watched window lands between taking the mask and
+    checking freshness, a frame masked with another window's password fields would be judged fresh and sent. The
+    mask and the freshness come from one snapshot, so that frame is not sent."""
+    from wingman.live import engine as engine_mod
+
+    mine = Element(1, "AXSecureTextField", "Password", "", 110, 60, 40, 20, secure=True)  # the watched window's
+    other = Element(1, "AXSecureTextField", "Password", "", 250, 140, 40, 20, secure=True)  # the mail window's
+
+    class LandsBetweenCalls:
+        """The mail window was read last; any later look at it finds the watched window's read just landed."""
+
+        def __init__(self, *a):
+            self.calls = 0
+
+        def _state(self):
+            self.calls += 1
+            return ("My mail", [other]) if self.calls == 1 else ("Reaction", [mine])
+
+        def snapshot(self, window=""):
+            name, mask = self._state()
+            return name == window, mask
+
+        def fresh(self, window=""):
+            return self._state()[0] == window
+
+        def masked(self):
+            return self._state()[1]
+
+        def empty(self):
+            return False
+
+        def latest(self):
+            return []
+
+        def latest_read(self):
+            return None
+
+        def stop(self):
+            pass
+
+    readers = []
+    monkeypatch.setattr(engine_mod, "_Elements", lambda *a: readers.append(LandsBetweenCalls()) or readers[-1])
+    brain = cloud_brain()
+    e, app, *_ = engine(brain)
+    t = time.monotonic()
+    e.run("g", 42, title="Reaction - Google Chrome", should_stop=lambda: "t" if time.monotonic() - t > 0.3 else "")
+    assert brain.seen
+    for obs in brain.seen:  # every frame sent has the watched window's password field blacked out
+        x, y = obs.frame.geometry.to_image(130, 70)
+        assert obs.frame.image.getpixel((int(x), int(y))) == (0, 0, 0)

@@ -73,8 +73,8 @@ class FramesLoop:
         self._panel(st)
         if not self._may_ask(st):
             return None
-        masked = st.elements.masked() if st.elements is not None else []
-        if st.brain.cloud and not self._private_ok(st):
+        fresh, masked = st.elements.snapshot(_window_name(st.title)) if st.elements is not None else (False, [])
+        if st.brain.cloud and not self._private_ok(st, fresh):
             return None
         obs = self._observation(st, shot, masked)
         st.diff.shown()
@@ -139,15 +139,16 @@ class FramesLoop:
             return False  # nothing changed: asked again only now and then, so a wrong "wait" is not final
         return True
 
-    def _private_ok(self, st: "_TaskState") -> bool:
+    def _private_ok(self, st: "_TaskState", fresh: bool) -> bool:
         """A cloud brain is sent a frame only when nothing private can be in it: a fresh, whole read of the window
-        it captures (to black out password fields), the working app not holding secure input, and none of your
-        typing in the last TYPED_QUIET_S (a password being typed may not be in a field it can find). macOS's global
-        secure-input flag is not the test: Terminal's Secure Keyboard Entry keeps it on with no password field."""
+        it captures (to black out password fields; `fresh` is taken with the mask, _Elements.snapshot), the working
+        app not holding secure input, and none of your typing in the last TYPED_QUIET_S (a password being typed may
+        not be in a field it can find). macOS's global secure-input flag is not the test: Terminal's Secure Keyboard
+        Entry keeps it on with no password field."""
         why = ""
         elements = st.elements
         typed = getattr(self.control, "last_typed", None)
-        if elements is None or not elements.fresh(_window_name(st.title)):
+        if elements is None or not fresh:
             why = "cannot read the window it captures to black out password fields"
         elif st.pid is not None and _secure_input_pid() == st.pid:
             why = "this app is taking a password (secure input is on in it)"
