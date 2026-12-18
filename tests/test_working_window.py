@@ -812,6 +812,57 @@ def test_a_looks_read_is_used_for_the_mask_only_while_the_capture_shows_the_pixe
     assert sess.picture_for(CLOUD) is None and "changed while it was read" in logs[-1]
 
 
+def _changing(sess):
+    """Every capture differs from the last (a page that animates while it is read)."""
+    shades = iter([(250, 250, 250), (10, 10, 10)] * 20)
+    real = sess.desktop.capture
+    sess.desktop.capture = lambda pid, n: (Image.new("RGB", (800, 600), next(shades)), real(pid, n)[1])
+
+
+def _canvas_session(tmp_path, **settings):
+    app = Windows(name="Google Chrome", browser=False)
+    app.window(1, "Wickvale", page=[("AXImage", "", "")])  # a canvas game: nothing to type into
+    sess, brain, logs = session(tmp_path, [], app, **settings)
+    sess.target_pid = app.pid
+    sess._adopt(1)
+    sess._announce_target()
+    return sess, app, logs
+
+
+def test_a_form_that_changes_while_it_is_read_is_still_withheld_but_a_canvas_page_is_sent(tmp_path):
+    sess, app, logs = _picture_session(tmp_path)  # a sign-in form: a password field
+    _changing(sess)
+    assert sess.picture_for(CLOUD) is None and "changed while it was read" in logs[-1]
+
+    canvas, app, logs = _canvas_session(tmp_path / "canvas")
+    _changing(canvas)
+    picture = canvas.picture_for(CLOUD)
+    assert picture is not None and not any("changed while it was read" in line for line in logs)
+
+
+def test_a_canvas_page_that_showed_a_text_input_on_its_last_read_is_still_withheld(tmp_path):
+    sess, app, logs = _canvas_session(tmp_path)
+    sess.picture_for(CLOUD)
+    app.wins[1]["els"].append(Element(0, "AXTextField", "Name", "", 20, 100, 120, 20))
+    sess.picture_for(CLOUD)  # this read shows the field; the next one does not
+    app.wins[1]["els"].pop()
+    _changing(sess)
+    assert sess.picture_for(CLOUD) is None and "changed while it was read" in logs[-1]
+
+
+def test_with_cloud_pictures_always_a_change_while_it_is_read_never_withholds(tmp_path):
+    app = Windows(name="Mail", browser=False)
+    app.window(1, "Sign in", page=[("AXSecureTextField", "Password", ""), ("AXButton", "Sign in", "")])
+    app.wins[1]["els"][0].secure = True
+    sess, brain, logs = session(tmp_path, [], app, cloud_pictures="always")
+    sess.target_pid = app.pid
+    sess._adopt(1)
+    sess._announce_target()
+    _changing(sess)
+    picture = sess.picture_for(CLOUD)
+    assert picture is not None and picture.masked == 1  # the field read is still blacked out
+
+
 def test_an_ollama_base_url_ending_in_v1_reads_the_tag_list_at_its_root_and_the_cache_is_bounded(monkeypatch):
     from wingman import model_list
 

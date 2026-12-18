@@ -61,7 +61,8 @@ class KeyBrain(RequestBrain):
         if self.on_decide:
             self.on_decide(len(self.seen))
         time.sleep(0.005)
-        ev = reactive.parse(self.script[len(self.seen) % len(self.script)], obs, self.key, words=self.words)
+        word = self.script[len(self.seen) // 3 % len(self.script)]  # runs of three: a reply right after an action is stale
+        ev = reactive.parse(word, obs, self.key, words=self.words)
         ev.first_token = time.monotonic()
         return ev
 
@@ -182,3 +183,78 @@ def test_a_step_task_that_never_reacts_loads_no_reactive_model(tmp_path, made):
     assert calls == [] and e.reactive is None and planner.look_prompts == []
     assert [x[2] for x in app.log if x[0] == "key"] == ["right"]
     assert not any("real-time phase" in p for p in planner.step_prompts[1:])
+
+
+class PageWindow(OneWindow):
+    """A Chrome window pinned by its page title, as the bench pins it."""
+
+    def titles(self, pid):
+        return ["Wingman bench: Wickvale"] if pid == 42 else []
+
+
+def test_page_key_leaves_out_the_app_name_before_a_browser_profile_name():
+    from wingman.live.engine_parts import _page_key
+
+    page = "Wingman bench: Wickvale"
+    for title in (page, f"{page} - Google Chrome", f"{page} - Google Chrome - Person 1"):
+        assert _page_key(title, "Google Chrome") == page, title
+    assert _page_key(f"{page} - Other", "Google Chrome") != page  # anything else is another page
+
+
+def test_a_phase_from_a_step_task_presses_keys_when_the_window_title_has_the_browser_suffix(tmp_path, made,
+                                                                                           monkeypatch):
+    """The real run: pinned "Page", the focused window read "Page - Google Chrome - <profile>": the same page."""
+    from wingman import perception
+
+    brain = KeyBrain(["right", "a"])
+    made(brain)
+    planner = Planner([[GOING, react(seconds=1)]])
+    a, app, e, logs, released = agent(tmp_path, planner)
+    a.session.windows = PageWindow()
+    frames = StartFrames(app, start=False)
+    frames.window_id = 7
+    e.frames_for = lambda pid, title, fps: frames
+    e.focused_window_id = lambda pid: 7
+    e.key_window = lambda pid: "Wingman bench: Wickvale - Google Chrome - Person 1"
+    monkeypatch.setattr(perception, "app_name_for", lambda pid: "Google Chrome")
+    result = run(a)
+    assert not result["timed_out"], logs
+    assert not any("another page" in line for line in logs), logs
+    assert {"right", "a"} <= {x[2] for x in app.log if x[0] == "key"}, (e.drop_counts, logs)
+    assert "the 1 s cap was reached" in planner.step_prompts[1]
+
+
+def test_a_canvas_look_whose_picture_was_withheld_tells_the_planner_why_and_not_to_ask_again(tmp_path):
+    from wingman.live.protocol import NO_PICTURE_HINT
+
+    planner = Planner([[GOING, {"action": "look"}]])
+    planner.profile = ModelProfile(name="cloudplanner", provider="anthropic", model="m", vision=True)
+    a, app, e, logs, released = agent(tmp_path, planner)
+    e.picture_for = lambda profile, view="window", read=None, fp=None: e._withhold(
+        profile.name, "the window changed while it was read, so a password field may be missed")
+    run(a, timeout=5)
+    assert planner.step_prompts, logs
+    first = planner.step_prompts[0]
+    assert NO_PICTURE_HINT.split(" (")[0] in first and "changed while it was read" in first
+    assert "Asking for one does not help" in first
+
+
+def test_triage_escalation_does_not_pick_a_routine_on_a_canvas_screen_when_react_is_offered(tmp_path):
+    from fakes import FakeModel
+
+    planner = Planner([])
+    a, app, e, logs, released = agent(tmp_path, planner)
+    try:
+        sk = e.skills
+        sk.coder = FakeModel(["x"], name="coder")
+        task = sk._task()
+        task.realtime, task.automate_tried, task.setup_state = True, False, ""
+        e.task_active = True
+        sk._canvas = False
+        assert sk.can_escalate() and sk.next_rung() == "automate"  # a readable screen: as before
+        sk._canvas = True
+        assert not sk.can_escalate() and sk.next_rung() != "automate" and not sk.should_escalate(99)
+        e.s.reactive_model = ""
+        assert sk.can_escalate()  # no fast model to hand it to: a routine, as before
+    finally:
+        a.close()

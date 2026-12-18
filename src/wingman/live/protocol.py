@@ -100,6 +100,7 @@ class LiveContext:
     ongoing: str = ""                                  # a long task's rule: it has no finish (live/ongoing.py)
     tracked: str = ""                                  # a long task's tracked numbers now ("TRACKED: XP 1240 ...")
     canvas: bool = False                               # the screen has (almost) no readable elements
+    no_picture: str = ""                               # why a canvas screen's picture was withheld this pass
     shown: str = ""                                    # the steps the user just showed it (live/demonstration.py)
     owner: list[str] = field(default_factory=list)     # the owner's standing instructions here (remember ...)
 
@@ -141,6 +142,8 @@ class LiveContext:
             screen.append(f"SCREENSHOT: {self.screen_size[0]}x{self.screen_size[1]} px")
         if self.canvas and self.screen_size:
             screen.append(CANVAS_HINT)
+        if self.no_picture:
+            screen.append(NO_PICTURE_HINT.format(why=self.no_picture))
         if self.tracked:
             screen.append(self.tracked)
         recent = [_short(r, RECENT_CHARS) for r in self.recent[-STEP_RECENT:]]
@@ -238,6 +241,9 @@ STEP_RECENT, RECENT_CHARS = 6, 140  # the last few actions, one short line each
 CANVAS_HINT = ('NO READABLE ELEMENTS HERE: act on the screenshot ("x", "y") or with keys; to hold a key: '
                '{"action": "key", "keys": "right", "hold": 0.5}. Anything real-time here (fighting, dodging, timing): '
                'a react phase, not automate')
+NO_PICTURE_HINT = ("NO SCREENSHOT THIS PASS, and almost nothing readable: Wingman did not send the picture ({why}). "
+                   "Asking for one does not help. Act from what you already know (keys, a react phase), or wait one "
+                   'pass: {{"action": "wait", "seconds": 1}}')
 STEP_LESSONS = STEP_SKILLS = 4
 STEP_LESS_ROLES = {"AXMenuBarItem", "AXMenuItem"}
 

@@ -76,6 +76,7 @@ class TextBrain:
         self.plan = ""         # the rest of its plan, from its last check line ("then 7, then Equals")
         self.nudge = ""        # its last reply had a plan and no action: the next look says so, sampled warmer
         self.found = ""        # what its find matched on the whole page, shown on the next look
+        self.withheld = ""     # why this look's picture was withheld (picture_for), for the prompt on a canvas
         self.cut = False       # its last reply was cut off at the output cap: the next one gets more room
         self.look_next = False  # it asked for a screenshot
         self.full_next = False  # ... and for the browser's own UI too
@@ -155,6 +156,8 @@ class TextBrain:
         if own is not None:  # the advisor driving: its own picture, by the same function
             return own(read)
         picture = e.picture_for(self.profile, read=read, fp=fp)
+        name = getattr(self.profile, "name", "") or getattr(self.profile, "model", "") or "the model"
+        self.withheld = e._pictures_said.get(name, "") if picture is None else ""
         if picture is not None:
             img = resize_to_width(picture.image, e.s.live_screenshot_width)
             g = picture.geometry
@@ -175,6 +178,7 @@ class TextBrain:
         lessons, skills, advice = e.skills.context(read.app, read)
         extra = e.skills.extra_context(read, read.app)
         s = e.s
+        withheld, self.withheld = self.withheld, ""
         return LiveContext(
             # the request is in the stable part from the first look on, so the second look does not re-read it
             requests=e.skills.shown_requests(list(e.requests) + list(e.typed)),
@@ -189,6 +193,7 @@ class TextBrain:
             notes=extra.get("notes", []), strategy=extra.get("strategy", ""), ongoing=extra.get("ongoing", ""),
             tracked=extra.get("tracked", ""), shown=extra.get("shown", ""), owner=extra.get("owner", []),
             canvas=image is not None and poor(read, s.vision_min_elements),
+            no_picture=withheld if image is None and withheld and poor(read, s.vision_min_elements) else "",
         )
 
     def _send(self, kind: str, obs: Observation, **kw) -> BrainEvent:

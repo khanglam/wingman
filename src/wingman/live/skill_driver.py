@@ -639,7 +639,10 @@ class SkillDriver:
 
     def on_look(self, obs: Observation) -> None:
         """Each look of a long task: its first one starts it (what to track, the strategy page), every one samples
-        the trackers."""
+        the trackers. Every look: whether the screen is a canvas (can_escalate)."""
+        from wingman.live.text_brain import poor
+
+        self._canvas = poor(obs, self._s.vision_min_elements)
         ongoing = self._task().ongoing
         if ongoing is None or (obs.pid is not None and obs.pid in self._own_pids()):
             return
@@ -1336,7 +1339,10 @@ class SkillDriver:
     # ------------------------------------------------------------------ routines
 
     def can_escalate(self) -> bool:
-        """A routine may take over: only in a task that needs one (Task.realtime), once, not while its setup runs."""
+        """A routine may take over: only in a task that needs one (Task.realtime), once, not while its setup runs, and
+        not on a canvas screen when a react phase is offered (a game: the Planner hands it to the fast model)."""
+        if getattr(self, "_canvas", False) and getattr(self._s, "reactive_model", ""):
+            return False
         return (self.coder is not None and self.task is not None and self.task.realtime
                 and not self.task.automate_tried and self.session.task_active and self.task.setup_state != "running")
 
