@@ -299,7 +299,7 @@ class LiveSession:
             self.stops += 1
             self.control.reset()
             if self.demo.active:  # Esc is common in apps: it ends watching, and what was shown is kept
-                self.demo.finish("you pressed Esc twice")
+                self.demo.finish("you pressed Esc twice", esc_end=True)
                 return
             self._end_task("stopped: you pressed Esc twice")
             return

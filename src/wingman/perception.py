@@ -398,65 +398,124 @@ def _make_element(el, role: str, eid: int, interactive: bool) -> Element | None:
     return Element(eid, role, label, value, p.x, p.y, s.width, s.height, interactive, el, enabled, secure)
 
 
-def element_at_point(x: float, y: float) -> tuple[Element | None, int | None]:
-    """The control under a screen point and its app's pid, in a few Accessibility reads instead of the whole tree: the
-    control the deepest element there belongs to (a button's text is the button), else that element itself."""
-    from ApplicationServices import AXUIElementCopyElementAtPosition, AXUIElementCreateSystemWide
+LIGHT_READ_TIMEOUT_S = 0.25  # an app that does not answer a light read within this is not waited for
 
-    err, hit = AXUIElementCopyElementAtPosition(AXUIElementCreateSystemWide(), x, y, None)
-    if err != 0 or hit is None:
+
+def _timed(el):
+    """`el` with LIGHT_READ_TIMEOUT_S as its own messaging timeout (not the process-wide default of 6 s)."""
+    from ApplicationServices import AXUIElementSetMessagingTimeout
+
+    if el is not None:
+        AXUIElementSetMessagingTimeout(el, LIGHT_READ_TIMEOUT_S)
+    return el
+
+
+def _app_element(pid: int):
+    from ApplicationServices import AXUIElementCreateApplication
+
+    return _timed(AXUIElementCreateApplication(pid))
+
+
+def light_element(el) -> Element | None:
+    """An element's role, name (title, description, placeholder, help), place and whether it is a password field, in a
+    handful of reads: never its value (a field's text is what you typed), never its children."""
+    from ApplicationServices import AXValueGetValue, kAXValueCGPointType, kAXValueCGSizeType
+
+    el = _timed(el)
+    role = str(_ax(el, "AXRole") or "") if el is not None else ""
+    if not role:
+        return None
+    pos, size = _ax(el, "AXPosition"), _ax(el, "AXSize")
+    if pos is None or size is None:
+        return None
+    ok1, p = AXValueGetValue(pos, kAXValueCGPointType, None)
+    ok2, sz = AXValueGetValue(size, kAXValueCGSizeType, None)
+    if not (ok1 and ok2):
+        return None
+    label = next((str(v) for a in ("AXTitle", "AXDescription", "AXPlaceholderValue", "AXHelp")
+                  if (v := _ax(el, a)) not in (None, "")), "")
+    secure = role == "AXSecureTextField" or (role in ("AXTextField", "AXComboBox")
+                                             and _ax(el, "AXSubrole") == "AXSecureTextField")
+    return Element(0, role, label, "", p.x, p.y, sz.width, sz.height, role in INTERACTIVE_ROLES, el, True, secure)
+
+
+def pid_at_point(x: float, y: float) -> int | None:
+    """The app whose window is frontmost at a screen point, from the window server (no Accessibility read)."""
+    from Quartz import (CGWindowListCopyWindowInfo, kCGNullWindowID, kCGWindowListExcludeDesktopElements,
+                        kCGWindowListOptionOnScreenOnly)
+
+    for w in CGWindowListCopyWindowInfo(kCGWindowListOptionOnScreenOnly | kCGWindowListExcludeDesktopElements,
+                                        kCGNullWindowID) or []:
+        b = w.get("kCGWindowBounds") or {}
+        if w.get("kCGWindowLayer", 0) == 0 and b.get("X", 0) <= x <= b.get("X", 0) + b.get("Width", 0) \
+                and b.get("Y", 0) <= y <= b.get("Y", 0) + b.get("Height", 0):
+            return int(w.get("kCGWindowOwnerPID"))
+    return None
+
+
+def element_at_point(x: float, y: float) -> tuple[Element | None, int | None]:
+    """The control under a screen point and its app's pid, in a few light reads of that app only (bounded by
+    LIGHT_READ_TIMEOUT_S): the control the deepest element there belongs to (a button's text is the button), else that
+    element itself. Values are never read."""
+    from ApplicationServices import AXUIElementCopyElementAtPosition
+
+    pid = pid_at_point(x, y)
+    if pid is None:
         return None, None
+    err, hit = AXUIElementCopyElementAtPosition(_app_element(pid), x, y, None)
+    if err != 0 or hit is None:
+        return None, pid
     el = hit
     for _ in range(5):
-        role = str(_ax(el, "AXRole") or "")
+        role = str(_ax(_timed(el), "AXRole") or "")
         if role in INTERACTIVE_ROLES:
-            return _make_element(el, role, 0, True), _pid_of(hit)
+            return light_element(el), pid
         el = None if role in ("AXWebArea", "AXWindow", "AXApplication") else _ax(el, "AXParent")
         if el is None:
             break
-    role = str(_ax(hit, "AXRole") or "")
-    return _make_element(hit, role, 0, role in INTERACTIVE_ROLES), _pid_of(hit)
+    return light_element(hit), pid
 
 
-def focused_element() -> tuple[Element | None, int | None]:
-    """The element with keyboard focus anywhere on the Mac, and its app's pid. A password field comes back marked
-    secure, with no value."""
-    from ApplicationServices import AXUIElementCreateSystemWide
-
-    el = _ax(AXUIElementCreateSystemWide(), "AXFocusedUIElement")
-    if el is None:
+def focused_field() -> tuple[Element | None, int | None]:
+    """The element with keyboard focus in the app in front, and that app's pid: its role, subrole (a password field),
+    name and place only, read with LIGHT_READ_TIMEOUT_S. Never its value."""
+    _, pid = frontmost_app()
+    if pid is None:
         return None, None
-    role = str(_ax(el, "AXRole") or "")
-    return _make_element(el, role, 0, role in INTERACTIVE_ROLES), _pid_of(el)
+    return light_element(_ax(_app_element(pid), "AXFocusedUIElement")), pid
 
 
-def window_context(pid: int) -> tuple[str, str, str]:
-    """(app name, focused window title, page address) of an app now, in a few Accessibility reads rather than the
-    whole tree: the address is the AXURL of the first web area in the window (a browser), else ""."""
-    from ApplicationServices import AXUIElementCreateApplication
-
-    window = _ax(AXUIElementCreateApplication(pid), "AXFocusedWindow")
+def window_context(pid: int, near=None) -> tuple[str, str, str]:
+    """(app name, focused window title, page address) of an app now, in light reads: the address is the AXURL of the
+    web area `near` (an element's AX ref) lies in, found by walking up from it; without one, of the first web area a
+    small breadth-first search of the window finds (a browser), else ""."""
+    window = _ax(_app_element(pid), "AXFocusedWindow")
     if window is None:
         return app_name_for(pid), "", ""
-    title, url = str(_ax(window, "AXTitle") or ""), ""
+    title = str(_ax(_timed(window), "AXTitle") or "")
+    el = near
+    for _ in range(40 if near is not None else 0):  # a click on the page: its web area is an ancestor
+        el = _timed(el)
+        role = _ax(el, "AXRole")
+        if role == "AXWebArea":
+            return app_name_for(pid), title, _url_of(el)
+        if role in ("AXWindow", "AXApplication", None):
+            break
+        el = _ax(el, "AXParent")
     queue, seen = [(window, 0)], 0
-    while queue and seen < 400:  # breadth first: the web area sits a few levels down, the page's tree below it
+    while queue and seen < 150:  # the web area sits a few levels below the window, the page's tree below it
         el, depth = queue.pop(0)
         seen += 1
-        if _ax(el, "AXRole") == "AXWebArea":
-            value = _ax(el, "AXURL")
-            url = str(value.absoluteString()) if hasattr(value, "absoluteString") else str(value or "")
-            break
-        if depth < 12:
+        if _ax(_timed(el), "AXRole") == "AXWebArea":
+            return app_name_for(pid), title, _url_of(el)
+        if depth < 8:
             queue.extend((c, depth + 1) for c in _ax(el, "AXChildren") or [])
-    return app_name_for(pid), title, url
+    return app_name_for(pid), title, ""
 
 
-def _pid_of(el) -> int | None:
-    from ApplicationServices import AXUIElementGetPid
-
-    err, pid = AXUIElementGetPid(el, None)
-    return int(pid) if err == 0 else None
+def _url_of(web_area) -> str:
+    value = _ax(web_area, "AXURL")
+    return str(value.absoluteString()) if hasattr(value, "absoluteString") else str(value or "")
 
 
 def frontmost_app() -> tuple[str, int | None]:

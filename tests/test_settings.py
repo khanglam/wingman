@@ -78,15 +78,28 @@ def test_role_prefs_are_applied_with_the_models_added_in_settings():
     assert s.coder_model == "qwen4-code" and len(notes) == 1 and "gone-profile" in notes[0]
 
 
-def test_the_advisor_is_cloud_only_and_stored_as_provider_and_model():
-    options = sm.advisor_options("", defaults={"anthropic": "claude-opus-5-5", "openrouter": "anthropic/claude-x"})
-    assert options[0].value == "" and options[0].label == "None"
-    by = {o.key_provider: o for o in options[1:]}
-    assert set(by) == {"anthropic", "openai", "openrouter", "ollama-cloud"}
-    assert by["anthropic"].value == "anthropic:claude-opus-5-5"
-    assert by["openai"].value == "openai"  # no default known: the provider's own default
-    custom = sm.advisor_options("ollama-cloud:gpt-oss:120b", defaults={})
-    assert custom[-1].value == "ollama-cloud:gpt-oss:120b" and custom[-1].key_provider == "ollama-cloud"
+def test_the_advisor_offers_the_lists_cloud_models_that_see_images_then_presets():
+    from wingman import model_list as ml
+
+    s, prefs = _settings(), Prefs()
+    ml.add(s, prefs, "nemotron-vl", ml.entry("openrouter", "nvidia/nemotron-3.5-super-vl:free", True))
+    ml.add(s, prefs, "coder480", ml.entry("ollama", "qwen3-coder:480b-cloud", False))  # cloud, text only
+    ml.add(s, prefs, "glm", ml.entry("ollama-cloud", "glm-5.3-flash", True))
+    prefs.hidden_models = ["glm"]
+    defaults = {"anthropic": "claude-opus-5-5", "openrouter": "anthropic/claude-x"}
+    options = sm.advisor_options(s, prefs, "", defaults=defaults)
+    values = [o.value for o in options]
+    assert values[0] == "" and options[0].label == "None"
+    assert "nemotron-vl" in values and "claude" in values  # added and built-in cloud models, stored by name
+    assert "coder480" not in values and "glm" not in values and "qwen4" not in values  # text only, hidden, local
+    assert "anthropic:claude-opus-5-5" not in values  # the built-in "claude" is that same model: no preset twice
+    assert "openrouter:anthropic/claude-x" in values and "openai" in values  # presets
+    nemo = options[values.index("nemotron-vl")]
+    assert nemo.label == "nemotron-vl (cloud · OpenRouter, sees images)" and nemo.key_provider == "openrouter"
+    old = sm.advisor_options(s, prefs, "openai:gpt-6.3-astra", defaults={})  # a choice saved before still shows
+    assert old[-1].value == "openai:gpt-6.3-astra" and old[-1].key_provider == "openai"
+    assert "glm" in [o.value for o in sm.advisor_options(s, prefs, "glm", defaults={})]  # chosen, then hidden
+    assert ml.add(s, prefs, "openai:mine", ml.entry("openai", "gpt-x", True)).startswith("A name cannot start")
 
 
 def test_what_leaves_the_mac_is_said_plainly():
@@ -132,27 +145,63 @@ class FakeClient:
 def test_the_test_button_makes_one_tiny_call_and_says_the_result_plainly(keychain):
     s = _settings()
     times = iter([10.0, 10.5, 11.25])
-    text_only = s.models["qwen4"].__class__(name="t", provider="ollama", model="llama3.2:3b", vision=False)
-    ok, msg = sm.test_model(text_only, make=lambda p: FakeClient("OK"), clock=lambda: next(times))
-    assert ok and msg == "Works: first words after 0.5 s, done in 1.2 s."
+    claude = s.models["claude"]
+    ok, msg, sees = sm.test_model(claude, make=lambda p: FakeClient("Red"), clock=lambda: next(times))
+    assert ok and sees and msg == "Works, and sees images (it called the red test square red): first words after " \
+        "0.5 s, done in 1.2 s."
     secrets.set("anthropic", "sk-ant-api03-verysecretvalue")
     err = RuntimeError("anthropic HTTP 401: invalid x-api-key sk-ant-api03-verysecretvalue")
-    ok, msg = sm.test_model(s.models["claude"], make=lambda p: FakeClient(error=err))
+    ok, msg, _ = sm.test_model(claude, make=lambda p: FakeClient(error=err))
     assert not ok and msg == "The key was not accepted. Check it under API keys." and "verysecret" not in msg
-    ok, msg = sm.test_model(s.models["qwen4"], make=lambda p: FakeClient(error=OSError("Connection refused")))
+    ok, msg, _ = sm.test_model(s.models["qwen4"], make=lambda p: FakeClient(error=OSError("Connection refused")))
     assert msg == "Could not reach it. Is it running, and are you online?"
     assert "verysecret" not in sm.plain_error("weird failure sk-ant-api03-verysecretvalue")
 
 
-def test_a_model_said_to_see_images_is_shown_a_red_square(keychain):
+def test_every_test_shows_the_red_square_so_whether_a_model_sees_images_is_found_out(keychain):
+    from wingman.config import ModelProfile
+
     s = _settings()
     client = FakeClient("Red.")
     made = []
-    ok, msg = sm.test_model(s.models["qwen4"], make=lambda p: made.append(p) or client)
-    assert ok and msg.startswith("Works, and sees images") and client.calls[0][1]  # the picture went with it
+    ok, msg, sees = sm.test_model(s.models["qwen4"], make=lambda p: made.append(p) or client)
+    assert ok and sees and msg.startswith("Works, and sees images") and client.calls[0][1]  # the picture went
     assert made[0].json_mode is False and made[0].max_tokens == 1000  # room for a thinking model's answer
-    ok, msg = sm.test_model(s.models["qwen4"], make=lambda p: FakeClient("blue"))
-    assert ok and "it may not see images" in msg and "“blue”" in msg
+    ok, msg, sees = sm.test_model(s.models["qwen4"], make=lambda p: FakeClient("blue"))
+    assert ok and sees is False and "it may not see images" in msg and "“blue”" in msg
+    astra = ModelProfile(name="gpt-6.3-astra", provider="openai", model="gpt-6.3-astra", api_key_env="OPENAI_API_KEY",
+                         vision=False)  # OpenAI's list does not say: entered as text only
+    ok, msg, sees = sm.test_model(astra, make=lambda p: FakeClient("red"))
+    assert ok and sees and msg.endswith("It called the red test square red, so it sees images.")
+    ok, msg, sees = sm.test_model(astra, make=lambda p: FakeClient("blue"))
+    assert sees is False and msg.endswith("It did not read the test picture, so it stays text only.")
+
+    class NoPictures(FakeClient):
+        def stream(self, system, text, image_jpeg=None, cancel=None, **kw):
+            if image_jpeg is not None:
+                raise RuntimeError("HTTP 400: this model does not accept images")
+            yield "OK"
+    ok, msg, sees = sm.test_model(astra, make=lambda p: NoPictures())
+    assert ok and sees is None and msg.startswith("Works:")  # refused the picture: tested with text
+
+
+def test_a_test_that_finds_images_turns_sees_images_on_for_the_entry(tmp_path, keychain, monkeypatch):
+    from types import SimpleNamespace
+
+    from wingman import model_list as ml
+    from wingman.live.app import SettingsActions
+
+    s = _settings()
+    s.home = tmp_path
+    prefs = Prefs(advisor_model="openai:gpt-6.3-astra")
+    ml.add(s, prefs, "gpt-6.3-astra", ml.entry("openai", "gpt-6.3-astra", False))
+    a = SettingsActions(s, prefs, SimpleNamespace(), SimpleNamespace(), None, None, False, lambda _: None)
+    monkeypatch.setattr(sm, "test_model",
+                        lambda p: (True, "Works: x. It called the red test square red, so it sees images.", True))
+    ok, msg = a.test("advisor")  # the preset is that same model: its list entry is the one checked
+    assert ok and msg.endswith("“Sees images” is now on for it.")
+    assert s.models["gpt-6.3-astra"].vision and prefs.models["gpt-6.3-astra"]["vision"] is True
+    assert "gpt-6.3-astra" in [o.value for o in sm.advisor_options(s, prefs, prefs.advisor_model, defaults={})]
 
 
 # ---------------------------------------------------------------- memory

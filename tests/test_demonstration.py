@@ -10,6 +10,7 @@ import pytest
 
 from fakes import FakeApp, FakeModel, live_session, run_until_idle
 import threading
+import time
 
 from wingman.author import GENERALIZE_SYSTEM, SHOWN_REPLY_SYSTEM, SHOWN_SYSTEM
 from wingman.control import Control
@@ -69,7 +70,7 @@ class FakeProbe:
             self.gate.wait(2)
         return self.focus
 
-    def where(self, pid):
+    def where(self, pid, near=None):
         obs = self.screens[pid]
         address = next((e.value for e in obs.elements if e.label == "Address and search bar"), "")
         return obs.app, self.titles.get(pid, ""), f"https://{address}?session=SECRETTOKEN#top" if address else ""
@@ -156,7 +157,7 @@ def test_a_click_is_recorded_with_app_window_page_element_and_which_twin():
     feed(rec, click(250, 410))
     [step] = rec.finish()
     assert (step.kind, step.app, step.window, step.site, step.url) == (
-        "click", "Google Chrome", "Start page", "example.com", "example.com/start")
+        "click", "Google Chrome", "start page", "example.com", "example.com/start")
     assert (step.role, step.label) == ("AXButton", "Next")
     assert step.target == {"role": "AXButton", "label": "Next", "index": 1}  # the second of two "Next" buttons
     assert step.phrase() == "clicked Button 'Next'"
@@ -390,7 +391,7 @@ def test_a_lesson_shown_by_you_ranks_with_told_is_never_retired_by_runs_and_show
     shown, _ = store.tell("Google Chrome", "example.com", "On example.com, press 'cmd+L' and type the address",
                           "shown: 3 steps", source=SHOWN)
     assert shown.source == SHOWN and shown.told
-    assert store.for_prompt("Google Chrome", "example.com")[0].id == shown.id
+    assert store.for_prompt("Google Chrome", "example.com", off_machine=False)[0].id == shown.id
     store.touch(retire={shown.id: "a checkpoint said so"})
     for n in range(4):
         store.learn(RunFacts(run=f"bad{n}", app="Google Chrome", goal="x", success=False, shown=[shown.id]))
@@ -492,6 +493,7 @@ def test_with_no_task_it_watches_says_what_it_understood_and_keeps_lessons_and_a
     assert (skill.kind, skill.request, [s["action"]["kind"] for s in skill.steps]) == (
         "macro", "open the reaction time test", ["key", "type", "key"])
     assert skill.site == ""  # shown on a page with no address yet: anywhere in Chrome
+    assert skill.local
     end = next(e for e in events if e.get("event") == "demonstration" and e["stage"] == "end")
     assert [s["kind"] for s in end["steps"]] == ["key", "type", "key", "said"]
     assert any(e.get("event") == "task_end" and e["success"] for e in events)
@@ -690,7 +692,7 @@ def test_what_was_typed_is_told_only_as_a_kind_of_thing(text, kind):
     ("https://docs.google.com/document/d/1AbCdEfGhIjKlMnOpQrStUvWx/edit?usp=sharing", "docs.google.com/document/d/…"),
     ("dropbox.com/s/x8k2j9q0abc/report.pdf", "dropbox.com/s/…"),
     ("example.com/reset/9f8e7d6c5b4a3f2e", "example.com/reset/…"),
-    ("acme.com/invite/AbC9xYz2", "acme.com/invite/…"), ("x.com/api/v1/users", "x.com/api/v1/users"),
+    ("acme.com/invite/AbC9xYz2", "acme.com/invite/…"), ("x.com/api/v1/users", "x.com/api/…"),
     ("https://shop.example.com/c/a-very-long-product-name-slug/1234", "shop.example.com/c/…")])
 def test_an_address_is_kept_as_host_and_its_readable_path_only(text, kept):
     assert demo.reduce_url(text) == kept
@@ -724,8 +726,7 @@ def test_typed_text_never_reaches_a_step_its_record_the_lines_or_the_wording_onl
         "typed an email address into TextField 'Email'", "typed a card number into TextField 'Card number'",
         "typed some text into TextArea 'Message'", "typed 'shop.example.com/cart' into TextField 'Address and "
                                                    "search bar'"]
-    assert [s.local for s in steps if s.kind == "type"] == [True, True, True, False]
-    assert steps[-1].changed.endswith("shows 'Sent'")  # the message on the page is left out
+    assert steps[-1].changed == "shows 'Sent'; the page showed what was typed"  # your message on the page
     assert all(s.url in ("", "example.com/start") for s in steps)
     assert rec._typed == [] and rec._literal == ""
 
@@ -756,41 +757,6 @@ def test_a_macro_needing_a_value_the_request_did_not_give_is_offered_to_the_brai
     assert [s.name for s in store.candidates("send the message", "Google Chrome")] == ["send_message"]
 
 
-def test_a_shown_lesson_from_typing_is_kept_local_and_the_advisor_never_sends_it(tmp_path):
-    from wingman.advisor import LocalKept, keep_out
-
-    store = LessonStore(tmp_path)
-    store.tell("Google Chrome", "", "In Google Chrome, type an email address into 'Email' first", "shown", source=SHOWN,
-               local=True)
-    store.tell("Google Chrome", "", "In Google Chrome, press 'cmd+L' to reach the address bar", "shown", source=SHOWN)
-    assert store.cloud_forms() == [("In Google Chrome, type an email address into 'Email' first", None)]
-
-    class Cloud:
-        profile = "p"
-
-        def __init__(self):
-            self.sent = []
-
-        def complete(self, system, text, image_jpeg=None, **kw):
-            self.sent.append((system, text, kw))
-            return "ok"
-
-        def stream(self, system, text, image_jpeg=None, cancel=None, **kw):
-            self.sent.append((system, text, kw))
-            yield "ok"
-
-    prompt = ("LESSONS:\n- In Google Chrome, type an email address into 'Email' first\n"
-              "- In Google Chrome, press 'cmd+L' to reach the address bar")
-    cloud = Cloud()
-    client = LocalKept(cloud, store.cloud_forms)
-    client.complete("sys", prompt)
-    list(client.stream("sys", "x", None, None, stable=prompt))
-    for _, text, kw in cloud.sent:
-        assert "email address" not in text + kw.get("stable", "") and client.profile == "p"
-    assert "cmd+L" in cloud.sent[0][1] and "cmd+L" in cloud.sent[1][2]["stable"]
-    assert keep_out("a\nb", []) == "a\nb"
-
-
 # ------------------------------------------------------------------------------------------ password fields, on time
 
 
@@ -808,7 +774,7 @@ def test_typing_under_secure_input_is_a_password_even_when_the_field_reads_as_pl
     feed(rec, *[{**e, "chars": "", "secure_input": True} for e in typed(SECRET)], key("return", "\r"))
     steps = rec.finish()
     assert [s.phrase() for s in steps] == ["typed into a password field", "pressed 'Return'"]
-    assert steps[0].secure and steps[0].withheld and steps[0].local
+    assert steps[0].secure and steps[0].withheld
 
 
 def test_typing_read_after_a_return_that_may_have_moved_the_focus_keeps_nothing():
@@ -892,7 +858,8 @@ def test_in_a_session_nothing_typed_reaches_the_model_the_run_folder_or_memory(t
     run_until_idle(sess)
     assert "💬 You typed an email address into 'Email' and pressed 'Return'." in logs
     [lesson] = LessonStore(tmp_path).all()
-    assert lesson.local and lesson.source == SHOWN
+    assert lesson.source == SHOWN and lesson.cloud == ("In Google Chrome, as the user showed: type into 'Email', then "
+                                                       "press 'Return'")
     everything = "\n".join(logs) + json.dumps(model.prompts)
     everything += "".join(p.read_text(errors="ignore") for p in tmp_path.rglob("*") if p.is_file())
     assert EMAIL_TYPED not in everything and "acme" not in everything
@@ -948,7 +915,7 @@ def test_a_search_typed_into_the_address_bar_is_told_only_as_a_search():
     said = json.dumps([s.record() for s in steps]) + "\n".join(lines(steps))
     assert [s.phrase() for s in steps if s.kind == "type"] == [
         "typed a search into TextField 'Address and search bar'"] * 2
-    assert "pizza" not in said and "notes.txt" not in said and all(s.local for s in steps if s.kind == "type")
+    assert "pizza" not in said and "notes.txt" not in said
 
 
 def test_a_link_with_an_id_in_it_is_cut_in_what_is_kept_and_a_macro_takes_it_from_the_request():
@@ -967,39 +934,282 @@ def test_a_link_with_an_id_in_it_is_cut_in_what_is_kept_and_a_macro_takes_it_fro
         "{address_search_bar}"
 
 
-def test_the_advisor_prompt_for_a_site_with_a_shown_address_gets_only_its_host(tmp_path):
-    from wingman.advisor import Advisor, advice_prompt
-    from wingman.config import ModelProfile, Settings
-    from wingman.live.demonstration import host_only
+def test_while_the_advisor_drives_it_gets_only_the_whitelist_form_of_the_steps_shown(tmp_path):
+    from wingman.config import ModelProfile
 
-    text = "In Google Chrome, press 'cmd+L', type 'humanbenchmark.com/tests/reactiontime' and press 'Return'"
-    store = LessonStore(tmp_path)
-    store.tell("Google Chrome", "", text, "shown: 3 steps", source=SHOWN, cloud=host_only(text))
-    sent = []
-
-    class Cloud:
-        def __init__(self, profile):
-            self.profile = profile
-
-        def complete(self, system, text_, image_jpeg=None, **kw):
-            sent.append(text_)
-            return "DIAGNOSIS: x\nPLAN:\n1. y"
-
-    advisor = Advisor(Settings(home=tmp_path), factory=Cloud)
-    client = advisor.client(ModelProfile(name="a", provider="anthropic", model="m"))
-    lessons = [l.prompt_line() for l in store.for_prompt("Google Chrome", "")]
-    client.complete("sys", advice_prompt("open the test", "", "Google Chrome", "", [], "", "", lessons, "", "",
-                                         []))
-    assert "humanbenchmark.com/tests" in lessons[0]
-    assert "- In Google Chrome, press 'cmd+L', type 'humanbenchmark.com' and press 'Return'" in sent[0]
-    assert "reactiontime" not in sent[0]
+    sess, brain, logs, probe, _, _ = watched(tmp_path, passes=[[{"action": "click", "element": 1}]] * 3)
+    sess.submit_text("open the reaction time test")
+    sess.tick(0)
+    sess.submit_text("watch me")
+    sess.tick(0)
+    show_navigation(sess, probe)
+    sess.resume()
+    sess.tick(0)
+    task = sess.skills.task
+    assert "reactiontime" in task.shown
+    assert task.shown_cloud == ("1. press 'cmd+L'\n2. type into 'Address and search bar'\n"
+                                "3. press 'Return' -> on humanbenchmark.com\n"
+                                "Rule: In Google Chrome, as the user showed: press 'cmd+L', then type into 'Address "
+                                "and search bar', then press 'Return'")
+    sess.brain.profile = ModelProfile(name="cloud", provider="anthropic", model="m")  # the advisor driving
+    assert sess.skills.extra_context(None, "")["shown"] == task.shown_cloud
 
 
-def test_while_the_advisor_drives_the_steps_shown_reach_it_with_hosts_only(tmp_path):
+# ------------------------------------------------------------------------------------------ the reviewer's leaks
+
+
+def test_typing_that_could_not_be_read_hides_everything_new_after_it():
+    """Reproduction A: withheld (stale) typing, then the text sent shows up on the page."""
+    rec, probe, clock = recorder()
+    probe.focus = (probe.screens[CHROME].elements[2], CHROME)
+    rec.start()
+    probe.gate = threading.Event()
+    for e in [*typed("meet me at 5 my ssn 123456789"), key("return", "\r")]:
+        rec.feed(e)
+    probe.gate.set()
+    rec.drain()
+    chrome(probe, "example.com/start", [el("AXStaticText", "meet me at 5 my ssn 123456789", x=0, y=700),
+                                        el("AXStaticText", "Message sent", x=0, y=760)])
+    clock.now += 2
+    rec.pump()
+    steps = rec.finish()
+    said = "\n".join(lines(steps)) + json.dumps([s.record() for s in steps])
+    assert "ssn" not in said and "123456789" not in said and "Message sent" not in said
+    assert lines(steps)[-1].endswith("the page showed what was typed")
+
+
+def test_a_title_that_takes_what_was_typed_is_never_kept():
+    """Reproduction B: typed text becomes the window title on the same address (renaming a document)."""
+    rec, probe, clock = recorder()
+    probe.focus = (probe.screens[CHROME].elements[2], CHROME)
+    feed(rec, *typed("Q3 layoffs plan"), key("return", "\r"))
+    probe.titles[CHROME] = "Q3 layoffs plan - Google Docs"
+    clock.now += 2
+    rec.pump()
+    feed(rec, click(10, 105))
+    steps = rec.finish()
+    said = "\n".join(lines(steps)) + json.dumps([s.record() for s in steps])
+    assert "layoffs" not in said.lower() and "the window title changed" in said
+    assert [s.window for s in steps] == ["start page", "start page", ""]
+
+
+def test_text_shown_in_another_format_is_still_taken_for_what_was_typed():
+    """Reproduction C: "5551234567" typed, "(555) 123-4567" shown."""
+    rec, probe, clock = recorder()
+    probe.focus = (probe.screens[CHROME].elements[2], CHROME)
+    feed(rec, *typed("5551234567"), key("tab", "\t"))
+    chrome(probe, "example.com/start", [el("AXStaticText", "(555) 123-4567", x=0, y=700),
+                                        el("AXStaticText", "Saved", x=0, y=760)])
+    clock.now += 2
+    rec.pump()
+    said = "\n".join(lines(rec.finish()))
+    assert "555" not in said and "4567" not in said and "shows 'Saved'; the page showed what was typed" in said
+
+
+def test_new_text_next_to_the_field_typed_into_is_taken_for_what_was_typed():
+    rec, probe, clock = recorder()
+    probe.focus = (probe.screens[CHROME].elements[2], CHROME)  # Email, at y=200
+    feed(rec, *typed("abc"), key("tab", "\t"))
+    chrome(probe, "example.com/start", [el("AXStaticText", "Looks like Ann Smith", x=0, y=225),
+                                        el("AXStaticText", "Footer", x=0, y=900)])
+    clock.now += 2
+    rec.pump()
+    assert "Ann Smith" not in "\n".join(lines(rec.finish()))
+
+
+@pytest.mark.parametrize("typed_text,kind", [("secrets.py", "a word"), ("q3-layoffs.md", "a word"),
+                                             ("notes.md", "a word"), ("John.Li", "a word"),
+                                             ("pw.Secret12.io", "a word"), ("hunter2.de", "a word")])
+def test_file_names_and_names_with_dots_typed_into_the_address_bar_are_searches(typed_text, kind):
+    assert demo.reduce_url(typed_text) == "" and demo.typed_kind(typed_text) == kind
+    rec, probe, _ = recorder()
+    probe.focus = (probe.screens[CHROME].elements[0], CHROME)
+    feed(rec, key("l", "l", CMD), *typed(typed_text), key("return", "\r"))
+    step = rec.finish()[1]
+    assert step.phrase() == "typed a search into TextField 'Address and search bar'" and step.text == ""
+
+
+@pytest.mark.parametrize("text,kept", [
+    ("https://ab12cd34ef56.ngrok.io/hook", "ngrok.io/hook"), ("https://www.Example.com/Docs", "example.com/…"),
+    ("example.com/hTKzmak/x", "example.com/…"), ("example.com/QwErTy", "example.com/…"),
+    ("example.com/ABCdef", "example.com/…"), ("humanbenchmark.com/tests/reactiontime", "humanbenchmark.com/tests/"
+                                                                                       "reactiontime"),
+    ("example.com/a-very-long-segment", "example.com/…"), ("bbc.co.uk/news", "bbc.co.uk/news"),
+    ("notes.md/readme", "notes.md/readme")])
+def test_an_address_keeps_plain_host_labels_and_plain_lowercase_path_words_only(text, kept):
+    assert demo.reduce_url(text) == kept
+
+
+@pytest.mark.parametrize("app,role,label", [
+    ("Google Chrome", "AXTextField", "Address and search bar"), ("Safari", "AXTextField", "Smart Search Field"),
+    ("Firefox", "AXComboBox", "Search with Google or enter address"), ("Arc", "AXTextField", "Search or enter URL")])
+def test_each_browsers_address_bar_is_known(app, role, label):
+    assert demo.address_bar(app, role, label)
+
+
+def test_an_address_typed_anywhere_but_the_address_bar_is_not_kept():
+    assert not demo.address_bar("Google Chrome", "AXTextField", "Website")
+    assert not demo.address_bar("Notes", "AXTextField", "Address and search bar")
+    rec, probe, _ = recorder()
+    probe.focus = (probe.screens[CHROME].elements[2], CHROME)  # "Email"
+    feed(rec, *typed("intranet.example.com/hr/salaries"), key("tab", "\t"))
+    step = rec.finish()[0]
+    assert step.phrase() == "typed an address into TextField 'Email'" and step.text == ""
+
+
+def test_a_paste_is_told_as_one_makes_no_macro_and_hides_what_follows():
+    rec, probe, clock = recorder()
+    probe.focus = (probe.screens[CHROME].elements[2], CHROME)
+    feed(rec, click(10, 205), key("v", "v", CMD), key("tab", "\t"))
+    chrome(probe, extra=[el("AXStaticText", "Whatever was on the clipboard", x=0, y=900)])
+    clock.now += 2
+    rec.pump()
+    steps = rec.finish()
+    assert [s.phrase() for s in steps][:2] == ["clicked TextField 'Email'", "pasted into TextField 'Email'"]
+    assert steps[1].told() == "pasted into 'Email'" and "clipboard" not in "\n".join(lines(steps))
+    assert "pasted something" in macro_steps(steps)[2]
+    rec2, probe2, _ = recorder()
+    chrome(probe2, extra=[el("AXMenuItem", "Paste", x=300, y=600)])
+    feed(rec2, click(310, 605), key("return", "\r"))
+    assert rec2.finish()[0].kind == "paste"
+
+
+def test_a_key_read_too_long_after_it_was_pressed_keeps_nothing():
+    rec, probe, clock = recorder()
+    probe.focus = (probe.screens[CHROME].elements[2], CHROME)
+    slow = probe.focused
+
+    def late():
+        clock.now += demo.LAG_S + 0.05  # the app took this long to answer
+        return slow()
+    probe.focused = late
+    feed(rec, *typed("hello"), key("tab", "\t"))
+    assert rec.finish()[0].withheld
+
+
+def test_events_the_reader_never_reached_are_counted_and_finishing_never_waits_on_it(monkeypatch):
+    monkeypatch.setattr(demo, "RAW_CAP", 3)
+    rec, probe, _ = recorder()
+    rec.start()
+    probe.gate = threading.Event()  # an app that does not answer
+    monkeypatch.setattr(rec, "drain", lambda timeout=2.0: False)
+    for e in [click(10, 105)] * 6:
+        rec.feed(e)
+    started = time.monotonic()
+    rec.finish()
+    probe.gate.set()
+    assert time.monotonic() - started < 2.5 and rec.overflow >= 3
+
+
+def test_a_step_after_which_the_page_changed_again_is_not_settled_by_a_later_read_of_the_same_address():
+    rec, probe, clock = recorder()
+    feed(rec, click(10, 105))  # "Sign in": the page changes (a single-page app: same address)
+    chrome(probe, "example.com/start", [el("AXButton", "Later", x=0, y=650)])
+    feed(rec, click(250, 410), click(10, 655))  # "Next" right away, then something else that changes the page
+    clock.now += 1
+    rec.pump()
+    steps = rec.finish()
+    assert steps[1].unsettled and "before the page could be read again" in macro_steps(steps)[2]
+
+
+def test_a_shown_lesson_reaches_a_cloud_model_only_as_its_whitelist_form_and_a_correction_not_at_all(tmp_path):
     sess, brain, logs, probe, _, _ = watched(tmp_path)
-    task = sess.skills._task()
-    task.shown = "2. typed 'humanbenchmark.com/tests/reactiontime' into TextField 'Address and search bar'"
-    assert "reactiontime" in sess.skills.extra_context(None, "")["shown"]
-    task.advisor_stage = "driving"
-    assert sess.skills.extra_context(None, "")["shown"] == "2. typed 'humanbenchmark.com' into TextField 'Address " \
-        "and search bar'"
+    sess.submit_text("watch me")
+    sess.tick(0)
+    show_navigation(sess, probe)
+    sess.submit_text("done")
+    run_until_idle(sess)
+    sess.submit_text("no, use the search box instead")
+    run_until_idle(sess)
+    shown, told = sorted(LessonStore(tmp_path).all(), key=lambda l: l.source)
+    assert shown.source == SHOWN and told.source == TOLD and told.local and told.cloud == ""
+    assert shown.cloud == ("In Google Chrome, as the user showed: press 'cmd+L', then type into 'Address and search "
+                           "bar', then press 'Return'")
+    assert shown.seen_by(True).text == shown.cloud and told.seen_by(True) is None
+    assert "reactiontime" in shown.text
+
+
+def test_the_advisor_prompt_for_a_site_with_a_shown_address_gets_no_path(tmp_path):
+    sess, brain, logs, probe, _, _ = watched(tmp_path)
+    sess.submit_text("watch me")
+    sess.tick(0)
+    show_navigation(sess, probe)
+    sess.submit_text("done")
+    run_until_idle(sess)
+    store = LessonStore(tmp_path)
+    here = [l.prompt_line() for l in store.for_prompt("Google Chrome", "", off_machine=False)]
+    cloud = [l.prompt_line() for l in store.for_prompt("Google Chrome", "", off_machine=True)]
+    assert "reactiontime" in " ".join(here) and "reactiontime" not in " ".join(cloud)
+    assert cloud == ["In Google Chrome, as the user showed: press 'cmd+L', then type into 'Address and search bar', "
+                     "then press 'Return'"]
+
+
+def test_esc_esc_through_the_input_watcher_ends_it_and_neither_esc_is_a_step(tmp_path):
+    from wingman.control import ESC_KEYCODE
+
+    sess, brain, logs, probe, _, events = watched(tmp_path)
+    sess.submit_text("watch me")
+    sess.tick(0)
+    for e in [key("l", "l", CMD), *typed("humanbenchmark.com/tests/reactiontime")]:
+        sess.control.observe(e)
+        assert sess.demo.recorder.drain()
+    for _ in range(2):  # the tap's own path: Esc Esc stops, and both Escs are handed on as keys too
+        sess.control.key_event(ESC_KEYCODE, False, "\x1b", 0, False)
+    assert sess.demo.recorder.drain() and sess.control.killed.is_set()
+    run_until_idle(sess)
+    end = next(e for e in events if e.get("event") == "demonstration" and e["stage"] == "end")
+    assert [s["kind"] for s in end["steps"]] == ["key", "type"] and not end["steps"][1].get("withheld")
+
+
+def test_the_read_back_names_why_no_skill_was_saved(tmp_path, monkeypatch):
+    monkeypatch.setattr(demo, "MAX_STEPS", 3)
+    sess, brain, logs, probe, _, _ = watched(tmp_path)
+    sess.submit_text("watch me")
+    sess.tick(0)
+    for e in [click(10, 105), click(10, 205), click(10, 405), click(250, 410)]:
+        sess.control.observe(e)
+        assert sess.demo.recorder.drain()
+    sess.submit_text("done")
+    run_until_idle(sess)
+    assert any("I kept only your first 3 steps, so I saved no skill" in line for line in logs)
+    assert not any("came too fast" in line for line in logs)
+
+
+def test_a_focus_read_never_asks_for_the_fields_value(monkeypatch):
+    import ApplicationServices
+
+    from wingman import perception
+
+    asked = []
+
+    def ax(el, attr):
+        asked.append(attr)
+        return {"AXRole": "AXTextField", "AXPosition": "p", "AXSize": "s", "AXDescription": "Message"}.get(attr)
+
+    class P:
+        x = y = 1.0
+        width = height = 10.0
+
+    monkeypatch.setattr(perception, "_ax", ax)
+    monkeypatch.setattr(perception, "_timed", lambda el: el)
+    monkeypatch.setattr(ApplicationServices, "AXValueGetValue", lambda v, t, n: (True, P()))
+    e = perception.light_element(object())
+    assert (e.role, e.label, e.value) == ("AXTextField", "Message", "") and "AXValue" not in asked
+
+
+def test_a_demonstration_is_never_worded_by_a_model_off_this_mac(tmp_path):
+    from wingman.config import ModelProfile
+
+    model = FakeModel(reply_for())
+    model.profile = ModelProfile(name="cloud", provider="anthropic", model="m")
+    sess, brain, logs, probe, _, _ = watched(tmp_path, deliberate=model)
+    sess.skills.triager = None
+    sess.submit_text("watch me")
+    sess.tick(0)
+    show_navigation(sess, probe)
+    sess.submit_text("done")
+    run_until_idle(sess)
+    assert model.prompts == [] and any(line.startswith("💬 You pressed ⌘L, typed 'humanbenchmark") for line in logs)
+    sess.submit_text("no, use the search box instead")  # no model on this Mac to judge it: a request
+    sess.tick(0)
+    assert sess.task_active and model.prompts == []

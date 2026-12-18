@@ -743,3 +743,47 @@ def test_executor_raises_with_the_refusal_text_for_the_runner():
         ex.execute(Action("click", element=1), (1, 1), pid=7, ref="btn")
     assert str(info.value) == "that button is disabled right now; wait until it is enabled, or do something else"
     assert info.value.outcome.refused == "disabled" and isinstance(info.value, RuntimeError)
+
+
+class FakeWindows:
+    """The Accessibility side of one app with windows "U" (yours), "G" (the agent's) and "W": which one is main."""
+
+    def __init__(self, main):
+        self.main, self.raised = main, []
+
+    def ax(self, el, attr):
+        return {"AXMainWindow": self.main, "AXWindow": "G", "AXMain": el == self.main, "AXFocused": True}.get(attr)
+
+    def perform(self, el, action):
+        self.raised.append(el)
+        return True
+
+    def set_attr(self, el, attr, value):
+        if attr == "AXMain":
+            self.main = el
+        return True
+
+
+@pytest.mark.parametrize("main_before, user_picks, main_after, raised", [
+    ("U", None, "U", ["U"]),  # your window comes back in front after the key
+    ("U", "W", "W", []),      # you chose another window meanwhile: that one stays
+    ("G", None, "G", []),     # the agent's window was main already: nothing to put back
+])
+def test_key_target_puts_your_main_window_back_unless_you_chose_another(monkeypatch, main_before, user_picks,
+                                                                       main_after, raised):
+    from wingman import executor
+    from wingman.executor import MacBackend
+
+    app = FakeWindows(main_before)
+    monkeypatch.setattr(executor, "_ax", app.ax)
+    monkeypatch.setattr(executor, "AXApp", lambda pid: "app")
+    monkeypatch.setattr(executor.time, "sleep", lambda s: None)
+    backend = MacBackend()
+    monkeypatch.setattr(backend, "perform", app.perform)
+    monkeypatch.setattr(backend, "set_attr", app.set_attr)
+    with backend.key_target(Target(pid=7, ref="field")) as ok:
+        assert ok and app.main == "G"
+        if user_picks:
+            app.main = user_picks
+        app.raised.clear()
+    assert app.main == main_after and app.raised == raised

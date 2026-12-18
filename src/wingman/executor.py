@@ -147,8 +147,8 @@ class MacBackend:
         Afterwards the window that was main before is put back: you may be working in another window of the same
         app, and the agent's must not stay over yours (docs/experiments.md, "Return after typing into the address
         bar"). The element stays focused in its own window."""
-        with self._main_kept(t.pid):
-            window = _ax(t.ref, "AXWindow")
+        window = _ax(t.ref, "AXWindow")
+        with self._main_kept(t.pid, window):
             if window is not None and not _is_main(window):
                 self.set_attr(window, "AXMain", True)
                 if not _is_main(window):
@@ -162,16 +162,19 @@ class MacBackend:
             yield ok and focused is not False and (window is None or _is_main(window))
 
     @contextmanager
-    def _main_kept(self, pid: int | None):
-        """Put back the app's main window as it was, after a pause for keys posted meanwhile to land."""
-        before = _ax(AXApp(pid), "AXMainWindow") if pid is not None else None
+    def _main_kept(self, pid: int | None, window):
+        """For the time the agent's `window` is made main: afterwards, after a pause for keys posted meanwhile to land,
+        put back the window that was main before, unless the main window is no longer the agent's (you chose another
+        one meanwhile, and that one stays)."""
+        before = _ax(AXApp(pid), "AXMainWindow") if pid is not None and window is not None else None
         try:
             yield
         finally:
-            if before is not None and not _is_main(before):
+            if before is not None and before != window:
                 time.sleep(KEY_LANDS_S)
-                self.perform(before, "AXRaise")
-                self.set_attr(before, "AXMain", True)
+                if _ax(AXApp(pid), "AXMainWindow") == window:
+                    self.perform(before, "AXRaise")
+                    self.set_attr(before, "AXMain", True)
 
     def menu_item(self, pid: int, char: str, mods: list[str]):
         """The enabled menu item whose shortcut is cmd + `mods` + `char`, or None."""
@@ -426,8 +429,9 @@ class MacBackend:
         previous = frontmost_app()[1]
         activated = False
         try:
-            with self._main_kept(t.pid):  # your window of the same app comes back in front afterwards
-                if t.ref is not None and (window := _ax(t.ref, "AXWindow")) is not None:
+            window = _ax(t.ref, "AXWindow") if t.ref is not None else None
+            with self._main_kept(t.pid, window):  # your window of the same app comes back in front afterwards
+                if window is not None:
                     self.perform(window, "AXRaise")  # the app may have other windows in front of the target's
                     self.set_attr(window, "AXMain", True)
                 if t.pid is not None and previous != t.pid:

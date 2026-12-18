@@ -9,8 +9,10 @@ that failed three verified runs in a row is disabled until it is rewritten.
 from __future__ import annotations
 
 import json
+import hashlib
 import os
 import re
+import shutil
 import tempfile
 import threading
 import time
@@ -29,6 +31,7 @@ KINDS = ("macro", "routine")
 NOTHING_DONE = ("the screen already showed a finished state before your program did anything; it took no action. "
                 "Start a new round first (use the restart/reset/new game control on screen), then do the task.")
 DISABLE_AFTER = 3
+BACKFILL_CACHE = "skills-site-backfill.json"  # in the home: the run logs last read for sites, and what stayed unknown
 HISTORY_KEEP = 3
 SCORES_KEEP = 20
 _PARAM = re.compile(r"\{(\w+)\}")
@@ -56,6 +59,9 @@ class Skill:
     window: str = ""           # the window title it was learned in
     # Where it was learned: a page's host or "*.ext" (lessons.site_of), "" = anywhere in its app, None = not recorded
     site: str | None = None
+    # Written by a model whose prompt held something kept local (lessons.Lesson.local), or from such a run: its code,
+    # steps, name and description never go to a model off this Mac (files from before: False)
+    local: bool = False
     setup: str = ""            # the goal that got its subject on screen first, when that was needed
     runs: int = 0
     successes: int = 0
@@ -76,21 +82,23 @@ class Skill:
         return first.get("kind") in ("open_app", "open_url")
 
     def fits(self, app: str, site: str, title: str) -> bool:
-        """May it run in this app, on this site, in this window? A skill learned on one site is for that site: on
-        another the page is different even when it does the same job. A skill from before sites were recorded keeps
-        to the window it was learned in wherever a site can be told (a browser page with a host); elsewhere, as
-        before, to its app."""
+        """May it run in this app, on this site? A skill learned on one site is for that site: on another the page is
+        different even when it does the same job (two sites can share a title, so a title says nothing). A skill from
+        before sites were recorded stays away from pages with a site until its site is known (backfill_sites);
+        elsewhere it keeps to its app, as before."""
         if self.starts_anywhere:
             return True
         if self.app and app and self.app.lower() != app.lower():
             return False
         if self.site is None:
-            return not (site and self.window) or page_title(self.window) == page_title(title)
+            return not site
         return site_matches(self.site, site)
 
     def where(self) -> str:
         """Where it was learned, in words, for a refusal."""
-        return self.site or (f'the window "{self.window}"' if self.window else self.app or "another app")
+        if self.site is None:
+            return "a site not known yet (it was learned before sites were recorded)"
+        return self.site or self.app or "another app"
 
     @property
     def targets(self) -> list[dict]:
@@ -323,6 +331,7 @@ class SkillStore:
                 skill.created = old.created
                 skill.runs, skill.successes, skill.total_seconds = old.runs, old.successes, old.total_seconds
                 skill.memory = skill.memory or old.memory
+                skill.local = skill.local or old.local  # its history keeps the old code
                 skill.history = list(old.history)
                 skill.scores = list(old.scores) + list(skill.scores)
                 if old.kind == "routine" and old.code and old.code != skill.code:
@@ -378,13 +387,16 @@ class SkillStore:
         return skill
 
     @_locked
-    def rewrite(self, name: str, code: str, note: str = "", needs: list | None = None) -> Skill | None:
+    def rewrite(self, name: str, code: str, note: str = "", needs: list | None = None,
+                local: bool = False) -> Skill | None:
         """A repaired routine replaces the skill's code as a new version; the old code goes into its history (the
         last HISTORY_KEEP versions), so `wingman skills rollback NAME` can bring it back. needs: what the new code
-        looks for and was seen on screen (else it is read off the code when it replays)."""
+        looks for and was seen on screen (else it is read off the code when it replays). local: written from a
+        prompt with something kept local in it (a local skill stays local: its history keeps the old code)."""
         skill = self.get(name)
         if skill is None:
             return None
+        skill.local = skill.local or local
         skill.history = (skill.history + [{"version": skill.version, "code": skill.code, "replaced": time.time(),
                                            "why": note}])[-HISTORY_KEEP:]
         skill.code = code
@@ -454,21 +466,41 @@ class SkillStore:
         return skill
 
     @_locked
-    def backfill_sites(self, runs: Path) -> list[Skill]:
+    def backfill_sites(self, runs: Path) -> tuple[list[Skill], list[Skill]]:
         """Skills from before sites were recorded get the site their window title was seen on in the run logs, once
-        that is clear (sites_by_title); the others stay as they are. Returns the skills given a site."""
-        legacy = [s for s in self.all() if s.site is None and s.window]
+        that is clear (sites_by_title). Returns (the skills given a site, the ones still without). Before the first
+        file is changed, every such file is copied to skills/.backup-<date>/. The run logs are read again only when
+        they changed since the last time left skills unresolved (BACKFILL_CACHE)."""
+        legacy = [s for s in self.all() if s.site is None]
         if not legacy:
-            return []
-        sites = sites_by_title(Path(runs))
-        done = []
-        for skill in legacy:
-            site = sites.get(page_title(skill.window))
-            if site:
-                skill.site = site
-                self._write(skill)
-                done.append(skill)
-        return done
+            return [], []
+        runs = Path(runs)
+        logs = sorted(runs.glob("*/run.jsonl")) + sorted(runs.glob("*.jsonl"))
+        seen = hashlib.sha1("\n".join(f"{p.relative_to(runs)} {p.stat().st_size} {p.stat().st_mtime_ns}"
+                                       for p in logs).encode()).hexdigest()
+        cache = self.dir.parent / BACKFILL_CACHE
+        try:
+            last = json.loads(cache.read_text())
+        except (OSError, ValueError):
+            last = {}
+        names = sorted(s.name for s in legacy)
+        if last.get("runs") == seen and set(names) <= set(last.get("unresolved", [])):
+            return [], legacy
+        sites = sites_by_title(runs)
+        found = [(s, sites.get(page_title(s.window))) for s in legacy if s.window and sites.get(page_title(s.window))]
+        if found:
+            backup = self.dir / f".backup-{time.strftime('%Y%m%d')}"
+            backup.mkdir(exist_ok=True)
+            for skill in legacy:
+                if not (backup / f"{skill.name}.json").exists():
+                    shutil.copy2(self._path(skill.name), backup / f"{skill.name}.json")
+        for skill, site in found:
+            skill.site = site
+            self._write(skill)
+        done = [s for s, _ in found]
+        left = [s for s in legacy if s not in done]
+        cache.write_text(json.dumps({"runs": seen, "unresolved": sorted(s.name for s in left)}))
+        return done, left
 
     @_locked
     def save_memory(self, name: str, memory: dict) -> None:
@@ -498,14 +530,16 @@ class SkillStore:
         return None
 
     def candidates(self, request: str, app: str = "", limit: int = 6,
-                   here: tuple[str, str] | None = None) -> list[Skill]:
+                   here: tuple[str, str] | None = None, *, off_machine: bool = False) -> list[Skill]:
         """Enabled skills that look relevant to the request: words shared with the skill's request,
         description and name, with a bonus for the same app. here: (site, window title) to offer only the skills
-        that fit this app, site and window (Skill.fits)."""
+        that fit this app, site and window (Skill.fits). off_machine: for a model off this Mac, so none kept local."""
         words = _tokens(request)
         scored = []
         for skill in self.all():
             if not skill.enabled or skill.exact_only:  # it would repeat its own values for another request
+                continue
+            if off_machine and skill.local:
                 continue
             if here is not None and not skill.fits(app, *here):
                 continue
@@ -518,9 +552,10 @@ class SkillStore:
         scored.sort(key=lambda t: (-t[0], -t[1], t[2]))
         return [t[3] for t in scored[:limit]]
 
-    def for_prompt(self, request: str, app: str = "", limit: int = 6, here: tuple[str, str] | None = None) -> list[str]:
+    def for_prompt(self, request: str, app: str = "", limit: int = 6, here: tuple[str, str] | None = None, *,
+                   off_machine: bool) -> list[str]:
         return [f"{s.signature()}: {s.description or s.request} [{s.kind}, {s.record()}]"
-                for s in self.candidates(request, app, limit, here)]
+                for s in self.candidates(request, app, limit, here, off_machine=off_machine)]
 
 
 def version_history(skill: Skill) -> list[str]:

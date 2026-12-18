@@ -494,16 +494,50 @@ def test_ollama_cloud_sends_the_key_as_a_bearer_token_to_ollamas_own_chat_api(mo
     assert payload["model"] == "kimi-k3.1-pro" and payload["messages"][-1]["images"]
 
 
-def test_the_settings_test_button_makes_one_tiny_call():
-    fake = FakeCloud(["OK"])
-    ok, said = adv.test_key("anthropic", factory=lambda p: fake)
-    assert ok and said.startswith("Anthropic claude-opus-5-5 answered in") and said.endswith(": OK")
-    assert fake.calls[0]["image"] is None
+def test_an_added_model_is_the_advisor_with_its_own_provider_key_and_thinking(monkeypatch):
+    from wingman import model_list as ml
+    from wingman.prefs import Prefs
 
-    class Bad(FakeCloud):
-        def complete(self, *a, **k):
-            raise ModelError("advisor (Anthropic claude-opus-5-5): Anthropic rejected the API key (HTTP 401); check "
-                             "or replace it in Settings: invalid x-api-key")
-    ok, said = adv.test_key("anthropic", factory=lambda p: Bad([]))
-    assert not ok and said.startswith("Anthropic rejected the API key")
-    assert adv.test_key("nope") == (False, "unknown provider 'nope'")
+    secrets.use_backend(secrets.FakeKeychain())
+    monkeypatch.delenv("OPENROUTER_API_KEY", raising=False)
+    try:
+        secrets.set("openrouter", "sk-or-v1-savedkey12345678")
+        s, prefs = Settings(), Prefs()
+        ml.add(s, prefs, "nemotron-vl", ml.entry("openrouter", "nvidia/nemotron-3.5-super-vl:free", True,
+                                                 effort="low"))
+        p = adv.profile_for("nemotron-vl", s)
+        assert (p.provider, p.model, p.effort, p.json_mode) == ("openrouter", "nvidia/nemotron-3.5-super-vl:free",
+                                                                "low", False)
+        assert p.max_tokens == s.advisor_max_tokens and s.models["nemotron-vl"].max_tokens == 600  # entry unchanged
+        seen = []
+
+        def handler(request):
+            seen.append((str(request.url), request.headers.get("authorization"), json.loads(request.content)))
+            return httpx.Response(200, json={"choices": [{"message": {"content": "DIAGNOSIS: x"},
+                                                          "finish_reason": "stop"}]})
+        assert make_client(p, httpx.MockTransport(handler)).complete("s", "u", b"\xff\xd8jpeg") == "DIAGNOSIS: x"
+        url, auth, payload = seen[0]
+        assert url == "https://openrouter.ai/api/v1/chat/completions" and auth == "Bearer sk-or-v1-savedkey12345678"
+        assert payload["reasoning_effort"] == "low" and payload["messages"][1]["content"][-1]["type"] == "image_url"
+        advisor = adv.Advisor(s, prefs=lambda: Prefs(advisor_model="nemotron-vl"))
+        assert advisor.choice().profile.model == "nvidia/nemotron-3.5-super-vl:free"
+        assert adv.profile_for("openai:gpt-6.3-astra", s).model == "gpt-6.3-astra"  # older choices still load
+        ml.add(s, prefs, "text-only", ml.entry("openrouter", "some/text-model", False))
+        assert adv.profile_for("text-only", s) is None  # it could not see the screenshot
+    finally:
+        secrets.use_backend(None)
+
+
+def test_the_settings_test_button_uses_the_same_call_as_a_role(monkeypatch):
+    from wingman import settings_model as sm
+
+    made = []
+
+    class Client:
+        def stream(self, system, text, image=None, cancel=None, **kw):
+            made.append(image is not None)
+            yield "Red"
+    monkeypatch.setattr("wingman.models.make_client", lambda p: Client())
+    ok, said = sm.test_advisor("anthropic", Settings())
+    assert ok and said.startswith("Works, and sees images") and made == [True]
+    assert sm.test_advisor("nope:x", Settings()) == (False, "nope:x is not a cloud model that sees images.")

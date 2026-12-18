@@ -16,7 +16,8 @@ Settings with its key in the Keychain) is called at three points, never on a tas
 What leaves the Mac is logged every time: one plain line in the transcript, and in run.jsonl the whole request
 minus the image bytes, with the image saved beside it in the run folder. Password fields are masked in every
 screenshot (black boxes) and their values never appear in the text. Keys, audio and the files under ~/.wingman are
-never sent (the lessons matching the page are, as text).
+never sent. The lessons matching the page are, as text, each as a model off this Mac may be told it: none kept local,
+addresses cut down (lessons.Lesson.seen_by); the steps you showed it mid-task likewise (Task.shown_for).
 
 No advisor configured (or no key, or "never"): nothing here is called and the local models do everything, as before.
 """
@@ -76,18 +77,19 @@ the screenshot as (x, y) in its pixels. Black boxes are password fields: never a
 
 
 def profile_for(spec: str, settings: Settings) -> ModelProfile | None:
-    """The advisor's model profile from what Settings or the config file holds: "provider:model" ("anthropic:claude-
-    opus-5-5", "openrouter:anthropic/claude-opus-5.5", "ollama-cloud:kimi-k3.1-pro"; split at the first colon), a bare
-    provider id (its default model), or the name of a cloud profile in the config. None for "" or anything else (a
-    local profile is not an advisor: it would be no stronger than the local models)."""
+    """The advisor's model profile from what Settings or the config file holds: the name of a model in the model list
+    (added in Settings, or a config / built-in profile) that runs in the cloud and sees images; "provider:model"
+    ("anthropic:claude-opus-5-5", "openrouter:anthropic/claude-opus-5.5", "ollama-cloud:kimi-k3.1-pro"; split at the
+    first colon); or a bare provider id (its default model). A model-list name is looked up first (Settings refuses
+    names that read as "provider:model"). None for "" or anything else (a local model is not an advisor: it would be
+    no stronger than the local models; one that cannot see its screenshot is no use)."""
     from wingman.secrets import PROVIDERS
 
     spec = (spec or "").strip()
     if not spec:
         return None
-    if spec in settings.models and ":" not in spec:
-        p = settings.models[spec]
-        return p if p.key_provider in PROVIDER_IDS and p.vision else None
+    if spec in settings.models:
+        return as_advisor(settings.models[spec], settings)
     provider, _, model = spec.partition(":")
     provider = provider.strip().lower()
     if provider not in PROVIDER_IDS:
@@ -107,6 +109,17 @@ def profile_for(spec: str, settings: Settings) -> ModelProfile | None:
                         api_key_env=PROVIDERS[provider].env, vision=True, json_mode=False,
                         max_tokens=settings.advisor_max_tokens, timeout=settings.advisor_timeout, temperature=0.0,
                         **extra)
+
+
+def as_advisor(p: ModelProfile, settings: Settings) -> ModelProfile | None:
+    """A model-list entry as the advisor uses it: its own provider, key, model and thinking, with room for a long
+    answer (the advisor's output cap and timeout, if the entry's are smaller) and plain text out. None if it runs on
+    this Mac or cannot see images."""
+    if p.local or not p.vision:
+        return None
+    effort = p.effort or (settings.advisor_effort or None if p.provider in ("anthropic", "openai") else None)
+    return replace(p, json_mode=False, effort=effort, max_tokens=max(p.max_tokens, settings.advisor_max_tokens),
+                   timeout=max(p.timeout, settings.advisor_timeout))
 
 
 @dataclass
@@ -303,6 +316,8 @@ class Advisor:
 
         if profile.api_key_env and os.environ.get(profile.api_key_env):
             return True
+        if profile.key_provider is None:
+            return True  # needs no key of ours: a cloud model the local Ollama app relays, signed in there
         if self._has_key is not None:
             return self._has_key(profile.key_provider)
         from wingman import secrets
@@ -310,20 +325,13 @@ class Advisor:
         return secrets.has(profile.key_provider)
 
     def client(self, profile: ModelProfile):
-        key = (profile.provider, profile.model, profile.base_url, profile.max_tokens, profile.effort)
+        key = (profile.provider, profile.model, profile.base_url, profile.max_tokens, profile.effort, profile.think)
         with self._lock:
             if key not in self._clients:
                 from wingman.models import make_client
 
-                self._clients[key] = LocalKept((self._factory or make_client)(profile), self._cloud_forms)
+                self._clients[key] = (self._factory or make_client)(profile)
             return self._clients[key]
-
-    def _cloud_forms(self) -> list[tuple[str, str | None]]:
-        if self.s.home is None:
-            return []
-        from wingman.lessons import LessonStore
-
-        return LessonStore(self.s.home).cloud_forms()
 
     # ------------------------------------------------------------------ the screenshot
 
@@ -339,57 +347,6 @@ class Advisor:
         if marks and obs is not None:
             small = draw_marks(small, obs.elements, geo)
         return small, geo, what, masked
-
-
-def keep_out(text: str, forms: list[tuple[str, str | None]]) -> str:
-    """`text` as a cloud model may see it: a line carrying a lesson kept local is left out, and a lesson with a cloud
-    form (its addresses cut to their host) is replaced by that form (lessons.LessonStore.cloud_forms)."""
-    if not forms or not text:
-        return text
-    from wingman.lessons import plain_words
-
-    out = []
-    for line in text.split("\n"):
-        flat = plain_words(line)
-        for lesson, form in forms:
-            if lesson and plain_words(lesson) in flat:
-                if form is None:
-                    break
-                line = line.replace(lesson, form)
-                flat = plain_words(line)
-        else:
-            out.append(line)
-    return "\n".join(out)
-
-
-class LocalKept:
-    """A cloud model client that never sends a lesson kept local (lessons.Lesson.local: it comes from what you typed),
-    nor more of an address in a lesson than its host (Lesson.cloud), whichever prompt carries it (advice, a step it
-    drives, a program it writes): keep_out on every request. Advisor.client hands out only these."""
-
-    def __init__(self, client, forms: Callable[[], list[tuple[str, str | None]]]):
-        self.inner, self._local = client, forms
-        if hasattr(client, "complete"):
-            self.complete = self._complete
-        if hasattr(client, "stream"):
-            self.stream = self._stream
-
-    def __getattr__(self, name):  # profile, last_usage, ...: the client's
-        return getattr(self.inner, name)
-
-    def _clean(self, system: str, text: str, kwargs: dict) -> tuple[str, str, dict]:
-        local = self._local()
-        if kwargs.get("stable"):
-            kwargs = {**kwargs, "stable": keep_out(kwargs["stable"], local)}
-        return keep_out(system, local), keep_out(text, local), kwargs
-
-    def _complete(self, system: str, text: str, image_jpeg: bytes | None = None, **kwargs) -> str:
-        system, text, kwargs = self._clean(system, text, kwargs)
-        return self.inner.complete(system, text, image_jpeg, **kwargs)
-
-    def _stream(self, system: str, text: str, image_jpeg: bytes | None = None, cancel=None, **kwargs) -> Iterator[str]:
-        system, text, kwargs = self._clean(system, text, kwargs)
-        yield from self.inner.stream(system, text, image_jpeg, cancel, **kwargs)
 
 
 def advice_prompt(request: str, goal: str, app: str, title: str, tried: list[str], check: str, failures: str,
@@ -530,24 +487,3 @@ class AdvisorCoder:
         finally:
             Sent(self.session, self.choice)("code", system, text, image, what, masked, n,
                                             "with the routine API, what was tried and observed", self.client, started)
-
-
-def test_key(provider: str, model: str | None = None, factory: Callable | None = None,
-             settings: Settings | None = None) -> tuple[bool, str]:
-    """For Settings' Test button: one tiny text-only call ("reply OK") to the provider's model with the saved key.
-    (True, "OpenAI gpt-6.3-astra answered in 1.2 s"), or (False, the error in plain words, with no key in it)."""
-    from wingman.models import ModelError, make_client, provider_label
-
-    s = settings or Settings()
-    profile = profile_for(f"{provider}:{model or ''}", s)
-    if profile is None:
-        return False, f"unknown provider {provider!r}"
-    profile = replace(profile, max_tokens=2000, effort="low" if profile.effort else None)
-    started = time.monotonic()
-    try:
-        reply = (factory or make_client)(profile).complete("Reply with the single word OK.", "Say OK.")
-    except (ModelError, RuntimeError) as e:
-        return False, str(e).split(": ", 1)[-1] if str(e).startswith(profile.name) else str(e)
-    took = time.monotonic() - started
-    said = " ".join(reply.split())[:40] or "(an empty reply)"
-    return True, f"{provider_label(profile)} {profile.model} answered in {took:.1f} s: {said}"

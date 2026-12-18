@@ -16,7 +16,7 @@ from typing import Callable
 from urllib.parse import urlsplit
 
 from wingman import model_list, secrets
-from wingman.config import ModelProfile, Settings
+from wingman.config import LOCAL_HOSTS, ModelProfile, Settings, is_cloud_tag
 from wingman.model_list import Available
 
 ROLES = [  # (role, title, what it does)
@@ -29,11 +29,16 @@ ROLES = [  # (role, title, what it does)
 ]
 ROLE_SETTING = {"reactive": "live_model", "deliberate": "deliberate_model", "coder": "coder_model",
                 "triage": "triage_model", "verify": "verify_model"}
+NOT_LISTED = "not in the list"
 SAME_AS = {"triage": "Same as the Everyday brain", "verify": "Same as the Careful brain"}  # the empty choice
 # What a role sends to the model at each call, for the line under a cloud choice.
-SENDS = {"reactive": "a screenshot and the screen's text at every step",
-         "advisor": "screenshots and the screen's text when it is asked"}
-SENDS_OTHER = "your request and the screen's text (now and then a screenshot) whenever it is used"
+LESSONS_CLOUD = "Lessons reach it only in their cloud form, never one kept local"
+SENDS = {"reactive": "a screenshot and the screen's text at every step: whatever is on screen, in any app it works in "
+                     f"(password fields blacked out). {LESSONS_CLOUD}",
+         "advisor": "screenshots and the screen's text when it is asked",
+         "deliberate": "your request and the screen's text whenever it is used (in a long task also one screenshot, "
+                       f"if it sees images, to find the numbers to track). {LESSONS_CLOUD}"}
+SENDS_OTHER = f"your request and the screen's text, no screenshots, whenever it is used. {LESSONS_CLOUD}"
 CURSOR_LABELS = [("fallback", "When nothing else works"), ("never", "Never")]
 ADVISOR_WHEN_LABELS = [("auto", "Automatically when stuck"), ("ask", "Ask me first"), ("never", "Never")]
 ADVISOR_VIEW_LABELS = [("screen", "Whole screen"), ("window", "Only the window being worked in")]
@@ -59,16 +64,28 @@ class ModelOption:
 
 @dataclass
 class ListRow:
-    """One model in Settings' model list."""
+    """One row of Settings' model list: a model in the list, or a model pulled into the local Ollama that no model in
+    the list runs (source "not in the list"; its name is the Ollama tag)."""
 
     name: str
     label: str
-    source: str        # "added", "built in", "config file"
-    hidden: bool
+    source: str        # "added", "built in", "config file" (", edited"), or "not in the list"
+    hidden: bool = False
+    tag: str = ""      # the local Ollama tag it runs, when that is on this Mac's disk (Show in Finder, Delete)
+    size: int = 0      # bytes of that tag
+    page: str = ""     # its web page ("" = none)
+    unusable: str = ""  # why no role can use it (retired, an embedding model): it cannot be added
+    pullable: bool = False  # a model of this Mac's Ollama that is not pulled (Pull in its ⋯ menu)
+
+    @property
+    def listed(self) -> bool:
+        return self.source != NOT_LISTED
 
 
 def size_text(n: int) -> str:
-    return f"{n / 1e9:.1f} GB" if n >= 1e9 else f"{n / 1e6:.0f} MB"
+    if n >= 1e9:
+        return f"{n / 1e9:.1f} GB"
+    return f"{n / 1e6:.0f} MB" if n >= 1e6 else f"{max(n / 1e3, 1):.0f} KB"
 
 
 def provider_name(profile: ModelProfile) -> str:
@@ -129,6 +146,8 @@ def vision_note(kind: str, found: Available | None) -> str:
     if kind == "anthropic":
         return "Every current Claude model reads images."
     who = "Ollama" if kind in ("ollama", "ollama-cloud") else model_list.KINDS[kind].label
+    if kind == "ollama" and found is None:
+        return "Not pulled yet: once it is, Ollama says whether it reads images."
     if found is None or found.vision is None:
         return f"{who}'s list does not say: tick it only if the model reads images."
     return f"{who} says it {'reads' if found.vision else 'does not read'} images."
@@ -143,7 +162,8 @@ def sheet_note(kind: str, found: Available | None, vision: bool) -> str:
             model_list.KINDS[kind].label.split(" (")[0]
         said = f"A cloud model: whatever its role sends goes to {who}."
         if vision:
-            return f"{said} As the Everyday brain that is a screenshot and the screen's text at every step."
+            return (f"{said} As the Everyday brain that is a screenshot and the screen's text at every step, whatever "
+                    "is on screen.")
     return said if vision else f"{said} It cannot be the Everyday brain, which needs a model that sees images."
 
 
@@ -184,12 +204,72 @@ def role_options(s: Settings, prefs, role: str, local: list[Available]) -> list[
     return out
 
 
+def disk_tag(profile: ModelProfile, local: list[Available]) -> Available | None:
+    """The tag in this Mac's Ollama that a profile runs (a cloud tag too: its small entry is on disk), or None."""
+    if profile.provider != "ollama" or urlsplit(profile.base_url).hostname not in LOCAL_HOSTS:
+        return None
+    return next((m for m in local if m.id in (profile.model, f"{profile.model}:latest")), None)
+
+
 def list_rows(s: Settings, prefs, local: list[Available]) -> list[ListRow]:
-    """Every model, for the list under the roles: added ones first, then the rest by name."""
+    """Every model in the list (added ones first, then by name), then "Not in the list": the models pulled into the
+    local Ollama that no model in the list runs, so the list reflects what is on disk."""
     hidden = set(prefs.hidden_models)
-    rows = [ListRow(name, option_label(name, p, local), model_list.source(s, prefs, name), name in hidden)
-            for name, p in s.models.items()]
-    return sorted(rows, key=lambda r: (r.source != "added", r.name.lower()))
+    rows = []
+    for name, p in s.models.items():
+        on_disk = disk_tag(p, local)
+        pullable = bool(local) and on_disk is None and p.provider == "ollama" and p.local
+        rows.append(ListRow(name, option_label(name, p, local), model_list.source(s, prefs, name), name in hidden,
+                            on_disk.id if on_disk else "", on_disk.size if on_disk else 0, model_list.model_page(p),
+                            retired(p, local), pullable))
+    rows.sort(key=lambda r: (r.source != "added", r.name.lower()))
+    run = {p.model for p in s.models.values() if p.provider == "ollama"}
+    for m in local:
+        if m.id in run or m.id.removesuffix(":latest") in run:
+            continue
+        p = ModelProfile(name=m.id, provider="ollama", model=m.id, vision=bool(m.vision))
+        rows.append(ListRow(m.id, option_label(m.id, p, local), NOT_LISTED, tag=m.id,
+                            size=m.size, page=model_list.model_page(p), unusable=m.unusable))
+    return rows
+
+
+def row_actions(row: ListRow) -> list[tuple[str, str]]:
+    """The ⋯ menu of a row in the model list: (title, action). Every model in the list can be removed (one added in
+    Settings is deleted from it; a built-in or config one is left out, and Put back restores it)."""
+    out = [("Go to its page", "page")] if row.page else []
+    if row.pullable:
+        out.append(("Pull", "pull"))
+    if row.tag:
+        out.append(("Show in Finder", "finder"))
+    if row.listed and row.hidden:
+        out.append(("Put back in the list", "show"))
+    elif row.listed:
+        if row.source.endswith(", edited"):
+            out.append(("Reset to the config file", "reset"))
+        out.append(("Remove from the list", "remove"))
+    if row.tag:
+        out.append(("Delete from disk…", "delete"))
+    return out
+
+
+def delete_words(plan) -> tuple[str, str]:
+    """(title, text) of the Delete from disk confirmation for an ollama_local.DeletePlan."""
+    if plan.blocked:
+        users = plan.roles[0] if len(plan.roles) == 1 else ", ".join(plan.roles[:-1]) + " and " + plan.roles[-1]
+        return (f"{plan.tag} is in use", f"It is {users}. Pick another model there first, then delete it.")
+    if is_cloud_tag(plan.tag):
+        text = (f"It is only Ollama's {size_text(plan.size)} entry for a cloud model (the model itself runs on "
+                "ollama.com). Ollama removes the entry from this Mac.")
+    else:
+        text = (f"It takes {size_text(plan.size)}. Ollama removes it from this Mac; pulling it again downloads it "
+                "again.")
+    if plan.shared_with:
+        kept = plan.size - plan.freed
+        text += (f" {size_text(kept)} of it is shared with {', '.join(plan.shared_with)}, which keep it: deleting "
+                 f"this tag frees {size_text(plan.freed)}.")
+    if plan.profiles:
+        text += f" The models in the list that run it ({', '.join(plan.profiles)}) stay, shown as not pulled."
+    return f"Delete {plan.tag} from disk?", text
 
 
 def advisor_defaults() -> dict[str, str]:
@@ -202,15 +282,26 @@ def advisor_defaults() -> dict[str, str]:
         return {}
 
 
-def advisor_options(current: str = "", defaults: dict[str, str] | None = None) -> list[ModelOption]:
-    """The Advisor's choices: cloud only, one per provider (its default model), plus the current choice if it is a
-    model of your own. The first entry is "None"."""
+def advisor_options(s: Settings, prefs, current: str = "", defaults: dict[str, str] | None = None) \
+        -> list[ModelOption]:
+    """The Advisor's choices: "None", then every model in the list that runs in the cloud and sees images (it gets a
+    screenshot; text-only and hidden ones are left out unless already chosen), stored by name; then each provider's
+    default model as a preset ("provider:model") unless a list entry is that same model. The current choice is always
+    there, so an older "provider:model" still shows."""
     defaults = advisor_defaults() if defaults is None else defaults
+    hidden = set(prefs.hidden_models)
     out = [ModelOption("", "None")]
+    for name, p in sorted(s.models.items(), key=lambda kv: kv[0].lower()):
+        if name == current or (name not in hidden and not p.local and p.vision):
+            out.append(ModelOption(name, option_label(name, p, []), p.key_provider or "", p))
+    listed = {(o.profile.key_provider, o.profile.model) for o in out[1:]}
     for p in secrets.PROVIDERS.values():
         model = defaults.get(p.id, "")
+        if (p.id, model) in listed:
+            continue
         value = f"{p.id}:{model}" if model else p.id
-        out.append(ModelOption(value, f"{p.label} — {model}" if model else f"{p.label} (its default model)", p.id))
+        out.append(ModelOption(value, f"{p.label} — {model} (preset)" if model else f"{p.label} (its default model)",
+                               p.id))
     if current and all(o.value != current for o in out):
         provider = current.split(":", 1)[0]
         label = secrets.PROVIDERS[provider].label if provider in secrets.PROVIDERS else provider
@@ -272,9 +363,10 @@ def leaves_the_mac(enabled: bool, when: str, view: str, option: ModelOption | No
         "a screenshot of only the window it is working in"
     ask = " It asks you before each time." if when == "ask" else ""
     return (f"When it is used, {seen}, the text of the window it works in, your request, what was tried and the "
-            f"lessons for that page are sent to {who}. It may also drive a few steps itself or write a program, "
-            f"sending the same each time. Password fields are blacked out and Wingman's own windows are never in the "
-            f"picture; keys, audio and your files are never sent. Every call is listed in the task's log.{ask}{roles}")
+            f"lessons for that page (in their cloud form: never one kept local, addresses cut down) are sent to "
+            f"{who}. It may also drive a few steps itself or write a program, sending the same each time. Password "
+            f"fields are blacked out and Wingman's own windows are never in the picture; keys, audio and your files "
+            f"are never sent. Every call is listed in the task's log.{ask}{roles}")
 
 
 def test_picture() -> bytes:
@@ -287,49 +379,59 @@ def test_picture() -> bytes:
 
 
 def test_model(profile: ModelProfile, make: Callable | None = None, clock: Callable[[], float] = time.monotonic) \
-        -> tuple[bool, str]:
-    """One tiny real call, timed to its first words and to the end. A model said to see images is shown a red square
-    and asked its colour, so a wrong "sees images" shows. (ok, plain words); any key in an error is hidden."""
-    sees = profile.vision
-    try:
-        if make is None:
-            from wingman.models import make_client as make
-        client = make(replace(profile, json_mode=False,
+        -> tuple[bool, str, bool | None]:
+    """One tiny real call, timed to its first words and to the end, with a red square asked for its colour, so whether
+    the model sees images shows whatever its entry says. A model not said to see images that refuses the picture gets
+    a text-only call instead. (ok, plain words, sees): sees is True when it named the colour, False when it answered
+    something else, None when no picture went. Any key in an error is hidden."""
+    if make is None:
+        from wingman.models import make_client as make
+
+    def call(picture: bool):
+        client = make(replace(profile, json_mode=False, vision=picture,
                               max_tokens=profile.max_tokens if profile.provider == "anthropic" else 1000))
         t0, first, reply = clock(), None, ""
-        for chunk in client.stream("Answer with one word.", "What colour is this picture?" if sees else "Say OK.",
-                                   test_picture() if sees else None):
+        for chunk in client.stream("Answer with one word.", "What colour is this picture?" if picture else "Say OK.",
+                                   test_picture() if picture else None):
             if chunk and first is None:
                 first = clock() - t0
             reply += chunk
-        took = clock() - t0
+        return reply, first, clock() - t0
+
+    picture = True
+    try:
+        reply, first, took = call(True)
     except Exception as e:  # noqa: BLE001 - shown in the window
-        return False, plain_error(str(e))
+        if profile.vision:
+            return False, plain_error(str(e)), None
+        picture = False  # perhaps the picture is what it refused
+        try:
+            reply, first, took = call(False)
+        except Exception as e2:  # noqa: BLE001
+            return False, plain_error(str(e2)), None
     timing = f"first words after {first:.1f} s, done in {took:.1f} s" if first is not None else \
         f"an empty reply after {took:.1f} s"
     said = " ".join(reply.split())[:30]
-    if not sees or not said:
-        return True, f"Works: {timing}."
+    if not picture or not said:
+        return True, f"Works: {timing}.", None
     if "red" in said.lower():
-        return True, f"Works, and sees images (it called the red test square red): {timing}."
-    return True, f"Answers ({timing}), but called a red square “{said}”: it may not see images."
+        if profile.vision:
+            return True, f"Works, and sees images (it called the red test square red): {timing}.", True
+        return True, f"Works: {timing}. It called the red test square red, so it sees images.", True
+    if profile.vision:
+        return True, f"Answers ({timing}), but called a red square “{said}”: it may not see images.", False
+    return True, f"Works: {timing}. It did not read the test picture, so it stays text only.", False
 
 
-def test_advisor(value: str) -> tuple[bool, str]:
-    """The Advisor's Test button: the advisor engine's own key check, or "not available yet"."""
-    try:
-        from wingman import advisor  # noqa: PLC0415
-    except Exception:  # noqa: BLE001
-        return False, "The advisor is not available in this version yet."
-    test = getattr(advisor, "test_key", None)
-    if test is None:
-        return False, "The advisor is not available in this version yet."
-    provider, _, model = value.partition(":")
-    try:
-        ok, message = test(provider, model or None)
-    except Exception as e:  # noqa: BLE001
-        return False, plain_error(str(e))
-    return bool(ok), secrets.redact(str(message))
+def test_advisor(value: str, s: Settings) -> tuple[bool, str]:
+    """The Advisor's Test button: the same tiny call as a role's Test (with the red square, since the advisor gets a
+    screenshot), on the model as the advisor uses it."""
+    from wingman import advisor
+
+    profile = advisor.profile_for(value, s)
+    if profile is None:
+        return False, f"{value} is not a cloud model that sees images."
+    return test_model(profile)[:2]
 
 
 def plain_error(text: str) -> str:

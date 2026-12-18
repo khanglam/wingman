@@ -1821,7 +1821,12 @@ your cursor; it shows: "Back"; "Forward"; "Reload"; "Home"".
   task with what the page shows (the browser's toolbar, as the page had no web area). The same rule kept a done
   claim after "can you ... ?" from being checked. Now triage's verdict decides when there is one, and otherwise the
   triage gate's own reading (`author.asks_question`: polite openings stripped, then "what / how / is / tell me ...").
-  "It shows" lists the page's texts, not the toolbar.
+  "It shows" lists the page's texts, not the toolbar. Stripping "can you" also turned "can you check what time my
+  flight is?" into steps: with fakes it ended "✅ already done: <the verifier's evidence>", the verifier having been
+  told nothing was done yet. So finding something out reads as a question too: check / see / find / look up /
+  figure out / work out followed by what, which, who, when, where, why, how, whether or if ("check if the build
+  passed", but not "check the box" or "find the settings and open them"); such a request now reaches triage as "a
+  question" and ends "✅ answered: <the answer>".
 - *Return after typing a URL did not navigate.* Passes 8-10 set the URL into "Address and search bar" (`ax_value`)
   and posted Return to the pid; the bar kept the text, the page never changed, every action said "ok". Setting
   AXValue does not focus a field, and keys posted to the app go to its focused element: the page, after the user
@@ -1844,7 +1849,8 @@ your cursor; it shows: "Back"; "Forward"; "Reload"; "Home"".
   clicked by focusing it, a web <select> chosen by typing, and the foreground lane (`foreground` puts the main
   window back too). Recheck, typing a URL by keys (`pid_keys`) into the agent's window, then Return: navigated 6 / 6
   with Chrome in the background and 6 / 6 frontmost; 0.6 s after typing, the user's window was on top, main and
-  focused 6 / 6, and on top after Return 12 / 12.
+  focused 6 / 6, and on top after Return 12 / 12. The window that was main is put back only if the agent's window
+  is still main after the key: a window you chose meanwhile stays in front (fakes only).
 - *Did the page change?* Not added as a check: on the covered test window Chrome's Reload button never showed
   "Stop" during a load, the bar kept focus after a navigation, and the title lagged by up to 3 s, so none of these
   tells a load from a no-op reliably.
@@ -1945,8 +1951,10 @@ failed run was counted (fail_streak 1).
   the site (a routine's from its program's last read, so a task with no pass has one). Old skills: the site is read
   from the run logs at session start (tab title and address in the same step prompt; a title seen with one host at
   least twice and 80 % of its sightings; placeholders like "New Tab" never). On this Mac that gives
-  `play_tictactoe_until_win` data.bangtech.com. Without that evidence they keep to their window title, compared
-  without the browser's name, unread counts and Chrome's "High memory usage" note.
+  `play_tictactoe_until_win` data.bangtech.com (titles compared without the browser's name, unread counts and
+  Chrome's "High memory usage" note; the files backed up to `skills/.backup-<date>/` first; unchanged run logs not
+  read again). Without that evidence they stay off every page with a site (a title can be shared by two sites).
+  A skill whose window cannot be read does not run.
 - Routines only in a task that needs one (`Task.realtime`: triaged "routine", or a saved routine replayed for its own
   request). `automate()` refuses otherwise; the ladder for a stepped task is advice (the cloud advisor when set up,
   else the local deliberate model), then a stop that says what it is stuck on, why it stopped, its last tries and
@@ -1960,3 +1968,70 @@ failed run was counted (fail_streak 1).
   the saved key has no credits).
 
 Not verified: a live `wingman live` run of the same request after these changes.
+
+### The model list: edit, delete from disk, pull (2026-12-17, late night)
+
+Real check with one tiny model only, all-minilm (46 MB, not on this Mac before): the registry's manifest
+(`GET registry.ollama.ai/v2/library/all-minilm/manifests/latest`) gave 45,960,996 bytes, and an unknown tag a 404
+("Ollama's library has no model …"). `ollama.com/search` is HTML and `ollama.com/api/search` a 404, so pulling takes
+a typed tag. A pull stopped at about 30% returned "cancelled" in 2.5 s and the model was not listed; the next pull
+resumed from 17 MB and finished in 3.3 s (13-23 MB/s), with its manifest under `manifests-v2/ollama.com/library/`
+(Ollama 0.40 writes both `manifests/` and `manifests-v2/`). It is an embedding model (capabilities `["embedding"]`),
+so the first version of the list left it out entirely; such models are now kept and listed under "Pulled into
+Ollama, not in the list" with Add… off. `DELETE /api/delete` removed it and its four blobs; the other four models
+were untouched.
+
+## 2026-12-17 (night): watch how I do it, and the two prompts that word it (text only, real local model)
+
+A demonstration ends in one call, `author.SHOWN_SYSTEM`: the recorded steps go in, a read-back for the user, one to
+three lessons and a short task name come out. Every lesson must name something recorded (a label, a key combination,
+an address typed into the address bar or reached), else the steps' own wording is used. A reply to the read-back with
+no task running that starts like a correction is judged by `author.SHOWN_REPLY_SYSTEM` ("is it about the
+demonstration?"). Checked with `qwen4:35b-a3b-q4_K_M` in Ollama, text only, on recorded demonstrations built by hand
+(`Shown` steps); no desktop.
+
+**Run 1, the literal steps, five demonstrations, both profiles.** `qwen4` (thinking off) 1.7-2.3 s a call, `qwen4-think`
+(thinking "low") 1.9-2.6 s. Both named the steps exactly. The thinking profile first told one of the assistant's own
+earlier actions ("Sign in with Google") as the user's; after the prompt marked that section "not the user's steps" it
+did not again. Lessons dropped by the grounding check: one made only from the user's narration ("typing a date into the
+box doesn't work"), and "press 'Escape' to finish editing" (a key on its own names nothing). A single-quoted key such
+as 'Escape' had been rejected as engine advice; `lessons.rejection` now strips single-quoted labels too.
+
+**Run 2, the redacted steps, four demonstrations and six replies, `qwen4-think`.** What was typed was given only as its
+kind ("typed an email address into TextField 'Email'", "typed into a password field", "typed a card number into
+TextField 'Card number'"). 1.7-5.4 s a call. No reply named a typed value or guessed one: "You clicked 'Use email
+instead', typed an email address into 'Email', pressed 'Tab', typed into the password field and pressed 'Return',
+landing on app.acme.io/dashboard." The reply judge was right on 6 of 6 (0.7-3.0 s): "no, I used the search box", "you
+also have to press Enter at the end" and "not that one, the second Next button" were taken as about the demonstration;
+"Actually, open my calendar", "no, now check my email" and "actually what time is it" as new requests. In the session
+"you also have to press Enter" never reaches the judge: it does not start like a correction.
+
+**Not measured:** recording on the real desktop (the input watcher, secure input, the light Accessibility reads, the
+page address read in Chrome, Safari, Firefox and Arc). One read-only timing: a light focus read of Chrome in front took
+0.18 ms median, 0.88 ms p99 and 22 ms at worst in 200, which is what `LAG_S` (100 ms) is set from.
+
+## 2026-12-17 (night): what is kept local stays local, whichever role a cloud model fills
+
+An independent review found two leaks. The only guard had been `advisor.LocalKept`, which wrapped advisor clients and
+dropped prompt lines that exactly matched a lesson kept local. (1) While the advisor drove the steps, the steps you
+showed were cut to hosts first, so a "Rule: <lesson kept local>" line no longer matched and was sent. (2) Settings now
+lets a cloud model fill every role, and those clients were never wrapped: a cloud Everyday or Careful brain got lessons
+kept local, the steps you showed in full, and the demonstration's wording prompts.
+
+Now the guard is where the prompt is built, not a filter on what is sent. `models.leaves_mac(client)` (the client's
+profile is not `ModelProfile.local`; anything without a profile counts as leaving) is asked by every builder of the
+client it builds for. Lessons are read only through `LessonStore.for_prompt(..., off_machine=)`,
+`Notebook.retrieve(..., off_machine=)` (both keyword-only and required) and `lessons.Judge` (the same-meaning check
+when a lesson is saved), which apply `Lesson.seen_by`: its cloud form when it has one (built from a whitelist, so a
+lesson kept local may have one too), else nothing for a lesson kept local and the text for any other. The
+steps you showed are read through `Task.shown_for(off_machine)` (the whitelist form, or nothing). The step prompt's
+lessons and notes are cached per brain (the advisor taking over gets its own), the checkpoint picks its writer before
+its notes, the coder's lessons are cloud forms when either coder leaves the Mac, and `author.understand_shown` and
+`shown_reply` raise on a client that leaves it. `LocalKept`, `keep_out` and `LessonStore.cloud_forms` are gone.
+
+What a model writes after reading something kept local is kept local too: `Retrieved.local` says whether a prompt got
+any local entry, and a checkpoint whose prompt had one (or a local strategy page) writes its notes as local notes with
+no cloud form, its strategy version as local (`strategy.Version.local`, left out of a cloud brain's prompt), and keeps
+its own summary out of the step history and the task's ending. **Not covered:** a program a local coder writes after
+reading a local lesson (saved as a skill), and the local step brain's own check lines and plan, which the advisor
+reads as "what it tried". Fakes only (`tests/test_cloud_safety.py`).

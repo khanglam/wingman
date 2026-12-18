@@ -47,7 +47,7 @@ def test_lessons_dedupe_rank_and_filter_by_app(tmp_path):
     assert m.add_lessons("Safari", ["cmd+l focuses the address bar", "CMD+L focuses the address bar"], True) == 1
     m.add_lessons("Safari", ["clicking the tab strip is unreliable"], False)
     m.add_lessons("Notes", ["new note is cmd+n"], True)
-    got = m.lessons_for(["Safari"])
+    got = [l.prompt_line() for l in m.lesson_store.for_prompt("Safari", off_machine=False)]
     assert got[0] == "(Safari) cmd+l focuses the address bar"  # successful runs first
     assert all("Notes" not in g for g in got)
     log = m.start_run("goal", "qwen3-vl-fast")

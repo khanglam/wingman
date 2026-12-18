@@ -28,6 +28,7 @@ class Prefs:
     verify_model: str | None = None      # Checking (is it really done); "": the Careful brain
     models: dict = field(default_factory=dict)       # models added in Settings: {name: ModelProfile fields}
     hidden_models: list = field(default_factory=list)  # built-in / config models left out of Settings' menus
+    model_overrides: dict = field(default_factory=dict)  # built-in / config models edited in Settings: {name: fields}
     confirm: str | None = None
     show_transcript: bool = False
     speak_replies: bool = False
@@ -40,6 +41,7 @@ class Prefs:
     advisor_when: str = "auto"           # "auto" (when stuck) | "ask" (ask me first) | "never"
     advisor_view: str = "screen"         # "screen" (whole screen) | "window" (only the window being worked in)
     notes: list[str] = field(default_factory=list, repr=False)  # what load() changed, for the log (never saved)
+    bases: dict = field(default_factory=dict, repr=False)  # edited models as they were before (never saved)
 
     @property
     def mode(self) -> str:
@@ -59,7 +61,7 @@ class Prefs:
             return cls()
         if not isinstance(data, dict):
             return cls()
-        known = set(cls.__dataclass_fields__) - {"notes"}
+        known = set(cls.__dataclass_fields__) - {"notes", "bases"}
         prefs = cls(**{k: v for k, v in data.items() if k in known})
         old_mode = data.get("mode")
         if old_mode is not None and "cursor" not in data:  # written before cursor use became a setting
@@ -85,6 +87,9 @@ class Prefs:
         prefs.models = {str(k): v for k, v in prefs.models.items() if isinstance(v, dict)}
         if not isinstance(prefs.hidden_models, list):
             prefs.hidden_models = []
+        if not isinstance(prefs.model_overrides, dict):
+            prefs.model_overrides = {}
+        prefs.model_overrides = {str(k): v for k, v in prefs.model_overrides.items() if isinstance(v, dict)}
         prefs._migrate_local_choices()
         return prefs
 
@@ -107,8 +112,7 @@ class Prefs:
 
     def save(self, home: Path) -> None:
         home.mkdir(parents=True, exist_ok=True)
-        data = asdict(self)
-        data.pop("notes", None)
+        data = {k: v for k, v in asdict(self).items() if k not in ("notes", "bases")}
         path = home / "prefs.json"
         try:  # keep keys another part of Wingman wrote that this version does not know
             old = json.loads(path.read_text()) if path.exists() else {}

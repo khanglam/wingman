@@ -41,14 +41,6 @@ class Memory:
     def lessons(self) -> list[Lesson]:
         return self.lesson_store.all()
 
-    def lessons_for(self, apps: list[str], limit: int = 8, site: str = "") -> list[str]:
-        """Prompt lines for the first of `apps` that has any (lessons.LessonStore.for_prompt)."""
-        for app in apps:
-            picked = self.lesson_store.for_prompt(app, site, limit=limit)
-            if picked:
-                return [l.prompt_line() for l in picked]
-        return []
-
     def add_lessons(self, app: str, texts: list[str], success: bool) -> int:
         """Lessons given directly, with no run behind them (lessons.LessonStore.add)."""
         return self.lesson_store.add(app, texts, success)

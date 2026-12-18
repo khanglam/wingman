@@ -46,12 +46,12 @@ def test_retrieval_respects_scope_budget_exclusions_and_puts_told_first(tmp_path
     note(store, "On other.test the login is at the bottom", "other.test")
     store.tell("Google Chrome", "game.test", "Always rest before going to the Cave.", "rest before the cave")
     nb = Notebook(store)
-    got = nb.retrieve("Google Chrome", "game.test", ["Area: Ridge (Hawks)"], budget=400)
+    got = nb.retrieve("Google Chrome", "game.test", ["Area: Ridge (Hawks)"], budget=400, off_machine=False)
     assert got.lines[0] == "(game.test) Always rest before going to the Cave." and ridge.id in got.ids
     assert not any("login" in l for l in got.lines)  # another site
-    small = nb.retrieve("Google Chrome", "game.test", ["Area: Ridge (Hawks)"], budget=14)
+    small = nb.retrieve("Google Chrome", "game.test", ["Area: Ridge (Hawks)"], budget=14, off_machine=False)
     assert len(small.lines) == 1 and small.tokens <= 14
-    assert ridge.id not in nb.retrieve("Google Chrome", "game.test", ["ridge hawks"], 400, exclude={ridge.id}).ids
+    assert ridge.id not in nb.retrieve("Google Chrome", "game.test", ["ridge hawks"], 400, exclude={ridge.id}, off_machine=False).ids
     assert nb.has_notes("Google Chrome", "game.test") and not nb.has_notes("Google Chrome", "none.test")
 
 
@@ -61,7 +61,7 @@ def test_notes_live_in_the_lessons_store_as_a_second_tier(tmp_path):
     b, new2 = store.add_note("Game", "window:forest", "The east cave gives more XP per fight here", ["east"])
     assert new and not new2 and b.id == a.id and store.all()[0].confirmed == 1 and "east" in store.all()[0].tags
     assert store.add_note("Game", "", "verify the screen before claiming") == (None, False)  # engine advice
-    assert store.all()[0].tier == NOTE and store.for_prompt("Game", "window:forest") == []  # notes: retrieval only
+    assert store.all()[0].tier == NOTE and store.for_prompt("Game", "window:forest", off_machine=False) == []  # notes: retrieval only
     # past the per-app cap, run lessons become notes instead of being retired
     lessons = [Lesson(id=f"l{i}", app="Game", text=f"lesson number {i} about thing{i}", confirmed=i) for i in range(35)]
     store.save(lessons)
@@ -79,7 +79,7 @@ def test_a_version_2_file_still_loads_and_every_entry_is_a_lesson(tmp_path):
         {"id": "abc12345", "app": "Notes", "text": "In Notes, “New Note” works", "site": "", "status": "active",
          "source": "run", "created": __import__("time").time()}]}))
     [l] = LessonStore(tmp_path).all()
-    assert l.tier == LESSON and l.tags == [] and LessonStore(tmp_path).for_prompt("Notes") == [l]
+    assert l.tier == LESSON and l.tags == [] and LessonStore(tmp_path).for_prompt("Notes", off_machine=False) == [l]
 
 
 def test_scope_of_a_native_game_window_is_its_kind_of_window():
@@ -133,7 +133,7 @@ def test_strategy_versions_rates_and_automatic_rollback(tmp_path):
     book.record(key, v2.v, 500, 200)  # 225 XP/min over 400 s
     rolled = book.rollback_if_worse(key)
     assert rolled is not None and (rolled[0].v, rolled[1].v) == (2, 1)
-    assert book.current_text(key) == ("Fight in the meadow", 1)
+    assert (book.current(key).text, book.current(key).v) == ("Fight in the meadow", 1)
     assert "rolled back v2" in book.get(key).log[-1]
     assert strategy.goal_kind("grind until I stop you", "") == "grind" and strategy.goal_kind("x", "Grind XP") == "grind xp"
     assert book.reset("Game · window:forest") == 1 and book.all() == []

@@ -17,6 +17,7 @@ from dataclasses import dataclass, field, replace
 from typing import Callable, NamedTuple
 
 from wingman.actions import ActionParseError, _extract_json
+from wingman.models import leaves_mac
 from wingman.routines import API_DOC, extract_code
 from wingman.skills import slugify, snake
 from wingman.world import Halt
@@ -957,6 +958,12 @@ def told_lesson(client, said: str, where: str, goal: str, last_actions: list[str
     return " ".join(str(data.get("lesson") or "").split()).strip('"')[:300]
 
 
+def local_only(client) -> None:
+    """Raise ValueError when `client` would send its prompt off this Mac (models.leaves_mac)."""
+    if leaves_mac(client):
+        raise ValueError("what you showed is only worded by a model on this Mac")
+
+
 def shown_prompt(where: str, goal: str, before: list[str], steps: list[str], said: list[str]) -> str:
     lines = [f"WHERE: {where}", f"THE TASK: {goal or '(none: the user showed it unprompted)'}"]
     if before:
@@ -971,7 +978,9 @@ def shown_prompt(where: str, goal: str, before: list[str], steps: list[str], sai
 def understand_shown(client, where: str, goal: str, before: list[str], steps: list[str],
                      said: list[str] | None = None) -> dict:
     """{"readback", "lessons", "task"} worded by the model from a recorded demonstration, each "" or [] when the reply
-    has none. The caller checks every text against what was recorded (live/demonstration.understood)."""
+    has none. The caller checks every text against what was recorded (live/demonstration.understood). What you showed
+    never leaves the Mac: a client that would send it off raises ValueError (local_only)."""
+    local_only(client)
     reply = client.complete(SHOWN_SYSTEM, shown_prompt(where, goal, before, steps, said or []))
     data = _loose_json(re.sub(r"<think>.*?</think>", "", reply, flags=re.DOTALL))
     lessons = data.get("lessons") if isinstance(data.get("lessons"), list) else []
@@ -981,7 +990,9 @@ def understand_shown(client, where: str, goal: str, before: list[str], steps: li
 
 
 def shown_reply(client, said: str, where: str, readback: str, steps: list[str]) -> str:
-    """The lesson in a reply to a demonstration's read-back, or "" when the reply is not about the demonstration."""
+    """The lesson in a reply to a demonstration's read-back, or "" when the reply is not about the demonstration.
+    Local clients only, like understand_shown."""
+    local_only(client)
     text = "\n".join([f"WHERE: {where}", "THE USER'S STEPS:\n" + "\n".join(_single_quotes(s) for s in steps[-8:]),
                       f"THE ASSISTANT SAID IT UNDERSTOOD: {readback}", f"THEN THE USER SAID: {said}"])
     reply = client.complete(SHOWN_REPLY_SYSTEM, text)

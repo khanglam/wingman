@@ -64,9 +64,9 @@ def test_only_skills_for_this_app_are_offered(tmp_path):
     store = SkillStore(tmp_path)
     store.save(Skill(name="send_form", kind="macro", app="Google Chrome", request="send the form"))
     store.save(Skill(name="send_mail", kind="macro", app="Mail", request="send the form by mail"))
-    names = [l.split("(")[0] for l in store.for_prompt("send the form", "Google Chrome", here=("", ""))]
+    names = [l.split("(")[0] for l in store.for_prompt("send the form", "Google Chrome", here=("", ""), off_machine=False)]
     assert names == ["send_form"]
-    assert len(store.for_prompt("send the form", "Google Chrome")) == 2
+    assert len(store.for_prompt("send the form", "Google Chrome", off_machine=False)) == 2
 
 
 def test_before_and_after_on_the_fixtures():

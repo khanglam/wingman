@@ -126,6 +126,9 @@ class SettingsWindow(NSObject):
         self.window = None
         self.local_models: list[model_list.Available] | None = None  # None: not read yet
         self.sheet = None  # the Add model sheet while it is open
+        self.alert = None  # the Delete from disk confirmation while it is open
+        self.show_removed = False  # the model list shows the models removed from it, to put back
+        self._rows: dict = {}
         self.key_source = secrets.source
         self.clock = time.time
         self._fields: dict[str, object] = {}
@@ -149,7 +152,8 @@ class SettingsWindow(NSObject):
         for item in list(self.tabs.tabViewItems()):
             self.tabs.removeTabViewItem_(item)
         self._fields, self._labels = {}, {}
-        for ident, title, fill in (("models", "Models", self._models), ("keys", "API keys", self._keys),
+        for ident, title, fill in (("models", "Models", self._models), ("list", "Model list", self._list_tab),
+                                   ("keys", "API keys", self._keys),
                                    ("advisor", "Advisor", self._advisor), ("behaviour", "Behaviour", self._behaviour),
                                    ("memory", "Memory", self._memory), ("history", "History", self._history)):
             item = NSTabViewItem.alloc().initWithIdentifier_(ident)
@@ -166,12 +170,13 @@ class SettingsWindow(NSObject):
         local = self.local_models or []
         f.section("Models", "Local models run on this Mac. Cloud models run at their provider, which then gets what "
                   "the role sends; they need its API key (API keys tab), except Ollama “-cloud” models, which go "
-                  "through the Ollama app." + ("" if self.local_models is not None else
+                  "through the Ollama app. Add, edit or pull models in the Model list tab."
+                  + ("" if self.local_models is not None else
                                                 " Looking for local Ollama models…"))
         for role, title, what in sm.ROLES:
             if role == "advisor":
                 current = a.prefs.advisor_model
-                options = sm.advisor_options(current)
+                options = sm.advisor_options(a.settings, a.prefs, current)
             else:
                 current = sm.current_role(a.settings, role)
                 options = sm.role_options(a.settings, a.prefs, role, local)
@@ -181,46 +186,83 @@ class SettingsWindow(NSObject):
             f.y += 30
             chosen = next((o for o in options if o.value == current), options[0] if options else None)
             note = " ".join(w for w in (what, sm.role_note(role, chosen, self.key_source)) if w)
-            self._labels[f"test:{role}"] = f.note(note, lines=2)
-        f.section("Model list", "What the menus above offer. Hidden models stay in the config file.")
-        f.y -= 30
-        f.button("Add model…", "add_model", "addModel:", WIN_W - 2 * X0 - 20 - 110, 110)
-        f.y += 30
-        self._model_list(f, sm.list_rows(a.settings, a.prefs, local))
+            self._labels[f"test:{role}"] = f.note(note, lines=5)
 
     @objc.python_method
-    def _model_list(self, f: Form, rows: list):
-        h = WIN_H - 60 - f.y - 46
+    def _list_tab(self, f: Form):
+        a = self.actions
+        f.section("Model list", "What the role menus offer. Edit any of them: an edit of a built-in or config-file "
+                  "model is kept in Settings (the config file is never rewritten) and Reset undoes it. The ⋯ menu has "
+                  "the rest: its web page, Pull, Show in Finder and Delete from disk for models on this Mac, Remove "
+                  "from the list.")
+        f.y -= 4
+        f.button("Add model…", "add_model", "addModel:", X0, 110)
+        f.y += 34
+        rows = sm.list_rows(a.settings, a.prefs, self.local_models or [])
+        removed = sum(r.hidden for r in rows)
+        self._model_list(f, [r for r in rows if self.show_removed or not r.hidden], removed)
+
+    @objc.python_method
+    def _model_list(self, f: Form, rows: list, removed: int):
+        """One line per model, all alike: its label (cut in the middle when long, the whole of it as a tooltip),
+        where it comes from, the main button (Edit…, or Add… for a pulled model not in the list) and a ⋯ menu with
+        the rest. The pulled models not in the list come last, under their own heading; below, "Show removed models"
+        when some were removed from the list (they come back with Put back)."""
+        h = WIN_H - 60 - f.y - 72
         scroll = NSScrollView.alloc().initWithFrame_(NSMakeRect(X0, f.y, WIN_W - 2 * X0 - 20, h))
         scroll.setHasVerticalScroller_(True)
         scroll.setBorderType_(2)
         scroll.setDrawsBackground_(False)
         width = WIN_W - 2 * X0 - 40
+        label_w = width - 300
         doc = Flipped.alloc().initWithFrame_(NSMakeRect(0, 0, width, 10))
         y = 6.0
+        self._rows = {row.name: row for row in rows}
+        heading = False
         for row in rows:
-            t = text(row.label, 12.5, grey=row.hidden, width=width - 250)
-            t.setFrame_(NSMakeRect(10, y + 3, width - 250, 18))
+            if not row.listed and not heading:
+                heading = True
+                head = text("Pulled into Ollama, not in the list", 11.5, bold=True, grey=True)
+                head.setFrame_(NSMakeRect(10, y + 6, width - 20, 16))
+                doc.addSubview_(head)
+                y += 26
+            t = text(row.label, 12.5, grey=row.hidden or not row.listed)
+            t.cell().setLineBreakMode_(5)  # truncate in the middle
+            t.setToolTip_(row.label)
+            t.setFrame_(NSMakeRect(10, y + 3, label_w, 18))
             doc.addSubview_(t)
-            tag = text(row.source + (", hidden" if row.hidden else ""), 11, grey=True)
-            tag.setFrame_(NSMakeRect(width - 238, y + 4, 90, 16))
+            tag = text(row.source + (", removed" if row.hidden else ""), 11, grey=True)
+            tag.setToolTip_(row.source)
+            tag.setFrame_(NSMakeRect(label_w + 16, y + 4, 118, 16))
             doc.addSubview_(tag)
-            buttons = [("Edit…", "editModel:"), ("Remove", "removeModel:")] if row.source == "added" else \
-                [("Show", "showModel:")] if row.hidden else [("Hide", "removeModel:")]
-            x = width - 8
-            for title, action in reversed(buttons):
-                b = NSButton.buttonWithTitle_target_action_(title, self, action)
-                b.setIdentifier_(f"model:{row.name}")
-                b.setControlSize_(1)
-                b.setFont_(NSFont.systemFontOfSize_(11))
-                x -= 70
-                b.setFrame_(NSMakeRect(x, y, 68, 24))
-                doc.addSubview_(b)
-            y += 26
+            b = NSButton.buttonWithTitle_target_action_("Edit…" if row.listed else "Add…", self,
+                                                         "editModel:" if row.listed else "addPulled:")
+            b.setIdentifier_(f"model:{row.name}")
+            b.setControlSize_(1)
+            b.setFont_(NSFont.systemFontOfSize_(11))
+            b.setFrame_(NSMakeRect(width - 128, y, 68, 24))
+            if row.unusable:
+                b.setEnabled_(False)
+                b.setToolTip_(row.unusable)
+            doc.addSubview_(b)
+            menu = NSPopUpButton.alloc().initWithFrame_pullsDown_(NSMakeRect(width - 56, y, 48, 24), True)
+            menu.setControlSize_(1)
+            menu.setFont_(NSFont.systemFontOfSize_(11))
+            menu.addItemWithTitle_("⋯")
+            for title, what in sm.row_actions(row):
+                menu.addItemWithTitle_(title)
+                menu.lastItem().setRepresentedObject_(f"{what}\t{row.name}")
+            menu.setTarget_(self)
+            menu.setAction_("rowMenu:")
+            doc.addSubview_(menu)
+            y += 28
         doc.setFrame_(NSMakeRect(0, 0, width, max(y + 4, h - 4)))
         scroll.setDocumentView_(doc)
         f.view.addSubview_(scroll)
         f.y += h + 6
+        if removed:
+            toggle = f.checkbox(f"Show removed models ({removed})", self.show_removed, "show_removed")
+            toggle.setFrameOrigin_((X0, toggle.frame().origin.y))
         self._labels["model_list"] = f.note("", X0, lines=2)
 
     @objc.python_method
@@ -249,7 +291,7 @@ class SettingsWindow(NSObject):
         f.checkbox("Use an advisor", pr.advisor_enabled, "advisor_enabled")
         f.popup("When to ask it", sm.ADVISOR_WHEN_LABELS, pr.advisor_when, "advisor_when")
         f.popup("What it sees", sm.ADVISOR_VIEW_LABELS, pr.advisor_view, "advisor_view")
-        options = sm.advisor_options(pr.advisor_model)
+        options = sm.advisor_options(self.actions.settings, pr, pr.advisor_model)
         chosen = next((o for o in options if o.value == pr.advisor_model), None)
         f.section("What leaves this Mac")
         f.note(sm.leaves_the_mac(pr.advisor_enabled, pr.advisor_when, pr.advisor_view, chosen,
@@ -386,7 +428,10 @@ class SettingsWindow(NSObject):
         self.build()
 
     def toggled_(self, sender):
-        self.actions.set_pref(str(sender.identifier()), bool(sender.state()))
+        if str(sender.identifier()) == "show_removed":
+            self.show_removed = bool(sender.state())
+        else:
+            self.actions.set_pref(str(sender.identifier()), bool(sender.state()))
         self.build()
 
     def test_(self, sender):
@@ -443,30 +488,100 @@ class SettingsWindow(NSObject):
         self._open_sheet(str(sender.identifier()).partition(":")[2])
 
     @objc.python_method
-    def _open_sheet(self, name: str | None):
+    def _open_sheet(self, name: str | None, pulled: str = ""):
         from wingman.live.add_model_sheet import AddModelSheet
 
         self.sheet = AddModelSheet.alloc().initWithActions_name_local_done_(
             self.actions, name, self.local_models, self._sheet_closed)
+        if pulled:
+            self.sheet.start_with(pulled)
         self.window.beginSheet_completionHandler_(self.sheet.window, None)
 
     @objc.python_method
     def _sheet_closed(self, message: str):
         self.window.endSheet_(self.sheet.window)
         self.sheet = None
+        self._read_local_models()  # a pull in the sheet changes what is on disk
         self.build()
         if message and "model_list" in self._labels:
             self._labels["model_list"].setStringValue_(message)
 
-    def removeModel_(self, sender):
-        name = str(sender.identifier()).partition(":")[2]
-        problem = self.actions.remove_model(name)
+    def addPulled_(self, sender):
+        self._open_sheet(None, pulled=str(sender.identifier()).partition(":")[2])
+
+    def rowMenu_(self, sender):
+        what, _, name = str(sender.selectedItem().representedObject() or "").partition("\t")
+        row = self._rows.get(name)
+        if row is None:
+            return
+        problem = ""
+        if what == "page":
+            from AppKit import NSURL, NSWorkspace
+
+            NSWorkspace.sharedWorkspace().openURL_(NSURL.URLWithString_(row.page))
+        elif what == "finder":
+            from wingman import ollama_local
+            from wingman.live.popover import reveal
+
+            path = ollama_local.manifest_path(row.tag)
+            reveal(str(path or ollama_local.models_dir()))
+            if path is None:
+                problem = f"Its manifest is not where Ollama keeps them ({ollama_local.models_dir()}); showing that folder."
+        elif what == "delete":
+            self._confirm_delete(row)
+            return
+        elif what == "pull":
+            self._open_sheet(name)
+            self.sheet.pull_(None)
+            return
+        elif what in ("hide", "remove"):
+            problem = self.actions.remove_model(name)
+        elif what == "show":
+            self.actions.unhide_model(name)
+        elif what == "reset":
+            self.actions.reset_model(name)
         self.build()
         self._labels["model_list"].setStringValue_(problem)
 
-    def showModel_(self, sender):
-        self.actions.unhide_model(str(sender.identifier()).partition(":")[2])
+    @objc.python_method
+    def _confirm_delete(self, row):
+        """The Delete from disk sheet: names the model, its size, what deleting it frees and what uses it. Nothing is
+        deleted unless Delete is clicked in it; while a role uses the model it only says so."""
+        from AppKit import NSAlert
+
+        plan = self.actions.delete_plan(row.tag, row.size)
+        title, words = sm.delete_words(plan)
+        alert = NSAlert.alloc().init()
+        alert.setMessageText_(title)
+        alert.setInformativeText_(words)
+        if plan.blocked:
+            alert.addButtonWithTitle_("OK")
+        else:
+            alert.addButtonWithTitle_("Delete").setHasDestructiveAction_(True)
+            alert.addButtonWithTitle_("Cancel")
+        self.alert = alert
+
+        def answered(code):
+            self.alert = None
+            if code == 1000 and not plan.blocked:  # NSAlertFirstButtonReturn: Delete
+                self._delete(row)
+        alert.beginSheetModalForWindow_completionHandler_(self.window, answered)
+
+    @objc.python_method
+    def _delete(self, row):
+        self._labels["model_list"].setStringValue_(f"Deleting {row.tag}…")
+
+        def work():
+            problem = self.actions.delete_local(row.tag, row.size)
+            AppHelper.callAfter(self._deleted, row, problem)
+
+        threading.Thread(target=work, name="wingman-ollama-delete", daemon=True).start()
+
+    @objc.python_method
+    def _deleted(self, row, problem):
+        self._read_local_models()
         self.build()
+        self._labels["model_list"].setStringValue_(problem or f"Deleted {row.tag} from this Mac.")
 
     def recordTalkKey_(self, sender):
         self.actions.record_talk_key()

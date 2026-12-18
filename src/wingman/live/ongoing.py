@@ -30,6 +30,7 @@ from typing import TYPE_CHECKING
 from wingman import author, strategy
 from wingman.lessons import RunFacts, plain_words, scope_site
 from wingman.live.timeline import plain
+from wingman.models import leaves_mac
 from wingman.tracking import TrackerSpec, Tracking, crop_region, read_elements
 
 if TYPE_CHECKING:
@@ -87,7 +88,7 @@ class Ongoing:
         self.app = self.site = ""
         self.goal_kind = ""
         self.key = ""
-        self.strategy_text, self.strategy_v = "", 0
+        self.strategy_text, self.strategy_v, self.strategy_local = "", 0, False
         self.unit = ""
         self.started_wall = time.time()
         run_dir = getattr(driver.session, "run_dir", None)
@@ -139,7 +140,7 @@ class Ongoing:
         primary = self.tracking.primary()  # what was already credited to the strategy pages before the crash
         self._credited = {k: tuple(v) for k, v in (primary.by_version if primary is not None else {}).items()}
         if self.key:
-            self.strategy_text, self.strategy_v = self._book().current_text(self.key)
+            self._load_strategy()
         self.began = bool(self.app)
 
     def save(self, force: bool = False) -> None:
@@ -203,8 +204,16 @@ class Ongoing:
         return ("THIS TASK HAS NO FINISH: keep at it until the user stops you" + until + ". Never write "
                 '"complete": true. Get better at it: follow YOUR STRATEGY and the NOTES, and try what they suggest.')
 
-    def strategy_block(self) -> str:
-        return f"YOUR STRATEGY (v{self.strategy_v}):\n{self.strategy_text}" if self.strategy_text else ""
+    def strategy_block(self, off_machine: bool) -> str:
+        """The strategy page for the step prompt: none for a model off this Mac when it is local (strategy.Version)."""
+        if not self.strategy_text or (off_machine and self.strategy_local):
+            return ""
+        return f"YOUR STRATEGY (v{self.strategy_v}):\n{self.strategy_text}"
+
+    def _load_strategy(self) -> None:
+        cur = self._book().current(self.key)
+        self.strategy_text, self.strategy_v, self.strategy_local = \
+            (cur.text, cur.v, cur.local) if cur is not None else ("", 0, False)
 
     def tracked_line(self) -> str:
         return self.tracking.line(self.active)
@@ -222,7 +231,7 @@ class Ongoing:
         self._shot = None  # not kept: a full window capture
         self.goal_kind = strategy.goal_kind(self.goal, kind)
         self.key = strategy.key_of(" · ".join(p for p in (self.app, self.site) if p), self.goal_kind)
-        self.strategy_text, self.strategy_v = self._book().current_text(self.key)
+        self._load_strategy()
         for spec in specs:
             self.tracking.add(spec)
         self.unit = specs[0].name if specs else ""
@@ -375,38 +384,49 @@ class Ongoing:
         cp = author.Checkpoint()
         client = driver.deliberate
         store = driver.memory.lesson_store if driver.memory is not None and driver._learning else None
-        notes = self._notes_for_prompt()
+        notes: list[tuple[str, str]] = []
+        local = False  # the checkpoint's prompt had something kept local in it: so is whatever it writes
         rolled = self._book().rollback_if_worse(self.key) if self.key else None
         if rolled is not None:
-            self.strategy_text, self.strategy_v = self._book().current_text(self.key)
+            self._load_strategy()
         elif client is not None:
+            writer = self._writer(client)
+            off_machine = leaves_mac(writer)
+            notes, local = self._notes_for_prompt(off_machine)
+            page = "" if off_machine and self.strategy_local else self.strategy_text
+            local = local or (bool(page) and self.strategy_local)
             screen = "\n".join(_screen_lines(obs)) if obs is not None else ""
-            prompt = author.checkpoint_prompt(self.goal, self.strategy_text, _numbers_text(numbers, self.history),
+            prompt = author.checkpoint_prompt(self.goal, page, _numbers_text(numbers, self.history),
                                               happened, screen, [f"[{i}] {t}" for i, t in notes], self.app,
                                               [u["text"] for u in task.utterances[-5:]])
             sess._status("thinking", "checkpoint")
             try:
-                cp = author.checkpoint(self._writer(client), prompt)
+                cp = author.checkpoint(writer, prompt)
             except Exception as e:  # noqa: BLE001 - the numbers and facts are kept; the notes wait
                 sess.detail(f"(checkpoint model call failed: {e})")
+        for n in cp.notes:
+            n["local"] = local
         added = self._apply(cp, notes, happened, screen_text="\n".join(_screen_lines(obs)) if obs else "",
                             store=store, run_id=run_id)
         revised = ""
         if rolled is None and cp.strategy and self._should_revise(numbers, primary, prev):
             v = self._book().write(self.key, " · ".join(p for p in (self.app, self.site) if p), self.goal_kind,
                                    cp.strategy, "advisor" if getattr(self, "_by_advisor", False) else "deliberate",
-                                   cp.now or cp.summary, self.unit)
-            self.strategy_text, self.strategy_v = v.text, v.v
+                                   cp.now or cp.summary, self.unit, local=local)
+            self.strategy_text, self.strategy_v, self.strategy_local = v.text, v.v, v.local
             revised = f"v{v.v}"
         self.checkpoints += 1
         self.last_cp = self.active
         self.trace_from = 0
         line = self._line(minutes, numbers, primary, prev, rolled, revised, cp)
+        # What later prompts carry (the step history, the task's ending) leaves out a local checkpoint's own words.
+        told = cp if not local else author.Checkpoint()
         self.history.append({"minutes": round(minutes, 1), "rate": rate, "strategy_v": self.strategy_v,
                              "line": line, "reason": reason})
-        if cp.summary:
-            self.summary = (self.summary + " " + cp.summary).strip()[-600:]
-        sess.compact_history(f"(checkpoint at {minutes:.0f} min: {plain(cp.summary or line, 200)})", KEEP_RECENT)
+        if told.summary:
+            self.summary = (self.summary + " " + told.summary).strip()[-600:]
+        shared = self._line(minutes, numbers, primary, prev, rolled, revised, told)
+        sess.compact_history(f"(checkpoint at {minutes:.0f} min: {plain(told.summary or shared, 200)})", KEEP_RECENT)
         del task.trace[:-20]
         sess.rotate_logs(self.checkpoints)
         sess.save_shot("checkpoint")
@@ -475,18 +495,18 @@ class Ongoing:
             return 0
         return len(learned.added)
 
-    def _notes_for_prompt(self) -> list[tuple[str, str]]:
-        """(id, text) of the notes the checkpoint may confirm or retire: those for here most relevant to the goal."""
+    def _notes_for_prompt(self, off_machine: bool) -> tuple[list[tuple[str, str]], bool]:
+        """(id, text) of the notes the checkpoint may confirm or retire: those for here most relevant to the goal, as
+        its writer may be told them; and whether any of them is kept local."""
         driver = self.driver
         if driver.memory is None:
-            return []
+            return [], False
         from wingman.notebook import notebook_for
 
-        nb = notebook_for(driver.session.s.home)
-        got = nb.retrieve(self.app, self.site, [self.goal, self.strategy_text, " ".join(self.checks)], budget=900,
-                          limit=20)
-        by_id = {l.id: l for l in nb.in_scope(self.app, self.site)}
-        return [(i, by_id[i].text) for i in got.ids if i in by_id]
+        got = notebook_for(driver.session.s.home).retrieve(
+            self.app, self.site, [self.goal, self.strategy_text, " ".join(self.checks)], budget=900, limit=20,
+            off_machine=off_machine)
+        return list(zip(got.ids, got.texts)), got.local
 
     def _happened(self, segment: list) -> list[str]:
         sess = self.driver.session
@@ -515,7 +535,7 @@ class Ongoing:
                 self.driver.session.detail(f"(note not kept, it cites nothing observed: {n.get('text', '')[:80]})")
                 continue
             note, new = store.add_note(self.app, self.site, n["text"], n.get("tags"), "", "note", run_id,
-                                       [f"cited: {c}" for c in cites])
+                                       [f"cited: {c}" for c in cites], local=bool(n.get("local")))
             if note is not None and new:
                 added.append(note.text)
         self.pending = []

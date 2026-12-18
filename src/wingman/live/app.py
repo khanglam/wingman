@@ -288,6 +288,8 @@ def run_panel_app(s: Settings, model: str | None, dry_run: bool, confirm_flag: s
     actions.on_talk_preset = lambda name: use_talk_key(parse_talk_key(name))
     actions.on_record_talk_key = record_talk_key
     actions.on_quit = quit_all
+    actions.task_running = lambda: any(getattr(x, "task_active", False) and x.brain.profile.local
+                                       for x in [session_box.get("s")] if x is not None)
     settings_window = SettingsWindow.alloc().initWithActions_(actions)
     panel.on_settings = lambda: settings_window.show()
     control.on_talk_key = lambda down: on_talk_press() if down else on_talk_release()
@@ -327,6 +329,7 @@ class SettingsActions:
         self.on_role_live = self.on_roles_changed = self.on_mode = self.on_confirm = noop
         self.on_speak = self.on_marker = self.on_ui = self.on_talk_preset = noop
         self.on_record_talk_key = self.on_quit = noop
+        self.task_running = lambda: False  # a task is running on a model on this Mac (pulling would slow it)
 
     # what the window shows
     @property
@@ -402,6 +405,50 @@ class SettingsActions:
         model_list.unhide(self.prefs, name)
         self.prefs.save(self.settings.home)
 
+    def edit_model(self, name: str, values: dict) -> str:
+        """Edit a built-in or config model (an override kept in prefs). "" or what is wrong."""
+        from wingman import model_list
+
+        problem = model_list.edit(self.settings, self.prefs, name, values)
+        if problem:
+            return problem
+        self.prefs.save(self.settings.home)
+        self.log(f"⚙️  model edited: {name}")
+        self._reload_users(name)
+        return ""
+
+    def reset_model(self, name: str) -> None:
+        from wingman import model_list
+
+        model_list.reset(self.settings, self.prefs, name)
+        self.prefs.save(self.settings.home)
+        self.log(f"⚙️  model reset to the config file: {name}")
+        self._reload_users(name)
+
+    @property
+    def ollama_base(self) -> str:
+        return next((p.base_url for p in self.settings.models.values()
+                     if p.provider == "ollama" and "localhost" in p.base_url), "http://localhost:11434")
+
+    def delete_plan(self, tag: str, size: int):
+        from wingman import ollama_local
+
+        return ollama_local.plan_delete(tag, size, self.settings, self.prefs)
+
+    def delete_local(self, tag: str, size: int) -> str:
+        """Delete a local Ollama model from disk (after the confirmation sheet). "" or what went wrong; refused while
+        a role uses it."""
+        from wingman import ollama_local
+        from wingman.settings_model import delete_words
+
+        plan = self.delete_plan(tag, size)
+        if plan.blocked:
+            return delete_words(plan)[1]
+        problem = ollama_local.delete(tag, self.ollama_base)
+        if not problem:
+            self.log(f"⚙️  deleted from disk: {tag}")
+        return problem
+
     def _reload_users(self, name: str) -> None:
         s = self.settings
         if s.live_model == name:
@@ -439,19 +486,45 @@ class SettingsActions:
         from wingman.settings_model import current_role, test_advisor, test_model
 
         if role == "advisor":
-            if not self.prefs.advisor_model:
+            name = self.prefs.advisor_model
+            if not name:
                 return False, "No advisor model is chosen."
-            return test_advisor(self.prefs.advisor_model)
-        name = current_role(self.settings, role)
-        if not name:
-            role = "reactive" if role == "triage" else "deliberate"
+            if name not in self.settings.models:  # a "provider:model" preset: the list's entry for it, if any
+                from wingman import advisor
+
+                preset = advisor.profile_for(name, self.settings)
+                name = next((n for n, p in self.settings.models.items() if preset is not None
+                             and (p.key_provider, p.model) == (preset.key_provider, preset.model)), name)
+                if name not in self.settings.models:
+                    return test_advisor(name, self.settings)
+        else:
             name = current_role(self.settings, role)
+            if not name:
+                role = "reactive" if role == "triage" else "deliberate"
+                name = current_role(self.settings, role)
         profile = self.settings.models.get(name)
         if profile is None:
             return False, "No model is chosen for this role."
         if profile.provider == "mlx-omni":
             return False, "This model runs only inside the live session; it cannot be tested here."
-        return test_model(profile)
+        ok, words, sees = test_model(profile)
+        if sees and not profile.vision:
+            self.set_sees_images(name)
+            words += " “Sees images” is now on for it."
+        return ok, words
+
+    def set_sees_images(self, name: str) -> None:
+        """The Test found that a model entered as text only reads images: its entry says so from now on (an added
+        model's own entry, else an edit of the built-in / config one)."""
+        from wingman import model_list
+
+        s, prefs = self.settings, self.prefs
+        if name in prefs.models:
+            model_list.add(s, prefs, name, {**prefs.models[name], "vision": True})
+        else:
+            model_list.edit(s, prefs, name, {**model_list.editable(s.models[name]), "vision": True})
+        prefs.save(s.home)
+        self.log(f"⚙️  {name} sees images (found by the Test)")
 
     def keys_changed(self, provider: str) -> None:
         from wingman import secrets

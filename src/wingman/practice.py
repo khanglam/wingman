@@ -16,7 +16,7 @@ from typing import Callable
 
 from wingman import author
 from wingman.develop import same_program
-from wingman.models import was_cut_off
+from wingman.models import leaves_mac, was_cut_off
 from wingman.skills import Skill, SkillStore, score_history
 
 
@@ -130,6 +130,10 @@ def practice(store: SkillStore, name: str, run: Callable[[Skill], Trial], coder,
         raise ValueError(f"no skill named {name!r}")
     if skill.kind != "routine":
         raise ValueError(f"{name} is a {skill.kind}: only routines can practise (a macro replays fixed steps)")
+    if skill.local:  # its code never goes to a model off this Mac
+        if leaves_mac(coder):
+            raise ValueError(f"{name} is kept on this Mac, and the coder is not: pick a coder on this Mac to practise")
+        deep = None if leaves_mac(deep) else deep
     goal = request or skill.request or skill.description
     out = PracticeResult(start_version=skill.version, version=skill.version)
     tried: list[str] = []

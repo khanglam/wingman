@@ -190,12 +190,14 @@ class Control:
                 swallow = self.on_flags(field(event, Quartz.kCGKeyboardEventKeycode), Quartz.CGEventGetFlags(event),
                                         tagged)
             elif etype == Quartz.kCGEventKeyDown:
-                keycode = field(event, Quartz.kCGKeyboardEventKeycode)
-                swallow = self.on_key_down(keycode, bool(field(event, Quartz.kCGKeyboardEventAutorepeat)), tagged)
-                if self.observe is not None and not swallow:
-                    secure = secure_input()  # a password field has the focus: its characters are never read
-                    chars = "" if secure else Quartz.CGEventKeyboardGetUnicodeString(event, 8, None, None)[1]
-                    self.observed_key(keycode, chars or "", Quartz.CGEventGetFlags(event), tagged, secure)
+                # Only what the event itself carries is read here (no Accessibility read: a slow app would hold up
+                # every key and click on the Mac); what had the focus is read on the demonstration's own thread.
+                secure = self.observe is not None and secure_input()  # a password field: its characters never read
+                chars = "" if secure or self.observe is None else \
+                    Quartz.CGEventKeyboardGetUnicodeString(event, 8, None, None)[1]
+                swallow = self.key_event(field(event, Quartz.kCGKeyboardEventKeycode),
+                                         bool(field(event, Quartz.kCGKeyboardEventAutorepeat)), chars or "",
+                                         Quartz.CGEventGetFlags(event), tagged, secure)
             elif etype == Quartz.kCGEventKeyUp:
                 swallow = self.on_key_up(field(event, Quartz.kCGKeyboardEventKeycode), tagged)
             elif etype in (Quartz.kCGEventOtherMouseDown, Quartz.kCGEventOtherMouseUp):
@@ -278,6 +280,14 @@ class Control:
             return
         if (self.takeover_pauses or self.guarding()) and now > self._acting_until and not self.ui_owns(None):
             self.paused.set()
+
+    def key_event(self, keycode: int, repeat: bool, chars: str, flags: int, tagged: bool, secure: bool = False) -> bool:
+        """A key pressed, as the tap hands it on: Esc Esc, the talk key, taking over, and while it watches you, the key
+        for the demonstration. Returns True to swallow it."""
+        swallow = self.on_key_down(keycode, repeat, tagged)
+        if not swallow:
+            self.observed_key(keycode, chars, flags, tagged, secure)
+        return swallow
 
     def observed_key(self, keycode: int, chars: str, flags: int, tagged: bool, secure: bool = False) -> None:
         """A key you pressed while it watches you: handed on unless it went to Wingman's own panel. secure: macOS's

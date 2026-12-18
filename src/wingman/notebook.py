@@ -98,11 +98,14 @@ class BM25Ranker:
 
 @dataclass
 class Retrieved:
-    """What retrieval picked for one pass: prompt lines, the entries' ids, and their estimated tokens."""
+    """What retrieval picked for one pass: prompt lines, the entries' ids and texts, their estimated tokens, and
+    whether any is kept local (what a model writes from them is then local too: lessons.Lesson.seen_by)."""
 
     lines: list[str]
     ids: list[str]
+    texts: list[str]
     tokens: int
+    local: bool = False
 
 
 def doc_text(l: Lesson) -> str:
@@ -151,20 +154,22 @@ class Notebook:
         return any(l.tier == NOTE for l in self.in_scope(app, site))
 
     def retrieve(self, app: str, site: str, query: Sequence[str], budget: int, limit: int = 12,
-                 exclude: set[str] | frozenset = frozenset()) -> Retrieved:
+                 exclude: set[str] | frozenset = frozenset(), *, off_machine: bool) -> Retrieved:
         """The entries that matter for what is on screen now, within `budget` tokens: lessons you told it first (if
         the always-shown block did not have room for them), then the rest by rank against `query` (window title,
-        screen texts, the check line, the sub-goal, the request). `exclude`: ids the prompt already shows."""
-        pool = [l for l in self.in_scope(app, site) if l.id not in exclude]
+        screen texts, the check line, the sub-goal, the request). `exclude`: ids the prompt already shows. Each as
+        the model the prompt is for may be told it (lessons.Lesson.seen_by)."""
+        pool = [seen for l in self.in_scope(app, site)
+                if l.id not in exclude and (seen := l.seen_by(off_machine)) is not None]
         if not pool or budget <= 0 or limit <= 0:
-            return Retrieved([], [], 0)
+            return Retrieved([], [], [], 0)
         told = sorted((l for l in pool if l.told), key=lambda l: -(l.last_confirmed or l.created))
         rest = [l for l in pool if not l.told]
         ranked = self.ranker.rank(" ".join(q for q in query if q), [(l.id, doc_text(l)) for l in rest])
         best = ranked[0][1] if ranked else 0.0
         by_id = {l.id: l for l in rest}
         chosen = told + [by_id[i] for i, score in ranked if score >= max(MIN_SCORE, RELATIVE_FLOOR * best)]
-        lines, ids, used = [], [], 0
+        lines, ids, texts, used, local = [], [], [], 0, False
         for l in chosen:
             line = l.prompt_line()
             cost = tokens(line)
@@ -172,10 +177,12 @@ class Notebook:
                 continue
             lines.append(line)
             ids.append(l.id)
+            texts.append(l.text)
+            local = local or l.local
             used += cost
             if len(lines) >= limit:
                 break
-        return Retrieved(lines, ids, used)
+        return Retrieved(lines, ids, texts, used, local)
 
     def summary(self) -> list[dict]:
         """Per scope: {"app", "site", "lessons", "notes", "told"} counts of what can still be shown, most first."""

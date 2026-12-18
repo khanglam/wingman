@@ -85,7 +85,7 @@ def test_candidates_rank_by_overlap_and_app(tmp_path):
     names = [s.name for s in store.candidates("make a new note", "Notes")]
     assert names == ["make_note", "note_safari"]
     assert store.candidates("open the calendar", "Calendar") == []
-    assert store.for_prompt("note", "Notes", limit=1) == ["make_note(title): Create a note with a title [macro, new]"]
+    assert store.for_prompt("note", "Notes", limit=1, off_machine=False) == ["make_note(title): Create a note with a title [macro, new]"]
 
 
 def test_disabled_after_three_failures_and_enabled_again_by_a_rewrite(tmp_path):
@@ -101,7 +101,7 @@ def test_disabled_after_three_failures_and_enabled_again_by_a_rewrite(tmp_path):
     store.save(macro())  # rewritten
     s = store.get("make_note")
     assert s.enabled and s.version == 2 and s.runs == 4
-    assert "worked 1/4, ~1s" in store.for_prompt("note", "Notes")[0]
+    assert "worked 1/4, ~1s" in store.for_prompt("note", "Notes", off_machine=False)[0]
 
 
 def test_macro_replay_fills_params_and_waits_for_targets():

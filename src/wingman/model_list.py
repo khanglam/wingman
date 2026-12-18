@@ -1,8 +1,9 @@
 """The models Settings offers for each role, and adding, editing, hiding and removing them. No AppKit.
 
 Every model is a ModelProfile that lives in exactly one place:
-- built in (config.BUILTIN_MODELS), or in the config file's [models.*] tables: changed by hand there. Settings can hide
-  one from its menus (prefs.hidden_models) but not delete it.
+- built in (config.BUILTIN_MODELS), or in the config file's [models.*] tables. Settings can hide one from its menus
+  (prefs.hidden_models) but not delete it, and edit it: the edit is an override kept in prefs.model_overrides
+  ({name: the fields changed}), applied on top, and Reset drops it. The config file itself is never rewritten.
 - added in Settings: kept in prefs.json under "models" ({name: the ModelProfile fields it sets}), where Settings edits
   and removes it. A name is unique across all three; an entry that clashes with a built-in or config name is skipped
   with a note.
@@ -18,7 +19,7 @@ modalities, every Claude model) that is used; OpenAI's list does not say, so the
 
 from __future__ import annotations
 
-from dataclasses import dataclass, fields
+from dataclasses import dataclass, replace
 from typing import Callable
 
 from wingman.config import BUILTIN_MODELS, ModelProfile, Settings
@@ -28,6 +29,9 @@ VISION_HINTS = ("vl", "vision", "llava", "clip", "mllama", "gemma3", "gemma4", "
 # Fields an entry added in Settings may set (the rest keep ModelProfile's defaults).
 ENTRY_FIELDS = ("provider", "model", "base_url", "api_key_env", "vision", "think", "effort", "max_tokens",
                 "coord_scale", "num_ctx", "input_usd_per_mtok", "output_usd_per_mtok")
+# What an edit of a built-in / config model may change (provider and server stay as the config says), with the value
+# an empty field in the sheet means.
+OVERRIDE_FIELDS = {"model": "", "vision": True, "think": None, "effort": None, "max_tokens": 0, "coord_scale": 0}
 # The role settings a model can fill, with the words for "it is the ... " when it cannot be removed.
 ROLE_ATTRS = {"live_model": "the Everyday brain", "deliberate_model": "the Careful brain", "coder_model": "the Coder",
               "coder_deep_model": "the deep coder (config file)", "triage_model": "Deciding",
@@ -64,6 +68,14 @@ class Available:
     size: int = 0                # bytes on this Mac (local Ollama; a -cloud tag is a few hundred bytes)
     cloud: bool = False          # a local Ollama tag that runs on ollama.com
     retired: str = ""            # the provider's words when it has retired the model ("" = available)
+    answers: bool = True         # it answers prompts (False: an embedding or classifier model, no use in a role)
+
+    @property
+    def unusable(self) -> str:
+        """Why no role can use it, in plain words ("" = any role it fits)."""
+        if self.retired:
+            return self.retired
+        return "" if self.answers else "It does not answer prompts (an embedding or classifier model)."
     input_usd_per_mtok: float = 0.0
     output_usd_per_mtok: float = 0.0
 
@@ -134,15 +146,16 @@ def _parse(kind: str, data: dict) -> list[Available]:
         for m in data.get("models") or []:
             name = str(m.get("name") or m.get("model") or "")
             caps = m.get("capabilities")
-            if not name or (isinstance(caps, list) and "completion" not in caps):
-                continue  # embedding and classifier models cannot answer a prompt
+            if not name:
+                continue
             if isinstance(caps, list):
                 vision: bool | None = "vision" in caps
             else:  # an Ollama from before capabilities were listed
                 words = " ".join([name, *[str(f) for f in (m.get("details") or {}).get("families") or []]]).lower()
                 vision = any(h in words for h in VISION_HINTS)
             out.append(Available(name, vision, isinstance(caps, list) and "thinking" in caps,
-                                 int(m.get("size") or 0), kind == "ollama" and bool(m.get("remote_host"))))
+                                 int(m.get("size") or 0), kind == "ollama" and bool(m.get("remote_host")),
+                                 answers=not isinstance(caps, list) or "completion" in caps))
     elif kind == "anthropic":
         out = [Available(str(m["id"]), True) for m in data.get("data") or [] if m.get("id")]
     elif kind == "openai":
@@ -211,22 +224,18 @@ def default_name(model: str, kind: str, taken) -> str:
 
 
 def source(s: Settings, prefs, name: str) -> str:
-    """Where a model is defined: "added" (in Settings), "built in" or "config file"."""
+    """Where a model is defined: "added" (in Settings), "built in" or "config file", plus ", edited" when Settings
+    overrides it."""
     if name in (prefs.models or {}):
         return "added"
-    return "built in" if name in BUILTIN_MODELS and not _overridden(s, name) else "config file"
-
-
-def _overridden(s: Settings, name: str) -> bool:
-    p = s.models.get(name)
-    if p is None:
-        return False
-    built = ModelProfile(name=name, **BUILTIN_MODELS[name])
-    return any(getattr(p, f.name) != getattr(built, f.name) for f in fields(ModelProfile))
+    base = prefs.bases.get(name) or s.models.get(name)
+    built = name in BUILTIN_MODELS and base == ModelProfile(name=name, **BUILTIN_MODELS[name])
+    return ("built in" if built else "config file") + (", edited" if name in prefs.model_overrides else "")
 
 
 def apply(s: Settings, prefs) -> list[str]:
-    """Add the models added in Settings to `s.models`. Returns notes for entries that were skipped."""
+    """Add the models added in Settings to `s.models`, and apply its edits of built-in / config ones. Returns notes
+    for entries that were skipped."""
     notes = []
     for name, spec in (prefs.models or {}).items():
         try:
@@ -239,7 +248,71 @@ def apply(s: Settings, prefs) -> list[str]:
                          "config file's is used.")
             continue
         s.models[name] = profile
+    for name, changes in (prefs.model_overrides or {}).items():
+        base = prefs.bases.get(name) or s.models.get(name)
+        if base is None or name in prefs.models:
+            continue  # its model is gone from the config file: the edit waits, unused
+        prefs.bases[name] = base
+        s.models[name] = replace(base, **{k: v for k, v in changes.items() if k in OVERRIDE_FIELDS})
     return notes
+
+
+def editable(profile: ModelProfile) -> dict:
+    """What the edit sheet shows for a model: the fields an edit may change."""
+    return {k: getattr(profile, k) for k in OVERRIDE_FIELDS}
+
+
+def edit(s: Settings, prefs, name: str, values: dict) -> str:
+    """Edit a built-in or config model: the values that differ from it as the config has it become its override.
+    "" or what is wrong."""
+    base = prefs.bases.get(name) or s.models.get(name)
+    if base is None or name in prefs.models:
+        return f"“{name}” is not a built-in or config model."
+    if not values.get("model"):
+        return "Pick or type a model id."
+    changes = {k: values.get(k, empty) for k, empty in OVERRIDE_FIELDS.items()}
+    changes = {k: v for k, v in changes.items() if v != getattr(base, k) and not (k == "max_tokens" and not v)}
+    try:
+        profile = replace(base, **changes)
+    except (TypeError, ValueError) as e:
+        return str(e)
+    prefs.bases[name] = base
+    if changes:
+        prefs.model_overrides = {**prefs.model_overrides, name: changes}
+    else:
+        prefs.model_overrides = {k: v for k, v in prefs.model_overrides.items() if k != name}
+    s.models[name] = profile
+    return ""
+
+
+def reset(s: Settings, prefs, name: str) -> None:
+    """Drop Settings' edit of a built-in / config model: back to what the config says."""
+    if name in prefs.bases:
+        s.models[name] = prefs.bases[name]
+    prefs.model_overrides = {k: v for k, v in prefs.model_overrides.items() if k != name}
+
+
+def model_page(profile: ModelProfile) -> str:
+    """The web page about a model: its Ollama library page (also for cloud models), its OpenRouter page, the provider's
+    models documentation, or its Hugging Face page (mlx-omni); "" for a model with none (a local server)."""
+    from wingman.ollama_local import split_tag
+
+    if profile.provider in ("ollama", "ollama-cloud"):
+        host, namespace, model, version = split_tag(profile.model)
+        if host not in ("registry.ollama.ai", "ollama.com"):
+            return f"https://{host}/{namespace}/{model}"
+        path = f"library/{model}" if namespace == "library" else f"{namespace}/{model}"
+        local_tag = version != "latest" and not version.endswith("cloud") and profile.provider == "ollama"
+        return f"https://ollama.com/{path}" + (f":{version}" if local_tag else "")
+    if profile.provider == "openrouter":
+        return f"https://openrouter.ai/{profile.model}"
+    if profile.provider == "anthropic":
+        return "https://platform.claude.com/docs/en/about-claude/models/overview"
+    if profile.provider == "openai" and profile.key_provider == "openai":
+        return "https://developers.openai.com/api/docs/models"
+    if profile.provider == "mlx-omni":
+        return f"https://huggingface.co/{profile.model}"
+    return ""
 
 
 def in_use(s: Settings, prefs, name: str) -> list[str]:
@@ -266,6 +339,8 @@ def add(s: Settings, prefs, name: str, spec: dict) -> str:
         return "Give it a name."
     if not spec.get("model"):
         return "Pick or type a model id."
+    if name.partition(":")[0].lower() in KINDS:  # the advisor setting reads "provider:model" that way
+        return f"A name cannot start with “{name.partition(':')[0]}:”; choose another name."
     if name in s.models and name not in (prefs.models or {}):
         return f"“{name}” is already a {source(s, prefs, name)} model: choose another name."
     try:
@@ -279,9 +354,10 @@ def add(s: Settings, prefs, name: str, spec: dict) -> str:
 
 
 def remove(s: Settings, prefs, name: str) -> str:
-    """Remove a model added in Settings, or hide a built-in / config one. "" or why not."""
+    """Remove a model from the list: one added in Settings is deleted; a built-in or config one is left out
+    (prefs.hidden_models; unhide puts it back). "" or why not (a role uses it)."""
     added = name in (prefs.models or {})
-    why = blocked(s, prefs, name, "remove" if added else "hide")
+    why = blocked(s, prefs, name, "remove")
     if why:
         return why
     if added:

@@ -3,6 +3,7 @@ stepped hands a failed skill back to stepping instead of writing routines. The t
 learned on one site called on playtictactoe.org, then 285 s of repairs), replayed with fakes."""
 
 import json
+import time
 
 from fakes import FakeApp, FakeModel, live_session, run_until_idle
 from wingman import author
@@ -72,11 +73,11 @@ def test_a_skill_that_opens_its_own_page_fits_anywhere():
     assert s.fits("Notes", "", "") and s.fits("Google Chrome", "other.org", "")
 
 
-def test_a_skill_from_before_sites_were_recorded_keeps_to_its_window_on_a_site():
+def test_a_skill_from_before_sites_were_recorded_stays_off_pages_with_a_site_whatever_their_title():
     s = Skill(name="s", kind="routine", app="", window=LEARNED_WINDOW)  # the real file: no app, no site
     assert s.site is None
     assert not s.fits("Google Chrome", "playtictactoe.org", OTHER_WINDOW)
-    assert s.fits("Google Chrome", "playtictactoe.org", LEARNED_WINDOW)
+    assert not s.fits("Google Chrome", "other.org", LEARNED_WINDOW)  # two sites can share a title
     assert s.fits("Google Chrome", "", OTHER_WINDOW)  # no site to tell (a local page): its app, as before
     assert Skill(name="t", kind="routine", app="Notes").fits("Notes", "", "anything")  # nothing recorded: its app
 
@@ -88,7 +89,8 @@ def test_only_skills_that_fit_here_are_offered(tmp_path):
     store.save(Skill(name="play_there", kind="routine", app="Google Chrome", site="tictactoe.example.com",
                      request="play tic tac toe and win"))
     names = [line.split("(")[0] for line in store.for_prompt("play tic tac toe", "Google Chrome",
-                                                             here=("playtictactoe.org", OTHER_WINDOW))]
+                                                             here=("playtictactoe.org", OTHER_WINDOW),
+                                                             off_machine=False)]
     assert names == ["play_here"]
 
 
@@ -118,8 +120,10 @@ def test_a_skill_learned_on_another_site_is_not_offered_and_not_run_when_called(
     assert app.log == []  # its program never ran: nothing was clicked
     assert "skill play_tictactoe_until_win -> not done here; do it step by step: it was learned on" \
         in brain.calls[1]["prompt"]
-    assert any(f'not running play_tictactoe_until_win: it was learned on the window "{LEARNED_WINDOW}", and this is '
-               "playtictactoe.org" in line for line in logs)
+    assert any("not running play_tictactoe_until_win: it was learned on a site not known yet (it was learned before "
+               "sites were recorded), and this is playtictactoe.org" in line for line in logs)
+    assert any("🧰 skill play_tictactoe_until_win: not offered or run on web pages until its site is known" in line
+               for line in logs)
     assert coder.prompts == []  # nothing repaired, nothing written
     skill = SkillStore(tmp_path).get("play_tictactoe_until_win")
     assert (skill.version, skill.runs, skill.fail_streak, skill.code) == (1, 0, 0, CANNOT_READ)
@@ -179,9 +183,7 @@ def test_titles_are_compared_as_the_page_names_itself():
     from wingman.skills import page_title
 
     assert page_title("(3) Inbox – Gmail - High memory usage - 512 MB - Google Chrome") == page_title("Inbox – Gmail")
-    assert page_title(LEARNED_WINDOW) == "play tic tac toe against an ai"
-    s = Skill(name="s", kind="routine", app="Google Chrome", window="(1) Inbox - Gmail - Google Chrome")
-    assert s.fits("Google Chrome", "mail.google.com", "(12) Inbox - Gmail - High memory usage - 1.2 GB - Google Chrome")
+    assert page_title(LEARNED_WINDOW) == page_title("Play Tic-Tac-Toe against an AI") == "play tic tac toe against an ai"
 
 
 def prompt(tab: str, address: str) -> str:
@@ -218,3 +220,48 @@ def test_skills_from_before_get_their_site_from_the_run_logs_when_the_session_st
     assert store.get("play_tictactoe_until_win").site == "data.bangtech.com"
     assert store.get("unknown").site is None  # no evidence: left as it was
     assert "🧰 skill play_tictactoe_until_win: learned on data.bangtech.com (read from the run logs)" in logs
+    backup = tmp_path / "skills" / f".backup-{time.strftime('%Y%m%d')}"
+    assert json.loads((backup / "play_tictactoe_until_win.json").read_text())["site"] is None  # as it was
+
+
+def test_run_logs_that_did_not_change_are_not_read_again_for_skills_still_unknown(tmp_path, monkeypatch):
+    from wingman import skills
+
+    write_run(tmp_path / "runs", "a", [("Elsewhere", "elsewhere.org")] * 2)
+    store = SkillStore(tmp_path)
+    store.save(Skill(name="unknown", kind="routine", window="Somewhere - Google Chrome"))
+    reads = []
+    real = skills.sites_by_title
+    monkeypatch.setattr(skills, "sites_by_title", lambda runs: reads.append(runs) or real(runs))
+    assert [s.name for s in store.backfill_sites(tmp_path / "runs")[1]] == ["unknown"]
+    assert [s.name for s in store.backfill_sites(tmp_path / "runs")[1]] == ["unknown"] and len(reads) == 1
+    write_run(tmp_path / "runs", "b", [("Somewhere", "somewhere.org")] * 2)  # a new run: read again, and found
+    found, left = store.backfill_sites(tmp_path / "runs")
+    assert len(reads) == 2 and [s.site for s in found] == ["somewhere.org"] and left == []
+    assert not (tmp_path / "skills" / f".backup-{time.strftime('%Y%m%d')}" / "elsewhere.json").exists()
+
+
+def test_when_the_window_cannot_be_read_a_skill_does_not_run(tmp_path):
+    app = browser("playtictactoe.org")
+    skill = saved(tmp_path, site="playtictactoe.org")
+    sess, brain, logs = live_session(tmp_path, [], app)
+
+    def unreadable(vision, pid=None):
+        raise RuntimeError("AX error -25204")
+    sess.observer.observe = unreadable
+    assert sess.skills.run_skill(skill.name, {}) == 1 and app.log == []
+    assert sess.recent[-1] == ("skill play_tictactoe_until_win -> not done here; do it step by step: the window could "
+                               "not be read to tell where this is")
+
+
+def test_a_skill_that_fails_in_a_stepped_task_that_got_done_anyway_is_not_repaired_in_the_background(tmp_path):
+    app = browser("playtictactoe.org")
+    saved(tmp_path, site="playtictactoe.org")
+    coder = FakeModel([], name="coder")
+    call = {"action": "skill", "name": "play_tictactoe_until_win", "args": {}}
+    sess, brain, logs = live_session(tmp_path, [[NOT_YET, call]], app, coder=coder, deliberate=judge(done=True))
+    sess.submit_text("go to the tic tac toe game and beat the easy bot")
+    run_until_idle(sess)
+    assert not sess.task_active and coder.prompts == []
+    skill = SkillStore(tmp_path).get("play_tictactoe_until_win")
+    assert (skill.version, skill.code) == (1, CANNOT_READ)

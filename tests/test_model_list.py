@@ -70,8 +70,10 @@ def test_a_cloud_tag_in_the_local_ollama_is_cloud_not_local():
 
 def test_labels_say_where_it_runs_and_whether_it_sees_images():
     found = local()
-    assert [m.id for m in found] == ["deepseek-v3.1:671b-cloud", "qwen3-coder:480b-cloud",
-                                     "qwen3-vl:30b-a3b-instruct-q4_K_M", "qwen4:35b-a3b-q4_K_M"]  # no embedder
+    assert [m.id for m in found if m.answers] == ["deepseek-v3.1:671b-cloud", "qwen3-coder:480b-cloud",
+                                                  "qwen3-vl:30b-a3b-instruct-q4_K_M", "qwen4:35b-a3b-q4_K_M"]
+    embedder = next(m for m in found if m.id == "nomic-embed-text")  # kept, so the list shows what is on disk
+    assert embedder.unusable.startswith("It does not answer prompts")
     tag = next(m for m in found if m.id == "qwen3-coder:480b-cloud")
     assert tag.cloud and tag.vision is False
     p = lambda **kw: ModelProfile(name="n", **kw)  # noqa: E731
@@ -99,7 +101,11 @@ def test_the_line_under_a_cloud_choice_says_what_is_sent_and_never_that_nothing_
     secrets.set("ollama-cloud", "ollama-key-abcdefghijkl")
     assert sm.role_note("reactive", options["oc"]).endswith("Uses your Ollama Cloud key.")
     careful = {o.value: o for o in sm.role_options(s, Prefs(), "deliberate", [])}
-    assert "your request and the screen's text" in sm.role_note("deliberate", careful["oc"])
+    assert "one screenshot, if it sees images, to find the numbers to track" in sm.role_note("deliberate",
+                                                                                           careful["oc"])
+    for role in ("coder", "verify", "triage"):
+        options = {o.value: o for o in sm.role_options(s, Prefs(), role, [])}
+        assert "the screen's text, no screenshots" in sm.role_note(role, options["oc"])
 
 
 # ---------------------------------------------------------------- menus per role
@@ -156,7 +162,7 @@ def test_a_model_in_use_cannot_be_removed_or_hidden():
     said = ml.remove(s, prefs, "gemma")
     assert said == "“gemma” is the Everyday brain and Checking. Pick another model there first, then remove it."
     assert "gemma" in s.models
-    assert ml.remove(s, prefs, "claude").endswith("then hide it.") and "the Advisor" in ml.remove(s, prefs, "claude")
+    assert ml.remove(s, prefs, "claude").endswith("then remove it.") and "the Advisor" in ml.remove(s, prefs, "claude")
     assert "the Careful brain" in ml.remove(s, prefs, "qwen4-think")
     assert ml.remove(s, prefs, "qwen3-vl-fast") == "" and prefs.hidden_models == ["qwen3-vl-fast"]
     assert "qwen3-vl-fast" in s.models  # a built-in is hidden, never deleted
@@ -214,7 +220,8 @@ def test_each_provider_is_listed_from_its_own_api_with_the_saved_key(keychain):
     secrets.set("openai", "sk-proj-abcdefghijklmnopqrstu")
     secrets.set("anthropic", "sk-ant-api03-abcdefghijklmnop")
     cloud, _ = ml.available("ollama-cloud", get=get)
-    assert [(m.id, m.vision, m.thinks) for m in cloud] == [("gemma4:31b", True, True), ("gpt-oss:120b", False, True)]
+    assert [(m.id, m.vision, m.thinks) for m in cloud if m.answers] == [("gemma4:31b", True, True),
+                                                                        ("gpt-oss:120b", False, True)]
     assert seen[-1][1] == {"Authorization": "Bearer ollama-key-abcdefghijkl"}
     router, _ = ml.available("openrouter", get=get)
     assert [(m.id, m.vision, m.thinks, m.input_usd_per_mtok, m.output_usd_per_mtok) for m in router] == [

@@ -53,6 +53,15 @@ ANTHROPIC_FALLBACK_BETA = "server-side-fallback-2026-07-01"
 THINKING_KEPT = 20_000  # characters of a reply's thinking kept in Usage.thinking
 
 
+def leaves_mac(client) -> bool:
+    """Whether what `client` is sent leaves this Mac: its profile is not ModelProfile.local (a cloud provider, or an
+    Ollama `-cloud` tag the local Ollama relays). Every client, live brain and wrapper carries its profile; anything
+    without one counts as leaving. Every prompt builder that carries what is kept local (lessons.Lesson.seen_by,
+    Task.shown_for) asks this of the client it builds for."""
+    profile = getattr(client, "profile", None)
+    return not (isinstance(profile, ModelProfile) and profile.local)
+
+
 def thinking_of(client) -> str:
     """What the client's last call thought (Usage.thinking), or "" when it did not think or the provider does not
     stream it."""

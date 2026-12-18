@@ -9,6 +9,7 @@ from fakes import FakeApp, FakeModel, make_world, run_until_idle, live_session
 from wingman import author, grounding
 from wingman.actions import parse_action
 from wingman.develop import develop
+from wingman.lessons import LessonStore
 from wingman.memory import Memory
 from wingman.perception import Element, main_page
 from wingman.sims import SimClock
@@ -175,7 +176,7 @@ def test_a_run_that_reloaded_or_had_a_claim_rejected_teaches_no_macro(tmp_path):
     run_until_idle(sess)
     assert SkillStore(home).all() == []
     assert Memory(home).scores()[0]["no_macro"] == "a completion claim was rejected along the way"
-    assert Memory(home).lessons_for(["Google Chrome"]) == [  # lessons kept
+    assert [l.prompt_line() for l in LessonStore(home).for_prompt("Google Chrome", off_machine=False)] == [  # lessons kept
         "In Google Chrome, “Thanks” appears once the form is sent"]
 
 
