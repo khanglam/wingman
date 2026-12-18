@@ -18,6 +18,7 @@ CURSOR_CHOICES = ("fallback", "never")         # use my cursor and keyboard: whe
 ADVISOR_WHEN = ("auto", "ask", "never")
 ADVISOR_VIEW = ("screen", "window")
 SPEND_PREFS = ("spend_hourly_cap", "spend_soft_target", "spend_daily_cap")
+TEXT_SIZES = ("small", "medium", "large")      # the panel's text (Settings ▸ Behaviour)
 
 
 @dataclass
@@ -47,6 +48,9 @@ class Prefs:
     spend_hourly_cap: float | None = None
     spend_soft_target: float | None = None
     spend_daily_cap: float | None = None
+    text_size: str = "medium"            # the panel's text: small | medium | large
+    panel_detached: bool = False         # the panel floats on its own instead of hanging from the menu-bar item
+    panel_frame: list | None = None      # the detached panel's [x, y, width, height] (screen points, bottom-left)
     notes: list[str] = field(default_factory=list, repr=False)  # what load() changed, for the log (never saved)
     bases: dict = field(default_factory=dict, repr=False)  # edited models as they were before (never saved)
     retired: list[str] = field(default_factory=list, repr=False)  # keys of removed features in the file (never saved)
@@ -95,6 +99,12 @@ class Prefs:
                 prefs.notes.append(f"prefs.json: {name} = {v!r} is not an amount of dollars; the config file's is "
                                    "used")
                 setattr(prefs, name, None)
+        if prefs.text_size not in TEXT_SIZES:
+            prefs.text_size = cls.text_size
+        prefs.panel_detached = bool(prefs.panel_detached)
+        if not (isinstance(prefs.panel_frame, list) and len(prefs.panel_frame) == 4
+                and all(isinstance(v, (int, float)) for v in prefs.panel_frame)):
+            prefs.panel_frame = None
         if not isinstance(prefs.advisor_model, str):
             prefs.advisor_model = ""
         if not isinstance(prefs.models, dict):

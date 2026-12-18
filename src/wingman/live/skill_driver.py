@@ -24,7 +24,7 @@ from wingman.actions import Action
 from wingman.develop import develop, loop_rate
 from wingman.lessons import TOLD, RunFacts, Step, explicit_lesson, scope_site, site_of
 from wingman.live.protocol import step_elements
-from wingman.live.timeline import plain
+from wingman.live.words import plain
 from wingman.models import thinking_of
 from wingman.perception import Observation, to_jpeg
 from wingman.routines import API_DOC

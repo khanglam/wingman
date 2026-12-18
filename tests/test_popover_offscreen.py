@@ -1,6 +1,8 @@
-"""The popover's views, built offscreen and fed a task: never ordered front, no menu-bar item, no marker windows."""
+"""The popover's views, built offscreen and fed events: never ordered front, no menu-bar item, no marker windows."""
 
 import pytest
+
+from wingman.live import events as e
 
 AppKit = pytest.importorskip("AppKit")
 
@@ -24,76 +26,6 @@ def texts(view):
     return out
 
 
-def test_the_card_shows_the_steps_and_the_window_is_never_shown():
-    p = build()
-    p.tl.event({"event": "task_start", "request": "search for Jev"})
-    p.tl.event({"event": "acting", "said": "Clicking “Search”"})
-    p.tl.event({"event": "action", "said": "Clicking “Search”", "outcome": "ok", "run_s": 0.2})
-    p.tl.event({"event": "check", "text": "x", "next": "check the results", "complete": False})
-    p.render(force=True)
-    shown = texts(p.dynamic)
-    assert "Search for Jev" in shown and "Clicked “Search”" in shown and "Check the results" in shown
-    assert not p.window.isVisible() and p.marker is None and p.root.frame().size.height > 200
-
-
-def test_the_panel_has_no_mode_switch_recent_or_transcript_and_never_hides_from_capture():
-    p = build()
-    p.tl.status("idle")
-    p.render(force=True)
-    for gone in ("segments", "mode_note", "mode_track", "transcript"):
-        assert not hasattr(p, gone)
-    shown = " ".join(texts(p.root))
-    assert "Recent" not in shown and "Background" not in shown and "Drive" not in shown
-    assert p.window.sharingType() != 0  # NSWindowSharingNone made it invisible in your own screenshots
-
-
-def test_open_log_appears_once_the_run_folder_is_known(tmp_path):
-    p = build()
-    p.tl.event({"event": "task_start", "request": "open notes"})
-    p.render(force=True)
-    assert p.tl.card.log_path == ""
-    p.tl.event({"event": "run_dir", "path": str(tmp_path)})
-    p.render(force=True)
-    assert p.tl.card.log_path == str(tmp_path)
-
-
-def test_the_confirm_question_and_the_dry_run_line_render_in_light_too():
-    p = build(dark=False)
-    p._mode = "dry_run"
-    p.tl.event({"event": "task_start", "request": "send it"})
-    p.tl.event({"event": "acting", "said": "Clicking “Send”"})
-    p.tl.ask("click", "it sends a message")
-    p.render(force=True)
-    assert "Allow clicking “Send”?" in texts(p.dynamic)
-    assert any(t.startswith("Dry run is on") for t in texts(p.dynamic))
-
-
-def test_the_marker_keeps_only_states_that_tell_you_something():
-    from wingman.live.marker import shown_marker
-    from wingman.live.timeline import Marker
-
-    assert shown_marker(Marker("thinking", "Thinking", None, True)).kind == "working"  # no shimmer state
-    assert shown_marker(Marker("loading", "Loading", None, False)).kind == "working"
-    assert shown_marker(Marker("paused", "Paused", (1, 2), True)).kind == "waiting"
-    for kind in ("idle", "listening", "working", "waiting", "error", "done"):
-        assert shown_marker(Marker(kind, "", None, False)).kind == kind
-
-
-def test_a_row_fits_its_cap_and_opens_to_show_every_line():
-    from wingman.live.popover import ROW_H, fit_row
-
-    def measure(lines_needed):  # a fake label: 16 pt a line
-        return lambda cap: 16.0 * (lines_needed if cap == 0 else min(cap, lines_needed))
-
-    short = fit_row(2, False, measure(1))
-    assert (short.lines, short.clipped, short.height) == (2, False, ROW_H)
-    long = fit_row(4, False, measure(7))
-    assert (long.text_h, long.lines, long.clipped, long.height) == (64, 4, True, 71)
-    opened = fit_row(4, True, measure(7), detail_h=30)
-    assert (opened.text_h, opened.lines, opened.clipped, opened.height) == (112, 0, True, 112 + 7 + 30 + 6)
-    assert fit_row(2, True, measure(2)).height == fit_row(2, False, measure(2)).height  # nothing more to show
-
-
 def frames(view, cls):
     out = []
     for v in view.subviews():
@@ -103,64 +35,186 @@ def frames(view, cls):
     return out
 
 
-def long_task(p):
-    said = ('I could not find that by reading this page "Human Benchmark - High memory test", and the level is '
-            'not shown anywhere on it, so I looked at the screen instead and it showed the start button only')
-    p.tl.event({"event": "task_start", "request": "In Chrome, can you try number memory on the Human Benchmark "
-                                                  "page and tell me my best level"})
-    p.tl.event({"event": "acting", "said": "Clicking “Start”"})
-    p.tl.event({"event": "action", "said": "Clicking “Start”", "outcome": "ok", "run_s": 0.4})
-    p.tl.log(f"💬 {said}")
-    p.tl.event({"event": "task_end", "success": False, "message": f"🛑 {said}. It stopped after three tries."})
-    return said
-
-
-def test_long_lines_wrap_without_overlap_and_a_click_shows_the_rest():
-    from wingman.live import drawing as d
-
-    p = build()
-    long_task(p)
+def feed(p, *events):
+    for ev in events:
+        p.face.apply(ev)
     p.render(force=True)
-    doc = next(v for v in frames(p.dynamic, AppKit.NSScrollView)).documentView()
-    labels = sorted((v for v in frames(doc, AppKit.NSTextField) if v.frame().origin.x == 24),
-                    key=lambda v: v.frame().origin.y)
-    for a, b in zip(labels, labels[1:]):  # rows stacked, never overlapping
-        assert a.frame().origin.y + a.frame().size.height <= b.frame().origin.y
-    for v in labels:  # each label is as tall as its own cell needs for the lines it may show
-        need = v.cell().cellSizeForBounds_(((0, 0), (v.frame().size.width, 10000))).height
-        assert v.frame().size.height + 0.5 >= need
-    end = labels[-1]
-    assert end.maximumNumberOfLines() == 4 and str(end.stringValue()).startswith("Couldn't finish")
-    title = next(v for v in frames(p.dynamic, AppKit.NSTextField) if str(v.stringValue()).startswith("In Chrome"))
-    assert title.maximumNumberOfLines() == 2 and title.frame().size.height > 20
 
-    end_row = p.tl.card.shown_rows()[-1]
-    fit = p._fit(p._palette(), end_row, 360 - 2 * 14 - 20, p.clock())
-    assert fit.clipped
-    p._toggle_row(end_row)
-    doc = next(v for v in frames(p.dynamic, AppKit.NSScrollView)).documentView()
-    opened = max((v for v in frames(doc, AppKit.NSTextField) if v.frame().origin.x == 24),
-                 key=lambda v: v.frame().origin.y)
-    assert opened.maximumNumberOfLines() == 0
-    assert opened.frame().size.height > end.frame().size.height
-    assert d.text_height([(str(opened.stringValue()), d.font(13), (1, 1, 1, 1))], opened.frame().size.width) <= \
-        opened.frame().size.height + 0.5
+
+def test_the_card_shows_the_steps_and_the_window_is_never_shown():
+    p = build()
+    feed(p, e.Model(role="text brain", name="qwen4", where="local"), e.TaskStart(request="search for Jev"),
+         e.ActionStart(id=1, said="Clicking “Search”"), e.ActionEnd(id=1, said="Clicking “Search”", ok=True),
+         e.Thought(text="the results are loading", now="results loading", next="check the results"))
+    shown = texts(p.dynamic)
+    assert "Search for Jev" in shown and "Clicked “Search”" in shown and "check the results" in shown
+    assert "┊ the results are loading" in shown
+    assert not p.window.isVisible() and p.marker is None and not p.chip.isHidden()
+
+
+def test_no_chip_until_an_event_names_the_acting_model():
+    p = build()
+    p.render(force=True)
+    assert p.chip.isHidden()
+
+
+def test_the_panel_never_hides_from_capture():
+    p = build()
+    p.render(force=True)
+    assert p.window.sharingType() != 0  # NSWindowSharingNone made it invisible in your own screenshots
+
+
+def test_open_log_appears_once_the_run_folder_is_known(tmp_path):
+    p = build()
+    feed(p, e.TaskStart(request="open notes"))
+    assert "Open log" not in " ".join(texts(p.dynamic))
+    feed(p, e.RunDir(path=str(tmp_path)))
+    assert p.face.card.log_path == str(tmp_path)
+
+
+def test_the_confirm_question_and_the_dry_run_line_render_in_light_too():
+    p = build(dark=False)
+    p._mode = "dry_run"
+    feed(p, e.TaskStart(request="send it"), e.Confirm(question="Allow clicking “Send”?", reason="it sends a message"))
+    assert "Allow clicking “Send”?" in texts(p.dynamic)
+    assert any(t.startswith("Dry run is on") for t in texts(p.dynamic))
+
+
+def test_the_marker_keeps_only_states_that_tell_you_something():
+    from wingman.live.marker import shown_marker
+    from wingman.live.words import Marker
+
+    assert shown_marker(Marker("thinking", "Thinking", None, True)).kind == "working"
+    assert shown_marker(Marker("loading", "Loading", None, False)).kind == "working"
+    assert shown_marker(Marker("paused", "Paused", (1, 2), True)).kind == "waiting"
+    for kind in ("idle", "listening", "working", "waiting", "error", "done"):
+        assert shown_marker(Marker(kind, "", None, False)).kind == kind
+
+
+def test_a_row_fits_its_cap_and_opens_to_show_every_line():
+    from wingman.live.popover import ROW_H, fit_row
+
+    def measure(lines_needed):
+        return lambda cap: 16.0 * (lines_needed if cap == 0 else min(cap, lines_needed))
+
+    short = fit_row(2, False, measure(1))
+    assert (short.lines, short.clipped, short.height) == (2, False, ROW_H)
+    long = fit_row(4, False, measure(7))
+    assert (long.text_h, long.lines, long.clipped) == (64, 4, True)
+    assert fit_row(4, True, measure(7), detail_h=30).height == 112 + 6 + 30 + 6
+
+
+def long_task(p):
+    result = ('I could not find that by reading this page "Human Benchmark - High memory test", and the level is '
+              'not shown anywhere on it, so I looked at the screen instead and it showed the start button only.')
+    feed(p, e.TaskStart(request="In Chrome, can you try number memory on the Human Benchmark page and tell me my "
+                                "best level"),
+         e.ActionStart(id=1, said="Clicking “Start”"), e.ActionEnd(id=1, said="Clicking “Start”", ok=True),
+         e.TaskEnd(outcome="failed", result=result, learned=("The level shows only after a round.",)))
+    return result
+
+
+def test_the_ending_is_never_cut_and_rows_never_overlap():
+    p = build()
+    result = long_task(p)
+    shown = texts(p.dynamic)
+    assert any(result in t for t in shown) and any("The level shows only after a round." in t for t in shown)
+    for v in frames(p.dynamic, AppKit.NSTextField):  # every label as tall as its own words need: nothing cut
+        if v.maximumNumberOfLines() == 0:
+            need = v.cell().cellSizeForBounds_(((0, 0), (v.frame().size.width, 10000))).height
+            assert v.frame().size.height + 0.5 >= need
 
 
 def test_a_long_title_wraps_to_two_lines_and_a_click_shows_it_all():
     p = build()
     long_task(p)
-    p.render(force=True)
 
     def title():
         return next(v for v in frames(p.dynamic, AppKit.NSTextField) if str(v.stringValue()).startswith("In Chrome"))
     assert title().maximumNumberOfLines() == 2
-    p._toggle_title(p.tl.card)
+    p._toggle_title(p.face.card)
     assert title().maximumNumberOfLines() == 0
-    p.tl.event({"event": "task_start", "request": "a new task with another long title " * 3})
+
+
+def test_a_call_box_opens_to_show_what_the_model_wrote():
+    p = build()
+    feed(p, e.TaskStart(request="check it"),
+         e.CallStart(id=1, role="checking", model="gpt-4.1-mini", cloud=True),
+         e.Call(id=1, role="checking", model="gpt-4.1-mini", cloud=True, seconds=1.8, conclusion="It is done.",
+                reasoning="The title reads Voyager 1."),
+         e.CallStart(id=2, role="careful", model="qwen4", cloud=False),
+         e.Call(id=2, role="careful", model="qwen4", cloud=False, seconds=0.4, conclusion="Fine."))
+    shown = " ".join(texts(p.dynamic))
+    assert "Result check · gpt-4.1-mini · ☁ cloud · 1.8\u00a0s" in shown
+    assert "Planner Model (Slow) · qwen4 · local · 0.4\u00a0s" in shown
+    assert "▸ Show reasoning" in shown and "No reasoning returned" in shown
+    assert "The title reads" not in shown
+    p._toggle(id(p.face.rows[0]), p.face.rows[0])
+    assert "The title reads Voyager 1." in texts(p.dynamic)
+
+
+def test_a_detached_panel_fills_its_height_with_the_flow_and_keeps_its_place():
+    p = build()
+    placed = []
+    p.on_place = lambda detached, frame: placed.append((detached, frame))
+    feed(p, e.TaskStart(request="grind"), *[x for i in range(40) for x in (
+        e.ActionStart(id=i, said=f"Clicking “Cell {i}”"), e.ActionEnd(id=i, said=f"Clicking “Cell {i}”", ok=True))])
+    attached_h = p.window.frame().size.height
+    p.detach((100, 100, 520, 900))
+    scroll = frames(p.dynamic, AppKit.NSScrollView)[0]
+    assert p.window.frame().size.width == 520 and scroll.frame().size.height > 600 > attached_h - 200
+    p.set_frame(100, 100, 400, 500)
+    assert frames(p.dynamic, AppKit.NSScrollView)[0].frame().size.height < 400
+    p._remember_detached()
+    assert placed[-1] == (True, [100, 100, 400, 500])
+    p.attach()
+    assert placed[-1][0] is False and p.window.frame().size.width == 380
+
+
+def test_a_detached_frame_is_kept_on_screen_and_at_least_the_minimum():
+    from wingman.live.popover import MIN_H, MIN_W, detached_frame
+
+    assert detached_frame((5000, -50, 100, 100), (0, 0, 1440, 900)) == (1440 - MIN_W, 0, MIN_W, MIN_H)
+    assert detached_frame((10, 10, 3000, 3000), (0, 0, 1440, 900)) == (0, 0, 1440, 900)
+
+
+def test_the_text_size_scales_the_fonts():
+    p = build()
+    feed(p, e.TaskStart(request="open notes"))
+    medium = p.f(13).pointSize()
+    p.scale = 1.15
     p.render(force=True)
-    assert next(v for v in frames(p.dynamic, AppKit.NSTextField)
-                if str(v.stringValue()).startswith("A new task")).maximumNumberOfLines() == 2
+    assert abs(p.f(13).pointSize() - medium * 1.15) < 0.01
+
+
+def test_events_from_other_threads_are_queued_and_applied_together():
+    p = build()
+    applied = []
+    import wingman.live.popover as pop
+
+    real = pop.AppHelper.callAfter
+    pop.AppHelper.callAfter = lambda fn, *a: applied.append(fn)
+    try:
+        p.event(e.TaskStart(request="open notes"))
+        for i in range(50):
+            p.event(e.ActionEnd(id=i, said="Pressing Return", ok=True))
+    finally:
+        pop.AppHelper.callAfter = real
+    assert len(applied) == 1 and len(p._events) == 51
+    applied[0]()
+    assert not p._events and p.face.rows[-1].count == 50
+
+
+def test_click_through_switches_the_panel_and_puts_it_back(monkeypatch):
+    from wingman.live import own_windows
+
+    monkeypatch.setattr(own_windows, "PASSIVE", set())
+    p = build()
+    p.window.setIgnoresMouseEvents_(False)
+    p._click_through(True)
+    assert p.window.ignoresMouseEvents() and int(p.window.windowNumber()) in own_windows.PASSIVE
+    p._click_through(False)
+    assert not p.window.ignoresMouseEvents() and int(p.window.windowNumber()) not in own_windows.PASSIVE
 
 
 def test_the_ask_box_streams_the_words_you_say_then_gives_back_what_you_typed():
@@ -168,23 +222,23 @@ def test_the_ask_box_streams_the_words_you_say_then_gives_back_what_you_typed():
     now = [100.0]
     p.clock = lambda: now[0]
     p.input.setStringValue_("half-typed")
-    p.tl.dictation.listen(now[0])
+    p.face.dictation.listen(now[0])
     p.render()
     assert str(p.input.stringValue()) == "" and "Listening" in str(p.input.placeholderAttributedString().string())
     assert not p.input.isEditable()
     for text in ("In chrome open", "In chrome opened the human", "In chrome opened the human benchmark site"):
-        p.tl.dictation.words(text, now[0])
+        p.face.dictation.words(text, now[0])
         p.render()
         assert str(p.input.stringValue()) == text
     shown = p.input.attributedStringValue()
     firm = shown.attribute_atIndex_effectiveRange_("NSColor", 0, None)[0]
     moving = shown.attribute_atIndex_effectiveRange_("NSColor", shown.length() - 1, None)[0]
     assert firm != moving  # "site" just arrived: lighter than the settled words
-    p.tl.dictation.release(now[0])
-    p.tl.event({"event": "heard", "text": "In Chrome, open the Human Benchmark site."}, now[0])
+    p.face.dictation.release(now[0])
+    p.face.dictation.final("In Chrome, open the Human Benchmark site.", now[0])
     p.render()
     assert str(p.input.stringValue()) == "In Chrome, open the Human Benchmark site."
-    p.tl.event({"event": "task_start", "request": "In Chrome, open the Human Benchmark site."}, now[0])
+    p.face.apply(e.TaskStart(request="In Chrome, open the Human Benchmark site.", ts=now[0]))
     p.render()
     assert str(p.input.stringValue()) == "half-typed" and p.input.isEditable()
 
@@ -205,7 +259,7 @@ def test_words_from_other_threads_are_coalesced_to_the_newest():
         pop.AppHelper.callAfter = real
     assert len(applied) == 1 and p._dictation_queue == [("listen", ""), ("words", "one two three"), ("release", "")]
     applied[0]()
-    assert (p.tl.dictation.state, p.tl.dictation.text) == ("released", "one two three") and not p._dictation_queue
+    assert (p.face.dictation.state, p.face.dictation.text) == ("released", "one two three") and not p._dictation_queue
 
 
 def test_newest_lines_keeps_the_end_that_fits_from_a_word_on():
@@ -231,21 +285,21 @@ def test_the_ask_box_grows_with_your_words_up_to_four_lines_and_shrinks_after():
     p.render()
     box0, field0, card0 = ask_layout(p)
     one = p._line_h()
-    p.tl.dictation.listen(100)
-    p.tl.dictation.words("In chrome open the human benchmark site and play the number memory test", 100)
+    p.face.dictation.listen(100)
+    p.face.dictation.words("In chrome open the human benchmark site and play the number memory test", 100)
     p.render()
     box, field, card = ask_layout(p)
     assert box > box0 and card - card0 == box - box0  # the card moves with the box's bottom edge
     assert field % one == 0 and one < field < 4 * one and box == field + 20
     long = " ".join(["and then keep playing the number memory test"] * 6)
-    p.tl.dictation.words(long, 100)
+    p.face.dictation.words(long, 100)
     p.render()
     box, field, card = ask_layout(p)
     assert abs(field - 4 * one) < 1
     shown = str(p.input.stringValue())
     assert shown.startswith("…") and long.endswith(shown[1:])  # the newest lines in view
-    p.tl.dictation.release(100)
-    p.tl.event({"event": "task_start", "request": long}, 100)
+    p.face.dictation.release(100)
+    p.face.apply(e.TaskStart(request=long, ts=100))
     p.render()
     assert ask_layout(p)[:2] == (box0, field0)
 
@@ -283,3 +337,58 @@ def test_the_box_eases_to_its_new_height():
         time.sleep(0.02)
     assert heights == sorted(heights) and heights[-1] == 108.0 and len(heights) > 3
     assert p.dynamic.frame().origin.y == 46 + 108 + 10 and p._ask_timer is None
+
+
+def test_the_flow_starts_at_a_whole_row_under_the_card():
+    from wingman.live.popover import first_whole
+
+    starts = [0, 22, 44, 80, 102]  # the row at 44 is a tall one
+    assert first_whole(starts, 124, 200) == 0          # it all fits
+    assert first_whole(starts, 124, 60) == 80          # not 64: that would cut the tall row in half
+    assert first_whole([0, 10], 300, 100) == 200       # one row taller than the view: its end
+    p = build()
+    feed(p, e.TaskStart(request="grind"), *[x for i in range(40) for x in (
+        e.ActionStart(id=i, said=f"Clicking “Cell {i}”"), e.ActionEnd(id=i, said=f"Clicking “Cell {i}”", ok=True))])
+    scroll = frames(p.dynamic, AppKit.NSScrollView)[0]
+    top = scroll.contentView().bounds().origin.y
+    assert top in p._row_tops.values()  # the first row shown is whole
+    assert abs(scroll.documentView().frame().size.height - top - scroll.frame().size.height) < 0.5  # and the last
+
+
+def test_now_and_next_wrap_whole_and_the_newest_check_line_is_not_repeated():
+    p = build()
+    nxt = "type 49, then press the equals button, then read the display and compare it with the expected 1,813"
+    feed(p, e.TaskStart(request="work out 37 times 49"),
+         e.Thought(text="Calculator shows 37 ×.", now="Calculator shows 37 ×.", next="enter 49"),
+         e.Thought(text="Calculator shows 37 × 4.", now="Calculator shows 37 × 4.", next=nxt))
+    shown = texts(p.dynamic)
+    assert nxt in shown and "┊ Calculator shows 37 ×." in shown
+    assert "┊ Calculator shows 37 × 4." not in shown and "Calculator shows 37 × 4." in shown  # once, as "Now"
+    label_ = next(v for v in frames(p.dynamic, AppKit.NSTextField) if str(v.stringValue()) == nxt)
+    need = label_.cell().cellSizeForBounds_(((0, 0), (label_.frame().size.width, 10000))).height
+    assert label_.maximumNumberOfLines() == 0 and label_.frame().size.height + 0.5 >= need  # no "…"
+
+
+def test_his_words_during_a_task_are_bubbles_on_the_right():
+    from wingman.live.popover import SCROLLER_W
+
+    p = build()
+    feed(p, e.TaskStart(request="play the reaction test"),
+         e.User(text="wait for it to turn green first", spoken=True, as_="correction"))
+    bubble = next(v for v in frames(p.dynamic, AppKit.NSTextField)
+                  if str(v.stringValue()) == "💬 wait for it to turn green first")
+    box = bubble.superview()
+    doc_w = box.superview().frame().size.width
+    assert box.frame().origin.x + box.frame().size.width == doc_w - SCROLLER_W > box.frame().origin.x > 0
+
+
+def test_a_done_ending_is_plain_words_and_opens_to_what_the_check_saw():
+    p = build()
+    feed(p, e.TaskStart(request="work out 37 times 49"),
+         e.Thought(text="Calculator shows 1,813 for 37×49.", now="Calculator shows 1,813 for 37×49.", complete=True),
+         e.TaskEnd(outcome="done", result='StaticText label="Input" value="1,813"'))
+    shown = " ".join(texts(p.dynamic))
+    assert "✓ Done: Calculator shows 1,813 for 37×49." in shown and "▸ Show what the check saw" in shown
+    assert 'label="Input"' not in shown
+    p._toggle(id(p.face.card.ending))
+    assert 'StaticText label="Input" value="1,813"' in texts(p.dynamic)

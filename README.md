@@ -362,47 +362,61 @@ While it works, a line you type (or something you say) is a correction, and `--d
 ## The panel
 
 `wingman live` puts a small diamond in the menu bar. Click it for the panel (click again, or Esc, to close it; a
-click in another app closes it unless a task is running or it is asking you something). Right-click the diamond for
-Settings… and Quit.
+click in another app closes it unless a task is running or it is asking you something). Drag the panel's header to
+float it on its own: a detached panel stays open, is resized from its edges, and its flow fills its height. Its size,
+place and whether it floats are kept in `prefs.json`. Clicking the diamond brings a hidden detached panel back, and
+attaches a shown one under the menu bar again (right-click the diamond: Attach / Float, Settings…, Quit). Settings ▸
+Behaviour has the panel's text size (small, medium, large).
 
-- **Header:** the state (Idle, Listening, Thinking, Working, Watching you, Waiting for you, Paused, Error, Done) and a gear that
-  opens the Settings window.
+- **Header:** ◆ Wingman, a chip with the working model and where it runs ("qwen4 · local", "gpt-4.1-mini · ☁ cloud";
+  a click switches it through the same path as Settings), the state (Idle, Listening, Thinking, Loading model,
+  Working, Watching you, Waiting for you, Paused, Error, Done, Couldn't finish) and the gear for Settings.
 - **Ask box:** type a request and press Return, or hold the mic button (or the talk key shown on the right). The
   panel never activates Wingman, so the app you are in stays in front while you type. While you hold the key your
   words appear in the box as you say them (Apple's on-device recogniser; the words it is still unsure of are
-  lighter); when you let go, Whisper's more accurate transcript replaces them and is sent. The box grows with what
-  it holds, typed or spoken, up to four lines (then its newest lines stay in view), and shrinks back once it is sent.
-- **The task card:** the request as the title (two lines; click it for all of it), a running clock and Stop (Resume
-  when paused), then the live log, where a line wraps to two lines (what it said to you and how the task ended: four)
-  and a click on a cut-off line shows the rest, and "Open log ↗", which shows the task's detailed log in Finder. When it asks before a risky action the card shows
-  the question with Deny and Allow (Return allows; no answer in a minute is Deny). A line "Dry run is on" sits above
-  the card while dry run is on.
-
-**The live log** is plain words, one line per thing that happened, in order:
+  lighter); Whisper's transcript is what is sent. The box grows to four lines, then its newest lines stay in view.
+- **The task card:** the request as the title (two lines; click it for the rest), the app and site, a running clock
+  and Stop (Resume when paused). Under it, **Now** and **Next** exactly as the working model wrote them, whole (no
+  plan is made up for it; its newest check line is the Now, so it is not repeated in the flow); on a long task also
+  its **Strategy** page, the tracked **Numbers** and, for a cloud Reactive Model (Fast), the **Cost** so far and an
+  hour. Each card shows only its own task: anything stamped with another task's number is left off.
+- **The flow**, in time order:
 
 ```
-  The task requires interacting with a human benchmark test (likely a reaction-time test)…   its understanding (quiet)
-  No Human Benchmark visible; need to open it                                     the model's own check line (quiet)
-✓ Opened humanbenchmark.com/tests/reactiontime                            0.2 s
-✗ Click a spot in the window   it needs your cursor, and cursor use is set to Never in Settings
-✗ Didn't do it   the page changed while it was thinking
-✓ Waited 1 s ×3                                                           3.0 s   identical lines collapse
-✓ Second opinion: click the box itself, and wait for green              (the cloud advisor: "The advisor's advice: …")
-  Noted for humanbenchmark.com: Wait for the box to turn green before clicking
-✗ Anthropic did not accept the saved API key   click to open Settings
-✗ Stopped: you pressed Esc twice
+┊ the search field is empty                          the working model's earlier check lines (faint)
+✓ Clicked “Search”                                   an action, past tense, by its visible name
+✓ Pressed Return (2×)                                repeats grouped
+✗ Click “Go”   it is not on screen now               a failure with its cause in a few words
+✓ Clicked a spot in the window       [your cursor]   the real cursor was used
+╭ Advisor · gpt-5 · ☁ cloud · 6.4 s ───────────╮    every other model call (Planner Model (Slow), Advisor,
+│ Wait until it turns green, then click once.  │    Result check, Script writer, Request sorting, Read-back):
+│ ▸ Show reasoning                             │    role, model, local or ☁ cloud, measured time, its
+╰──────────────────────────────────────────────╯    conclusion in words, and its reasoning (or "No reasoning returned")
+                         💬 wait for it to turn green   what you typed or said during the task
+✓ Done: the Voyager 1 article is open.               the ending in plain words, never cut, with what it learned
+   Learned: search from the box at the top.          (✗ Couldn't finish, ■ Stopped, ? Waiting for your answer)
+                                         Open log ↗
 ```
 
-Actions are in the past tense with the visible name of their target; refusals and failures give a plain reason
-(what follows a ";" in the engine's message is advice to the model and is left out); a line still in progress shows a
-live timer; durations are shown only for actions (the card's clock is the total). Lines with the model's thinking
-behind them have a ▸ and open on a click. There are no element ids, input methods, JSON, coordinates or per-pass
-timings here.
+  Everything is said once: what it said just before the end, or the refusal that ended it, is the ending's own
+  sentence. When the result check's evidence is an element dump (`StaticText label="Input" value="1,813"`), the ending
+  reads as the working model's own claim ("Done: Calculator shows 1,813") and "▸ Show what the check saw" opens the
+  evidence as written. No timings in action rows (hover a row for its time). The acting model is tagged on an action only when it is not the one
+  in the header. When it asks before a risky action the card shows the question with Deny and Allow (Return allows;
+  no answer in a minute is Deny). "Dry run is on" sits above the card while dry run is on.
 
-**Where the detail is.** Everything else goes to the task's folder, `~/.wingman/runs/<run>/`: `agent.log` (one
-technical line per action, e.g. `▶ click element [16]  (6.2s)  → ok`, with the ⏱ timing of each pass, refusal
-details, element ids and lanes) and `run.jsonl` (every record, including each thinking model's full thinking).
-`agent.log` holds each action once. `wingman run` prints the plain lines.
+**One stream, two renderers.** Everything shown comes from the engine's event stream (`live/events.py`,
+`docs/events.md`); nothing is drawn that the engine did not record. The same events are written to the task's
+`agent.log` (`live/log_text.py`): human-readable, with every action's time, model, lane and method, every model
+call's reply and full reasoning, and every row the panel folded away. `run.jsonl` stays the machine record (each
+event as `"e:<kind>"`), so a finished task replays as the same rows. Drawing never holds up the session: events are
+queued and drawn together on the main thread, at most ten times a second. Growth is bounded: the last 120 rows stay
+as rows, older ones fold into one line per checkpoint stretch ("After checkpoint 2: 240 actions (14 failed), 1 model
+call · 10 min").
+
+**Your clicks and Wingman's.** While Wingman uses the real cursor for an action, every Wingman window (the panel, the
+marker, Settings) lets the mouse through, and is put back after, also when the action fails
+(`live/click_through.py`, on the executor's foreground hooks). The panel stays out of Wingman's own captures.
 
 ## Settings
 

@@ -132,25 +132,6 @@ def test_select_adjust_and_held_keys_are_routed_and_gated():
     assert plain.run(Action("select", element=1, text="x"), obs_with(pop)) == "error: this executor cannot select"
 
 
-def test_click_through_returns_the_outcome_and_passes_everything_else_on():
-    from wingman.live.app import ClickThrough
-
-    class Panel:
-        def __init__(self):
-            self.states = []
-
-        def set_click_through(self, on):
-            self.states.append(on)
-
-    ex, panel = LaneExecutor(lane=FOREGROUND, method="hid_click"), Panel()
-    wrapped = ClickThrough(ex, panel)
-    out = wrapped.execute(Action("click"), (1, 2), pid=7, ref=None)
-    assert out.took_over and panel.states == [True, False]
-    assert wrapped.select_option is not None and wrapped.driver is ex.driver and wrapped.capabilities() == []
-    wrapped.release_all_keys()
-    assert ex.released == 1
-
-
 def test_the_real_executor_is_wired_to_the_policy_and_the_input_watcher():
     control = Control()
     policy = ForegroundPolicy(control)

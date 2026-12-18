@@ -16,7 +16,7 @@ from wingman.live.engine_parts import (ANSWER_READ_TEXT, FRESH_READ_S, QUESTION_
                                        _target_words, _TaskState)
 from wingman.live.protocol import Automate, Check, SkillCall
 from wingman.live.text_brain import NO_CHANGE, REJECTED, RETHINK, friendly, poor, short_text
-from wingman.live.timeline import action_line, plain, stopped_note
+from wingman.live.words import action_line, plain, stopped_note
 from wingman.perception import Observation as Read
 from wingman.perception import to_jpeg
 from wingman.runner import resolve, succeeded
