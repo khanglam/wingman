@@ -490,9 +490,6 @@ class MacExecutor:
         worked. The timeout stops a press that opens a modal dialog from blocking us."""
         return self.backend.perform(ref, "AXPress")
 
-    def focus_element(self, ref) -> bool:
-        return self.backend.set_attr(ref, "AXFocused", True)
-
     def key_down(self, keys: str, pid: int | None = None, ref=None) -> Outcome:
         """Hold a key (games). Released by key_up, release_all_keys, or automatically after lanes.MAX_HOLD_S."""
         return self.driver.key_down(self._key_target(pid, ref), keys)
@@ -529,9 +526,6 @@ class MacExecutor:
         on_foreground first, then the window raised and the app activated, then your pointer and app put back.
         Refuses a point outside the app's windows, where the click would land in another app."""
         return self.driver.click_at(self.backend.inspect(pid, None, point), button, count)
-
-    def scroll_into_view(self, ref) -> bool:
-        return self.backend.perform(ref, "AXScrollToVisible")
 
     def scroll_to(self, ref, pid: int | None = None) -> Outcome:
         """Scroll until the element is visible; Outcome.verified says whether it is."""

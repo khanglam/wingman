@@ -32,7 +32,7 @@ class HeadlessError(RuntimeError):
 class HeadlessAgent:
     def __init__(self, settings: Settings, model: str | None = None, home: Path | None = None,
                  confirm: Callable[[str, str], bool] | None = None, log: Callable[[str], None] = print,
-                 shots_dir: Path | None = None, learn_timeout: float = 120.0, *, brain=None, observer=None,
+                 learn_timeout: float = 120.0, *, brain=None, observer=None,
                  executor=None, screen=None, control=None, clients: tuple | None = None, checkers: tuple | None = None,
                  frontmost: Callable[[], tuple[str, int | None]] | None = None, uncover=None, pixels=None,
                  speak: bool = False, deep=None, windows=None,
@@ -55,8 +55,6 @@ class HeadlessAgent:
         self.clock = clock
         self.poll = poll
         self.learn_timeout = learn_timeout
-        self.shots_dir = shots_dir
-        self._shots = 0
         self._runs = 0
         self._frontmost = frontmost or _real_frontmost
 
@@ -103,13 +101,9 @@ class HeadlessAgent:
             checkers = (None, None) if clients is not None else checker_clients(settings, log)
         runner = ActionRunner(executor, confirm, settings.confirm, host_pid, log,
                               capabilities=CapabilityStore(settings.home))
-        run_log = None
-        if shots_dir is not None:
-            Path(shots_dir).mkdir(parents=True, exist_ok=True)
-            run_log = RunLog(Path(shots_dir) / "passes.jsonl")
         self.control, self.screen = control, screen
-        self.session = LiveSession(settings, brain, screen, observer, runner, control, log=self.log, run_log=run_log,
-                                   clock=clock, on_status=self._on_status, skills=SkillStore(settings.home),
+        self.session = LiveSession(settings, brain, screen, observer, runner, control, log=self.log,
+                                   clock=clock, skills=SkillStore(settings.home),
                                    memory=Memory(settings.home), deliberate=deliberate, coder=coder, coder_deep=deep,
                                    windows=windows,
                                    foreground=foreground, uncover=uncover, pixels=pixels, triager=checkers[0],
@@ -224,17 +218,6 @@ class HeadlessAgent:
                 return False
             time.sleep(self.poll)
         return True
-
-    def _on_status(self, state: str, detail: str) -> None:
-        if self.shots_dir is None or state not in ("watching", "done", "stopped", "idle"):
-            return
-        from wingman.live.screen_stream import grab_main_display
-
-        self._shots += 1
-        img, _, _ = grab_main_display()
-        img.resize((img.width // 2, img.height // 2)).save(Path(self.shots_dir) / f"{self._shots:03d}-{state}.jpg",
-                                                           quality=70)
-
 
 def first_frame_problem(screen, timeout: float = 10.0, permitted=None) -> str:
     """"" once the screen stream delivers a frame (waiting twice), else why it did not, in words: the capture's own

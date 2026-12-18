@@ -311,12 +311,7 @@ def test_recent_reads_finished_runs_newest_first_and_replays_one(tmp_path):
     found = tl.recent_runs(tmp_path)
     assert [(r.title, r.outcome, r.seconds) for r in found] == [("Play the game", "failed", 30.0),
                                                                ("Open notes", "done", 4.0)]
-    card = tl.replay(found[1].path)
-    assert card.title == "Open notes" and [(r.text, r.state) for r in card.rows] == [("Opened Notes", DONE),
-                                                      ("Done: Notes is open", DONE)]
-    t = Timeline(clock=Clock(500))
-    t.load_recent(tmp_path, limit=1)
-    assert [r.title for r in t.recent] == ["Play the game"]
+    assert tl.recent_runs(tmp_path, limit=1)[0].title == "Play the game"
 
 
 # ---------------------------------------------------------------- fed by a real session

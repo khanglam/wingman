@@ -760,16 +760,6 @@ class Timeline:
         return (self.card is not None and self.card.running) or self._result_at is not None or \
             self.status_state in ("listening", "thinking", "loading") or self.dictation.visible(self.clock())
 
-    def load_recent(self, runs: Path, limit: int | None = None) -> None:
-        """The newest finished tasks from <home>/runs (their run.jsonl), after the ones this session saw."""
-        limit = limit or self.recent_limit
-        for item in recent_runs(runs, limit):
-            seen = any(r.title == item.title and abs(r.ended - item.ended) < 3 for r in self.recent)
-            if not seen and len(self.recent) < limit:
-                self.recent.append(item)
-        self.recent.sort(key=lambda r: r.ended, reverse=True)
-        self.version += 1
-
     # ------------------------------------------------------------------ helpers
 
     def _state(self, now: float) -> str:
@@ -874,24 +864,6 @@ def recent_runs(runs: Path, limit: int = 5) -> list[Recent]:
         if len(found) >= limit:
             break
     return found
-
-
-def replay(path: Path) -> Card | None:
-    """A finished task's timeline, rebuilt from its run log the way the live session built it."""
-    tl = Timeline(clock=lambda: 0.0)
-    try:
-        with Path(path).open(encoding="utf-8") as f:
-            for line in f:
-                try:
-                    record = json.loads(line)
-                except ValueError:
-                    continue
-                for big in ("prompt", "raw", "code", "block", "facts"):
-                    record.pop(big, None)
-                tl.event(record)
-    except OSError:
-        return None
-    return tl.card
 
 
 # ---------------------------------------------------------------- the marker's movement (no AppKit either)
