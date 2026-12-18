@@ -895,3 +895,59 @@ def test_when_every_decision_is_dropped_for_a_sustained_stretch_a_stall_is_said_
     e.on_stall = stalls.append
     _timer_decisions(e, region=False, action={"kind": "key", "keys": "space"}, n=30, started_ago=1)
     assert len(stalls) == 1  # a short stretch is not a stall
+
+
+# --- checks that no test guarded before
+
+
+def test_his_move_at_a_point_wingman_knows_still_counts_when_the_event_says_it_moved():
+    c = Control(moves_pause=False, takeover_pauses=False)
+    c.last_user_input = 0.0
+    c.on_pointer(True, (500, 500), tagged=True)
+    c.mark_acting(0.1, at=(500, 500))
+    c.on_pointer(True, (500, 500), tagged=False, delta=(2.0, 0.0))  # at Wingman's point, but it moved
+    assert c.last_user_input > 0.0
+    c.last_user_input = 0.0
+    c.on_pointer(True, (0, 300), tagged=True)  # the pointer at the screen's left edge
+    c.mark_acting(0.1, at=(0, 300))
+    c.on_pointer(True, (0, 300), tagged=False, delta=(-3.0, 0.0))  # he pushes against the edge: it cannot move
+    assert c.last_user_input > 0.0
+
+
+def test_a_trackpads_sub_point_move_is_read_as_a_double_and_counts_as_him(monkeypatch):
+    import sys
+    import types
+
+    from wingman.executor import WINGMAN_TAG
+
+    fake = types.SimpleNamespace(
+        kCGEventTapDisabledByTimeout=-2, kCGEventTapDisabledByUserInput=-1, kCGEventFlagsChanged=12,
+        kCGEventKeyDown=10, kCGEventKeyUp=11, kCGEventOtherMouseDown=25, kCGEventOtherMouseUp=26,
+        kCGEventMouseMoved=5, kCGEventRightMouseDragged=7, kCGEventOtherMouseDragged=27, kCGEventRightMouseDown=3,
+        kCGEventLeftMouseDown=1, kCGEventScrollWheel=22, kCGEventLeftMouseDragged=6,
+        kCGEventSourceUserData=42, kCGMouseEventDeltaX=4, kCGMouseEventDeltaY=5,
+        CGEventGetIntegerValueField=lambda ev, field: 0,  # a sub-point delta reads 0 as an integer; untagged
+        CGEventGetDoubleValueField=lambda ev, field: 0.4 if field == 4 else 0.0,
+        CGEventGetLocation=lambda ev: types.SimpleNamespace(x=500.0, y=500.0))
+    monkeypatch.setitem(sys.modules, "Quartz", fake)
+    assert WINGMAN_TAG != 0
+    c = Control(moves_pause=False, takeover_pauses=False)
+    c.last_user_input = 0.0
+    c.on_pointer(True, (500, 500), tagged=True)
+    c.mark_acting(0.1, at=(500, 500))
+    c._callback(None, fake.kCGEventMouseMoved, "event", None)
+    assert c.last_user_input > 0.0  # 0.4 pt is a move of his, not an event Wingman set off
+
+
+def test_the_caller_is_asked_before_the_app_is_brought_forward_and_nothing_is_done_when_it_says_no():
+    from test_lanes import FakeBackend, button
+
+    from wingman.lanes import Driver
+
+    fb = FakeBackend(button(role="AXGroup", actions=(), size=(800, 600)))
+    announced = []
+    d = Driver(fb, on_foreground=lambda kind, method: announced.append(method))
+    d.last_moment = lambda stage="": "you used the mouse or keyboard, so I did not click"
+    out = d.click_at(fb.inspect(7, "btn", (10, 10)))
+    assert out.refused == "active" and "did not click" in out.detail
+    assert announced == [] and not any(c[0] in ("foreground", "hid_click", "landing") for c in fb.calls)
