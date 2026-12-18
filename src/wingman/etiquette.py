@@ -118,13 +118,16 @@ class UncoverPolicy:
     def new_task(self) -> None:
         self._handled = False
 
-    def check(self, pid: int | None, app: str = "", may_raise: bool = True) -> bool:
+    def check(self, pid: int | None, app: str = "", may_raise: bool = True, window: int | None = None) -> bool:
         """Before a pass or a skill run. True if the window was brought forward. may_raise False (Background mode):
-        only warn, as with "never"."""
+        only warn, as with "never". `window`: the number of the window the task works in; that window is the one
+        checked and brought forward (not the app's front or focused window, which may be his own window of the same
+        browser). None: the app's front window, as before."""
         if pid is None or self._handled:
             return False
+        which = {} if window is None else {"window": window}
         try:
-            if not self.covered(pid):
+            if not self.covered(pid, **which):
                 return False
         except Exception:  # noqa: BLE001 - cannot tell: carry on as if visible
             return False
@@ -141,7 +144,7 @@ class UncoverPolicy:
             self.foreground.wait_for_quiet()
         self.log(f"🪟 bringing {name} forward: {why}")
         try:
-            return bool(self.bring_forward(pid))
+            return bool(self.bring_forward(pid, **which))
         except Exception as e:  # noqa: BLE001 - work on, warned
             self.log(f"⚠️  could not bring {name} forward: {e}")
             return False
@@ -151,8 +154,9 @@ class UncoverPolicy:
         self.status("covered", f"{name}'s window is covered: results may be stale")
 
 
-def covered_chromium_window(pid: int) -> bool:
-    """True when `pid` is a Chromium browser whose window is fully covered by another window."""
+def covered_chromium_window(pid: int, window: int | None = None) -> bool:
+    """True when `pid` is a Chromium browser whose window (number `window`, else its front one) is fully covered by
+    another window."""
     from AppKit import NSRunningApplication
 
     from wingman.pixels import CHROMIUM_BUNDLES, WindowPixels
@@ -160,7 +164,8 @@ def covered_chromium_window(pid: int) -> bool:
     app = NSRunningApplication.runningApplicationWithProcessIdentifier_(pid)
     if app is None or str(app.bundleIdentifier() or "") not in CHROMIUM_BUNDLES:
         return False
-    wp = WindowPixels(pid)
+    wp = WindowPixels(pid, follow=window is not None)
+    wp._wid = window  # followed: that window and no other
     found = wp.window()
     return found is not None and wp.fully_covered(*found)
 
@@ -184,17 +189,26 @@ def raise_window(pid: int, title: str) -> bool:
     return False
 
 
-def bring_window_forward(pid: int) -> bool:
-    """Raise the app's focused (or main) window and make the app active."""
+def bring_window_forward(pid: int, window: int | None = None) -> bool:
+    """Raise the window numbered `window` (else the app's focused or main window) and make the app active. False,
+    nothing raised, when that window is not among the app's windows (his own window is never raised instead)."""
     from AppKit import NSRunningApplication
     from ApplicationServices import (AXUIElementCopyAttributeValue, AXUIElementCreateApplication,
                                      AXUIElementPerformAction)
 
+    from wingman.perception import window_number
+
     app_el = AXUIElementCreateApplication(pid)
-    for attr in ("AXFocusedWindow", "AXMainWindow"):
-        err, window = AXUIElementCopyAttributeValue(app_el, attr, None)
-        if err == 0 and window is not None:
-            AXUIElementPerformAction(window, "AXRaise")
+    if window is not None:
+        err, windows = AXUIElementCopyAttributeValue(app_el, "AXWindows", None)
+        mine = next((w for w in (windows or []) if window_number(w) == window), None) if err == 0 else None
+        if mine is None:
+            return False
+        AXUIElementPerformAction(mine, "AXRaise")
+    for attr in () if window is not None else ("AXFocusedWindow", "AXMainWindow"):
+        err, focused = AXUIElementCopyAttributeValue(app_el, attr, None)
+        if err == 0 and focused is not None:
+            AXUIElementPerformAction(focused, "AXRaise")
             break
     app = NSRunningApplication.runningApplicationWithProcessIdentifier_(pid)
     if app is None or app.isTerminated():

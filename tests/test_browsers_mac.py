@@ -171,3 +171,50 @@ def test_open_runs_open_and_in_background_mode_with_g(monkeypatch, real_browser_
     MacBrowsers().open("https://example.com", background=False)
     assert [c for c, _ in ran] == [["open", "-g", "mailto:a@b.c"], ["open", "https://example.com"]]
     assert all(kw.get("check") for _, kw in ran)  # a failed `open` is an error, not silence
+
+
+def _load_in(monkeypatch, bundle="com.google.Chrome", pids=(3177,), bounds=None, out="1"):
+    """load_in with fake AppKit, Quartz, process list and osascript: what it would run, nothing reaches a browser."""
+    import subprocess
+
+    import wingman.perception as perception
+
+    app = types.SimpleNamespace(bundleIdentifier=lambda: bundle)
+    monkeypatch.setitem(sys.modules, "AppKit", types.SimpleNamespace(
+        NSRunningApplication=types.SimpleNamespace(runningApplicationWithProcessIdentifier_=lambda pid: app)))
+    infos = [{"kCGWindowNumber": 555, "kCGWindowOwnerPID": 3177,
+              "kCGWindowBounds": bounds or {"X": 100.0, "Y": 50.0, "Width": 800.0, "Height": 600.0}}]
+    monkeypatch.setitem(sys.modules, "Quartz", types.SimpleNamespace(
+        kCGWindowListOptionIncludingWindow=8, CGWindowListCopyWindowInfo=lambda option, number: infos))
+    monkeypatch.setattr(perception, "pids_of_bundle", lambda b: list(pids))
+    ran = []
+    monkeypatch.setattr(subprocess, "run", lambda cmd, **kw: ran.append(cmd) or types.SimpleNamespace(
+        returncode=0, stdout=out))
+    return ran
+
+
+def test_load_in_sets_the_page_in_the_one_window_whose_bounds_are_the_task_windows(monkeypatch, real_browser_code):
+    ran = _load_in(monkeypatch)
+    assert MacBrowsers().load_in(3177, 555, "https://example.com", new_tab=False) is True
+    cmd = ran[0]
+    assert cmd[:2] == ["osascript", "-e"] and cmd[3:] == ["100", "50", "900", "650", "https://example.com", "front"]
+    script = cmd[2]
+    assert 'application id "com.google.Chrome"' in script and "set URL of active tab of w to u" in script
+    assert 'if (count of hits) is not 1 then return "0"' in script  # no window or two with that frame: nothing set
+    assert "https://example.com" not in script  # values only as arguments
+
+
+def test_load_in_in_safari_makes_its_new_tab_the_current_one(monkeypatch, real_browser_code):
+    ran = _load_in(monkeypatch, bundle="com.apple.Safari")
+    assert MacBrowsers().load_in(3177, 555, "https://example.com", new_tab=True) is True
+    assert ran[0][-1] == "tab" and "set current tab of w to t" in ran[0][2]
+
+
+@pytest.mark.parametrize("case", ["no single match", "second process", "other browser", "no frame"])
+def test_load_in_says_false_when_it_cannot_prove_the_window(monkeypatch, real_browser_code, case):
+    ran = _load_in(monkeypatch, out="0" if case == "no single match" else "1",
+                   pids=(3177, 4000) if case == "second process" else (3177,),
+                   bundle="org.mozilla.firefox" if case == "other browser" else "com.google.Chrome",
+                   bounds={"X": 0, "Y": 0, "Width": 0, "Height": 0} if case == "no frame" else None)
+    assert MacBrowsers().load_in(3177, 555, "https://example.com", new_tab=False) is False
+    assert len(ran) == (1 if case == "no single match" else 0)  # it never runs a script it cannot aim
