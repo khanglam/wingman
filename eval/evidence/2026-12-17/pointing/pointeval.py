@@ -622,7 +622,8 @@ def trial_point(client, key, task, method, size, i):
 
 
 def trial_memory(client, key, task, method, size, i):
-    """method: 'raw' (click points in the last frame) or 'marks' (harness numbers the tiles in the last frame)."""
+    """method: 'raw' (click points in the last frame), 'marks'/'marksI'/'marksA' (harness numbers the tiles), or
+    'words' (row,column pairs: what to click, no pointing; a local grounder points them, see dground.py)."""
     sc = GEN[task](i)
     frames = [render(sc, lit=(j,)) for j in sc["answer"]] if task == "seq" else [render(sc, lit=sc["answer"])]
     frames.append(render(sc))
@@ -647,6 +648,10 @@ def trial_memory(client, key, task, method, size, i):
                 + " each tile is outlined by a yellow box with a number label"
                 + (" inside its top-left corner. " if method in ("marksI", "marksA") else ". ")
                 + "Reply with only the tile numbers, comma separated.")
+    elif method == "words":  # what to click, by board position; no pointing (for the hybrid with a local grounder)
+        cols = 3 if task == "seq" else 4
+        tail = (f"The board is {cols}x{cols}. Reply with only the tiles as row,column pairs (1-based, row 1 is the top, "
+                f"column 1 is the left), separated by semicolons.")
     else:
         tail = (f"Reply with only the click points in the last frame ({W}x{H} pixels, 0,0 top-left) "
                 f"as x,y pairs separated by semicolons.")
@@ -666,6 +671,11 @@ def trial_memory(client, key, task, method, size, i):
     clicks = []
     if method.startswith("marks"):
         clicks = [int(x) - 1 if 1 <= x <= len(tiles) else None for x in n]
+        in_tile = None
+    elif method == "words":
+        cols = 3 if task == "seq" else 4
+        rc = [(int(n[a]), int(n[a + 1])) for a in range(0, len(n) - 1, 2)]
+        clicks = [(r - 1) * cols + (c - 1) if 1 <= r <= cols and 1 <= c <= cols else None for r, c in rc]
         in_tile = None
     else:
         pts = [last.to_pt(n[a], n[a + 1]) for a in range(0, len(n) - 1, 2)]
