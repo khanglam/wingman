@@ -30,7 +30,7 @@ an app.
 **Follow-ups** ("try again", "again", "now make it bold", "undo that", "also …", "the same for …") keep the
 previous task's window only if that task ended less than 2 minutes ago (`where.FOLLOW_UP_S`) and the same app is
 still in front. "make it bigger" or "send it" (a dummy "it", or just short) is not a follow-up. A follow-up keeps
-the place, never a yes or a pointing: its first change in a window it did not make is asked about again.
+the place, never a yes, a pointing, or the previous task's "made": its first change there is asked about again.
 
 ## Asking where
 
@@ -57,8 +57,9 @@ A window is **pointed** (changed without asking) only when:
 (a) you chose it in answer to a question of Wingman's (a number, "the window in front", "use it");
 (b) you showed it with "watch me";
 (c) a harness pinned it (`pin_target`; the bench pins the window it put in front);
-(d) its title matches a name you gave in quotes or as a file name ('the "Budget" window', "notes.txt"), and then
-only that window.
+(d) its whole title is a name you gave as a window's name in quotes ('the "Budget" window', 'switch to "Budget"') or
+as a file name ("notes.txt"), and then only that window. A quoted word to change or count ('change "Secret" to
+"Public"') names no window.
 "this document", "here", "click Save", a follow-up, resuming, or a window adopted because it was in front are not
 pointing.
 
@@ -76,12 +77,15 @@ without offering it again. No answer in time counts as no for that action, but t
 
 - **A change** is typing, choosing or adjusting a value, pasting, any press or click on a control except a link, a
   tab the task opened, or a text field it focuses (so unlabelled icon buttons, checkboxes, radio buttons, pop-up
-  menus, menu items are changes), a click at a point, every key or shortcut except moving the caret or selection,
-  scrolling, finding, switching tabs and copying (so Return, Delete, Space, Tab, Escape, cmd+w/q/z/v/s/x/r/[/t/n are
-  changes). Scrolling, reading and copying are not.
+  menus, menu items are changes; a menu item is judged by the window that has the keyboard), any click by position,
+  every key or shortcut except the arrows, page and home/end keys (alone or with shift), find (cmd+f/g), select all
+  and copy (so Return, Delete, Space, Tab, Escape, cmd+arrows, opt+arrows, cmd+1..9, cmd+l, cmd+w/q/z/v/s/x/r/[/t/n
+  are changes). Scrolling, reading and copying are not.
 - **The task made it** only if it appeared within 1 s after the task's own action (2 s after its own new-window
-  command), with no input of yours in between, and is the focused window. A window you opened during the task is
-  yours.
+  command), with no input of yours in between (and the input watcher running, so that your input could be seen), and
+  is the focused window; a window that so appears holding a document (your file its action opened) is worked in but
+  still asked about. A new window of its own in Finder, Terminal, iTerm or Mail shows your files, your shell or sends
+  as you: asked about too. A window you opened during the task is yours.
 - **Exempt apps** are a short list of tools by bundle id: Calculator, Dictionary, Chess. Everything else, Calendar,
   Reminders, Contacts, Photos, Finder and chat apps included, holds your content.
 - **Fail closed**: an unreadable window list, a `content()` that raises, no window number (then it asks every

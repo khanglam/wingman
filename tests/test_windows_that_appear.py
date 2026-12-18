@@ -164,7 +164,7 @@ def test_a_dialog_300_ms_after_its_own_click_is_the_tasks_and_changed_without_as
     def execute(action, point, pid=None, ref=None):
         out = real(action, point, pid, ref)
         if action.kind == "click" and getattr(ref, "label", "") == "Save" and 7 not in app.wins:
-            app.window(7, "Save", x=100, page=[("AXTextField", "Save As", "")], kind="document")
+            app.window(7, "Save", x=100, page=[("AXTextField", "Save As", "")], kind="")  # a panel: no document
             app.focus = 7
         return out
 
@@ -230,3 +230,47 @@ def test_a_tab_that_appears_after_its_action_is_the_tasks_only_without_his_input
     assert not sess.working.is_task_tab(1, tab)
     sess, app, tab = _tab_case(tmp_path / "long", long_action=True)
     assert not sess.working.is_task_tab(1, tab)
+
+
+def test_with_the_input_watcher_off_no_window_that_appears_is_the_tasks(tmp_path):
+    """D5 fails closed: when his input cannot be seen, a new window may have been his."""
+    app = Windows(name="TextEdit", pid=9, browser=False)
+    app.window(1, "Draft", page=[("AXButton", "Save", ""), ("AXTextArea", "", "")], kind="")
+    real = app.execute
+
+    def execute(action, point, pid=None, ref=None):
+        out = real(action, point, pid, ref)
+        if action.kind == "click" and getattr(ref, "label", "") == "Save" and 7 not in app.wins:
+            _opens_dialog(app, None)
+        return out
+
+    app.execute = execute
+    sess, brain, logs = session(tmp_path, PASSES, app)
+    sess.control.tap_ok = False
+    run(sess, "save this document")
+    assert 7 not in sess.working.mine and 7 not in sess.working.appeared
+
+
+def test_a_document_its_own_action_opens_is_worked_in_but_asked_about(tmp_path):
+    """His file opened by the task's own Return in an Open panel is not "made" by the task: its first change asks."""
+    passes = [[{"action": "click", "label": "Open"}], [{"action": "type", "element": 1, "text": "x"}],
+              [{"action": "done", "summary": "ok", "success": True}]]
+    app = Windows(name="TextEdit", pid=9, browser=False)
+    app.window(1, "Open", page=[("AXButton", "Open", "")], kind="")
+    real = app.execute
+
+    def execute(action, point, pid=None, ref=None):
+        out = real(action, point, pid, ref)
+        if action.kind == "click" and getattr(ref, "label", "") == "Open" and 7 not in app.wins:
+            app.window(7, "Taxes 2026.rtf", page=[("AXTextArea", "", "his taxes")], kind="document")
+            app.focus = 7
+        return out
+
+    app.execute = execute
+    sess, brain, logs = session(tmp_path, passes, app)
+    asked = []
+    sess.runner.confirm = lambda d, r: asked.append(d) or False
+    sess.pin_target = 9
+    run(sess, "open my file")
+    assert 7 not in sess.working.appeared and app.wins[7]["els"][0].value == "his taxes"
+    assert asked == ["I'm about to type into your open document in TextEdit. OK?"]

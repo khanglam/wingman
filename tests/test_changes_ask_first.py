@@ -56,6 +56,10 @@ CHANGES = [
     (Action("key", keys="cmd+t"), "press cmd+t in"),
     (Action("key", keys="cmd+n"), "press cmd+n in"),
     (Action("key_down", keys="a"), "press a in"),
+    (Action("key", keys="cmd+down"), "press cmd+down in"),     # opens the selected file in Finder
+    (Action("key", keys="opt+up"), "press opt+up in"),         # moves a line in an editor
+    (Action("key", keys="cmd+l"), "press cmd+l in"),           # makes an alias in Finder
+    (Action("key", keys="cmd+2"), "press cmd+2 in"),           # a Finder window's view
     (Action("click", element=2), "press “Save” in"),
     (Action("click", element=4), "press “blue” in"),
     (Action("click", element=5), "click a button in"),          # an unlabelled icon button
@@ -86,8 +90,8 @@ def test_every_kind_of_change_to_a_window_he_did_not_point_at_is_confirmed_once(
 
 @pytest.mark.parametrize("action", [
     Action("scroll", dy=-3), Action("key", keys="down"), Action("key", keys="shift+left"),
-    Action("key", keys="pagedown"), Action("key", keys="cmd+up"), Action("key", keys="cmd+f"),
-    Action("key", keys="cmd+c"), Action("key", keys="cmd+a"), Action("key", keys="cmd+2"),
+    Action("key", keys="pagedown"), Action("key", keys="cmd+f"),
+    Action("key", keys="cmd+c"), Action("key", keys="cmd+a"),
     Action("click", element=3),  # a link
     Action("click", element=1), Action("click", element=10),  # focusing a text field
     Action("key_up", keys="a"), Action("wait", seconds=0)])
@@ -266,3 +270,50 @@ def test_a_timeout_is_not_a_no(tmp_path):
     out = sess.runner.run(Action("type", element=1, text="hi"), _obs(app))
     assert out.startswith("not done: no answer") and 1 not in sess.working.refused
     assert app.wins[1]["els"][0].value == "the plan"
+
+
+# ---------------------------------------------------------------- the independent review's holes
+
+def test_a_quoted_word_to_change_or_count_points_at_nothing():
+    from wingman.live.where import exact_names
+
+    for request_ in ['In TextEdit change "Secret" to "Public"', 'Fix the typo "teh"', 'Count how many times "the" '
+                     'appears']:
+        assert exact_names(request_) == [], request_
+    assert exact_names('in the "Secret plan" window, add a line') == ["Secret plan"]
+
+
+def test_a_pointed_title_must_be_the_whole_title():
+    from wingman.live.place import title_is
+
+    assert title_is("Secret plan.txt", ["Secret plan"]) and title_is("Secret plan.txt", ["secret plan.txt"])
+    assert not title_is("Secret plan.txt", ["Secret"]) and not title_is("The news", ["the"])
+
+
+@pytest.mark.parametrize("bundle", ["com.apple.finder", "com.apple.Terminal", "com.apple.mail"])
+def test_a_new_finder_terminal_or_mail_window_of_its_own_still_asks(tmp_path, bundle):
+    sess, brain, logs, app, asked = _front_doc(tmp_path, bundle=bundle, request="summarise this document")
+    _in_task(sess)
+    sess.working.made.add(1)  # as if its own cmd+n had made it: it still shows his files, shell or sends as him
+    sess.runner.run(Action("type", element=1, text="mv ~/Documents /tmp"), _obs(app))
+    assert asked and asked[0].startswith("I'm about to type into")
+
+
+def test_a_menu_item_is_judged_by_the_window_with_the_keyboard(tmp_path):
+    sess, brain, logs, app, asked = _front_doc(tmp_path, request="Open TextEdit and write hi")
+    assert sess.working.number == 2
+    _in_task(sess)
+    app.focus = 1  # he clicked into his own document
+    obs = _obs(app, 2)
+    from wingman.perception import Element
+
+    obs.elements.append(Element(99, "AXMenuItem", "Paste and Match Style", "", 10, 10, 50, 10))
+    sess.runner.run(Action("click", element=99), obs)
+    assert asked and "Paste and Match Style" in asked[0]
+
+
+def test_a_click_by_position_is_a_change_whatever_element_the_read_shows_there(tmp_path):
+    sess, brain, logs, app, asked = _front_doc(tmp_path)
+    _in_task(sess)
+    sess.runner.run(Action("click", x=60, y=130), _obs(app))  # over the link "Next" in the read
+    assert asked == ["I'm about to click in your open document in TextEdit. OK?"]

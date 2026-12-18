@@ -184,6 +184,7 @@ def live_session(tmp_path, passes, app, *, coder=None, deliberate=None, store=Tr
                        skills=SkillStore(tmp_path) if store else None, memory=Memory(tmp_path) if memory else None,
                        deliberate=deliberate, coder=coder)
     sess.sleep = runner.sleep = clock.sleep
+    sess.control.tap_ok = True  # the input watcher runs (his input can be seen; D5 fails closed without it)
     sess.on_detail = logs.append  # tests read both levels: the transcript and the agent.log detail
     sess._frontmost = lambda: (app.name, app.pid)
     sess._pid_for_app = lambda name: app.pid

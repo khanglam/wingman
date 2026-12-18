@@ -355,7 +355,12 @@ def exact_names(request: str) -> list[str]:
     """The names he gave in quotes or as a file name (not the text to type): a window titled so is pointed (G1d)."""
     said = names(request)
     text = normalize(request)
-    quoted = {(m.group(1) or m.group(2)).strip() for m in QUOTE.finditer(text)}
+    # a quote names a window only where a window is meant: 'the "Budget" window', 'in "Budget"', 'switch to
+    # "Budget"', 'called "Budget"'; never a word to change or count ('change "Secret" to "Public"')
+    quoted = {(m.group(1) or m.group(2)).strip() for m in QUOTE.finditer(text)
+              if re.match(rf"\s*{WINDOW_NOUNS}\b", text[m.end():], re.IGNORECASE)
+              or re.search(r"\b(?:in|into|open|switch\s+to|go\s+to|called|named|titled)\s+(?:the\s+|my\s+)?$",
+                           text[:m.start()], re.IGNORECASE)}
     files = {f.strip() for f in FILE_NAME.findall(EMAIL.sub(" ", text))}
     return [n for n in said if n in quoted or n in files or any(n == " ".join(_after_cut(f.split())) for f in files)]
 

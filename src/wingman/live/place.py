@@ -67,6 +67,18 @@ SHOWS = {"com.apple.Notes": "your notes", "com.apple.MobileSMS": "your conversat
          "com.microsoft.teams2": "your messages", "us.zoom.xos": "your meetings", "com.spotify.client": "your music"}
 
 
+def title_is(title: str, said) -> bool:
+    """The window's whole title is one of the names he gave (G1d): the name, its file name without the extension,
+    or the title without the app's suffix (" - Google Chrome"); any case. Never a word of a longer title."""
+    t = " ".join((title or "").lower().split())
+    forms = {t, t.rsplit(" - ", 1)[0].strip(), t.rsplit(".", 1)[0].strip()}
+    for name in said:
+        n = " ".join(name.lower().split())
+        if n and (n in forms or n.rsplit(".", 1)[0].strip() in forms and "." in n):
+            return True
+    return False
+
+
 def own_place(bundle: str) -> str | None:
     """How app `bundle` gives the task a place of its own: "cmd+n", "main", "ask:<why>"; None for an app not in the
     table (it never sends a New command there: it asks once whether to use its window, D6)."""
@@ -148,10 +160,8 @@ class PlaceParts(YoursParts):
                                                 {w.number for w in self.desktop.windows(previous["pid"])})
                 except Exception:  # noqa: BLE001
                     pass
-                self._adopt(previous["number"])
-                if previous["made"]:
-                    ww.made.add(previous["number"])  # the window that task made; never its pointed nor its yes
-                return None
+                self._adopt(previous["number"])  # its place only: never its made, pointed nor yes (he may have
+                return None                     # typed there since)
             m = meant(previous["request"], running, installed, front_app=self._front_name())
         self._meant = m
         ww.names = m.names
@@ -217,12 +227,10 @@ class PlaceParts(YoursParts):
         return lambda: self._own_place_in(pid)
 
     def _titled_exactly(self, pid: int | None, number: int, exact) -> bool:
-        from wingman.live.working_window import named
-
         if not exact or pid is None:
             return False
         try:
-            return any(w.number == number and named(w.title, exact) for w in self.desktop.windows(pid))
+            return any(w.number == number and title_is(w.title, exact) for w in self.desktop.windows(pid))
         except Exception:  # noqa: BLE001
             return False
 
@@ -454,6 +462,13 @@ class PlaceParts(YoursParts):
             self.events(ev.ActionEnd(id=aid, said=said, ok=succeeded(outcome), cause="" if succeeded(outcome) else
                                      outcome, outcome=outcome, seconds=round(self.clock() - acting, 3)))
         return outcome
+
+    def _holds_nothing(self, pid: int, number: int) -> bool:
+        """The window shows no document (a dialog, a sheet, a panel); cannot be told: it may hold his."""
+        try:
+            return self.desktop.content(pid, number) == ""
+        except Exception:  # noqa: BLE001
+            return False
 
     def _own_place_command(self, pid: int) -> bool:
         """cmd+n is this app's command for a new document or window of the task's own (OWN_PLACE), which adds
@@ -743,6 +758,9 @@ class PlaceParts(YoursParts):
 
     def _his_input_since(self, before: dict) -> bool:
         """He typed, clicked or moved the mouse since the snapshot `before` was taken (D5)."""
+        unobserved = getattr(self.control, "unobserved", None)
+        if unobserved is not None and unobserved(before.get("t0", 0.0)):
+            return True  # his input cannot be seen (the watcher is off): it may have been his
         return getattr(self.control, "last_user_input", 0.0) >= before.get("t0", float("inf"))
 
     def _new_tab_or_window(self, pid: int, before: dict, only: int | None = None) -> tuple | None:
@@ -888,7 +906,7 @@ class PlaceParts(YoursParts):
                                        "which tab")
                 return
         self._adopt(number)
-        if named(tab.title, exact):
+        if title_is(tab.title, exact):
             self.working.pointed.add(number)  # a tab titled with the name he gave in quotes (G1d)
         self._announce_target("the tab you named")
         self.working.own_tab(i, tab.ref)
@@ -1002,7 +1020,9 @@ class PlaceParts(YoursParts):
         ww.unsure.update(stale)
         if mine is not None and mine.number != ww.number:
             ww.mine.add(mine.number)
-            ww.appeared.add(mine.number)  # the task made it (D5): changed without asking
+            if self._holds_nothing(ww.pid, mine.number):
+                ww.appeared.add(mine.number)  # the task made it (D5), and it shows no document: changed unasked
+            #  a window holding a document (his file the action opened) is worked in, but asked about first
             if ww.number is not None:
                 ww.came_from.append((ww.number, ww.title))
             self._resolved_number = mine.number

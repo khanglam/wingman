@@ -25,10 +25,15 @@ from wingman.perception import BROWSER_BUNDLES, TEXT_INPUT_ROLES, Element, Obser
 EXEMPT_APPS = frozenset({"com.apple.calculator", "com.apple.Dictionary", "com.apple.Chess"})
 TAB_ROLES = {"AXRadioButton", "AXTab", "AXTabButton"}
 # keys that only move, select, find, scroll or copy: they change nothing (every other key or shortcut is a change)
+# (only shift with the arrows: cmd+down opens a file in Finder, opt+up moves a line in an editor, cmd+l makes an
+# alias, cmd+1..9 changes a Finder window's view)
 MOVE_KEYS = re.compile(
-    r"(?:(?:shift|opt|cmd|ctrl|fn)\+)*(?:up|down|left|right|arrow(?:up|down|left|right)|pageup|pagedown|page_up|"
-    r"page_down|home|end)|cmd\+(?:shift\+)?(?:c|a|f|g|l)|cmd\+[1-9]|cmd\+`|ctrl\+(?:shift\+)?tab|"
-    r"cmd\+shift\+[\[\]{}]|cmd\+opt\+(?:left|right)")
+    r"(?:shift\+)?(?:up|down|left|right|arrow(?:up|down|left|right)|pageup|pagedown|page_up|page_down|home|end)|"
+    r"cmd\+(?:shift\+)?(?:c|a|f|g)|cmd\+`")
+# apps whose new window (its own cmd+n) still shows his things: a Finder window his files, a Terminal his shell, a
+# new message sends as him; the gate asks there too
+MADE_BUT_HIS = frozenset({"com.apple.finder", "com.apple.Terminal", "com.googlecode.iterm2", "com.apple.mail"})
+MENU_ROLES = {"AXMenuItem", "AXMenuBarItem", "AXMenuButton"}
 KEY_WORDS = {"cmd+v": "paste into", "cmd+s": "save", "cmd+w": "close", "cmd+q": "quit the app with",
              "cmd+z": "undo something in", "cmd+shift+z": "redo something in", "cmd+x": "cut from",
              "cmd+r": "reload", "cmd+[": "go back in", "cmd+]": "go forward in"}
@@ -56,8 +61,8 @@ def changes(action: Action, target: Element | None, task_tab=lambda el: False) -
             return ""
         return KEY_WORDS.get(k, f"press {action.keys or 'a key'} in")
     if kind in POINTER_KINDS | {"click_at"}:
-        if target is None:
-            return "click in"  # a point: it may land on anything (a canvas, a cell, a button with no element)
+        if target is None or kind == "click_at" or action.element is None:
+            return "click in"  # a point: it may land on anything, whatever element the read shows there
         if target.role in TEXT_INPUT_ROLES or target.role == "AXLink":
             return ""  # focusing a field (typing after it is asked about), or following a link
         if target.role in TAB_ROLES and task_tab(target):
@@ -152,6 +157,8 @@ class YoursParts:
         if pid is not None and self.desktop is not None:
             number = obs.window if obs.window is not None else self._focused(pid) if withheld or pid != ww.pid \
                 else ww.number
+            if target is not None and target.role in MENU_ROLES:
+                number = self._focused(pid)  # a menu acts on the app's key window, not the window that was read
         if number is not None and number in ww.refused:
             return "refused", pid, number
         if withheld:
@@ -168,7 +175,8 @@ class YoursParts:
                 bundle = ""
         if bundle in EXEMPT_APPS:
             return "", pid, number
-        if number is not None and number in ww.made | ww.appeared | ww.pointed | ww.confirmed:
+        made = ww.made if bundle not in MADE_BUT_HIS else set()
+        if number is not None and number in made | ww.appeared | ww.pointed | ww.confirmed:
             return "", pid, number
         what = "window"
         if bundle in BROWSER_BUNDLES:
