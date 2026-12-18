@@ -185,19 +185,21 @@ class TaskSession:
                 self._own_place_in(pid)
                 return
         elif action.kind == "open_url":
+            if self.desktop is not None:  # the browser that opens it, never whichever app is in front
+                pid = self._pid_for_url(action.url or "")
+                browsers = (before or {}).get("browsers")
+                if pid in (self.runner.host_pid, os.getpid()) or not self._is_browser(pid) or browsers is None:
+                    self._withhold_window(self.target_pid)  # no tab can be told for the task's
+                    self._find_new_place(None, {}, "not known")
+                    return
+                self.target_pid = pid
+                self._withhold_window(pid)
+                self._find_new_place(pid, browsers.get(pid) or {}, "ok", launched=pid not in browsers)
+                return
             time.sleep(0.4)
             name, pid = self._frontmost() if not self.background_only else ("", self._pid_for_url(action.url or ""))
             if pid is not None and pid not in (self.runner.host_pid, os.getpid()):
                 self.target_pid = pid
-            if self.desktop is not None and self.target_pid is not None:
-                browsers = (before or {}).get("browsers")
-                if browsers is None:  # what was there before is not known: no tab can be told for the task's
-                    self._withhold_window(self.target_pid)
-                    self._find_new_place(None, {}, "not known")
-                    return
-                pid = self.target_pid
-                self._find_new_place(pid, browsers.get(pid) or {}, "ok", launched=pid not in browsers)
-                return
         if action.kind in ("open_app", "open_url") and (self.target_pid != was or action.kind == "open_url"):
             self._announce_target("opened")
 

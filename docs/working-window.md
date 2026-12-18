@@ -27,7 +27,12 @@ While it waits, the window is *withheld*: reads come back empty and nothing is c
   "other" and the like ("open a new tab" names nothing).
 - An app counts as named if it is running (any spelling) or installed and written as its name ("open Weather";
   "check the weather" is not the Weather app).
-- A web address opens in a new tab, never by navigating one of your tabs, unless you say "in this tab".
+- Pointing wins over a named app: "copy this page into TextEdit" works in the page in front; TextEdit gets a
+  place of its own when it is opened.
+- A web address opens in a new tab, never by navigating one of your tabs, unless you say "in this tab". The tab is
+  looked for in the browser that opens the address, never in whatever app is in front. A browser that was not
+  running and reopens your windows at launch: no tab can be told for Wingman's, so it asks (one window with one
+  tab is taken as the address's).
 
 **R3. A place of its own, by the app's own means** (table below). After the command Wingman waits until the new
 window (a new window number) or new tab (a selected tab that was not there, told by its Accessibility element,
@@ -49,7 +54,9 @@ are shown to the model as "(one of your tabs)". Clicking one of your tabs, and t
 cmd+1–9, cmd+opt+arrows, cmd+shift+[ ]), are refused unless your request names the tab.
 
 **R6. When it cannot tell, it is yours.** A window that cannot be matched to its window number, or whose content
-cannot be told, is treated as yours.
+cannot be told, is treated as yours. A browser read that came back without its tab strip is not passed on while
+you have tabs there. Whether an unknown app's window holds a document is told from what it has (a document
+attribute, a text area), never by reading what it holds.
 
 **R7. Nothing of yours on disk.** The run log, the agent log, the panel's events, saved skills and lessons carry
 only the titles of windows it works in (adopted or its own). Refusals do not name your pages.

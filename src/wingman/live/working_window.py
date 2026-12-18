@@ -97,9 +97,12 @@ class MacDesktop:
         window = self._ax_window(pid, number)
         if window is None:
             raise LookupError(f"window {number} cannot be told apart")
-        if str(_ax(window, "AXDocument") or ""):
+        from ApplicationServices import AXUIElementCopyAttributeNames
+
+        err, attrs = AXUIElementCopyAttributeNames(window, None)
+        if err != 0 or "AXDocument" in (attrs or []):  # told by what it has, never by reading what it holds
             return "document"
-        return "document" if _typed_text_in(window, 8) else ""
+        return "document" if _text_area_in(window, 8) else ""
 
     def _ax_window(self, pid: int, number: int):
         from ApplicationServices import AXUIElementCreateApplication
@@ -207,12 +210,13 @@ def _ax_box(el) -> tuple:
     return (p.x, p.y, s.width, s.height) if ok1 and ok2 else (0, 0, 0, 0)
 
 
-def _typed_text_in(el, depth: int) -> bool:
+def _text_area_in(el, depth: int) -> bool:
+    """A text area or web area somewhere in it (by role alone: its text is not read)."""
     from wingman.perception import _ax
 
-    if _ax(el, "AXRole") == "AXTextArea" and str(_ax(el, "AXValue") or "").strip():
+    if _ax(el, "AXRole") in ("AXTextArea", "AXWebArea"):
         return True
-    return depth > 0 and any(_typed_text_in(c, depth - 1) for c in _ax(el, "AXChildren") or [])
+    return depth > 0 and any(_text_area_in(c, depth - 1) for c in _ax(el, "AXChildren") or [])
 
 
 @dataclass
@@ -270,6 +274,9 @@ class PinnedObserver:
             return read
         tabs = tabs_of(read)
         if not tabs:
+            if ww.his_tabs:  # the tab strip did not make it into the read (cut short): which tab is in front is
+                ww.his_tab_in_front = True  # not known, so the page is not read
+                return Read(read.app, [], pid=read.pid, window=read.window, page=read.page)
             return read
         if ww.his_tabs is None:  # its first read: every tab but the one in front (the page he pointed at) is his
             ww.his_tabs = [(i, e.ref) for i, e in enumerate(tabs) if e.value != "1"]

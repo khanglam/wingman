@@ -112,7 +112,7 @@ class LooksLoop:
         self._last_app = read.app
         changed = self._note_if_nothing_changed(read, seen)
         self._acted_keys = []  # what this look's reply does (the effect above was of the last reply's)
-        image = self.text.picture(read, frame, seen) if self.text.wants_picture(read, changed) else None
+        image = self.text.picture(read, frame, None if self._read_reused else seen) if self.text.wants_picture(read, changed) else None
         self.skills.on_look(read)  # a long task's tracker takes its own picture, for its own model (picture_for)
         self.skills.commit_batch(changed)
         if changed is not None:
@@ -533,8 +533,10 @@ class LooksLoop:
         """The target app's elements. full: without leaving out a browser's own toolbar, bookmarks and menus.
         many_texts: far more of the page's static text (for a question; the usual read keeps the first 60 lines)."""
         fresh, self._fresh_read = self._fresh_read, None
+        self._read_reused = False
         if (fresh is not None and not full and not many_texts and fresh[0].pid == self.target_pid
                 and self.clock() - fresh[1] <= FRESH_READ_S):
+            self._read_reused = True  # older than the look's print: never the mask of a cloud picture
             return fresh[0]
         trims = full and getattr(self.observer, "browser_trim", False)
         if trims:

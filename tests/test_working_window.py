@@ -969,6 +969,7 @@ def multi_session(tmp_path, passes, front, *others, **settings):
     sess._frontmost = lambda: (front.name, front.pid)
     sess._pid_for_app = lambda name: next((a.pid for a in apps.apps.values() if a.name == name and a.running), None)
     sess.apps = lambda: [a.name for a in apps.apps.values()]
+    sess._pid_for_url = lambda url: next((a.pid for a in apps.apps.values() if a.browser and a.running), None)
     del sess._grab_window
     return sess, brain, logs
 
@@ -1418,3 +1419,96 @@ def test_a_document_the_app_reopens_late_at_launch_is_never_taken_for_the_tasks_
     run(sess, "copy this page's title into a new note")
     assert sess.working.number != 5 and 5 not in textedit.reads
     assert textedit.wins[5]["els"][0].value == "dear diary, a secret"
+
+
+# ---------------------------------------------------------------- review 4, second read
+
+
+def test_an_address_asked_for_in_another_app_never_pins_that_apps_window(tmp_path):
+    """Second read #1: TextEdit in front, "go to github.com": the browser that opens it is waited on, never the app
+    in front; his document is not taken for a new window of its own."""
+    textedit = Windows(name="TextEdit", pid=9, browser=False)
+    textedit.window(1, "Secret plan.txt", page=[("AXTextArea", "", "the plan")], kind="document")
+    chrome = Windows()
+    chrome.window(3, "Inbox - Gmail", page=[("AXStaticText", "mail", "")], tabs=["Inbox - Gmail"],
+                  selected="Inbox - Gmail")
+    sess, brain, logs = multi_session(tmp_path, [], textedit, chrome)
+    run(sess, "go to github.com and tell me the stars of react")
+    assert 1 not in sess.working.mine and textedit.reads == []
+    assert "Secret plan" not in on_disk(tmp_path)
+
+
+def test_a_browser_launched_by_an_address_adopts_only_a_lone_new_tab_never_restored_ones(tmp_path):
+    """Second read #1: a browser that was not running, launched by open_url, restores his window with tabs: no tab
+    can be told for the task's, so it asks; launched with one window and one tab, that tab is the task's."""
+    for restored, expect in ((["Bank", "Example"], None), (["Example"], 1)):
+        textedit = Windows(name="TextEdit", pid=9, browser=False)
+        textedit.window(1, "Draft", page=[("AXTextArea", "", "")], kind="")
+        chrome = Windows(running=False)
+        sess, brain, logs = multi_session(tmp_path / str(len(restored)), [], textedit, chrome)
+
+        def execute(action, point, pid=None, ref=None, chrome=chrome, restored=restored):
+            if action.kind == "open_url":
+                chrome.running = True
+                chrome.window(4, restored[-1], page=[("AXStaticText", "page", "")], tabs=restored,
+                              selected=restored[-1])
+
+        sess.windows.execute = execute
+        sess.desktop.execute = execute
+        run(sess, "go to example.com and read the heading")
+        assert sess.working.number == (4 if expect else None)
+        assert chrome.reads == ([] if expect is None else chrome.reads)
+
+
+def test_a_named_tab_is_not_pinned_or_written_before_the_switch(tmp_path):
+    """Second read #2: the window is pinned (and its title written) only once the named tab is in front; a tab
+    that is not found leaves nothing pinned and nothing read."""
+    app = Windows()
+    app.window(1, "Bank statement", page=[("AXStaticText", "balance 12,345", "")],
+               tabs=["Lo-fi beats - YouTube", "Bank statement"], selected="Bank statement")
+    sess, brain, logs = session(tmp_path, [], app)
+    run(sess, "switch to my YouTube tab and pause it")
+    assert "Bank statement" not in on_disk(tmp_path) and sess.working.number == 1
+    app2 = Windows(pid=43)
+    app2.window(1, "Bank statement", page=[("AXStaticText", "balance 12,345", "")],
+                tabs=["Mail", "Bank statement"], selected="Bank statement")
+    sess2, brain2, logs2 = session(tmp_path / "b", [], app2)
+    run(sess2, "switch to my YouTube tab and pause it")
+    assert sess2.working.withheld and app2.reads == [] and "Bank statement" not in on_disk(tmp_path / "b")
+
+
+def test_pointing_at_the_page_in_front_while_naming_another_app_adopts_the_page_not_his_document(tmp_path):
+    """Second read #3: "copy this page into TextEdit" with Chrome in front: the page is the working window; his
+    TextEdit document is not adopted."""
+    chrome = Windows()
+    chrome.window(1, "Recipe", page=[("AXStaticText", "Pancakes", "")], tabs=["Recipe"], selected="Recipe")
+    textedit = Windows(name="TextEdit", pid=9, browser=False)
+    textedit.window(5, "diary.txt", page=[("AXTextArea", "", "dear diary")], kind="document")
+    sess, brain, logs = multi_session(tmp_path, [], chrome, textedit)
+    run(sess, "copy this page into TextEdit")
+    assert (sess.working.pid, sess.working.number) == (42, 1) and textedit.reads == []
+
+
+def test_a_launched_app_that_cannot_give_a_place_is_not_read(tmp_path):
+    """Second read #4: Preview launched (not running) reopens his PDF; it asks, and nothing of Preview is read
+    by anything after (the skills' first read included)."""
+    chrome = _his_chrome()
+
+    def restore(app):
+        app.window(5, "tax return.pdf", page=[("AXStaticText", "income 99,000", "")], kind="document")
+
+    preview = Windows(name="Preview", pid=13, browser=False, running=False, on_launch=restore)
+    sess, brain, logs = multi_session(tmp_path, [], chrome, preview)
+    run(sess, "Open Preview and make a new document")
+    assert preview.reads == [] and chrome.reads == [] and sess.control.paused.is_set()
+
+
+def test_a_browser_read_without_its_tab_strip_is_withheld_while_he_has_tabs(tmp_path):
+    """Second read #5: a read cut short before the tab strip cannot say which tab is in front: not passed on."""
+    app = Windows()
+    app.window(1, "Reaction", page=[("AXButton", "Start", "")], tabs=["Bank", "Reaction"], selected="Reaction")
+    sess, brain, logs = session(tmp_path, [], app)
+    run(sess, "press Start on the reaction page")
+    assert sess.working.his_tabs
+    app.tab_elements = lambda number: []  # the strip is not in this read
+    assert sess.observer.observe(False, app.pid).elements == [] and sess.working.his_tab_in_front

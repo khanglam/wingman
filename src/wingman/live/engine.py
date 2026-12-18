@@ -213,6 +213,7 @@ class Engine(Inputs, FramesLoop, LooksLoop, TaskSession, WorkingWindowParts, Pla
         self._meant = None  # which window the task's request means (place.meant)
         self._front: tuple = (None, None)  # the app and window in front as he asked: what "this" points at
         self._window_asked = False  # it said it waits for a window: a resume now means the window in front
+        self._read_reused = False  # the look's read was the instant table's (older than the look's print)
         self._before_open: dict | None = None  # the windows and tabs before an open_app / open_url (_retarget)
         self.observer = PinnedObserver(observer, self.working) if desktop is not None else observer
         self.runner = runner
@@ -613,6 +614,8 @@ class Engine(Inputs, FramesLoop, LooksLoop, TaskSession, WorkingWindowParts, Pla
         self._want_full = False
         if self.target_pid is None:
             self._end_task("🛑 no window to work in")
+            return
+        if self.desktop is not None and self.working.withheld:  # no window settled: no frames of any
             return
         from wingman.perception import app_name_for
 

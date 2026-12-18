@@ -238,10 +238,11 @@ class PlaceParts:
             if number is None and m.kind == "named":
                 number = self._window_named(pid, m.names)
             if number is None and (m.kind == "front" or not m.app):
-                number = front_no if pid == front_pid else self._focused(pid)
+                if pid != front_pid and front_pid is not None:  # "this" is what he looks at, not the app named:
+                    pid = self.target_pid = front_pid           # that app gets its own place when it is opened
+                number = front_no
                 if m.kind == "named" and number is not None and self._is_browser(pid):
-                    self._adopt(number)  # his tab it names: switched to before anything is read
-                    self._withhold_window(pid)
+                    self._withhold_window(pid)  # his tab it names: switched to (and pinned) before anything is read
                     return lambda: self._to_named_tab(pid, number, m.names)
             if number is not None:
                 self._adopt(number)
@@ -329,7 +330,7 @@ class PlaceParts:
         if not succeeded(outcome) or not self.task_active:
             return
         pid, deadline = None, self.clock() + LAUNCH_WAIT_S
-        while pid is None and self.clock() < deadline:
+        while pid is None and self.clock() < deadline and not self.control.killed.is_set():
             pid = self._pid_for_app(app)
             if pid is None:
                 self.sleep(0.2)
@@ -337,6 +338,7 @@ class PlaceParts:
             self._ask_for_a_window(f"I opened {app}, but it did not start. Open it and say resume.", "launching")
             return
         self.target_pid = pid
+        self._withhold_window(pid)  # nothing of it is read until its own place is made
         numbers = self._windows_appearing(pid, deadline)
         self.working.start_windows[pid] = numbers  # shown at launch, not after an action of its own: his
         self._own_place_in(pid, launched=True)
@@ -345,7 +347,7 @@ class PlaceParts:
         """The app's window numbers once its first window shows and no more appear for SETTLE_WINDOWS_S (or the
         deadline passes)."""
         seen, quiet_from = set(), None
-        while self.clock() < deadline:
+        while self.clock() < deadline and not self.control.killed.is_set():
             try:
                 now = {w.number for w in self.desktop.windows(pid)}
             except Exception:  # noqa: BLE001
@@ -415,6 +417,8 @@ class PlaceParts:
         is waited for (R2c)."""
         from wingman.actions import Action
 
+        if pid is not None and not self._is_browser(pid):
+            pid = None
         if not url:  # a site named with no address: a new tab of the browser in front, or a new window
             if pid is not None:
                 self._own_place_in(pid)
@@ -423,12 +427,13 @@ class PlaceParts:
             return
         before = self._browsers_snapshot()
         outcome = self._run_own(Action("open_url", url=url), f"Opening {url} in a new tab", pid, "")
-        if pid is None:
-            pid = (self._pid_for_url(url) if self.background_only else None) or self._frontmost()[1]
-            if pid in (self.runner.host_pid, os.getpid()):
+        if pid is None:  # the browser that opens it (never whichever app is in front)
+            pid = self._pid_for_url(url)
+            if pid in (self.runner.host_pid, os.getpid()) or not self._is_browser(pid):
                 pid = None
         if pid is not None:
             self.target_pid = pid
+            self._withhold_window(pid)
         self._find_new_place(pid, before.get(pid) or {}, outcome, launched=pid not in before)
 
     def _place_snapshot(self, pid: int | None, only: int | None = None) -> dict:
@@ -455,6 +460,16 @@ class PlaceParts:
         try:
             windows = [w for w in self.desktop.windows(pid) if w.on_screen]
         except Exception:  # noqa: BLE001
+            return None
+        if "windows" not in before:  # nothing known from before (a browser launched by the address): only one
+            if len(windows) != 1 or not self._is_browser(pid):  # window holding one tab can be told to be the
+                return None                                      # task's; restored windows and tabs are his
+            try:
+                tabs = self.desktop.tabs(pid, windows[0].number) or []
+            except Exception:  # noqa: BLE001
+                tabs = []
+            if len(tabs) == 1 and tabs[0].selected:
+                return windows[0].number, (0, tabs[0].ref), []
             return None
         new = [w.number for w in windows if w.number not in before.get("windows", set())]
         if len(new) > 1:
@@ -486,7 +501,8 @@ class PlaceParts:
         found = None
         if pid is not None and succeeded(outcome):
             deadline = self.clock() + (LAUNCH_WAIT_S if launched else OWN_WAIT_S)
-            while found is None and self.clock() < deadline and self.task_active:
+            while (found is None and self.clock() < deadline and self.task_active
+                   and not self.control.killed.is_set()):
                 found = self._new_tab_or_window(pid, before)
                 if found is None:
                     self.sleep(0.1)
@@ -507,7 +523,7 @@ class PlaceParts:
         else:
             self.log(f"   (your {app} windows stay as they are: working in a new one)")
 
-    def _to_named_tab(self, pid: int, number: int, said) -> None:
+    def _to_named_tab(self, pid: int, number: int, said) -> None:  # pinned only once switched
         """His request names one of his tabs ("my YouTube tab"): it is selected (by the tab strip alone, nothing of
         a page read) and the task works there; not found, it says so and waits."""
         from wingman.actions import Action
@@ -535,7 +551,7 @@ class PlaceParts:
                 self._ask_for_a_window(f"I could not switch to that tab in {app}. Switch to it and say resume.",
                                        "which tab")
                 return
-        self._resolved_number = number
+        self._adopt(number)
         self._announce_target("the tab you named")
         self.working.task_tab = (i, tab.ref)
         self.working.his_tabs = [(j, t.ref) for j, t in enumerate(tabs) if j != i]
