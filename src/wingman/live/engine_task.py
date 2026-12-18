@@ -339,6 +339,14 @@ class TaskSession:
         away or is loading) is retried with backoff (1, 2, 4 s), after waiting for a local model server to come
         back; past settings.failure_retries a long task pauses with a plain message (resume carries on) and any
         other task ends as before."""
+        from wingman.live.spend import CapReached
+
+        if isinstance(e, CapReached):  # no hosted call was started: a hard cap, not a failure to retry
+            if self.task_active:
+                self._spend_pause(str(e))
+            else:
+                self._say_spend(str(e))
+            return
         self._fail_streak += 1
         self.detail(f"⚠️  {what} failed ({self._fail_streak}× in a row): {e}")
         if not self.task_active:
@@ -591,14 +599,18 @@ class TaskSession:
         message, self._ending = self._ending, None
         if message is None:
             return
-        self.events(ev.TaskEnd(outcome=_outcome(message), result=_result_text(message)))
-        self.record_event({"event": "task_end", "success": message.startswith("✅"), "message": message})
+        spent = self._task_spend_ended()  # its hosted spend by role and model, and the day's total
+        self.events(ev.TaskEnd(outcome=_outcome(message), result=_result_text(message), cost=spent["cost"],
+                               spend=tuple(spent["by"]), day_cost=spent["day"]))
+        self.record_event({"event": "task_end", "success": message.startswith("✅"), "message": message,
+                           "cost": spent["cost"], "spend": spent["by"], "day_cost": spent["day"]})
         self.skills.finish(message.startswith("✅"), message)
         if self.run_dir is not None and not self.pinned_log:
             write_attempts(self.run_dir)
         then, self._then = self._then, []
         for fn in then:
             fn()
+        self.skills.learner.submit("releasing models", self._release_models)  # after the task's learning
 
     def after_task_end(self, fn) -> None:
         """Run `fn` once the ended task's end has been settled (its run counted by skills.finish): at once if it has."""

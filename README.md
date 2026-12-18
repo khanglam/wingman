@@ -304,9 +304,18 @@ sent without a fresh read of the window to find them. Before the first call it c
 api.openai.com is inspected on this network (the certificate verifies only with a root installed on this Mac, not
 with the public roots) and refuses to start unless you allowed that host (`reactive_inspected_ok`). Every call is
 metered from the usage it returns at list price ($0.40 / $1.60 per million input / output tokens); the panel shows
-the running cost and rate per hour, `run.jsonl` the cost per task. Near `reactive_soft_per_hour` ($0.50) it keeps
-one request in flight, then asks less often; at `reactive_budget_per_hour` ($5.00 in any hour) it pauses with one
-plain line until you say resume.
+the running cost and rate per hour, `run.jsonl` the cost per task. Near `spend_soft_target` ($0.50 an hour) it keeps
+one request in flight, then asks less often; at a hard cap it pauses with one plain line until you say resume.
+
+Spend caps cover every model call that leaves the Mac, whatever makes it (the Reactive model, a hosted text brain,
+the advisor, the careful / coder / triage / checking roles, script writing, a Settings test): `spend_hourly_cap`
+($5.00 in any rolling hour), `spend_soft_target` ($0.50 an hour: the Reactive model slows and the advisor waits past
+it) and `spend_daily_cap` ($10.00 a calendar day, kept in `~/.wingman/spend.json` across restarts). They are in
+Settings ▸ Behaviour too; only you raise them. A call is priced from the usage the provider returns; a missing count
+is filled with a high estimate (never $0), and a model with no prices set is counted at $15 / $75 per million tokens,
+said once. Calls in flight are reserved against the caps, so parallel calls cannot overshoot. An unreadable
+`spend.json` counts as the cap reached; the line says how to start again. `wingman run` prints each task's hosted
+spend and the day's total.
 
 What it acts on is held to what its prompt offered, in code: "press" always presses the set key, "click X Y" (a
 point on a 0-1000 grid of the frame) only with the real-cursor switch on, nothing else. A key is pressed only while

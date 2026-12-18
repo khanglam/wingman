@@ -4,7 +4,7 @@
                the model list: Add model… (add_model_sheet.py), Edit…, Remove, Hide / Show
     API keys   Anthropic, OpenAI, OpenRouter, Ollama Cloud: a secure field, Save, Remove, where the key is
     Advisor    on/off, when to ask it, what it sees, and what leaves the Mac when it is used
-    Behaviour  ask before, cursor use, dry run, talk key, speak replies, marker, panel text size
+    Behaviour  ask before, cursor use, dry run, talk key, speak replies, marker, panel text size, spending caps
     Memory     where it is stored, the notebook per place with its strategy page (Reset), the numbers a long task
                tracks, lessons (Forget), saved skills (Forget)
     History    the last tasks, each with its detailed log
@@ -326,6 +326,11 @@ class SettingsWindow(NSObject):
         f.checkbox("Show the on-screen marker where it works", a.marker_on, "marker")
         f.popup("Panel text size", [("small", "Small"), ("medium", "Medium"), ("large", "Large")], pr.text_size,
                 "text_size")
+        f.section("Spending on hosted models")
+        for name in sm.SPEND_CHOICES:
+            current = float(getattr(a.settings, name))
+            f.popup(sm.SPEND_LABELS[name], sm.spend_options(name, current), f"{current:g}", name)
+        f.note(sm.spend_note(a.settings), lines=5)
         f.y += 14
         f.button("Quit Wingman", "quit", "quit:", X0)
 

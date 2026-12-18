@@ -153,7 +153,10 @@ class RequestBrain:
         try:
             event = self.decide(obs)
         except Exception as e:  # noqa: BLE001 - reported as an event, the engine decides what to do
-            event = BrainEvent("say", obs, error=f"{type(e).__name__}: {e}", decided=time.monotonic())
+            from wingman.live.spend import CapReached
+
+            event = BrainEvent("say", obs, error=f"{type(e).__name__}: {e}", decided=time.monotonic(),
+                               halt="spend cap" if isinstance(e, CapReached) else "")
         finally:
             with self._lock:
                 self._busy -= 1
@@ -292,4 +295,7 @@ def _add_usage(client, first) -> None:
 def make_brain(profile: ModelProfile) -> ClientBrain:
     from wingman.models import make_client
 
-    return ClientBrain(make_client(profile))
+    client = make_client(profile)
+    client.role = "text brain"        # its hosted calls in the spend ledger
+    client.says_own_errors = True     # a refused key or a failing model ends or pauses the task in its own line
+    return ClientBrain(client)

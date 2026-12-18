@@ -526,6 +526,9 @@ def test_an_added_model_is_the_advisor_with_its_own_provider_key_and_thinking(mo
         url, auth, payload = seen[0]
         assert url == "https://openrouter.ai/api/v1/chat/completions" and auth == "Bearer test-key-B2"
         assert payload["reasoning_effort"] == "low" and payload["messages"][1]["content"][-1]["type"] == "image_url"
+        from wingman.live import spend
+
+        spend.use(spend.Spend())  # that call (no usage back, no prices set) counted past the soft target
         advisor = adv.Advisor(s, prefs=lambda: Prefs(advisor_model="nemotron-vl"))
         assert advisor.choice().profile.model == "nvidia/nemotron-3.5-super-vl:free"
         assert adv.profile_for("openai:gpt-6.3-astra", s).model == "gpt-6.3-astra"  # older choices still load

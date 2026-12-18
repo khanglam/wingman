@@ -2253,3 +2253,20 @@ def test_k1_and_k6_reach_no_file_log_or_prompt(tmp_path, scenario):
 
     out, base = run(tmp_path / "a", text), run(tmp_path / "b", "~~~~~~~~~~~~~~~~~")
     assert not {g for g in grams(text) if g.strip() and g in out and g not in grams(base)}
+
+
+def test_a_watch_me_task_ends_with_its_hosted_spend(tmp_path):
+    """Its read-back may use a hosted model: its TaskEnd carries the task's spend, as any task's end does."""
+    sess, brain, logs, probe, _, _ = watched(tmp_path)
+    seen = []
+    sess.events.sink = seen.append
+    spent = {"cost": 0.02, "by": [{"role": "read-back", "model": "gpt-x", "cost": 0.02, "calls": 1,
+                                   "estimated": False}], "day": 1.6}
+    sess._task_spend_ended = lambda: spent
+    sess.submit_text("watch me")
+    sess.tick(0)
+    show_navigation(sess, probe)
+    sess.submit_text("done")
+    run_until_idle(sess)
+    end = next(e for e in seen if e.kind == "task_end")
+    assert (end.cost, end.spend, end.day_cost) == (0.02, tuple(spent["by"]), 1.6)

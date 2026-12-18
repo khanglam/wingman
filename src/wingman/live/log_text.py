@@ -12,6 +12,8 @@ every row the panel folded away. run.jsonl stays the machine record.
     12:03:08.000  💬 you typed (correction): use the English one
     12:03:09.400  ✓ done: the Voyager 1 article is open.
                     learned: ...
+                    $ $0.18 this task · $1.42 of $10.00 today
+                    hosted: Result check gpt-4.1-mini $0.180 ×3
 
 Renderers fans one event out to every renderer; a renderer that raises never stops the agent or the other renderers.
 """
@@ -23,7 +25,8 @@ import time
 from pathlib import Path
 from typing import Callable
 
-from wingman.live.face import ENDING_MARKS, role_words
+from wingman.live import spend
+from wingman.live.face import ENDING_MARKS, budget_words, cost_words, role_words
 from wingman.live.words import imperative, money, past, reason, where_words
 
 INDENT = " " * 16   # under the time stamp ("12:03:04.120  ")
@@ -58,8 +61,9 @@ def _block(text: str) -> str:
     return str(text).strip()  # render() indents every line after the first
 
 
-def lines_of(ev) -> list[str]:
-    """The lines an event writes (none for one the log has nothing to say about)."""
+def lines_of(ev, daily_cap: float | None = None) -> list[str]:
+    """The lines an event writes (none for one the log has nothing to say about). daily_cap: the last Budget's, for
+    a task's cost line."""
     kind = ev.kind
     if kind == "task_start":
         where = " · ".join(x for x in (ev.app, ev.site or ev.window) if x)
@@ -118,17 +122,30 @@ def lines_of(ev) -> list[str]:
         words = {"start": "watching you", "end": f"watched you: {ev.steps} steps", "cancelled": "stopped watching",
                  "understood": f"understood: {_one(ev.readback)}"}
         return [f"👀 {words.get(ev.stage, ev.stage)}"]
+    if kind == "budget":
+        words = budget_words(ev)
+        if words is None:
+            return [f"$ spend under the caps again: {money(float(ev.hour))} in the last hour · "
+                    f"{money(float(ev.day))} of {money(float(ev.daily_cap))} today"]
+        return [f"$ {''.join(words)}"]
     if kind == "task_end":
         mark = ENDING_MARKS.get(ev.outcome, "✓")
-        return [f"{mark} {ev.outcome.replace('_', ' ')}: {_one(ev.result)}"] + [f"learned: {_one(x)}" for x in ev.learned]
+        out = [f"{mark} {ev.outcome.replace('_', ' ')}: {_one(ev.result)}"] + [f"learned: {_one(x)}" for x in ev.learned]
+        if ev.spend or float(ev.cost or 0.0) > 0:  # a local-only task: no cost line, as in the panel
+            out.append(f"$ {cost_words(float(ev.cost or 0.0), float(ev.day_cost or 0.0), daily_cap)}")
+            out.append("hosted: " + ", ".join(
+                f"{role_words(b.get('role', ''))} {b.get('model', '')} {spend.money(float(b.get('cost') or 0.0))}"
+                + (f" ×{b['calls']}" if int(b.get("calls") or 0) > 1 else "")
+                + (" (estimated)" if b.get("estimated") else "") for b in ev.spend))
+        return out
     if kind == "learned":
         return [f"learned: {_one(x)}" for x in ev.lines]
     return []
 
 
-def render(ev) -> str:
+def render(ev, daily_cap: float | None = None) -> str:
     """The event's block in agent.log, timestamped ("" when it writes nothing)."""
-    lines = lines_of(ev)
+    lines = lines_of(ev, daily_cap)
     if not lines:
         return ""
     ts = ev.ts or time.time()
@@ -146,6 +163,8 @@ class LogFile:
         self.echo = echo          # the terminal (`wingman run`): the same text
         self._lock = threading.Lock()
         self._task = None         # the task the folder belongs to
+        self._budget = ("ok", "")  # the last Budget's state and cap: a budget line only on a change
+        self._daily_cap: float | None = None
 
     def __call__(self, ev) -> None:
         if ev.kind == "run_dir":
@@ -153,7 +172,12 @@ class LogFile:
             self._task = ev.task
         elif ev.kind == "task_start" and self._task is not None and ev.task != self._task:
             self.path = None  # no folder for this task (it could not be made): never the last task's log
-        text = render(ev)
+        elif ev.kind == "budget":  # written when where spend stands changes, as the panel's line does
+            self._daily_cap = float(ev.daily_cap)
+            state, self._budget = self._budget, (ev.state, ev.cap)
+            if self._budget == state:
+                return
+        text = render(ev, self._daily_cap)
         if not text:
             return
         if self.echo is not None:

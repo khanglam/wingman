@@ -275,11 +275,12 @@ def test_spend_is_metered_at_list_price_and_the_hard_cap_pauses_with_one_line():
     cost = sp.charge(Usage(input_tokens=1_000_000, output_tokens=1_000_000))
     assert cost == pytest.approx(0.40 + 1.60)
     brain = cloud_brain()
-    e, app, logs, records = engine(brain, knobs=Knobs(fps=100, max_hz=100, budget_per_hour=0.0001))
+    e, app, logs, records = engine(brain, knobs=Knobs(fps=100, max_hz=100))
+    e.spend.set_caps(hourly=0.0008, soft=0.0001, daily=10)  # room for a few calls past one reserve (0.0006)
     why = run_until(e, 50, app=app)
     assert why == "budget"
-    assert sum("Paused: the reactive model reached its limit" in line for line in logs) == 1
-    assert e.spend.last_hour() < 0.0001 + 5 * e.spend.mean_call()
+    assert sum("Paused: hosted models reached the hourly cap" in line for line in logs) == 1
+    assert e.spend.last_hour() <= 0.0008
     end = [r for r in records if r.get("stage") == "end"][0]
     assert end["cost"] > 0 and end["calls"] >= 1
 
@@ -287,13 +288,14 @@ def test_spend_is_metered_at_list_price_and_the_hard_cap_pauses_with_one_line():
 def test_near_the_soft_target_it_lowers_overlap_then_the_rate():
     brain = cloud_brain()
     brain.max_inflight = 3
-    e, app, logs, _ = engine(brain, knobs=Knobs(overlap=3, soft_per_hour=0.01, max_hz=8))
+    e, app, logs, _ = engine(brain, knobs=Knobs(overlap=3, max_hz=8))
+    e.spend.set_caps(hourly=5, soft=0.01, daily=10)
     from wingman.live.engine import _TaskState
 
     st = _TaskState("g", 1, "a", time.monotonic())
     st.last_action = time.monotonic()
     assert e.overlap(st) == 3
-    e.spend.charge(Usage(input_tokens=2000, output_tokens=0))  # $0.0008 in a few seconds: far above $0.01/h
+    e.spend.charge(Usage(input_tokens=2000, output_tokens=0), profile=brain.profile)  # $0.0008 in seconds: >> $0.01/h
     assert e.overlap(st) == 1
     st.diff = FrameDiff()
     assert e.max_hz(st) < 8
@@ -1114,7 +1116,8 @@ def _cloud_run(window, focused, frame=lambda pid: (100, 50, 200, 120), title="Re
     """A cloud brain's run on frames of `window`, the reader reading the focused window `focused()`; `switch(t)`
     changes things `t` seconds in. Returns the brain."""
     brain = cloud_brain()
-    e, app, logs, _ = engine(brain, knobs=Knobs(fps=100, max_hz=100, soft_per_hour=1000, budget_per_hour=1000))
+    e, app, logs, _ = engine(brain, knobs=Knobs(fps=100, max_hz=100))
+    e.spend.set_caps(hourly=1000, soft=1000, daily=1000)
     frames = NamedFrames(window, app=app)
     e.frames_for = lambda pid, title, fps: frames
     e.key_window = lambda pid: focused(frames)

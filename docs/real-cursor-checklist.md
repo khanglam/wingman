@@ -12,7 +12,7 @@ enforces, so it is no longer something the operator has to make sure of.
    else works". If cursor use is "Never", that wins and nothing is clicked.
 3. **A small action cap:** `reactive_max_actions` set to something small (for example 20), not 0.
 4. **One request in flight:** `reactive_overlap = 1`.
-5. **For a cloud model, a low hourly budget:** `reactive_budget_per_hour` well under the $5 default (for example 0.50).
+5. **For a cloud model, a low hourly budget:** `spend_hourly_cap` well under the $5 default (for example 0.50).
 6. **For a local model, downloaded first,** so the first decision is not slowed by loading it.
 7. **Exactly one browser window, with one tab.** Keys are matched to the watched window by window number and its
    page by title (see below). If Accessibility gives no number, the title alone decides (said once in the log), and

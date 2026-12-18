@@ -207,7 +207,7 @@ def main() -> int:
     if args.max_hz is not None:
         s.reactive_max_hz = args.max_hz
     if args.soft is not None:
-        s.reactive_soft_per_hour = args.soft
+        s.spend_soft_target = args.soft
     s.home = Path(tempfile.mkdtemp(prefix="wingman-fast-bench-home-"))  # nothing of his memory is read or written
     s.validate()
     server = TaskServer().start()
@@ -221,7 +221,7 @@ def main() -> int:
                     "--no-first-run", "--no-default-browser-check", "--disable-sync", "--new-window",
                     f"--window-position={x},{y}", f"--window-size={W},{H}", url], check=True)
     pid = chrome_pid(profile)
-    result: dict = {"max_hz": s.reactive_max_hz, "soft": s.reactive_soft_per_hour, "goal": args.goal, "brain": args.brain, "trials_asked": args.trials, "overlap": args.overlap, "gating": args.gating,
+    result: dict = {"max_hz": s.reactive_max_hz, "soft": s.spend_soft_target, "goal": args.goal, "brain": args.brain, "trials_asked": args.trials, "overlap": args.overlap, "gating": args.gating,
                     "fps": args.fps, "display": display}
     cpu0 = resource.getrusage(resource.RUSAGE_SELF)
     load_log: list = []

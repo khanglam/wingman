@@ -195,6 +195,7 @@ class HeadlessAgent:
             "success": bool(score.get("success", False)), "timed_out": timed_out, "stopped": stopped,
             "seconds": score.get("seconds", round(self.clock() - started, 2)), "models": score.get("models", {}),
             "dropped_actions": dropped, "dropped_presses": sum(dropped.get("key", {}).values()),
+            "spend": dict(getattr(sess, "last_spend", None) or {}),  # the task's hosted spend (live/spend.py)
         }
 
     def close(self) -> None:

@@ -3,7 +3,7 @@
 no menu-bar item or marker, no input is sent and no model is called. Each image is scaled down to the panel's size in
 points.
 
-    uv run python scripts/render_panel.py [OUT_DIR]      # default: docs/panel
+    uv run python scripts/render_panel.py [OUT_DIR] [SCENE ...]   # default: docs/panel, every scene
 """
 
 from __future__ import annotations
@@ -228,11 +228,36 @@ def second_task():
     return 33, first + second
 
 
+def paused_daily_cap():
+    """A cloud Reactive model's task paused at today's spend cap: the cost line and the cap's one line."""
+    line = ("⏸  Paused: hosted models reached today's cap ($10.00: $10.02 spent today). Wait until midnight, raise "
+            "the cap in Settings ▸ Behaviour, or carry on with a local model and say resume.")
+
+    def budget(s, state="ok", day=9.4, task_cost=0.0, hour=0.8, cap="", said=""):
+        return e.Budget(hour=hour, day=day, per_hour=0.42, hourly_cap=5.0, soft_target=0.5, daily_cap=10.0,
+                        state=state, cap=cap, line=said, task_cost=task_cost, **at(s))
+
+    return 70, [
+        e.Model(role="reactive model", name="gpt-4.1-mini", where="cloud", **at(0)), budget(0),
+        e.TaskStart(request="Keep fighting in the forest and level up until I stop you", app="Game", window="Forest",
+                    **at(0)),
+        e.RunDir(path="/tmp/wingman-run", **at(0)),
+        *act(1, "Pressing space", 2, model="gpt-4.1-mini"),
+        *act(2, "Pressing space", 4, model="gpt-4.1-mini"),
+        *act(3, "Clicking “Potion”", 6, model="gpt-4.1-mini"),
+        budget(30, day=9.86, task_cost=0.46),
+        *act(4, "Pressing space", 50, model="gpt-4.1-mini"),
+        budget(60, state="paused", day=10.02, task_cost=0.62, cap="daily", said=line),
+        e.Status(state="paused", detail="a spend cap is reached", **at(60)),
+    ]
+
+
 SCENES = {"01-idle": lambda: (0, []), "02-working": working, "03-stuck-advisor": stuck, "04-asks-you": asks_you,
           "05-confirm": confirm, "06-done-calculator": lambda: calculator("done"),
           "07-done-calculator-evidence-open": lambda: calculator("done"), "08-answered": answered,
           "09-stopped": lambda: calculator("stopped"), "10-failed": failure, "11-human-check": human_check,
-          "12-demonstration": demonstration, "13-second-task": second_task, "14-long-task-detached": long_task}
+          "12-demonstration": demonstration, "13-second-task": second_task, "14-long-task-detached": long_task,
+          "15-paused-daily-cap": paused_daily_cap}
 LIGHT_TOO = {"02-working", "06-done-calculator", "10-failed"}  # the rest in dark only, to keep the folder small
 
 
@@ -260,11 +285,13 @@ def downscale(path: Path, width: int) -> None:
     subprocess.run(["sips", "--resampleWidth", str(width), str(path)], check=True, capture_output=True)
 
 
-def main(out: Path) -> list[Path]:
+def main(out: Path, only: list[str] | None = None) -> list[Path]:
     NSApplication.sharedApplication().setActivationPolicy_(2)  # prohibited: nothing in the Dock or the menu bar
     out.mkdir(parents=True, exist_ok=True)
     written = []
     for name, scene in SCENES.items():
+        if only and name not in only:
+            continue
         now, evs = scene()
         for dark in (True, False) if name in LIGHT_TOO else (True,):
             p = panel(dark, now, live_rows=16 if "long" in name else None)
@@ -287,5 +314,5 @@ def main(out: Path) -> list[Path]:
 
 
 if __name__ == "__main__":
-    for path in main(Path(sys.argv[1] if len(sys.argv) > 1 else "docs/panel")):
+    for path in main(Path(sys.argv[1] if len(sys.argv) > 1 else "docs/panel"), sys.argv[2:]):
         print(path)

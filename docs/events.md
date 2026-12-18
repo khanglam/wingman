@@ -14,7 +14,7 @@ element ids or JSON meant for a person, except `Call.conclusion` (an acting mode
 | kind | fields | when |
 |---|---|---|
 | `task_start` | request, app, window, site | a request became a task (site: a page's host, `*.ext`, or "") |
-| `task_end` | outcome, result, learned | outcome: `done` · `answered` · `already_done` · `failed` · `stopped` · `waiting` · `dry_run`; result: one sentence, untruncated; learned: lines (may be empty) |
+| `task_end` | outcome, result, learned, cost, spend, day_cost | outcome: `done` · `answered` · `already_done` · `failed` · `stopped` · `waiting` · `dry_run`; result: one sentence, untruncated; learned: lines (may be empty); cost: the task's hosted spend (USD, list prices; 0 for a local-only task); spend: the same by role and model, items `{role, model, cost, calls, estimated}` (estimated: calls whose usage came back incomplete, filled with a high estimate); day_cost: today's hosted spend after it |
 | `learned` | lines | background learning finished for the last task (skills saved, lessons kept) |
 | `status` | state, detail | idle · listening · thinking · loading · acting · watching · waiting · confirm · paused · error · done · stopped · observing |
 | `target` | app, window, pid, why | the window a task works in: set, changed (it opened an app or a page), re-established after a take-over or resume |
@@ -24,6 +24,7 @@ element ids or JSON meant for a person, except `Call.conclusion` (an acting mode
 | `call` | id, role, model, cloud, seconds, conclusion, reasoning, first_token_s, error | every model call, finished, the acting model's too. role: `text brain`, `reactive model`, `triage`, `checking`, `careful`, `coder`, `deep coder`, `advisor`, `read-back` (a demonstration's wording of what you showed). cloud: what it was sent left the Mac. seconds: measured. reasoning: the thinking it returned, or `None` |
 | `thought` | text, now, next, complete, model | the working model's check line as written: now (what the screen shows vs the request) and next (the rest of its plan). complete is its claim; `task_end` says whether the check agreed |
 | `spend` | model, cost, per_hour | a cloud model's running cost (USD, list prices) and rate |
+| `budget` | hour, day, per_hour, hourly_cap, soft_target, daily_cap, state, cap, line, task_cost | spend on every hosted call against the caps (`live/spend.py`): spent in the last hour and today, the current task's spend so far (task_cost), the rate (the last minute as dollars an hour), the caps. state: `ok` · `throttled` (at the soft target: fewer Reactive requests, the advisor waits) · `paused` (cap: `hourly` · `daily` · `ledger`, the spend record unreadable; line: the plain line said). With every `model` event, on a change of state, and at most every 2 s while calls are charged |
 | `action_start` | id, said, tool, target, point, model, by | a tool call about to run. said: present tense, the target by its visible name ("Clicking “Start”"); tool: the action kind; target: plain words; point: screen point for the marker; by: `text brain`, `reactive model`, `instant`, `skill` |
 | `action_end` | id, said, ok, cause, outcome, lane, method, real_cursor, model, seconds, point | its result, paired by id. cause: why not, plain ("" when ok); lane: `background` / `foreground`; real_cursor: it used your cursor or keyboard |
 | `say` | text, asking | Wingman to you; asking: it waits for your answer |
@@ -39,6 +40,8 @@ Rules the engine keeps:
 - `model` before the first `call` or action of a task; again on a switch, with the reason.
 - `call` for every model call the engine or the Planner side (`live/skill_driver.py` today) makes; the cloud flag
   is computed once per model from its profile (a localhost server counts as local).
+- A hard cap's line is said once per task (again after you say resume), however its amounts move; `budget` carries
+  the state for the panel to show, `task_end` the task's own share.
 - Records from parts that do not publish yet (long-task checkpoints, demonstrations, the ladder's advice) are
   turned into events by `events.from_legacy` as they are recorded.
 

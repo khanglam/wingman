@@ -19,6 +19,7 @@ from wingman.config import CURSOR_USE as CURSOR_CHOICES  # my cursor and keyboar
 RETIRED_PREFS = {"ui": "the slim pill interface", "show_transcript": "the pill's transcript"}
 ADVISOR_WHEN = ("auto", "ask", "never")
 ADVISOR_VIEW = ("screen", "window")
+SPEND_PREFS = ("spend_hourly_cap", "spend_soft_target", "spend_daily_cap")
 TEXT_SIZES = ("small", "medium", "large")      # the panel's text (Settings ▸ Behaviour)
 
 
@@ -45,6 +46,10 @@ class Prefs:
     advisor_model: str = ""              # "provider:model" (or a bare provider id = its default); "" = none
     advisor_when: str = "auto"           # "auto" (when stuck) | "ask" (ask me first) | "never"
     advisor_view: str = "screen"         # "screen" (whole screen) | "window" (only the window being worked in)
+    # Spend caps in USD (config.Settings spend_*; live/spend.py); None: the config file's.
+    spend_hourly_cap: float | None = None
+    spend_soft_target: float | None = None
+    spend_daily_cap: float | None = None
     text_size: str = "medium"            # the panel's text: small | medium | large
     panel_detached: bool = False         # the panel floats on its own instead of hanging from the menu-bar item
     panel_frame: list | None = None      # the detached panel's [x, y, width, height] (screen points, bottom-left)
@@ -97,6 +102,13 @@ class Prefs:
             prefs.advisor_when = cls.advisor_when
         if prefs.advisor_view not in ADVISOR_VIEW:
             prefs.advisor_view = cls.advisor_view
+        for name in SPEND_PREFS:  # a cap that is not an amount of dollars: the config file's, said once
+            v = getattr(prefs, name)
+            if v is not None and (isinstance(v, bool) or not isinstance(v, (int, float)) or not v >= 0
+                                  or v == float("inf")):
+                prefs.notes.append(f"prefs.json: {name} = {v!r} is not an amount of dollars; the config file's is "
+                                   "used")
+                setattr(prefs, name, None)
         if prefs.text_size not in TEXT_SIZES:
             prefs.text_size = cls.text_size
         prefs.panel_detached = bool(prefs.panel_detached)
@@ -162,6 +174,9 @@ def user_settings(config_path: Path | None = None):
     if prefs.notes:
         prefs.save(s.home)
     notes += apply_role_prefs(s, prefs)
+    for name in SPEND_PREFS:  # the caps set in Settings
+        if getattr(prefs, name) is not None:
+            setattr(s, name, float(getattr(prefs, name)))
     s.validate()
     return s, prefs, notes
 
