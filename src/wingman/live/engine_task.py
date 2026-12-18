@@ -18,6 +18,10 @@ from wingman.perception import TEXT_INPUT_ROLES, Element, Observation, resize_to
 from wingman.runs import run_dir, write_attempts
 
 
+RERUN = ("To run it without a question, name the app in the request (“in TextEdit, …”), or run wingman run in a "
+         "terminal so you can answer.")
+
+
 class TaskSession:
     """Engine methods for the session around one task's loop."""
 
@@ -112,6 +116,9 @@ class TaskSession:
         answered in time (a "not now": never remembered, place._app_choice). asks_him: whether a person answers it
         (the panel, a dialog), not a harness or a test that says yes by itself."""
         def confirm(description: str, reason: str) -> bool | None:
+            if not self.can_ask:  # `wingman run` with no terminal: no dialog; the task ends with the question
+                self._unanswerable(description)
+                return None
             self.events(ev.Confirm(question=description, reason=reason))
             answer = ask(description, reason)
             ok = None if answer is None else bool(answer)
@@ -119,6 +126,15 @@ class TaskSession:
             return ok
         confirm.asks_him = getattr(ask, "asks_him", False)
         return confirm
+
+    def _unanswerable(self, question: str) -> None:
+        """A question nobody can answer (`wingman run` with no terminal): the task ends at once with the question as
+        its ending and one line on how to run it so it needs none (the command exits 2)."""
+        if not self.task_active:
+            return
+        self.unanswered = True
+        self._end_task(f"🛑 {question}")
+        self.log(f"   {RERUN}")
 
     def _human_check(self, line: str) -> None:
         """The runner met a human-verification check: the task ends with its line (never as if you pressed Esc)."""
@@ -188,7 +204,7 @@ class TaskSession:
                 if launched:  # the windows it shows at launch, not after an action of the task's: his
                     self.working.start_windows[pid] = self._windows_appearing(pid, self.clock() + 10.0)
                 self._withhold_window(pid)
-                self._own_place_in(pid)
+                self._own_place_in(pid, making=self._meant is not None and self._meant.creates)
                 return
         elif action.kind == "open_url":
             # the process and window seen showing the page (browsers.open_in); never a guess from the app's name

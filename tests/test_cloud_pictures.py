@@ -67,7 +67,7 @@ def test_its_own_new_browser_window_shows_nothing_until_its_page_loads(tmp_path)
     chrome.window(1, "Inbox - Gmail", page=[("AXStaticText", "Your bank statement", "")], tabs=["Inbox - Gmail"],
                   selected="Inbox - Gmail")
     sess, brain, logs = session(tmp_path, [], chrome)
-    run(sess, "open Chrome and search for cats")
+    run(sess, "open Chrome in a new window and search for cats")
     assert sess.working.number == 2 and 2 in sess.working.made
     chrome.wins[2]["els"] = [Element(0, "AXLink", "his most visited: bank.example", "", 20, 40, 120, 20)]
     read = sess.observer.observe(False, chrome.pid)
@@ -145,7 +145,7 @@ def test_a_cloud_reactive_frame_of_its_new_window_waits_for_its_own_page(tmp_pat
     chrome.window(1, "Inbox - Gmail", page=[("AXStaticText", "mail", "")], tabs=["Inbox - Gmail"],
                   selected="Inbox - Gmail")
     sess, brain, logs = session(tmp_path, [], chrome)
-    run(sess, "open Chrome and search for cats")
+    run(sess, "open Chrome in a new window and search for cats")
     assert 2 in sess.working.made and 2 not in sess.working.loaded
     st, shot = _frame_state(sess, chrome)
     assert sess._cloud_shot(st, shot) is None

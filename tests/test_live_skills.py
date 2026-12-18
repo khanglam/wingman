@@ -340,7 +340,7 @@ def test_the_stop_button_ends_a_running_skill_and_the_task(tmp_path):
     sess.submit_text("count")
     run_until_idle(sess)
     sess.tick(0)  # the session loop sees Esc Esc / stop on its next turn
-    assert count["n"] == 3 and not sess.task_active and any("Esc" in l for l in logs)
+    assert count["n"] == 3 and not sess.task_active and any("you pressed Stop" in l for l in logs)
     assert scores(tmp_path)[0]["success"] is False
 
 

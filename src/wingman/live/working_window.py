@@ -79,6 +79,15 @@ class MacDesktop:
                                   (b["X"], b["Y"], b["Width"], b["Height"]), bool(info.get("kCGWindowIsOnscreen"))))
         return out
 
+    def apps_in_front(self) -> list[int]:
+        """The processes with a normal window on screen, frontmost window first (Quartz lists front to back)."""
+        import Quartz
+
+        infos = Quartz.CGWindowListCopyWindowInfo(
+            Quartz.kCGWindowListOptionOnScreenOnly | Quartz.kCGWindowListExcludeDesktopElements, Quartz.kCGNullWindowID)
+        pids = [int(i["kCGWindowOwnerPID"]) for i in infos or [] if i.get("kCGWindowLayer") == 0]
+        return list(dict.fromkeys(pids))
+
     def focused(self, pid: int) -> int | None:
         from ApplicationServices import AXUIElementCreateApplication
 

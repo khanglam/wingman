@@ -220,6 +220,9 @@ class Desk:
         w = self.app.wins[number]  # KeyError (a LookupError) when it is not open: cannot be told
         return w["role"], w["parent"]
 
+    def apps_in_front(self):
+        return [self.app.pid] if self.app.running and self.app.wins else []
+
     def bundle(self, pid):
         return self.app.bundle
 
@@ -892,41 +895,41 @@ from wingman.live.place import meant  # noqa: E402
 RUNNING = ["Google Chrome", "TextEdit", "Calculator"]
 INSTALLED = ["Weather", "Notes", "Pages", "Preview", "Mail", "Safari", "Google Chrome", "TextEdit", "Calculator"]
 
-# (request, kind, app, names): R2's table
+# (request, kind, app, names): where.meant's rules; names route nothing and exempt nothing
 MEANT = [
-    ("scroll down", "front", "", ()),
-    ("add a line to this document", "front", "", ()),
-    ("summarise this page", "front", "", ()),
-    ("what does it say here?", "front", "", ()),
-    ("fill in the form on the current page", "front", "", ()),
-    ("In TextEdit, add a line to this document", "front", "TextEdit", ()),
-    ("type this text: hello", "front", "", ()),                 # "this text" before a colon: what to type (G5b)
-    ("write this note: buy milk", "ask", "", ()),
-    ("put this one at the top", "front", "", ()),               # makes nothing, names no app (G5b)
-    ("type 'this page is great' in the box", "front", "", ()),  # quoted: what to type
-    ("reply to this email saying I agree with this page", "front", "", ()),
-    ("open a new tab", "front", "", ()),                        # "new" is never a name
-    ("go to the next page of the article", "front", "", ()),    # nor "next"
-    ("look up the weather", "front", "", ()),                   # an installed app only as its name is written
-    ("check the weather", "front", "", ()),
-    ("make a new note saying hi", "ask", "", ()),               # D1: making, no app: asked
-    ("Open TextEdit and write a two-line note saying hello from Wingman.", "own", "TextEdit", ()),
-    ("Open TextEdit and write a note about this weekend", "own", "TextEdit", ()),  # "this weekend": no window noun
-    ("Open TextEdit and write this note: buy milk", "own", "TextEdit", ()),   # "this note:" is what to write
-    ("Open TextEdit and write a note saying add it to this document", "own", "TextEdit", ()),
-    ("In Calculator, work out 2 plus 2", "own", "Calculator", ()),
-    ("open Weather", "own", "Weather", ()),
-    ("Open Pages and write a letter", "own", "Pages", ()),
-    ("open Chrome and search for cats", "own", "Google Chrome", ()),
-    ("go to example.com and find the price", "url", "", ()),
-    ("play lo-fi on YouTube", "url", "", ()),
-    ("open https://news.ycombinator.com in this tab", "front", "", ()),
-    ("switch to my YouTube tab and pause it", "named", "", ("YouTube",)),
-    ("press Start on the reaction page", "named", "", ("reaction",)),
-    ('press Start in the "Reaction" window', "named", "", ("Reaction",)),
-    ("In TextEdit, in my notes.txt, add a line saying hi", "named", "TextEdit", ("notes.txt",)),
-    ("open the budget.xlsx file", "named", "", ("budget.xlsx",)),
-    ("search for 'my YouTube tab'", "front", "", ()),           # a quote searched for is not a name
+    ('scroll down', 'front', '', ()),
+    ('add a line to this document', 'front', '', ()),
+    ('summarise this page', 'front', '', ()),
+    ('what does it say here?', 'front', '', ()),
+    ('fill in the form on the current page', 'front', '', ()),
+    ('In TextEdit, add a line to this document', 'app', 'TextEdit', ()),
+    ('type this text: hello', 'front', '', ()),
+    ('write this note: buy milk', 'front', '', ()),
+    ('put this one at the top', 'front', '', ()),
+    ("type 'this page is great' in the box", 'front', '', ()),
+    ('reply to this email saying I agree with this page', 'front', '', ()),
+    ('open a new tab', 'front', '', ()),
+    ('go to the next page of the article', 'front', '', ()),
+    ('look up the weather', 'front', '', ()),
+    ('check the weather', 'front', '', ()),
+    ('make a new note saying hi', 'new', 'Notes', ()),
+    ('Open TextEdit and write a two-line note saying hello from Wingman.', 'new', 'TextEdit', ()),
+    ('Open TextEdit and write a note about this weekend', 'new', 'TextEdit', ()),
+    ('Open TextEdit and write this note: buy milk', 'new', 'TextEdit', ()),
+    ('Open TextEdit and write a note saying add it to this document', 'new', 'TextEdit', ()),
+    ('In Calculator, work out 2 plus 2', 'app', 'Calculator', ()),
+    ('open Weather', 'app', 'Weather', ()),
+    ('Open Pages and write a letter', 'new', 'Pages', ()),
+    ('open Chrome and search for cats', 'app', 'Google Chrome', ()),
+    ('go to example.com and find the price', 'url', '', ()),
+    ('play lo-fi on YouTube', 'url', '', ()),
+    ('open https://news.ycombinator.com in this tab', 'url', '', ()),
+    ('switch to my YouTube tab and pause it', 'front', '', ('YouTube',)),
+    ('press Start on the reaction page', 'front', '', ('reaction',)),
+    ('press Start in the "Reaction" window', 'front', '', ('Reaction',)),
+    ('In TextEdit, in my notes.txt, add a line saying hi', 'app', 'TextEdit', ('notes.txt',)),
+    ('open the budget.xlsx file', 'front', '', ('budget.xlsx',)),
+    ("search for 'my YouTube tab'", 'front', '', ()),
 ]
 
 
@@ -938,7 +941,7 @@ def test_which_window_a_request_means(request_, kind, app, said):
 
 def test_a_web_address_is_taken_whole_and_in_this_tab_is_noticed():
     assert meant("go to example.com/pricing.", RUNNING).url == "https://example.com/pricing"
-    assert meant("open https://news.ycombinator.com in this tab", RUNNING).this_tab is True
+    assert meant("open https://news.ycombinator.com in this tab", RUNNING).kind == "url"  # its own window
 
 
 class Apps:
@@ -973,6 +976,9 @@ class Apps:
 
     def raise_window(self, pid, title):
         return True
+
+    def apps_in_front(self):  # the first app given is in front, then the others in order
+        return [a.pid for a in self.apps.values() if a.running and a.wins]
 
     def __getattr__(self, name):  # the desktop's methods, by the pid they are given
         if name in ("windows", "focused", "capture", "content", "off_screen", "bundle", "tabs", "new_item_keys", "role"):
@@ -1066,7 +1072,7 @@ def test_a_page_that_lands_in_another_window_is_not_followed(tmp_path):
     chrome = _his_chrome()
     chrome.opens_tab = True
     sess, brain, logs = multi_session(tmp_path, [], chrome)
-    run(sess, "open Chrome and search for cats")
+    run(sess, "open Chrome in a new window and search for cats")
     assert sess.working.number == 2
     sess.task_active = True
     sess.skills._task()
@@ -1083,7 +1089,7 @@ def test_a_new_tab_that_never_shows_is_not_assumed(tmp_path):
     chrome = _his_chrome()
     chrome.execute = lambda action, point, pid=None, ref=None: chrome.log.append((action.kind, None, action.keys))
     sess, brain, logs = multi_session(tmp_path, [[{"action": "click", "label": "Bank - Statement"}]], chrome)
-    run(sess, "open Chrome and search for cats")
+    run(sess, "open Chrome in a new window and search for cats")
     assert ("key", None, "cmd+n") in chrome.log and chrome.reads == [] and brain.calls == []  # a window of its own
     assert sess.control.paused.is_set() and sess.working.withheld
     assert any("none appeared, so I did not work in yours" in line for line in logs)
@@ -1121,8 +1127,8 @@ def test_its_own_place_is_made_by_the_apps_own_means(tmp_path, name, bundle, sai
     elif expect == "cmd+n":
         assert keys == ["cmd+n"] and sess.working.number == 2 and 1 not in app.reads
     elif expect == "no":
-        assert keys == [] and sess.working.withheld and app.reads == [] and sess.control.paused.is_set()
-        assert any(f"You told me not to work in {name}'s window" in line for line in logs)
+        assert keys == [] and sess.working.withheld and app.reads == [] and not sess.task_active
+        assert any(f"OK, I won't work in {name}'s window; nothing was changed." in line for line in logs)
     else:
         assert keys == [] and sess.working.withheld and app.reads == [] and sess.control.paused.is_set()
         assert any("I cannot open a new one of my own here" in line for line in logs)

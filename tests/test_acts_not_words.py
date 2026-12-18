@@ -40,105 +40,15 @@ def test_his_document_is_never_typed_into_without_asking_whatever_the_words(tmp_
     assert 1 not in sess.working.pointed
 
 
-# ---------------------------------------------------------------- r9/test_r9_resume.py
+# ---------------------------------------------------------------- after a no
 
-@pytest.mark.parametrize("answer", ["continue", "go on", "keep going", "resume"])
-def test_resuming_the_where_question_chooses_no_window(tmp_path, answer):
-    sess, brain, logs, app, asked = _his_doc(tmp_path, [[{"action": "type", "element": 1, "text": "poem"}]] * 3)
-    run(sess, "write a poem")
-    assert any("Where should I do this" in line for line in logs)
-    run(sess, answer)
-    assert _value(app) == PLAN and asked == [] and sess.working.withheld and 1 not in sess.working.pointed
-    assert sess._place_asked is not None
-    assert [line for line in logs if line.startswith("🪟")][-1] == "🪟 Which one? Say 1 or 2, or the app's name."
-
-
-def test_the_panels_resume_button_chooses_no_window_either(tmp_path):
-    sess, brain, logs, app, asked = _his_doc(tmp_path, [[{"action": "type", "element": 1, "text": "poem"}]] * 3)
-    run(sess, "write a poem")
-    sess.resume()
-    from fakes import run_until_idle
-
-    run_until_idle(sess)
-    assert _value(app) == PLAN and sess.working.withheld and sess._place_asked is not None
-
-
-def test_no_then_resume_never_changes_that_window(tmp_path):
+def test_no_then_continue_never_changes_that_window(tmp_path):
     sess, brain, logs, app, asked = _his_doc(tmp_path, [[{"action": "type", "element": 1, "text": "x"}]] * 4,
                                              answer=[False, True, True], extra=[("AXButton", "blue", "")])
     run(sess, "press the button that says blue")
     assert len(asked) == 1 and not sess.task_active  # a no ends the task
-    run(sess, "continue")
+    run(sess, "continue")  # nothing waits: a word to Wingman, no window
     assert _value(app) == PLAN and len(asked) == 1
-
-
-# ---------------------------------------------------------------- r9/test_r9_answers.py: the where-question's answers
-
-def _asked_where(tmp_path, passes=None):
-    sess, brain, logs, app, asked = _his_doc(tmp_path, passes or [[{"action": "done", "summary": "ok",
-                                                                    "success": True}]] * 3)
-    run(sess, "write a poem")
-    assert sess._place_asked
-    return sess, brain, logs, app, asked
-
-
-@pytest.mark.parametrize("answer", ["never mind", "forget it", "no", "cancel"])
-def test_never_mind_ends_the_request_plainly(tmp_path, answer):
-    sess, brain, logs, app, asked = _asked_where(tmp_path)
-    run(sess, answer)
-    assert not sess.task_active and app.log == [] and app.reads == []
-    assert any(line.startswith(("💬 OK, I won't do that.", "stopped")) for line in logs)
-
-
-@pytest.mark.parametrize("answer", ["the front one", "in front", "2", "this one", "the window in front"])
-def test_the_window_in_front_chosen_in_answer_is_pointed(tmp_path, answer):
-    sess, brain, logs, app, asked = _asked_where(tmp_path)
-    run(sess, answer)
-    assert sess.working.number == 1 and sess.working.pointed == {1}
-
-
-@pytest.mark.parametrize("answer", ["TextEdit please", "a new document please", "use the new one",
-                                    "new TextEdit document", "1", "a new one"])
-def test_a_new_one_or_the_apps_name_makes_its_own_place(tmp_path, answer):
-    sess, brain, logs, app, asked = _asked_where(tmp_path)
-    run(sess, answer)
-    assert ("key", None, "cmd+n") in app.log and sess.working.number == 2 and not sess.working.pointed
-    assert _value(app) == PLAN
-
-
-@pytest.mark.parametrize("answer", ["Notes", "in Notes"])
-def test_another_apps_name_works_there(tmp_path, answer):
-    sess, brain, logs, app, asked = _asked_where(tmp_path)
-    run(sess, answer)
-    assert ("open_app", None, "Notes") in app.log
-
-
-@pytest.mark.parametrize("answer, said", [("yes", "Which one? Say 1 or 2, or the app's name."),
-                                          ("ok", "Which one? Say 1 or 2, or the app's name."),
-                                          ("3", "That isn't one of the choices. Say 1 or 2, or the app's name."),
-                                          ("Flurble", "I don't know an app called “Flurble”. Say 1 or 2, or the "
-                                                      "app's name.")])
-def test_yes_or_a_choice_it_did_not_offer_asks_again_briefly(tmp_path, answer, said):
-    sess, brain, logs, app, asked = _asked_where(tmp_path)
-    run(sess, answer)
-    assert [line for line in logs if line.startswith("🪟")][-1] == f"🪟 {said}"
-    assert sess.task_active and sess._place_asked and app.log == []
-
-
-def test_an_unrelated_new_request_replaces_the_waiting_one(tmp_path):
-    sess, brain, logs, app, asked = _asked_where(tmp_path)
-    run(sess, "open Safari and go to cnn.com")
-    assert any(line.startswith("💬 Leaving that request for your new one.") for line in logs)
-    assert sess._goal == "open Safari and go to cnn.com"
-    assert all("write a poem" not in c["prompt"] for c in brain.calls)  # the old request never ran anywhere
-    assert _value(app) == PLAN
-
-
-def test_silence_leaves_the_question_waiting_without_asking_it_again(tmp_path):
-    sess, brain, logs, app, asked = _asked_where(tmp_path)
-    for _ in range(30):
-        sess.tick(0)
-    assert sum(line.startswith("🪟 Where should I do this?") for line in logs) == 1 and sess.task_active
 
 
 # ---------------------------------------------------------------- follow-ups (G5f)
@@ -226,6 +136,7 @@ def test_wingman_run_with_no_terminal_ends_at_once_with_the_question():
 
     class Session:
         waiting_question = ""
+        can_ask = True
         ended = threading.Event()
 
         def end_unanswered(self):
@@ -235,7 +146,8 @@ def test_wingman_run_with_no_terminal_ends_at_once_with_the_question():
         session = Session()
 
         def run(self, request, timeout):
-            self.session.waiting_question = "Where should I do this? 1 – …"
+            assert self.session.can_ask is False  # no terminal: a question ends the task, no dialog either
+            self.session.waiting_question = "I don't know an app called “Flurble” on this Mac."
             assert self.session.ended.wait(5.0), "it waited for an answer nobody can give"
             return {"success": False}
 
@@ -243,17 +155,58 @@ def test_wingman_run_with_no_terminal_ends_at_once_with_the_question():
 
     lines = queue.Queue()
     lines.put(None)
-    result = Console(Agent(), lines, interactive=False, timeout=3600).run_one("write a poem")
+    result = Console(Agent(), lines, interactive=False, timeout=3600).run_one("open Flurble")
     assert result == {"success": False}
 
 
-def test_the_unanswered_question_is_the_tasks_ending(tmp_path):
-    sess, brain, logs, app, asked = _asked_where(tmp_path)
+def test_the_unanswered_question_is_the_tasks_ending_with_how_to_run_it_without_one(tmp_path):
+    sess, brain, logs, app, asked = _his_doc(tmp_path, [])
+    run(sess, "open Flurble and write hi")
     question = sess.waiting_question
-    assert question.startswith("Where should I do this?")
+    assert question == "I don't know an app called “Flurble” on this Mac. Which app should I use?"
     sess.end_unanswered()
     sess.tick(0)
-    assert not sess.task_active and logs[-1] == f"🛑 {question}"
+    assert not sess.task_active and sess.unanswered and f"🛑 {question}" in logs
+    assert logs[-1].strip().startswith("To run it without a question, name the app in the request")
+
+
+@pytest.mark.parametrize("which", ["gate", "per-app"])
+def test_with_no_terminal_the_gate_and_the_per_app_question_end_the_task_without_a_dialog(tmp_path, which):
+    shown = []
+    if which == "gate":
+        sess, brain, logs, app, asked = _his_doc(tmp_path, [[{"action": "type", "element": 1, "text": "x"}]])
+        request = "add a line to this document"
+    else:
+        app = Windows(name="Scrivener", pid=21, browser=False, bundle="com.example.scrivener")
+        app.window(1, "Mine", page=[("AXTextArea", "", PLAN)], kind="document")
+        sess, brain, logs = session(tmp_path, [], app)
+        request = "In Scrivener, write hello"
+    sess.runner.confirm = sess._confirm_with(lambda d, r: shown.append(d) or True)  # a dialog: never shown
+    sess.can_ask = False
+    run(sess, request)
+    assert shown == [] and not sess.task_active and sess.unanswered and _value(app) == PLAN
+    assert any(line.startswith("🛑 I") and line.endswith("?") for line in logs)
+
+
+def test_wingman_run_exits_2_when_it_ended_on_a_question(monkeypatch):
+    from types import SimpleNamespace
+
+    from wingman import cli
+    from wingman.live import console as console_mod
+
+    class Agent:
+        session = SimpleNamespace(unanswered=True, run_dir=None)
+
+        def close(self):
+            pass
+
+    monkeypatch.setattr(cli, "_settings", lambda args: SimpleNamespace(home=None))
+    monkeypatch.setattr(cli, "_engine", lambda s, args: Agent())
+    monkeypatch.setattr("wingman.live.ongoing.load_state", lambda home: None)
+    monkeypatch.setattr(console_mod.Console, "run_one", lambda self, request: {"success": False})
+    assert cli.cmd_run(SimpleNamespace(goal=["open", "Flurble"], dry_run=False, say=False)) == 2
+    Agent.session.unanswered = False
+    assert cli.cmd_run(SimpleNamespace(goal=["open", "Flurble"], dry_run=False, say=False)) == 1
 
 
 # ---------------------------------------------------------------- G5: the place, with two apps
@@ -352,3 +305,20 @@ def test_a_follow_up_needs_the_same_app_in_front(tmp_path):
     sess._frontmost = lambda: ("Safari", 31)  # he went to Safari
     run(sess, "now make it bold")
     assert (sess.working.pid, sess.working.number) != (9, mine)
+
+
+def test_the_dialog_shows_the_plain_question_and_never_says_point_me(monkeypatch):
+    """D1: `wingman run`'s dialog reads as the card does: no "Wingman wants to: I'm about to…", no "you did not
+    point me at this window"."""
+    import subprocess
+
+    from wingman import safety
+    from wingman.live.yours import WHY_ASKED
+
+    seen = []
+    monkeypatch.setattr(subprocess, "run", lambda argv, **k: seen.append(argv[-1]) or
+                        subprocess.CompletedProcess(argv, 0, "button returned:Allow", ""))
+    q = "I'm about to type into your open document in TextEdit. OK?"
+    assert safety.ask_dialog(q, WHY_ASKED) is True
+    assert seen[0].startswith(q) and "Wingman wants to" not in seen[0] and "point me" not in seen[0]
+    assert len(max(seen[0].splitlines(), key=len)) < 200

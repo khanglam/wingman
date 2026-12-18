@@ -155,6 +155,8 @@ def cmd_run(args) -> int:
     folder = getattr(agent.session, "run_dir", None)
     if not result.get("success") and folder is not None:
         print(f"run log: {folder}")
+    if getattr(agent.session, "unanswered", False) is True:
+        return 2  # it ended on a question nobody could answer: not a failure of the task
     return 0 if result.get("success") else 1
 
 

@@ -381,6 +381,9 @@ class Engine(Inputs, FramesLoop, LooksLoop, TaskSession, WorkingWindowParts, Pla
         # record, for the Planner side to act on.
         self.on_stall: Callable[[dict], None] = lambda stall: None
         self.pin_target: int | None = None   # a caller that knows the window's process (the bench) pins it
+        self._stopped_by = "you pressed Esc twice"  # what ended the task when it is killed (the panel's Stop says so)
+        self.can_ask = True       # someone can answer a question (`wingman run` piped: no; console.Console sets it)
+        self.unanswered = False   # the task ended on a question nobody could answer (`wingman run` exits 2)
         self._goal = ""
         self._model_said: tuple | None = None
         if reactive is not None:
@@ -621,6 +624,7 @@ class Engine(Inputs, FramesLoop, LooksLoop, TaskSession, WorkingWindowParts, Pla
         if self.demo.active:
             self.inputs.put(("discard", None))
         else:
+            self._stopped_by = "you pressed Stop"
             self.control.killed.set()
 
     def end_unanswered(self) -> None:
@@ -743,7 +747,8 @@ class Engine(Inputs, FramesLoop, LooksLoop, TaskSession, WorkingWindowParts, Pla
             if self.demo.active:  # Esc is common in apps: it ends watching, and what was shown is kept
                 self.demo.finish("you pressed Esc twice", esc_end=True)
                 return
-            self._end_task("stopped: you pressed Esc twice")
+            by, self._stopped_by = self._stopped_by, "you pressed Esc twice"
+            self._end_task("💬 OK, I won't do that." if self._place_asked is not None else f"stopped: {by}")
             return
         try:
             self._working = True

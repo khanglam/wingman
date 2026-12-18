@@ -57,7 +57,7 @@ class Inputs:
             elif kind == "unanswered":  # nobody can answer its question (no terminal): the task ends with it
                 question = self.waiting_question
                 if question:
-                    self._end_task(f"🛑 {question}")
+                    self._unanswerable(question)
             elif kind == "brain":
                 self.brain = payload
                 self.log(f"🔁 brain: {payload.profile.name}")
@@ -69,6 +69,9 @@ class Inputs:
                 self.demo.cancel("you pressed Stop")
                 if self.task_active:
                     self._end_task("stopped: you pressed Stop")
+            elif kind == "discard" and self.task_active:  # the panel's Stop
+                self._end_task("💬 OK, I won't do that." if self._place_asked is not None else
+                               "stopped: you pressed Stop")
             elif kind == "resume":
                 self.control.reset()
                 self._paused_announced = False
@@ -80,8 +83,8 @@ class Inputs:
                     if saved is not None:
                         self.resume_saved(saved)
                         continue
-                if self.task_active and self._place_asked is not None:  # resuming chooses no window (G1, G6)
-                    self._reask_where()
+                if self.task_active and self._place_asked is not None:  # resuming chooses no app: asked again
+                    self._answer_where("")
                     continue
                 if self.task_active:
                     self.log("▶️  resuming" + self._took_over_note())
@@ -117,14 +120,9 @@ class Inputs:
             else:
                 self._ask_for_a_window("That window is closed now. Point me at a window and say resume.", "which window")
             return
-        if was_active and self._place_asked is not None:  # his answer to "where should I do this?" (G6)
-            if self._answer_where(text):
-                return
-            # not an answer: a new request, which replaces the waiting one (never run in the new place)
-            self._place_asked = None
-            self._end_task("💬 Leaving that request for your new one.", speak=False)
-            self.typed = [text]
-            was_active = self.task_active
+        if was_active and self._place_asked is not None:  # his answer to the where-question, never a task
+            self._answer_where(text)
+            return
         self.taken += 1
         self._said_seen = self._said_count  # this and what queued with it; anything later stops its waits
         if not was_active or self.desktop is None:
@@ -139,6 +137,7 @@ class Inputs:
             self._goal = text
             self._cloud_of = {}  # where each model runs is read again: a tag renamed meanwhile counts from now
             self.working.__init__()  # pinned when the task's target is announced (below)
+            self.unanswered = False
             self._use_it = None
             self.working.active = True
             self._pictures_said = {}
@@ -215,15 +214,15 @@ class Inputs:
         self.record_event({"event": "instant", "intent": what, "request": text})
         if what == "stop":
             self.stops += 1  # a model call in flight ends on this
-            self._end_task("stopped: you said stop")
+            self._end_task("💬 OK, I won't do that." if self._place_asked is not None else "stopped: you said stop")
         elif what == "pause":
             self.control.paused.set()
             self._paused_announced = True
             self._pause_began()
             self.log("⏸  paused: say or type resume to carry on")
             self._status("paused", "you asked")
-        elif self._place_asked is not None:  # "continue" to the where-question chooses no window (G1, G6)
-            self._reask_where()
+        elif self._place_asked is not None:  # "continue" to the where-question chooses no app: asked again
+            self._answer_where(text)
         else:
             self.control.reset()
             self._paused_announced = False

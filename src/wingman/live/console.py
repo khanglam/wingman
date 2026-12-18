@@ -42,6 +42,7 @@ class Console:
     def run_one(self, request: str) -> dict:
         """Run one request to its end, passing what you type meanwhile on as corrections."""
         result: dict = {}
+        self.agent.session.can_ask = self.interactive  # no terminal: a question ends the task (no dialog either)
         worker = threading.Thread(target=lambda: result.update(self.agent.run(request, self.timeout)),
                                   name="wingman-request", daemon=True)
         worker.start()

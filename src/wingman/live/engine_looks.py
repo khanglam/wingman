@@ -5,6 +5,8 @@ after the reply (the ladder, the check that a look which needed an action got on
 
 from __future__ import annotations
 
+import os
+
 import time
 
 from wingman.actions import Action
@@ -67,12 +69,23 @@ class LooksLoop:
         if gone:  # closed or minimised: said, and it waits; it never moves to another window by itself
             self._ask_about_window(gone)
             return None
+        if self._blind():
+            self._end_task("💬 I have no window to work in, so I stopped. Click the window you mean and ask again.")
+            return None
         try:
             return self._look()
         except WindowGone as e:  # the pinned window could not be read (it closed during the look)
             self.detail(f"(the working window could not be read: {e})")
             self._ask_about_window("could not be read")
             return None
+
+    def _blind(self) -> bool:
+        """The brain would be sent no real window: nothing settled, or the terminal Wingman runs in (a question that
+        needs no window is meant to be answered with none)."""
+        ww = self.working
+        if self.desktop is None or (self._meant is not None and self._meant.kind == "none"):
+            return False
+        return ww.withheld or ww.number is None or ww.pid in (self.runner.host_pid, os.getpid())
 
     def _look(self) -> Observation:
         """One look: the app's elements, whether the last actions changed anything (elements and pixels), the
