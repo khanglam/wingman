@@ -22,6 +22,7 @@ from wingman.skills import SkillStore
 
 FRONT_TIMEOUT = 10.0
 STOP_GRACE = 5.0
+FLUSH_S = 3.0  # s: on closing (a signal included), how long queued learning may still run
 HANDOVER = 5.0  # s: how long a request may wait for the session to take it up
 
 
@@ -221,6 +222,7 @@ class HeadlessAgent:
 
     def close(self) -> None:
         self.session.runner.release_keys()
+        self.session.skills.flush(wait=FLUSH_S, why="Wingman was closed")  # a task cut short keeps what it confirmed
         if self.session.keep_awake is not None:
             self.session.keep_awake.release()
         self._stop.set()

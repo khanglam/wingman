@@ -230,6 +230,9 @@ class Settings:
     # Ongoing tasks (live/ongoing.py): no finish; a checkpoint every so many minutes of work, region trackers read
     # every so many seconds of work, the advisor at most so many calls an hour.
     checkpoint_minutes: float = 10.0
+    # A sub-goal confirmed mid-task (live/skill_driver.py milestone) learns from the stretch that reached it at once:
+    # at most one such learning pass every so many minutes (a stretch confirmed sooner waits for the next one).
+    milestone_minutes: float = 2.0
     track_seconds: float = 15.0
     advisor_calls_per_hour: int = 4
     # Surviving hours: keep the Mac awake while a task runs; a failed model call, capture or read is retried this many

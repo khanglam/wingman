@@ -53,6 +53,7 @@ learn = true
 # notes_max = 12
 # Long tasks with no finish ("grind until I stop you", "for two hours"):
 # checkpoint_minutes = 10           # summarise, take notes, revise the strategy, compact, rotate logs, save state
+# milestone_minutes = 2             # a sub-goal confirmed mid-task learns from its stretch then, at most this often
 # track_seconds = 15                # numbers drawn on screen (a game) are read this often (Apple Vision text recognition)
 # keep_awake = true                 # keep the Mac (and its display) awake while any task runs
 # failure_retries = 3               # a failed model call, capture or read: retried (1, 2, 4 s), then a long task pauses

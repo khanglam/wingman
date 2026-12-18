@@ -471,6 +471,7 @@ class LooksLoop:
             if self._user_page_in_front():  # nothing was opened, and it is there: it was on the user's page already
                 self._user_pages = None
             self.skills.setup_confirmed(verdict.get("evidence") or claim)
+            self.skills.milestone("the setup's result check passed")
             self._want_full = True  # the next tick writes the routine, against this screen
             return True
         if verdict["complete"]:
@@ -564,7 +565,10 @@ class LooksLoop:
         if isinstance(item, React):
             from wingman.live.handoff import react_phase
 
-            return react_phase(self, item)
+            done = react_phase(self, item)
+            if self.task_active and self.recent and " is reached: " in self.recent[-1]:  # its `until` was seen
+                self.skills.milestone("a real-time phase reached its goal")
+            return done
         if isinstance(item, Automate):
             if item.asked and self.skills.triaged_by_hints():
                 return self._routine_asked(item)

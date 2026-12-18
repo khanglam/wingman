@@ -189,6 +189,33 @@ def site_of(obs, window_title: str = "") -> str:
     return f"*.{m.group(1).lower()}" if m and not m.group(1).isdigit() else ""
 
 
+LOCAL_HOSTS = {"localhost", "127.0.0.1", "::1"}
+
+
+def local_place(value: str) -> str:
+    """A page served from this Mac ('127.0.0.1:8123/pages/x.html?seed=3') -> host plus path without the port or query
+    ('127.0.0.1/pages/x.html'): a local server picks a new port every run, and its pages are told apart by path.
+    "" for any other address."""
+    v = (value or "").strip()
+    if not v or " " in v:
+        return ""
+    try:
+        parts = urlsplit(v if "://" in v else f"//{v}")
+        host = (parts.hostname or "").lower()
+    except ValueError:
+        return ""
+    if host not in LOCAL_HOSTS:
+        return ""
+    path = re.sub(r"[^A-Za-z0-9._~/-]", "", parts.path).rstrip("/")
+    return f"{host}{path}"
+
+
+def lesson_site(obs, window_title: str = "") -> str:
+    """Where a lesson is filed and looked up: site_of, except that a page from this Mac is keyed by host and path
+    (local_place), not by the bare host every local test page shares (or none at all, for "localhost")."""
+    return local_place(address_of(obs)) or site_of(obs, window_title)
+
+
 def window_kind(title: str) -> str:
     """What kind of window a native app shows, from its title without numbers, counters or punctuation ("Save 3 -
     Forest (Day 12)" -> "save forest day"): the notebook's scope for a native game, where there is no site."""
@@ -199,7 +226,7 @@ def window_kind(title: str) -> str:
 def scope_site(obs, window_title: str = "") -> str:
     """The notebook's place for an observation: the site (host, "*.ext"), else the kind of window a native app
     shows (window_kind), else "" (the whole app)."""
-    site = site_of(obs, window_title)
+    site = lesson_site(obs, window_title)
     if site or (obs is not None and getattr(obs, "page", None) is not None):
         return site
     return window_kind(window_title)
@@ -208,7 +235,8 @@ def scope_site(obs, window_title: str = "") -> str:
 def site_matches(lesson_site: str, site: str) -> bool:
     if not lesson_site:
         return True
-    return bool(site) and (site == lesson_site or site.endswith("." + lesson_site))
+    return bool(site) and (site == lesson_site or site.endswith("." + lesson_site)
+                           or site.startswith(lesson_site + "/"))  # a host's lesson holds on its local pages
 
 
 # ---------------------------------------------------------------------------------------------- rules
@@ -311,6 +339,7 @@ class RunFacts:
     shown: list[str] = field(default_factory=list)  # ids of lessons shown in its prompts
     told: list[tuple[str, int]] = field(default_factory=list)  # (lesson id, actions before it) you told it mid-run
     corrected: bool = False              # a claim was rejected, or it started over or redid a step
+    final: bool = True                   # the end-of-task review; False: a slice learned mid-task (a milestone)
 
 
 def _where(app: str, site: str) -> str:
@@ -620,7 +649,8 @@ class LessonStore:
             again = next((l for l in same_scope if l.status != RETIRED and l.fact.get("type") == f["type"]
                           and l.fact.get("value", "").lower() == f["value"].lower()), None)
             if again is not None:
-                self._confirm(again, run, f, now, out)
+                if not any(e.get("run") == run.run for e in again.evidence) or (run.final and run.success):
+                    self._confirm(again, run, f, now, out)  # learned earlier in this run: only a good end confirms it
             else:
                 new.append(f)
         new = worth_learning(run, new)[:MAX_NEW_PER_RUN]
