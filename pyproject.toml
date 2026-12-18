@@ -39,3 +39,5 @@ packages = ["src/wingman"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+markers = ["fuzz: many-seed attacks on watching a demonstration (not in the default run: uv run pytest -m fuzz)"]
+addopts = "-m 'not fuzz'"

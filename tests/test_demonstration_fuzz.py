@@ -15,6 +15,8 @@ from fakes import FakeModel, run_until_idle
 from test_demonstration import (BODY, CHROME, CMD, KEYCODES, OTHER, FakeProbe, chrome, click, el, everything, grams,
                                 key, recorder, reply_for, typed, watched)
 
+pytestmark = pytest.mark.fuzz  # many seeds: uv run pytest -m fuzz
+
 POOLS = ["abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789@._-+ ", "абвгдежзийклмнопрстуфхцчшщъыьэюяЁЖЩ ",
          "秘密計画書王小明山田太郎株式会社東京都港区", "😀🎉🔥👍🚀🌍💡🙈🧪🫠", "aZ9 жЯ 中文 🔥 é ñ ß"]
 ROLES = ["AXLink", "AXButton", "AXHeading", "AXStaticText", "AXRow", "AXCell", "AXMenuItem", "AXTab", "AXCheckBox",

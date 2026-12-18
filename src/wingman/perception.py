@@ -8,18 +8,12 @@ from __future__ import annotations
 
 import io
 import os
-import re
 import subprocess
 import time
 from dataclasses import dataclass, field
 
 from PIL import Image, ImageDraw, ImageFont
 
-# Containers whose items are offered rather than part of the page: what is in them may come from what you typed
-POPUP_CONTAINERS = {"AXMenu", "AXComboBox", "AXPopover"}
-# ... and a list or group named or described as one of these (a list box, a menu, suggestions, recent searches)
-SUGGESTIONS = re.compile(r"suggest|recent|history|saved|account|autofill|autocomplete|list ?box|combo ?box|menu",
-                         re.IGNORECASE)
 INTERACTIVE_ROLES = {
     "AXButton", "AXTextField", "AXTextArea", "AXSearchField", "AXSecureTextField", "AXLink", "AXCheckBox",
     "AXRadioButton", "AXPopUpButton", "AXMenuButton", "AXMenuItem", "AXMenuBarItem", "AXComboBox",
@@ -52,7 +46,7 @@ class Element:
     ref: object = field(default=None, repr=False, compare=False)
     enabled: bool = True  # AXEnabled; False for a greyed-out control
     secure: bool = False  # a password field (role or subrole AXSecureTextField): its value is never read out
-    popup: bool = False   # inside an open menu, list box, combo box or popover, or a container of suggestions
+    editable: bool = False  # text can go into it: a field, a value it lets be set, or inside an editable region
 
     @property
     def masked(self) -> bool:
@@ -265,13 +259,10 @@ class MacObserver:
         deadline = time.monotonic() + self.budget_s
         counts = {"interactive": 0, "text": 0}
 
-        def visit(el, depth: int, bucket: list, in_page: bool = False, popup: bool = False) -> None:
+        def visit(el, depth: int, bucket: list, in_page: bool = False) -> None:
             if depth > 40 or time.monotonic() > deadline:
                 return
             role = _ax(el, "AXRole") or ""
-            named = role in ("AXGroup", "AXList", "AXOutline") and " ".join(
-                str(_ax(el, a) or "") for a in ("AXTitle", "AXDescription", "AXRoleDescription"))
-            popup = popup or role in POPUP_CONTAINERS or bool(named and SUGGESTIONS.search(named))
             if role == "AXWebArea" and not in_page:  # an iframe's web area stays with its page
                 bucket, in_page = [], True
                 pages.append((_area(el), bucket))
@@ -280,13 +271,12 @@ class MacObserver:
             if (interactive and counts["interactive"] < self.max_elements) or (is_text and counts["text"] < self.max_text):
                 e = _make_element(el, role, 0, interactive)
                 if e is not None:
-                    e.popup = popup
                     bucket.append(e)
                     counts["interactive" if interactive else "text"] += 1
             if role in ("AXMenuBarItem",):
                 return  # don't expand closed menus
             for child in _ax(el, "AXChildren") or []:
-                visit(child, depth + 1, bucket, in_page, popup)
+                visit(child, depth + 1, bucket, in_page)
 
         window = _ax(app, "AXFocusedWindow") or next(iter(_ax(app, "AXWindows") or []), None)
         if window is not None:
@@ -449,7 +439,17 @@ def light_element(el, deadline: float | None = None) -> Element | None:
                   if (v := _ax(el, a)) not in (None, "")), "")
     secure = role == "AXSecureTextField" or (role in ("AXTextField", "AXComboBox")
                                              and _ax(el, "AXSubrole") == "AXSecureTextField")
-    return Element(0, role, label, "", p.x, p.y, sz.width, sz.height, role in INTERACTIVE_ROLES, el, True, secure)
+    editable = role in TEXT_INPUT_ROLES or (role not in VALUE_ROLES | TOGGLE_ROLES and _settable(el, "AXValue")) \
+        or _ax(el, "AXEditableAncestor") is not None
+    return Element(0, role, label, "", p.x, p.y, sz.width, sz.height, role in INTERACTIVE_ROLES, el, True, secure,
+                   editable)
+
+
+def _settable(el, attr: str) -> bool:
+    from ApplicationServices import AXUIElementIsAttributeSettable
+
+    err, settable = AXUIElementIsAttributeSettable(el, attr, None)
+    return err == 0 and bool(settable)
 
 
 def pid_at_point(x: float, y: float) -> int | None:
@@ -552,7 +552,8 @@ def in_web_area(el, deadline: float | None = None) -> bool:
 
 
 def content_size(el, deadline: float | None = None) -> int | None:
-    """How many characters a text field holds (AXNumberOfCharacters), without reading them; None if it does not say."""
+    """How many characters (UTF-16 units) a text field holds (AXNumberOfCharacters), without reading them; None if it
+    does not say."""
     value = _ax(_timed(el, deadline), "AXNumberOfCharacters") if el is not None else None
     return int(value) if isinstance(value, int) else None
 

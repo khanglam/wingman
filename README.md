@@ -492,33 +492,29 @@ matched on the whole utterance (no model call; "watch me play and tell me who wi
 are transcribed first (Whisper, about 0.25 s) and work the same. Anything else you say or type meanwhile is kept with
 the steps as narration and starts no task.
 
-**What it records: what you did, never what the screen said after you began entering text.** Only while it watches,
-and never what you do in Wingman's own panel. A demonstration has two states. *Clean* lasts until your own first
-entry: a click into a text field (it ends CLEAN before that click's step is made), a click on something it could not
-read or whose label is not known to be clean, Tab, a printable key, macOS's secure input coming on, a paste (⌘V, or
-any menu item whose shortcut is V, in any language), undo or redo (⌘Z, ⇧⌘Z), an up or down arrow in a text field, a
-drag (the mouse moving 6 points with its button held; a click's own jitter is not one), a password manager's fill
-(⌘\), a text field whose content changed with no key seen (dictation, autofill, Continuity typing: told by how many
-characters it holds, never by what they are), or an event whose reads failed, came more than 100 ms late (a light
-read takes 0.2 ms; a fast typist's next key comes 50-120 ms later) or ran past 0.3 s. A focus that cannot be read
-counts as a text field. While clean, clicked elements are named by their labels and what changed may name new labels
-("now on x.com; shows 'Start'"). A label is clean only if it was in the first read of its page, or appeared while the
-focus was not in a text field; under a focused field (a field the page focused by itself included) nothing in an open
-menu, list box, combo box or popover is, nor anything in a container of suggestions, recent or saved items or
-accounts, nor any list or menu item. A window title is named only when it was read under the same rule. Every event
-is numbered as the input watcher sees it (it sees every key and click before either can reach the screen), and a read
-of the window counts only if it ended before any entry was fed, once everything fed before its end has been taken in
-and left it clean; one function decides this. If you pressed a printable key in the 2 minutes before it began,
-nothing on screen then counts, in any window; only pages of the app it began in that you reach later do. **Limits:**
-text you typed longer ago, or in another session, that is still on screen as a link, a button or a title can be
-named, in any window; so can account details or old searches a page shows as ordinary buttons outside a container of
-suggestions or accounts, and text that appears in the very first read of a page without any key, click or change to a
-field it can see. *After entry*, to the end, an element is named only when its exact label is in
-the clean set and it is a control (button, link, tab, menu item, checkbox, radio button, pop-up); anything else is
-told by role and place ("the second Row from the top"), and what changed is a kind only (a new page opened, the
-window title changed, the list grew, the page changed, nothing visible changed). No text, address or window title
-read after entry is stored; a suggestion picked from a field's autofill list is never named. The site lessons and
-macros are kept for is the page's own host as the browser shows it (`user-8f3a.github.io`, not `github.io`).
+**What it records: what you did, not what the screen said once you began entering text** (limits below). Only while
+it watches, and not what you do in Wingman's own panel. It starts *clean* and stays so until your first entry, which
+is any of: a key that types, Tab, Return or an arrow while a text field has the focus, a paste (⌘V or any menu item whose
+shortcut is V), a fill (⌘\), undo or redo, a drag, the dictation key (Fn Fn or the mic key), secure input, a click
+into a text field or on something it cannot read or has not seen while clean, the focus seen in a text field (or not
+readable) at any moment it looks, whoever put it there (so a page that focuses a field itself is after entry from the
+start), a field whose character count changed with no key seen, a moment macOS switched the input watcher off, input
+that came too fast to read, or any read that failed or was late. While clean, what you click is named by its label
+and what changed may name new labels ("now on x.com; shows 'Start'"). *After entry*, to the end, an element is named
+only if its exact label was seen while clean and it is a control (button, link, tab, menu item, checkbox, radio button,
+pop-up) or the field you type into; anything else is told by role and place ("the second Row from the top"), and what
+changed is a kind only (a new page opened, the window title changed, the list grew, the page changed, nothing visible
+changed). Every event is numbered as the input watcher sees it, and a read of the window may add to what is clean
+only if it ended before any entry (one function decides this). If macOS gives only a listen-only input watcher, it
+is after entry from the start and says so. If you typed in the 2 minutes before it began (outside Wingman's own
+panel), nothing on screen then counts.
+
+**Privacy, in short.**
+- *Protected:* everything typed on the keyboard, pasted, filled by shortcut, or dragged in, and what the screen shows
+  after it.
+- *Not guaranteed:* text entered with no key event while no field is seen with the focus (a replacement of the same
+  length, a page filling a field during its first read); text already on the page before the demonstration began;
+  personal details a page shows as ordinary buttons or links; a field whose accessible name repeats its content.
 
 Typing is a kind of thing and the field ("typed an email address into 'Email'", "a card number", "a date", "some
 text"); the characters are held only while one field is being typed in, to classify them, and nothing compares them
@@ -534,10 +530,10 @@ subrole is `AXSecureTextField` is a password field.
 Each event is read as it arrives on a thread of its own (nothing inside the input watcher, which would hold up every
 key on the Mac), in light Accessibility reads of that one app, each bounded to 0.25 s, all of one event's reads
 sharing one 0.3 s deadline that each read keeps to (any event past it is unreadable, scrolls and drags included),
-never a field's value. Typing is one step per visit to a field, however it was read: no
-count of keys anywhere. An error while watching ends it with a plain line and nothing kept. No screenshots. At most
-200 steps, and input that comes faster than it can be read is counted; the read-back says which happened, and no
-skill is saved from it. The two Escs that end it are not steps.
+never a field's value; what a read had of fields' values and of the browser's own controls is dropped at once.
+Typing is one step per visit to a field, however it was read: no count of keys anywhere. An error while watching ends
+it with a plain line and nothing kept. No screenshots. At most 200 steps, and input that comes faster than it can be
+read is counted; the read-back says which happened, and no skill is saved from it. The two Escs that end it are not steps.
 
 **When it ends** it says in a sentence or two what it understood, in the log and aloud when speech is on: "You pressed
 'cmd+L', typed 'humanbenchmark.com/tests/reactiontime' into 'Address and search bar' and pressed 'Return'. Next time

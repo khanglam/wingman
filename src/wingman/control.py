@@ -25,6 +25,8 @@ DOUBLE_ESC_WINDOW = 1.0
 TAKEOVER_PIXELS = 25
 DRAG_PT = 6  # the mouse moved this far with its button held: a drag, not a click's jitter
 COMMAND, CONTROL = MODIFIER_FLAGS["Command"], MODIFIER_FLAGS["Control"]
+FN_KEYCODE = 63
+SYSTEM_DEFINED = 14  # NSEventTypeSystemDefined: media keys, the dictation (mic) key
 NON_PRINTING = {KEYCODES[k] for k in ("return", "tab", "delete", "escape", "forwarddelete", "home", "end", "pageup",
                                       "pagedown", "left", "right", "down", "up", *(f"f{i}" for i in range(1, 13)))}
 
@@ -64,7 +66,8 @@ class Control:
         self.observe: Callable[[dict], None] | None = None  # set only while you show it how: your input, as dicts
         self._dragged = False  # the mouse button held down has moved DRAG_PT since it went down
         self._down_at: tuple[float, float] | None = None
-        self.last_typed: float | None = None  # when you last pressed a printable key (time.monotonic), anywhere
+        self.last_typed: float | None = None  # when you last pressed a printable key (time.monotonic), not in Wingman
+        self.listen_only = False  # macOS gave a tap that only listens: keys still reach apps it cannot hold back
         self._talk_key_down = False
         self._capture = None  # set by record_talk_key(): the next key / modifier / extra button becomes the talk key
         self.moves_pause = moves_pause
@@ -158,7 +161,8 @@ class Control:
 
         types = [Quartz.kCGEventKeyDown, Quartz.kCGEventKeyUp, Quartz.kCGEventMouseMoved, Quartz.kCGEventLeftMouseDown,
                  Quartz.kCGEventRightMouseDown, Quartz.kCGEventScrollWheel, Quartz.kCGEventLeftMouseDragged,
-                 Quartz.kCGEventFlagsChanged, Quartz.kCGEventOtherMouseDown, Quartz.kCGEventOtherMouseUp]
+                 Quartz.kCGEventFlagsChanged, Quartz.kCGEventOtherMouseDown, Quartz.kCGEventOtherMouseUp,
+                 SYSTEM_DEFINED]
         mask = 0
         for t in types:
             mask |= 1 << t
@@ -168,6 +172,7 @@ class Control:
             tap = Quartz.CGEventTapCreate(Quartz.kCGSessionEventTap, Quartz.kCGHeadInsertEventTap, option, mask,
                                           self._callback, None)
             if tap:
+                self.listen_only = option == Quartz.kCGEventTapOptionListenOnly
                 break
         if not tap:
             self.tap_ok = False
@@ -188,14 +193,21 @@ class Control:
         if etype in (Quartz.kCGEventTapDisabledByTimeout, Quartz.kCGEventTapDisabledByUserInput):
             if self._tap is not None:
                 Quartz.CGEventTapEnable(self._tap, True)
+            self.tap_lost()  # what you did meanwhile was not seen
+            return event
+        if etype == SYSTEM_DEFINED:  # a media, mic or dictation key: no key event of its own
+            if self.observe is not None:
+                self.observe({"kind": "dictation"})
             return event
         swallow = False
         try:
             field = Quartz.CGEventGetIntegerValueField
             tagged = field(event, Quartz.kCGEventSourceUserData) == WINGMAN_TAG
             if etype == Quartz.kCGEventFlagsChanged:
-                swallow = self.on_flags(field(event, Quartz.kCGKeyboardEventKeycode), Quartz.CGEventGetFlags(event),
-                                        tagged)
+                keycode = field(event, Quartz.kCGKeyboardEventKeycode)
+                swallow = self.on_flags(keycode, Quartz.CGEventGetFlags(event), tagged)
+                if keycode == FN_KEYCODE and self.observe is not None and not tagged:
+                    self.observe({"kind": "dictation"})  # Fn (pressed twice) starts dictation
             elif etype == Quartz.kCGEventKeyDown:
                 # Only what the event itself carries is read here (no Accessibility read: a slow app would hold up
                 # every key and click on the Mac); what had the focus is read on the demonstration's own thread.
@@ -291,10 +303,16 @@ class Control:
         if (self.takeover_pauses or self.guarding()) and now > self._acting_until and not self.ui_owns(None):
             self.paused.set()
 
+    def tap_lost(self) -> None:
+        """macOS switched the tap off for a moment (it was slow, or a secure prompt took the keyboard): what you did
+        then was not seen, so a demonstration counts it as an entry."""
+        if self.observe is not None:
+            self.observe({"kind": "lost"})
+
     def key_event(self, keycode: int, repeat: bool, chars: str, flags: int, tagged: bool, secure: bool = False) -> bool:
         """A key pressed, as the tap hands it on: Esc Esc, the talk key, taking over, and while it watches you, the key
         for the demonstration. Returns True to swallow it."""
-        if not tagged and keycode not in NON_PRINTING and not flags & (COMMAND | CONTROL):
+        if not tagged and keycode not in NON_PRINTING and not flags & (COMMAND | CONTROL) and not self.ui_owns(None):
             self.last_typed = time.monotonic()  # a demonstration starting soon does not trust the page now on screen
         swallow = self.on_key_down(keycode, repeat, tagged)
         if not swallow:

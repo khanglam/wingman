@@ -2092,6 +2092,32 @@ profile used the audio path, so for every shipped brain the speech path is the s
 1.39 / 1.40 s, Wikipedia 1.56 / 1.55 s, instant requests 0 / 0 s. The step prompt is byte-for-byte the same as before
 for every brain (checked against the old `live_system_prompt` and `LiveContext.render`).
 
+## 2026-12-17 (night): watching a demonstration, attacked with keyless input (phase 0d)
+
+From this round, the focus seen in a text field at any moment the recorder looks (an event or a window read, whoever
+put it there) is an entry, and so are Return and the arrows with a field focused, the dictation key (Fn, the mic key),
+a moment macOS switched the input watcher off, and input that came too fast to read; a listen-only input watcher means
+no CLEAN state at all. The many-seed attacks now sit behind `@pytest.mark.fuzz`; one run (`uv run pytest -m fuzz`):
+81 tests, all passing, 54 s.
+
+The reviewer's own attack scripts (r6), run once against this code:
+- **In-flight matrix** (`inflight_mp.py`, 15 entry kinds x 5 points of a window read x 40 seeds, each against a
+  baseline: 3,000 cells). 0 leaks for key, Tab, click into a field, ⌘V, a Paste menu item, ⌘\, drag, secure input,
+  undo, redo and a keyless change of a field's length. Arrow: 0 when the field keeps the focus while the arrow is
+  read (82 of 200 when the fake moves the focus away before the arrow's own read, which a real arrow cannot do while
+  it picks a suggestion). Documented limits, as expected: a same-length keyless replacement with the focus not seen in
+  the field, 15 of 40 per point (the seeds whose focus leaves); text in an editor the fake does not mark as editable
+  (no text role, nothing settable, no editable ancestor), 40 of 40; text present in a page's very first read with the
+  focus not seen in a field, 21 of 40 at the read's start, 0 at the later points.
+- **Keyless cases** (`keyless.py`): K1, K1b, K2, K2b, K2c, K4 (both), K6 (both), K7 and K8 no leak; K9 (an editor not
+  marked editable) and K10 (a page's first read) leak, as documented.
+- **Session level** (`sess_scan.py`, 30 seeds each, every file under the home, the logs, events and prompts): K1 0
+  of 30 in five of six runs, 1 of 30 in one (the "leak" was a 3-character piece of a random 400-character text that
+  matched the lessons file's own field names in a run whose baseline had written no lesson: a flaw of the baseline
+  diff, not text from the screen); K6 0 of 30; typed keys during a read 0 of 30.
+- **Typed or spoken "watch me"** (`typed_watchme.py`): typing it in Wingman's own panel no longer counts as typing
+  just before, so both start the same way and name the same steps.
+
 ## 2026-12-17 (night, later still): Phase 1 follow-up: "wait" is the triage model's call, not the wording's
 
 The no-model "tell me when ..." check refused ordinary requests ("tell me when my next meeting is", "remind me to
