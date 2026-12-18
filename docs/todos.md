@@ -84,6 +84,12 @@ reviewed (spend, closing models and wording come after):
       Fourth round: the exemption comes only from acts (his choice, "watch me", a harness pin, an exact named
       window), the gate is strict and fails closed, and in return the front window becomes the default for
       requests that make nothing, so he is asked far less
+- [~] Fourth round built (2026-12-18, branch wip/s2-textbrain to ab8e9ea, 3027 passed, not merged): exemption only
+      by acts; strict fail-closed gate; held keys through the runner plus a whole-codebase no-bypass scan; hosted
+      Reactive frames under the cloud-picture rule; where-question asked for 9 of the reviewer's 203 requests
+      (4.4%). Left open by the author: links are exempt from the gate; with no task active the gate lets
+      everything through. Not polled for new windows: Reactive Model and script actions. Fifth review running
+      in two halves (gate safety; asking and usability). Nothing merges before it passes.
 - [~] One working window per task, pinned by window number: the Planner reads and captures that window, not
       whichever is focused (review: with a hosted Planner, clicking over to another window of the same app sent
       that window, e.g. mail, to the cloud)
