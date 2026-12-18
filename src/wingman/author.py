@@ -612,8 +612,13 @@ def rethink(client, request: str, screen_text: str, history: list[str], check: s
 NOTHING_DONE_YET = ("NOTHING HAS BEEN DONE YET IN THIS TASK: the screen may show the result of an earlier run")
 
 
+PICTURE_IS_EVIDENCE = ("THE PICTURE: a picture of the window is attached. Its elements cannot be read (a canvas, a "
+                       "game), so the picture is the on-screen evidence: judge from what it shows.")
+
+
 def verify_completion(client, request: str, screen_text: str, history: list[str], claim: str = "",
-                      app: str = "", activity: str = "", nothing_done: bool = False, owner=()) -> dict:
+                      app: str = "", activity: str = "", nothing_done: bool = False, owner=(),
+                      image_jpeg: bytes | None = None) -> dict:
     """{"complete", "evidence", "missing"}. Only an explicit true counts as complete. activity: what a program
     did, counted by Wingman ("the program pressed 0 keys, clicked 1 times ..."). owner: the owner's standing
     instructions for this app (part of every request here: not done unless they are met too)."""
@@ -626,7 +631,10 @@ def verify_completion(client, request: str, screen_text: str, history: list[str]
         parts.append(NOTHING_DONE_YET)
     parts += ["WHAT IT DID (oldest first):\n" + ("\n".join(history[-25:]) or "(nothing)"),
               screen_block(app, screen_text)]
-    reply = client.complete(VERIFY_SYSTEM, "\n\n".join(parts))
+    if image_jpeg is not None:
+        parts.append(PICTURE_IS_EVIDENCE)
+    reply = (client.complete(VERIFY_SYSTEM, "\n\n".join(parts), image_jpeg) if image_jpeg is not None else
+             client.complete(VERIFY_SYSTEM, "\n\n".join(parts)))
     data = _loose_json(re.sub(r"<think>.*?</think>", "", reply, flags=re.DOTALL))
     complete = data.get("complete") is True or (isinstance(data.get("complete"), str)
                                                  and data["complete"].strip().lower() == "true")

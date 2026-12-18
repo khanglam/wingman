@@ -467,6 +467,9 @@ class LooksLoop:
         so (the screen may show an earlier run's result), and a confirmed claim ends as "already done", which is
         not work: it saves and credits nothing."""
         verdict = self.skills.verify(claim, nothing_done=nothing_done)
+        if verdict.get("unverifiable"):  # a canvas whose picture may not be sent: no loop on a check that cannot pass
+            self._end_task(f"🛑 I believe it is done but could not verify: {claim} ({verdict['unverifiable']})")
+            return True
         if verdict["complete"] and self.skills.setup_running():
             if self._user_page_in_front():  # nothing was opened, and it is there: it was on the user's page already
                 self._user_pages = None
