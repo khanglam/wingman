@@ -10,7 +10,7 @@ from wingman.perception import Element
 from wingman.pixels import WindowFrame
 from wingman.routines import API_DOC, run_routine
 from wingman.runner import ActionRunner
-from wingman.sims import SimClock
+from sims import SimClock
 from wingman.world import Budget, World
 
 

@@ -31,8 +31,8 @@ Validator = Callable[[Report], "dict | None"]
 
 
 class _Server(ThreadingHTTPServer):
-    # The default listen backlog of 5 resets connections when a page reports a burst of events (a whack hit, the
-    # next target, a status...); Chrome then retries seconds later, or the report is lost.
+    # The default listen backlog of 5 resets connections when a page reports a burst of events (a trial, the next
+    # one, a status...); Chrome then retries seconds later, or the report is lost.
     request_queue_size = 256
     daemon_threads = True
 

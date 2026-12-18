@@ -70,7 +70,7 @@ def test_a_slow_pixel_loop_gets_its_loop_rate_as_a_repair_fact():
     from fakes import FakeApp, FakeModel, make_world
     from wingman.develop import develop, loop_rate
     from wingman.routines import API_DOC
-    from wingman.sims import SimClock
+    from sims import SimClock
 
     class Pixels:
         def window(self, pid):

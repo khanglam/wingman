@@ -1,7 +1,6 @@
 """Simulated apps: an observer and an executor in one object, backed by a small in-memory model of an app.
 
-They let routines (and the models that write them) be tried without a desktop: scripts/probe_coder.py runs
-coder models against them, and the tests use them as fakes. Each sim says itself whether the task is solved,
+They let routines be tried without a desktop: the tests use them as fakes. Each sim says itself whether the task is solved,
 from its own state, so success never rests on the routine's claim. The wording follows the benchmark pages
 (src/wingman/bench/pages), so what a model learns to read here is what it will read there.
 """
@@ -9,7 +8,6 @@ from its own state, so success never rests on the routine's claim. The wording f
 from __future__ import annotations
 
 import random
-from dataclasses import dataclass
 from typing import Callable
 
 from wingman.perception import Element, Observation
@@ -125,205 +123,6 @@ class TicTacToe:
         return Observation(self.name, els, pid=self.pid)
 
     # executor
-    def execute(self, action, point, pid=None, ref=None):
-        if action.kind == "click" and ref is not None:
-            self.press(ref)
-
-
-class PaginatedList:
-    """A list of invoices shown five per page with Previous/Next buttons and a "Page 2 of 6" line. Clicking a row
-    opens it. Solved when the wanted row was opened (and no other one before it)."""
-
-    name = "Google Chrome"
-    pid = 43
-    per_page = 5
-
-    def __init__(self, seed: int = 3, clock: Callable[[], float] | None = None, rows: int = 30):
-        rng = random.Random(seed)
-        numbers = rng.sample(range(1000, 9999), rows)
-        self.rows = [f"Invoice {n}" for n in numbers]
-        self.target = self.rows[rng.randrange(self.per_page * 2, rows)]  # never on the first two pages
-        self.page = 0
-        self.opened: list[str] = []
-        self.request = f'In the invoice list, click Next until the row "{self.target}" appears, then click that row.'
-
-    @property
-    def pages(self) -> int:
-        return -(-len(self.rows) // self.per_page)
-
-    def solved(self) -> bool:
-        return self.opened[:1] == [self.target]
-
-    def unsolved(self) -> str:
-        if not self.opened:
-            return f"no row was opened; the list is on page {self.page + 1} of {self.pages}"
-        return f"opened {self.opened[0]!r} instead of {self.target!r}"
-
-    def press(self, ref) -> bool:
-        kind, value = ref
-        if kind == "next" and self.page < self.pages - 1:
-            self.page += 1
-        elif kind == "previous" and self.page > 0:
-            self.page -= 1
-        elif kind == "row":
-            self.opened.append(value)
-        return True
-
-    def observe(self, vision, pid=None):
-        els = [Element(1, "AXHeading", "Invoices", "", 100, 40, 200, 30, interactive=False)]
-        shown = self.rows[self.page * self.per_page:(self.page + 1) * self.per_page]
-        for i, row in enumerate(shown):
-            els.append(Element(len(els) + 1, "AXLink", row, "", 100, 80 + 30 * i, 200, 24, ref=("row", row)))
-        els.append(Element(len(els) + 1, "AXStaticText", f"Page {self.page + 1} of {self.pages}", "", 100, 240, 100,
-                           20, interactive=False))
-        els.append(Element(len(els) + 1, "AXButton", "Previous", "", 100, 270, 80, 24, ref=("previous", 0)))
-        els.append(Element(len(els) + 1, "AXButton", "Next", "", 200, 270, 80, 24, ref=("next", 0)))
-        if self.opened:
-            els.append(Element(len(els) + 1, "AXStaticText", f"Opened {self.opened[-1]}", "", 100, 310, 200, 20,
-                               interactive=False))
-        return Observation(self.name, els, pid=self.pid)
-
-    def execute(self, action, point, pid=None, ref=None):
-        if action.kind == "click" and ref is not None:
-            self.press(ref)
-
-
-WHACK_WINDOWS = (2.0, 1.5, 1.0, 0.7, 0.5, 0.35, 0.25)  # seconds per level, as on the page
-
-
-class Whack:
-    """The benchmark's whack page: press Start, then one of 9 squares at a time becomes the target for a window
-    that shrinks level by level (5 targets per level). Like Chrome on the page, a square's label is
-    "Square N: TARGET" or "Square N: empty". A click on another square is a wrong click; a target not clicked in
-    its window is a miss. Reading the screen and clicking cost sim time, as they do for real, so speed matters.
-    Before a game the status reads "Press Start to begin: ..."; after one the Start button reads "Play again" and
-    starts a new game with a new schedule (game N uses seed "seed/N", as on the page). Solved when the last
-    finished game hit at least half its targets."""
-
-    name = "Google Chrome"
-    pid = 44
-    read_cost = 0.03   # sim seconds per read of the screen
-    click_cost = 0.03  # sim seconds per click
-
-    def __init__(self, seed: int = 3, clock: SimClock | None = None, per_level: int = 5,
-                 windows: tuple[float, ...] = WHACK_WINDOWS):
-        self.seed, self.per_level = seed, per_level
-        self.clock = clock or SimClock()
-        self.windows = windows
-        self.games = 0
-        self.last_game: tuple[int, int, int] | None = None  # (hits, misses, wrong) of the last finished game
-        self._new_game(seed)
-        self.started = False
-        self.request = ("In the Chrome window titled \"Wingman bench: Whack\", press Start, then keep clicking the "
-                        "square that says TARGET before it disappears, until the game is over.")
-
-    def _new_game(self, seed) -> None:
-        rng = random.Random(seed)
-        self.schedule = []
-        prev = -1
-        for level, window in enumerate(self.windows, start=1):
-            for _ in range(self.per_level):
-                cell = rng.randint(0, 8)
-                if cell == prev:
-                    cell = (cell + 1 + rng.randint(0, 7)) % 9
-                prev = cell
-                self.schedule.append({"level": level, "window": window, "cell": cell, "gap": rng.uniform(0.3, 0.8)})
-        self.i = 0
-        self.shown_at: float | None = None
-        self.next_at: float | None = None
-        self.hits = self.misses = self.wrong = 0
-        self._scored = False
-
-    @property
-    def total(self) -> int:
-        return len(self.schedule)
-
-    @property
-    def over(self) -> bool:
-        return self.i >= self.total
-
-    def solved(self) -> bool:
-        return self.last_game is not None and self.last_game[0] * 2 >= self.total
-
-    def unsolved(self) -> str:
-        if not self.started:
-            return "the game was never started"
-        if self.last_game is None:
-            return f"the game is not over: {self.hits} hits, {self.misses} misses so far"
-        hits, misses, wrong = self.last_game
-        return f"only {hits} of {self.total} targets hit in the last game ({wrong} wrong clicks)"
-
-    def _finish(self) -> None:
-        if self.over and self.started and not self._scored:
-            self._scored = True
-            self.games += 1
-            self.last_game = (self.hits, self.misses, self.wrong)
-
-    def _tick(self) -> None:
-        """Let sim time act: show the next target after its gap, count a miss when its window runs out."""
-        now = self.clock()
-        while self.started and not self.over:
-            t = self.schedule[self.i]
-            if self.shown_at is None:
-                if now < self.next_at:
-                    return
-                self.shown_at = self.next_at
-            if now - self.shown_at <= t["window"]:
-                return
-            self.misses += 1
-            self._advance(self.shown_at + t["window"])
-        self._finish()
-
-    def _advance(self, at: float) -> None:
-        self.i += 1
-        self.shown_at = None
-        if not self.over:
-            self.next_at = at + self.schedule[self.i]["gap"]
-
-    def press(self, ref) -> bool:
-        self.clock.sleep(self.click_cost)
-        self._tick()
-        kind, index = ref
-        if kind == "start":
-            if self.started and self.over:  # "Play again"
-                self._new_game(f"{self.seed}/{self.games + 1}")
-                self.next_at = self.clock() + self.schedule[0]["gap"]
-            elif not self.started:
-                self.started = True
-                self.next_at = self.clock() + self.schedule[0]["gap"]
-        elif self.started and not self.over:
-            if self.shown_at is not None and index == self.schedule[self.i]["cell"]:
-                self.hits += 1
-                self._advance(self.clock())
-                self._finish()
-            else:
-                self.wrong += 1
-        return True
-
-    def status(self) -> str:
-        if not self.started:
-            return f"Press Start to begin: {self.total} targets over {len(self.windows)} levels."
-        if self.over:
-            return f"Game over: {self.hits} hits, {self.misses} misses, {self.wrong} wrong clicks"
-        level = self.schedule[self.i]["level"]
-        return f"Level {level} of {len(self.windows)} · Score {self.hits} · Missed {self.misses}"
-
-    def observe(self, vision, pid=None):
-        self.clock.sleep(self.read_cost)
-        self._tick()
-        target = self.schedule[self.i]["cell"] if self.shown_at is not None and not self.over else None
-        els = [Element(1, "AXHeading", "Whack", "", 100, 40, 200, 30, interactive=False),
-               Element(2, "AXStaticText", "Press Start, then click the square that says TARGET before it disappears.",
-                       "", 100, 70, 400, 20, interactive=False),
-               Element(3, "AXButton", "Play again" if self.started and self.over else "Start", "", 100, 100, 80,
-                       24, ref=("start", 0))]
-        for i in range(9):
-            label = f"Square {i + 1}: {'TARGET' if i == target else 'empty'}"
-            els.append(Element(len(els) + 1, "AXButton", label, "", 100 + 70 * (i % 3), 140 + 70 * (i // 3), 60, 60,
-                               ref=("cell", i)))
-        els.append(Element(len(els) + 1, "AXStaticText", self.status(), "", 100, 360, 300, 20, interactive=False))
-        return Observation(self.name, els, pid=self.pid)
-
     def execute(self, action, point, pid=None, ref=None):
         if action.kind == "click" and ref is not None:
             self.press(ref)
@@ -468,24 +267,3 @@ class Catch:
                 by, bx = int(self._ball_y(self.clock())), int(self.ball_x - self.ball_size / 2)
                 rgb[max(0, by - int(self.ball_size)):max(1, by), max(0, bx):bx + int(self.ball_size)] = self.ball_color
         return WindowFrame(rgb, x, y, w, h, self.clock())
-
-
-@dataclass(frozen=True)
-class SimTask:
-    id: str
-    make: Callable[[int, SimClock], object]  # (seed, clock) -> sim
-    note: str
-
-
-SIM_TASKS: dict[str, SimTask] = {t.id: t for t in (
-    SimTask("pagination", lambda seed, clock: PaginatedList(seed, clock),
-            "easy loop: page through a list until a known row appears, click it"),
-    SimTask("tictactoe-random", lambda seed, clock: TicTacToe(seed, clock, delay=0.3),
-            "game: beat a random opponent who answers 0.3 s after each move"),
-    SimTask("tictactoe-medium", lambda seed, clock: TicTacToe(seed, clock, delay=0.3, difficulty="medium"),
-            "game: beat an opponent that wins or blocks when it can; needs real play"),
-    SimTask("whack", lambda seed, clock: Whack(seed, clock),
-            "speed: click each TARGET square within a window that shrinks from 2 s to 0.25 s"),
-    SimTask("catch", lambda seed, clock: Catch(seed, clock),
-            "real time: move a paddle with held arrow keys under falling balls, read from pixels only"),
-)}

@@ -110,7 +110,7 @@ def test_halts_inside_a_world_call_come_from_the_world_itself():
 
 
 def test_long_thinking_is_not_an_idle_screen():
-    from wingman.sims import SimClock
+    from sims import SimClock
     from wingman.world import Budget
 
     app = FakeApp()

@@ -117,54 +117,6 @@ def score_reaction(reports: Reports) -> Score:
     }}
 
 
-def score_whack(reports: Reports) -> Score:
-    """Judged on the last finished game: it ran to the end and at least half its targets were hit. A level is
-    cleared when every target in it was hit; best_level_cleared is the highest such level (0 = none)."""
-    ready = _ready(reports)
-    per_level, total = int(ready.get("per_level", 5)), int(ready.get("targets", 0))
-    game, games = judged_game(reports)
-    hits = payloads(game, "hit")
-    by_level: dict[int, int] = {}
-    windows: dict[int, int] = {}
-    for h in hits:
-        by_level[h["level"]] = by_level.get(h["level"], 0) + 1
-        windows[h["level"]] = h["window_ms"]
-    best = max((lvl for lvl, n in by_level.items() if n >= per_level), default=0)
-    finished = bool(of_type(game, "done"))
-    rts = [float(h["rt_ms"]) for h in hits]
-    first = games[0] if games else game
-    return {"success": finished and total > 0 and len(hits) * 2 >= total, "metrics": {
-        "targets": total, "hits": len(hits), "misses": len(of_type(game, "miss")),
-        "wrong_clicks": len(of_type(game, "wrong")), "finished": finished, "best_level_cleared": best,
-        "best_window_cleared_ms": windows.get(best),
-        "fastest_window_hit_ms": min((h["window_ms"] for h in hits), default=None),
-        "median_reaction_ms": _ms(percentile(rts, 0.5)), "games": len(games),
-        "first_game_hits": len(of_type(first, "hit")), "first_game_misses": len(of_type(first, "miss")),
-    }}
-
-
-def _catch_counts(game: Reports) -> tuple[int, int]:
-    done = payloads(game, "done")
-    if done:
-        return int(done[-1].get("caught", 0)), int(done[-1].get("missed", 0))
-    return len(of_type(game, "catch")), len(of_type(game, "miss"))
-
-
-def score_catch(reports: Reports) -> Score:
-    """Judged on the last finished game: it ran to the end and at least half the objects were caught."""
-    game, games = judged_game(reports)
-    caught, missed = _catch_counts(game)
-    first_caught, first_missed = _catch_counts(games[0]) if games else (caught, missed)
-    done = payloads(game, "done")
-    total = caught + missed
-    ratio = round(caught / total, 3) if total else 0.0
-    return {"success": bool(done) and total > 0 and ratio >= 0.5, "metrics": {
-        "caught": caught, "missed": missed, "ratio": ratio, "finished": bool(done),
-        "key_downs": done[-1].get("key_downs") if done else None, "games": len(games),
-        "first_game_caught": first_caught, "first_game_missed": first_missed,
-    }}
-
-
 FORM_FIELDS = ("name", "email", "plan", "newsletter", "message")
 _FIRST = ("Ada", "Ravi", "Lena", "Tomas", "Mia", "Noor", "Jonas", "Ines", "Kofi", "Yuki")
 _LAST = ("Park", "Mehta", "Ortiz", "Becker", "Chen", "Haddad", "Lindqvist", "Moreau", "Mensah", "Sato")
@@ -286,20 +238,10 @@ _TTT = ("In the Chrome window titled \"Wingman bench: Tic-tac-toe\", play tic ta
 TASKS: dict[str, Task] = {t.id: t for t in (
     Task("tictactoe", "tictactoe.html", _TTT, 420, score_tictactoe, _first_x_win,
          {"difficulty": "medium", "delay": "300"}, key_metrics=("wins", "games", "seconds_to_first_win")),
-    Task("tictactoe-random", "tictactoe.html", _TTT, 420, score_tictactoe, _first_x_win,
-         {"difficulty": "random", "delay": "300"}, key_metrics=("wins", "games", "seconds_to_first_win")),
     Task("reaction", "reaction.html",
          "In the Chrome window titled \"Wingman bench: Reaction\", press Start, then click the big button every time "
          "it says GO, as fast as you can, and never while it says Wait, until all {trials} trials are done.",
          420, score_reaction, params={"trials": "10"}, key_metrics=("median_ms", "p90_ms", "false_starts")),
-    Task("whack", "whack.html",
-         "In the Chrome window titled \"Wingman bench: Whack\", press Start, then keep clicking the square that says "
-         "TARGET before it disappears, until the game is over.",
-         420, score_whack, key_metrics=("hits", "misses", "best_level_cleared", "median_reaction_ms")),
-    Task("catch", "catch.html",
-         "In the Chrome window titled \"Wingman bench: Catch\", press Start, then hold the Left and Right arrow keys "
-         "to move the green paddle under the falling red squares and catch as many as you can until time is up.",
-         420, score_catch, params={"difficulty": "medium", "duration": "30"}, key_metrics=("caught", "missed", "ratio")),
     Task("form", "form.html",
          "In the Chrome window titled \"Wingman bench: Contact form\", fill in the form: full name \"{name}\", email "
          "\"{email}\", plan \"{plan}\", {newsletter_text} the newsletter box, message \"{message}\". Then press Submit.",

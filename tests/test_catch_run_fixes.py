@@ -88,7 +88,7 @@ def game_app():
 
 def test_a_quick_unconfirmed_success_is_repaired_from_the_running_screen():
     from wingman.develop import TOO_EARLY, develop
-    from wingman.sims import SimClock
+    from sims import SimClock
 
     from fakes import make_world
 
@@ -118,7 +118,7 @@ def test_the_coder_is_told_up_front_when_a_request_runs_for_a_while():
 
 def misuse(body):
     from wingman.routines import run_routine
-    from wingman.sims import SimClock
+    from sims import SimClock
 
     from fakes import make_world
 
@@ -195,7 +195,7 @@ def test_wingman_run_prints_the_run_folder_when_it_did_not_succeed(tmp_path, mon
 def test_the_pre_run_check_does_not_hold_the_guidances_own_button_names_against_a_program():
     from wingman.develop import develop
     from wingman.routines import validate
-    from wingman.sims import SimClock, TicTacToe
+    from sims import SimClock, TicTacToe
 
     from fakes import make_world
 
@@ -215,7 +215,7 @@ def test_the_pre_run_check_does_not_hold_the_guidances_own_button_names_against_
 
 def test_imports_of_provided_modules_are_dropped_and_others_still_refused():
     from wingman.routines import drop_provided_imports, run_routine
-    from wingman.sims import SimClock
+    from sims import SimClock
 
     from fakes import make_world
 
@@ -236,7 +236,7 @@ def test_imports_of_provided_modules_are_dropped_and_others_still_refused():
 
 def test_develop_logs_the_dropped_import_and_runs_the_program():
     from wingman.develop import develop
-    from wingman.sims import SimClock
+    from sims import SimClock
 
     from fakes import make_world
 
@@ -253,7 +253,7 @@ def test_develop_logs_the_dropped_import_and_runs_the_program():
 
 def test_sleeping_extends_the_still_screen_allowance_only_up_to_the_cap():
     from wingman.routines import run_routine
-    from wingman.sims import SimClock
+    from sims import SimClock
     from wingman.world import Budget
 
     from fakes import make_world
@@ -266,7 +266,7 @@ def test_sleeping_extends_the_still_screen_allowance_only_up_to_the_cap():
 
 def test_a_guessed_text_that_the_program_insists_on_gets_a_short_wait():
     from wingman.develop import develop
-    from wingman.sims import SimClock
+    from sims import SimClock
 
     from fakes import make_world
 
@@ -310,7 +310,7 @@ def test_a_routine_that_keeps_losing_is_reviewed_halted_and_replaced(tmp_path):
     import json
 
     from wingman.memory import RunLog
-    from wingman.sims import TicTacToe
+    from sims import TicTacToe
 
     game = TicTacToe(seed=3, delay=0.3, difficulty="medium")
     reviews = []
@@ -347,7 +347,7 @@ def test_a_routine_that_keeps_losing_is_reviewed_halted_and_replaced(tmp_path):
 
 def test_a_review_that_fails_or_says_nothing_lets_the_routine_carry_on():
     from wingman.routines import run_routine
-    from wingman.sims import SimClock
+    from sims import SimClock
 
     from fakes import make_world
 
@@ -374,7 +374,7 @@ def test_a_review_that_fails_or_says_nothing_lets_the_routine_carry_on():
 
 def test_a_repair_is_told_the_previous_program_already_started_the_task():
     from wingman.develop import develop
-    from wingman.sims import SimClock
+    from sims import SimClock
 
     from fakes import make_world
 

@@ -10,8 +10,7 @@ import pytest
 from wingman.bench import TASKS, TaskServer, compare, load_results, render_table, run_suite
 from wingman.bench.harness import BenchResult, default_results_path
 from wingman.bench.server import PAGES_DIR
-from wingman.bench.tasks import (form_expected, form_validate, percentile, score_catch, score_form, score_reaction,
-                                 score_tictactoe, score_whack)
+from wingman.bench.tasks import form_expected, form_validate, percentile, score_form, score_reaction, score_tictactoe
 
 
 @pytest.fixture
@@ -109,27 +108,6 @@ def test_reaction_score():
     assert short["success"] is False and short["metrics"]["trials"] == 5
 
 
-def test_whack_score():
-    ready = rep("ready", windows=[1000, 500], per_level=2, targets=4)
-    hits = [rep("hit", level=1, window_ms=1000, rt_ms=400.0), rep("hit", level=1, window_ms=1000, rt_ms=600.0),
-            rep("hit", level=2, window_ms=500, rt_ms=300.0)]
-    s = score_whack([ready, *hits, rep("miss", level=2, window_ms=500), rep("wrong", cell=1), rep("done")])
-    assert s["success"] is True
-    m = s["metrics"]
-    assert (m["hits"], m["misses"], m["wrong_clicks"], m["best_level_cleared"], m["best_window_cleared_ms"],
-            m["fastest_window_hit_ms"], m["median_reaction_ms"]) == (3, 1, 1, 1, 1000, 500, 400.0)
-    assert score_whack([ready, *hits])["success"] is False  # never finished
-    assert score_whack([ready, hits[0], rep("done")])["success"] is False  # 1 of 4 hit
-
-
-def test_catch_score():
-    ok = score_catch([rep("ready"), rep("catch"), rep("catch"), rep("miss"), rep("done", caught=2, missed=1, key_downs=9)])
-    assert ok["success"] is True and ok["metrics"]["ratio"] == 0.667 and ok["metrics"]["key_downs"] == 9
-    assert score_catch([rep("catch"), rep("catch")])["success"] is False  # not finished
-    assert score_catch([rep("catch"), rep("miss"), rep("miss"), rep("done", caught=1, missed=2)])["success"] is False
-    assert score_catch([rep("done", caught=0, missed=0)])["success"] is False
-
-
 def test_form_score_uses_last_submission_and_server_check():
     good = {f: True for f in ("name", "email", "plan", "newsletter", "message")}
     bad = dict(good, email=False)
@@ -225,7 +203,7 @@ def test_run_suite_records_failures_without_crashing(server, tmp_path):
     [crashed] = run_suite(["reaction"], boom, FakePage(server), "x", results_path=tmp_path / "r.jsonl",
                           server=server, idle_grace=0.2)
     assert crashed.success is False and "model went away" in crashed.error
-    [unready] = run_suite(["whack"], boom, FakePage(server, ready=False), "x", results_path=tmp_path / "r.jsonl",
+    [unready] = run_suite(["tictactoe"], boom, FakePage(server, ready=False), "x", results_path=tmp_path / "r.jsonl",
                           server=server, ready_timeout=0.2)
     assert unready.success is False and "ready" in unready.error
 
@@ -237,11 +215,11 @@ def test_run_suite_starts_its_own_server_and_default_path_uses_home(tmp_path):
     def open_url(url):
         opened.append(url)
         run = url.split("run=")[1].split("&")[0]
-        req = urllib.request.Request(url.split("/catch.html")[0] + "/report",
+        req = urllib.request.Request(url.split("/reaction.html")[0] + "/report",
                                      json.dumps({"run": run, "type": "ready"}).encode(), method="POST")
         urllib.request.urlopen(req, timeout=5)
 
-    [res] = run_suite(["catch"], lambda r, t: {}, open_url, "x", home=tmp_path, idle_grace=0.2)
+    [res] = run_suite(["reaction"], lambda r, t: {}, open_url, "x", home=tmp_path, idle_grace=0.2)
     assert opened and (tmp_path / ".wingman" / "bench" / "results.jsonl").exists() and res.success is False
 
 
@@ -269,8 +247,7 @@ needs_node = pytest.mark.skipif(NODE is None, reason="node is not installed")
 
 def node(script: str):
     prelude = "".join(f"const {name} = require({json.dumps(str(PAGES_DIR / f))});\n" for name, f in (
-        ("Bench", "bench.js"), ("TicTacToe", "tictactoe.logic.js"), ("Reaction", "reaction.logic.js"),
-        ("Whack", "whack.logic.js"), ("Catch", "catch.logic.js")))
+        ("Bench", "bench.js"), ("TicTacToe", "tictactoe.logic.js"), ("Reaction", "reaction.logic.js")))
     out = subprocess.run([NODE, "-e", prelude + script], capture_output=True, text=True, timeout=60)
     assert out.returncode == 0, out.stderr
     return json.loads(out.stdout)
@@ -336,51 +313,6 @@ def test_reaction_state_machine():
     assert r["ev"][2]["rt_ms"] == 250 and r["ev"][3]["done"] is True
     assert r["s"]["falseStarts"] == 1 and r["s"]["phase"] == "done"
     assert 1000 <= r["min"] and r["max"] <= 3000
-
-
-@needs_node
-def test_whack_schedule_and_clicks():
-    r = node("""
-        const sched = Whack.makeSchedule([1000, 500], 3, Bench.makeRng(4));
-        const again = Whack.makeSchedule([1000, 500], 3, Bench.makeRng(4));
-        const s = Whack.create(sched), ev = [];
-        const t0 = Whack.show(s, 0);
-        ev.push(Whack.click(s, (t0.cell + 1) % 9, 100));   // wrong
-        ev.push(Whack.click(s, t0.cell, 300));             // hit
-        const t1 = Whack.show(s, 1000);
-        ev.push(Whack.expire(s, 2000));                    // miss
-        const t2 = Whack.show(s, 3000);
-        ev.push(Whack.click(s, t2.cell, 4500));            // too late: counts as a miss
-        console.log(JSON.stringify({sched, same: JSON.stringify(sched) === JSON.stringify(again), ev, s}));""")
-    sched = r["sched"]
-    assert r["same"] and len(sched) == 6 and [t["window_ms"] for t in sched] == [1000] * 3 + [500] * 3
-    assert all(a["cell"] != b["cell"] for a, b in zip(sched, sched[1:]))
-    assert [e["type"] for e in r["ev"]] == ["wrong", "hit", "miss", "miss"]
-    assert r["ev"][1]["rt_ms"] == 300
-    assert (r["s"]["hits"], r["s"]["misses"], r["s"]["wrong"]) == (1, 2, 1)
-
-
-@needs_node
-def test_catch_simulation_is_deterministic_and_scores():
-    r = node("""
-        // A follower that steers under the lowest object catches everything on easy; standing still misses most.
-        const run = (seed, follow) => {
-          const s = Catch.create("easy", 20000, Bench.makeRng(seed)), events = [];
-          while (!s.over) {
-            let dir = 0;
-            if (follow && s.objects.length) {
-              const o = s.objects.reduce((a, b) => (b.y > a.y ? b : a));
-              const target = o.x + Catch.SIZE / 2 - Catch.PADDLE_W / 2;
-              dir = Math.abs(target - s.paddleX) < 4 ? 0 : target > s.paddleX ? 1 : -1;
-            }
-            events.push(...Catch.advance(s, 50, dir));
-          }
-          return {caught: s.caught, missed: s.missed, last: events[events.length - 1]};
-        };
-        console.log(JSON.stringify({a: run(1, true), b: run(1, true), idle: run(1, false)}));""")
-    assert r["a"] == r["b"]
-    assert r["a"]["last"]["type"] == "done" and r["a"]["missed"] == 0 and r["a"]["caught"] >= 10
-    assert r["idle"]["missed"] > r["idle"]["caught"]
 
 
 # --- opening and closing pages in Chrome ---
@@ -470,7 +402,7 @@ def test_open_uses_the_running_chrome_and_falls_back_to_open_a():
 
 
 def test_close_closes_only_that_runs_tabs_in_every_window():
-    mine = "http://127.0.0.1:5/whack.html?run=r1&task=whack"
+    mine = "http://127.0.0.1:5/reaction.html?run=r1&task=reaction"
     fake = FakeChrome(windows={1: [[11, "https://mail.example/inbox"], [12, mine]],  # not the active tab
                                2: [[21, "https://news.example"]]})
     pages = chrome_with(fake)
@@ -488,7 +420,7 @@ def test_close_finds_the_opened_tab_by_id_even_after_it_navigated_and_closes_a_l
 
 
 def test_close_warns_when_a_tab_survives_and_does_nothing_when_chrome_is_not_running():
-    url = "http://127.0.0.1:5/catch.html?run=r3"
+    url = "http://127.0.0.1:5/reaction.html?run=r3"
     fake = FakeChrome(windows={1: [[11, url], [12, "https://x.example"]]})
     fake.stuck.add(url)
     logs = []
@@ -557,32 +489,6 @@ def test_close_errors_are_logged_and_the_sweep_is_on_only_when_pages_are_closed(
 
 
 # --- judging the last finished game ---
-
-def test_whack_is_judged_on_the_last_finished_game_and_shows_the_first():
-    ready = rep("ready", per_level=2, targets=4)
-    poor = [rep("start", game=1), rep("hit", level=1, window_ms=1000, rt_ms=900.0),
-            *[rep("miss", level=lv, window_ms=500) for lv in (1, 2, 2)], rep("done")]
-    perfect = [rep("start", game=2), *[rep("hit", level=lv, window_ms=w, rt_ms=200.0)
-                                       for lv, w in ((1, 1000), (1, 1000), (2, 500), (2, 500))], rep("done")]
-    s = score_whack([ready, *poor, *perfect])
-    m = s["metrics"]
-    assert s["success"] is True
-    assert (m["hits"], m["misses"], m["games"], m["first_game_hits"], m["first_game_misses"]) == (4, 0, 2, 1, 3)
-    assert m["best_level_cleared"] == 2
-    unfinished_third = [rep("start", game=3), rep("miss", level=1, window_ms=1000)]
-    assert score_whack([ready, *poor, *perfect, *unfinished_third])["metrics"]["hits"] == 4  # last FINISHED game
-    s = score_whack([ready, *perfect[:3]])  # only an unfinished game: judged on it, not a success
-    assert s["success"] is False and s["metrics"]["hits"] == 2 and s["metrics"]["games"] == 1
-
-
-def test_catch_is_judged_on_the_last_finished_game():
-    first = [rep("start", game=1), rep("catch"), rep("miss"), rep("done", caught=4, missed=25, key_downs=0)]
-    second = [rep("start", game=2), rep("catch"), rep("done", caught=20, missed=9, key_downs=40)]
-    s = score_catch([rep("ready"), *first, *second])
-    m = s["metrics"]
-    assert s["success"] is True and (m["caught"], m["missed"], m["key_downs"], m["games"]) == (20, 9, 40, 2)
-    assert (m["first_game_caught"], m["first_game_missed"]) == (4, 25)
-    assert score_catch([rep("ready"), *second, *first])["success"] is False
 
 
 def test_reaction_is_judged_on_the_last_finished_game():
@@ -958,7 +864,7 @@ from wingman.bench.harness import NOT_ACTING, agent_did_not_act  # noqa: E402
 
 
 def test_routine_tasks_have_room_for_repairs_and_quick_tasks_keep_their_limits():
-    for tid in ("reaction", "whack", "tictactoe", "tictactoe-random", "catch"):
+    for tid in ("reaction", "tictactoe"):
         assert TASKS[tid].timeout == 420, tid
     assert (TASKS["form"].timeout, TASKS["calc"].timeout, TASKS["textedit"].timeout) == (180, 120, 180)
 
@@ -992,18 +898,18 @@ def test_a_dead_agent_is_flagged_and_the_suite_stops_after_two(server, tmp_path)
         calls.append(request)
         return {"passes": 0, "actions": 0, "used_saved_skill": False, "timed_out": False}
 
-    results = run_suite(["reaction", "whack", "catch", "tictactoe"], dead, FakePage(server), "x",
+    results = run_suite(["reaction", "tictactoe", "form", "grind"], dead, FakePage(server), "x",
                         results_path=tmp_path / "r.jsonl", server=server, idle_grace=0.1, log=logs.append)
-    assert [r.task for r in results] == ["reaction", "whack"] and len(calls) == 2
+    assert [r.task for r in results] == ["reaction", "tictactoe"] and len(calls) == 2
     assert all(r.error == NOT_ACTING and not r.success for r in results)
     assert sum("did not act" in line and "⚠️" in line for line in logs) == 2
-    assert any(line.startswith("⛔ aborting the suite") and "not run: catch, tictactoe" in line for line in logs)
+    assert any(line.startswith("⛔ aborting the suite") and "not run: form, grind" in line for line in logs)
     assert len((tmp_path / "r.jsonl").read_text().splitlines()) == 2
 
 
 def test_one_idle_result_between_real_ones_does_not_stop_the_suite(server, tmp_path):
     infos = iter([{"passes": 0, "actions": 0}, {"passes": 5, "actions": 12}, {"passes": 0, "actions": 0}])
-    results = run_suite(["reaction", "whack", "catch"], lambda r, t: next(infos), FakePage(server), "x",
+    results = run_suite(["reaction", "tictactoe", "grind"], lambda r, t: next(infos), FakePage(server), "x",
                         results_path=tmp_path / "r.jsonl", server=server, idle_grace=0.1)
     assert [r.error for r in results] == [NOT_ACTING, "", NOT_ACTING]
 

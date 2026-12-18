@@ -653,11 +653,12 @@ each time is not taken for going in circles.
 ## Benchmark and measured numbers
 
 `wingman bench [TASK ...]` runs each request through the engine and scores it from ground truth, not from what
-the agent claims: local test pages in Chrome (tic-tac-toe, reaction, whack, catch, form, grind) and native apps
+the agent claims: local test pages in Chrome (tic-tac-toe against the medium opponent, stepped; reaction, the one timed task; form;
+grind) and native apps
 (Calculator, TextEdit; the harness opens its own document and quits what it opened). `--fresh` runs cold
 (nothing learned before), `--repeats N` shows the effect of learning, `--table` and `--compare A B` read the
-results. `scripts/probe_coder.py` compares coders on simulated apps, no desktop (`--deep MODEL --deep-after N`
-for the two-speed schedule).
+results. The whack, catch and random tic-tac-toe pages were removed on 2026-12-17:
+they measured only the routine path. The results below that name them are from before.
 
 Measured on a MacBook Pro M3 Max, 64 GB, macOS 27.2, Qwen4-35B-A3B (q4_K_M, Ollama), from `docs/experiments.md`:
 
@@ -722,12 +723,10 @@ checks them):
 - Local models take seconds per step (above); fine for forms and turn-based work, not for reflexes. Reflexes
   need a routine, and the first run of a loop or a game costs tens of seconds of routine writing before anything
   happens; later runs reuse the saved skill.
-- **Real-time canvas games: one game.** Catch passed in the last full runs (28, 29, 28 of 29, and 27 and 23 with
-  learning), sometimes only after several repairs. One game on one page is not a general result.
 - **The step brain still slips** (a neighbouring element number, a reply with a plan and no action, a field
   skipped); the checks and the ladder (verify, repair, a routine) are what make tasks come out right, often at two
   to three times the time of a clean pass.
-- **The benchmark is eight tasks** on pages and apps built or chosen for it; three seeds were run for the everyday
+- **The benchmark is six tasks** on pages and apps built or chosen for it; three seeds were run for the everyday
   tasks and two unseen sites were tried. That is not broad coverage.
 - **Not yet acted in a real run** (`docs/experiments.md` has no run where they did): the no-stepping
   rule for real-time tasks, the blind-run check, the setup before a routine or a saved skill and the guard on your

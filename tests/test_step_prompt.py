@@ -2,9 +2,7 @@
 an identical prompt), so the system prompt is compact, elements are chosen by relevance, and context is capped.
 The size of each part is logged. Fakes only."""
 
-import importlib.util
 import json
-from pathlib import Path
 
 from fakes import FakeApp, live_session, run_until_idle
 from prompt_fixtures import LESSONS, RECENT, SKILLS, bench_form, native_app
@@ -87,20 +85,6 @@ def test_each_pass_logs_its_size(tmp_path):
     record = [json.loads(l) for l in (tmp_path / "run.jsonl").read_text().splitlines()][-1]
     assert record["tokens_est"]["total"] > record["tokens_est"]["system"] > 300
     assert record["input_tokens"] is None  # the fake brain reports none; a real client's last_usage does
-
-
-def test_probe_pass_prints_the_breakdown():
-    path = Path(__file__).resolve().parents[1] / "scripts" / "probe_pass.py"
-    spec = importlib.util.spec_from_file_location("probe_pass", path)
-    probe = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(probe)
-    from wingman.config import ModelProfile
-
-    obs = bench_form()
-    system, ctx, img = probe.build_context("Google Chrome", obs.elements, None, None, "send it", 768, False,
-                                           ModelProfile(name="q", provider="ollama", model="m"), content=obs.content)
-    line = probe.breakdown(system, ctx, reported=1234)
-    assert line.startswith("tokens (est.): system ") and line.endswith("; reported input 1234")
 
 
 def test_the_check_line_is_asked_short_and_a_routine_only_for_timed_tasks():

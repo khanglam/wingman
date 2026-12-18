@@ -1,8 +1,7 @@
 """Write a routine, check it, run it, and repair it until it works or the attempts run out.
 
-Shared by the live session (which then has the brain verify a routine that says it finished) and by
-scripts/probe_coder.py (which verifies against a simulated app's own state). Every repair is given something new
-to act on: the reason it stopped (with the line of its own w.fail()), the texts it looked for that never
+Used by the live session, which then has the brain verify a routine that says it finished. Every repair is given
+something new to act on: the reason it stopped (with the line of its own w.fail()), the texts it looked for that never
 appeared and the ones that did, what it did, its notes, and the screen now. A program that is returned unchanged
 is not run again, and one that filters for texts not on the screen is sent back before it runs.
 """

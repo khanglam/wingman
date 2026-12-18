@@ -17,7 +17,7 @@ from wingman.develop import develop
 from wingman.memory import RunLog
 from wingman.models import Usage, make_client
 from wingman.pixels import WindowFrame
-from wingman.sims import SimClock
+from sims import SimClock
 from wingman.skills import Skill, SkillStore
 
 COLORS = {"blue": (43, 135, 209), "red": (206, 38, 54), "green": (75, 219, 106)}

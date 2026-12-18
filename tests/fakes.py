@@ -9,7 +9,7 @@ from dataclasses import dataclass, field
 
 from wingman.perception import Element, Observation
 from wingman.runner import ActionRunner
-from wingman.sims import SimClock as FakeClock, TicTacToe  # noqa: F401 - re-exported for the tests
+from sims import SimClock as FakeClock, TicTacToe  # noqa: F401 - re-exported for the tests
 from wingman.world import Budget, World
 
 

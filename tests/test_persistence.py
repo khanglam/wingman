@@ -7,7 +7,7 @@ from fakes import FakeApp, FakeModel, live_session, make_world, run_until_idle
 from wingman.develop import develop
 from wingman.routines import run_routine
 from wingman.runner import ActionRunner
-from wingman.sims import SIM_TASKS, SimClock, TicTacToe, Whack
+from sims import SimClock, TicTacToe
 from wingman.skills import Skill, SkillStore
 from wingman.world import Budget, Halt, World, fmt_duration
 
@@ -275,30 +275,3 @@ def run(w):
 '''
 
 
-def test_whack_rewards_fast_play_and_punishes_slow_play():
-    clock = SimClock()
-    game = Whack(seed=2, clock=clock)
-    assert run_routine(WHACK_FAST, sim_world(game, clock)).success
-    assert game.solved() and game.hits >= game.total - 3 and game.wrong == 0
-    clock = SimClock()
-    slow = Whack(seed=2, clock=clock)
-    run_routine(WHACK_FAST.replace("w.click(targets[0])", "w.wait(1.2)\n            w.click(targets[0])"),
-                sim_world(slow, clock))
-    assert slow.over and not slow.solved() and slow.misses > slow.total / 2
-
-
-def test_whack_labels_follow_the_page_and_exact_text_tests_fail():
-    clock = SimClock()
-    game = Whack(seed=2, clock=clock)
-    labels = [e.label for e in game.observe(False).elements if e.label.startswith("Square")]
-    assert labels[0] == "Square 1: empty" and game.observe(False).elements[-1].label == "Press Start to begin: 35 targets over 7 levels."
-    exact = WHACK_FAST.replace('w.find(role="Button", text="TARGET")',
-                               '[b for b in w.find(role="Button") if b.text == "TARGET"]')
-    run_routine(exact, sim_world(game, clock))
-    assert game.hits == 0 and not game.solved() and "only 0 of 35" in game.unsolved()
-
-
-def test_the_probe_has_the_harder_tasks():
-    assert {"tictactoe-medium", "whack"} <= set(SIM_TASKS)
-    game = SIM_TASKS["tictactoe-medium"].make(1, SimClock())
-    assert game.difficulty == "medium" and game.delay == 0.3

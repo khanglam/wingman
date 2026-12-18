@@ -1,7 +1,6 @@
 """Routines with weaker coders: one text field, a literal screen, the grounding check, repairs that add facts, the
-write/run/repair loop, the simulated apps and the coder probe. Fake models only."""
+write/run/repair loop and the simulated apps. Fake models only."""
 
-import importlib.util
 from pathlib import Path
 
 from fakes import TIC_TAC_TOE_ROUTINE, FakeApp, FakeModel, make_world
@@ -9,22 +8,8 @@ from wingman import author, grounding
 from wingman.develop import SAME_PROGRAM, develop
 from wingman.routines import API_DOC, run_routine
 from wingman.runner import ActionRunner
-from wingman.sims import SIM_TASKS, PaginatedList, SimClock, TicTacToe
+from sims import SimClock, TicTacToe
 from wingman.world import Budget, World
-
-PAGINATION_ROUTINE = '''
-def run(w):
-    target = w.memory.get("target") or "{target}"
-    for _ in range(20):
-        rows = w.find(role="Link", text=target)
-        if rows:
-            w.click(rows[0])
-            w.done(f"opened {{target}}")
-        w.click(w.find(role="Button", text="Next")[0])
-        w.wait_change(timeout=1)
-    w.fail("never found it")
-'''
-
 
 def fence(code: str) -> str:
     return f"```python\n{code}\n```"
@@ -220,56 +205,19 @@ def test_out_of_attempts_and_model_errors():
     assert dev.success and dev.attempts[0].problem.startswith("the reply contained no")
 
 
-# ---------------------------------------------------------------- sims and the probe
+# ---------------------------------------------------------------- sims
 
 
 def test_the_reference_routines_solve_the_sims():
     clock = SimClock()
     game = TicTacToe(seed=2, clock=clock, delay=0.3)
     assert run_routine(TIC_TAC_TOE_ROUTINE, sim_world(game, clock)).success and game.solved()
-    clock = SimClock()
-    pages = PaginatedList(seed=5)
-    r = run_routine(PAGINATION_ROUTINE.format(target=pages.target), sim_world(pages, clock))
-    assert r.success and pages.solved() and pages.page >= 2
 
 
 def test_sims_judge_from_their_own_state():
-    pages = PaginatedList(seed=5)
-    pages.press(("row", pages.rows[0]))
-    assert not pages.solved() and "instead of" in pages.unsolved()
     game = TicTacToe(seed=1, clock=SimClock(), delay=0.3)
     game.press(("cell", 4))
     assert game.status == "Opponent is thinking" and game.board.count("O") == 0
     assert not game.solved() and "status line says 'Opponent is thinking'" in game.unsolved()
 
 
-def load_probe():
-    path = Path(__file__).resolve().parents[1] / "scripts" / "probe_coder.py"
-    spec = importlib.util.spec_from_file_location("probe_coder", path)
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    return module
-
-
-def test_probe_reports_solved_from_the_sim_not_the_routine():
-    probe = load_probe()
-    target = PaginatedList(seed=1).target
-    liar = fence('def run(w):\n    w.click(w.find(text="Next")[0])\n    w.done("found it")')
-    r = probe.probe(FakeModel([liar, fence(PAGINATION_ROUTINE.format(target=target))]), "pagination", 1, 3)
-    assert r["solved"] and r["attempts"] == 2 and r["lines"] == 10 and len(r["model_seconds"]) == 2
-    r = probe.probe(FakeModel([liar] * 5), "pagination", 1, 3)  # attempts 2 and 3 each ask twice
-    assert not r["solved"] and "no row was opened" in r["problem"]
-    r = probe.probe(FakeModel([fence(TIC_TAC_TOE_ROUTINE)] * 2), "tictactoe-random", 4, 3)
-    assert r["solved"] and r["attempts"] == 1  # "X wins" is a later-state text: the cells are on screen, so it runs
-
-
-def test_probe_accepts_profiles_and_raw_ollama_tags():
-    from wingman.config import Settings, ModelProfile
-
-    probe = load_probe()
-    s = Settings()
-    s.models = {"big": ModelProfile(name="big", provider="anthropic", model="m", max_tokens=600)}
-    assert probe.coder_profile(s, "big").provider == "anthropic" and probe.coder_profile(s, "big").max_tokens == 2048
-    tag = probe.coder_profile(s, "qwen3-coder:30b")
-    assert (tag.provider, tag.model, tag.json_mode, tag.vision) == ("ollama", "qwen3-coder:30b", False, False)
-    assert set(SIM_TASKS) == {"pagination", "tictactoe-random", "tictactoe-medium", "whack", "catch"}

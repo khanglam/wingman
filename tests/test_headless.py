@@ -184,7 +184,7 @@ def test_bench_runs_every_supported_task_with_risky_actions_allowed(tmp_path, ca
                      suite=fake_suite(record), log=logs.append)
     assert code == 0
     agent = made[0]
-    assert "catch" in record["task_ids"] and "tictactoe-random" in record["task_ids"]
+    assert record["task_ids"] == ["tictactoe", "reaction", "form", "grind", "calc", "textedit"]
     assert record["label"] == "qwen4+claude" and record["close_page"] is close_chrome_windows_with
     assert record["results_path"] == tmp_path / "bench" / "results.jsonl"
     assert agent.confirm("press Submit", "risky") is True and any("risky actions are allowed" in l for l in logs)
@@ -199,7 +199,7 @@ def test_bench_fresh_gives_every_run_an_empty_home_and_cleans_up(tmp_path):
     from wingman.cli import cmd_bench
 
     made, record = [], {}
-    args = bench_args(tmp_path, tasks=["tictactoe-random"], repeats=3, fresh=True)
+    args = bench_args(tmp_path, tasks=["tictactoe"], repeats=3, fresh=True)
     cmd_bench(args, make_agent=lambda *a, **k: made.append(FakeAgent(*a, **k)) or made[-1], suite=fake_suite(record),
               log=lambda *_: None)
     agent = made[0]

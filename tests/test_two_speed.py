@@ -10,7 +10,7 @@ from wingman.config import Settings
 from wingman.develop import develop
 from wingman.models import Usage
 from wingman.runs import write_attempts
-from wingman.sims import SimClock
+from sims import SimClock
 from wingman.skills import Skill, SkillStore
 
 

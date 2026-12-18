@@ -17,7 +17,7 @@ from wingman.perception import Element, Observation
 from wingman.pixels import WindowFrame
 from wingman.routines import API_DOC, RoutineError, run_routine, validate
 from wingman.runner import ActionRunner
-from wingman.sims import SimClock
+from sims import SimClock
 from wingman.world import Budget, PixelGrid
 
 BUNDLE = "com.test.app"

@@ -12,7 +12,7 @@ from wingman import author
 from wingman.develop import develop
 from wingman.pixels import WindowFrame
 from wingman.routines import API_DOC, run_routine
-from wingman.sims import Catch, SimClock
+from sims import Catch, SimClock
 from wingman.world import PixelGrid
 
 

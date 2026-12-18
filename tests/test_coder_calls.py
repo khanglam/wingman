@@ -6,7 +6,7 @@ from fakes import FakeApp, make_world
 from wingman.develop import CUT_OFF, SAME_PROGRAM, develop
 from wingman.live.headless import _write_attempts
 from wingman.models import ModelError, Usage
-from wingman.sims import SimClock
+from sims import SimClock
 
 
 def fence(code: str) -> str:

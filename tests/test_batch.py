@@ -4,7 +4,7 @@ action changed what it acted on (a tic-tac-toe square became "X"). The check lin
 
 from fakes import FakeApp, live_session, run_until_idle
 from test_native_apps import Calculator
-from wingman.sims import TicTacToe
+from sims import TicTacToe
 
 STOP = [{"action": "done", "summary": "x", "success": False}]
 
