@@ -176,6 +176,9 @@ class _HttpClient:
     own_backoff = False
     # Its caller says a refused key or a paused model in its own words (the text brain's end line, the advisor's).
     says_own_errors = False
+    # The server continues a trailing assistant turn (prefill), so a reply can be started or carried on from given
+    # text; elsewhere a prefill is dropped and a "continuation" would be a whole second reply.
+    continues_turn = False
 
     def __init__(self, profile: ModelProfile, transport: httpx.BaseTransport | None = None):
         self.profile = profile
@@ -473,6 +476,8 @@ def _error_message(body: str) -> tuple[str | None, str]:
 
 
 class OllamaClient(_HttpClient):
+    continues_turn = True
+
     def _request(self, system, stable, text, image_jpeg, temperature=None, max_tokens=None):
         p = self.profile
         user: dict = {"role": "user", "content": text}
@@ -929,10 +934,12 @@ def forget_clients() -> None:
     _CLIENTS.clear()
 
 
+CLIENTS = {"ollama": OllamaClient, "openai": OpenAICompatClient, "anthropic": AnthropicClient,
+           "openrouter": OpenRouterClient, "ollama-cloud": OllamaClient}
+
+
 def make_client(profile: ModelProfile, transport: httpx.BaseTransport | None = None) -> ModelClient:
-    cls = {"ollama": OllamaClient, "openai": OpenAICompatClient, "anthropic": AnthropicClient,
-           "openrouter": OpenRouterClient, "ollama-cloud": OllamaClient}[profile.provider]
-    return cls(profile, transport)
+    return CLIENTS[profile.provider](profile, transport)
 
 
 def check_reachable(profile: ModelProfile, transport: httpx.BaseTransport | None = None) -> str:

@@ -221,7 +221,9 @@ class ClientBrain:
             for chunk in stream(system, prompt, image_jpeg, cancel, **given, **extra):
                 said += chunk
                 yield chunk
-            more = getattr(self.profile, "live_continue", "")
+            # only where the server continues an assistant turn: elsewhere the prefill is dropped and the second
+            # call would be a whole new reply, paid for and thrown away
+            more = getattr(self.profile, "live_continue", "") if getattr(self.client, "continues_turn", False) else ""
             first = getattr(self.client, "last_usage", None)
             if not more or cancel.is_set() or getattr(first, "finish", None) == "length" or not _check_only(said):
                 return
@@ -288,6 +290,8 @@ def _add_usage(client, first) -> None:
         if a is not None or b is not None:
             setattr(second, name, (a or 0) + (b or 0))
     second.thinking = (first.thinking or "") + (second.thinking or "")
+    if getattr(first, "charged", None) is not None or getattr(second, "charged", None) is not None:
+        second.charged = (first.charged or 0.0) + (second.charged or 0.0)  # what both calls cost, not the second's
     second.first_text_s = first.first_text_s
     second.total_s += first.total_s
 
