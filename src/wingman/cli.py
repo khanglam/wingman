@@ -38,7 +38,8 @@ def build_parser() -> argparse.ArgumentParser:
     doc.add_argument("--get-reactive-model", metavar="NAME", help="download a local reactive model (holo or lfm) into the "
                                                               "Hugging Face cache, no token sent")
     doc.add_argument("--ask-automation", action="store_true", help="let macOS ask whether Wingman may send each "
-                                                                  "running browser web addresses (open_url)")
+                                                                  "running browser web addresses (open_url); run "
+                                                                  "from a terminal, macOS asks for that terminal app")
     doc.add_argument("--models", action="store_true", help="also list every model profile and whether it is "
                                                          "reachable (reads each provider's model list, no tokens)")
     bench = sub.add_parser("bench", help="run benchmark tasks through the live engine and record the scores")
@@ -183,7 +184,12 @@ def cmd_doctor(args, probes=None) -> int:
     if getattr(args, "ask_automation", False):  # he asked to be asked: macOS's question for each running browser
         from wingman.doctor import Probes
 
-        found = (probes or Probes()).browser_automation(ask=True)
+        probes = probes or Probes()
+        host = probes.asked_for()
+        if host:  # run from a terminal: the question, and the switch in Settings, are that app's, not Wingman's
+            print(f"Wingman runs inside {host}, so macOS asks whether {host} (not Wingman) may control each browser; "
+                  f"click OK, and look for {host} under System Settings ▸ Privacy & Security ▸ Automation.")
+        found = probes.browser_automation(ask=True)
         for name, status in found:
             print(f"{name}: {status}")
         if not found:

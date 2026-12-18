@@ -97,6 +97,18 @@ class Probes:
                 out.append((name, status))
         return out
 
+    def asked_for(self) -> str:
+        """The app macOS asks on behalf of: "" when Wingman runs as its own app, else the app it runs inside (the
+        terminal: macOS's Automation question and setting name that app, not Wingman)."""
+        import sys
+
+        if ".app/Contents/" in sys.executable:  # the Wingman app bundle: macOS asks for Wingman itself
+            return ""
+        from wingman.perception import app_name_for, host_app_pid
+
+        pid = host_app_pid()
+        return (app_name_for(pid) if pid is not None else "") or "your terminal app"
+
     def ollama(self, base_url: str) -> tuple[str | None, dict[str, int]]:
         """(version, {model tag: size in bytes}); version None when Ollama does not answer."""
         from wingman.net import http_client
