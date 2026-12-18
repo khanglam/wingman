@@ -90,6 +90,21 @@ reviewed (spend, closing models and wording come after):
       (4.4%). Left open by the author: links are exempt from the gate; with no task active the gate lets
       everything through. Not polled for new windows: Reactive Model and script actions. Fifth review running
       in two halves (gate safety; asking and usability). Nothing merges before it passes.
+- [~] Fifth review (2026-12-18, two reviewers, 35 mutations, 212 new requests): not mergeable. Safety: links were
+      exempt from the gate (Sign out, Delete in his page pressed unasked); "moving" keys and cmd+g/shift+a
+      counted as no change though they edit sliders, selections and documents; a file name mentioned as
+      content pointed his window; a key with no element was judged by the read's window, so a refused window
+      could be reached; one yes covered every tab; new Finder windows and Save panels counted as the task's;
+      the no-bypass scan missed 15 of 16 planted bypasses; 6 real mutation gaps. No live path acts with no
+      task active (not a blocker). Usability: "Google Chrome" read as a Google search; copy-from-one-app
+      opens an empty window in the source app; where-answers of 3+ words dropped the request; `wingman run`
+      from its own terminal dead-ends; a blocking 1 s wait after every click or key; up to 3 questions per task;
+      ~16% of requests ask. Evidence: scratchpad r11/gate and r11/use (not committed)
+- [~] Fifth round running: simpler rules. In his window everything but reading and scrolling is a change;
+      words never exempt (naming a window only routes to it); the where-question only for an app name it
+      can't resolve; app names matched before sites; a short noun table (mail, message, reminder, event,
+      note); new windows detected at the next read, no blocking wait; one card when the gate and the risky
+      label meet; piped run ends with exit 2. Sixth review follows; nothing merges before it passes.
 - [~] One working window per task, pinned by window number: the Planner reads and captures that window, not
       whichever is focused (review: with a hosted Planner, clicking over to another window of the same app sent
       that window, e.g. mail, to the cloud)
