@@ -216,7 +216,7 @@ def _short(text: str, n: int) -> str:
     return text if len(text) <= n else text[: n - 1] + "…"
 
 
-def step_elements(obs, with_image: bool, max_controls: int = 120, max_text: int = 40, text_chars: int = 60,
+def step_elements(obs, with_image: bool, max_controls: int = 120, max_text: int = 40, text_chars: int = 240,
                   max_other: int = 12) -> list[str]:
     """The element lines one step is given, by relevance rather than a flat cap: every control inside the page or
     window first (inputs, buttons, links, in reading order, up to max_controls), static text shortened to

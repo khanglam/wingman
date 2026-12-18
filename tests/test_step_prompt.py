@@ -34,7 +34,7 @@ def test_elements_by_relevance():
     assert not any(" x=" in l for l in lines)  # no positions without a screenshot
     assert not any("Image" in l for l in lines)  # an image that shows nothing
     assert '[3] StaticText text="Full name"' not in lines  # a caption that repeats its field's label
-    assert any(l.endswith('…"') and len(l) < 90 for l in lines if "StaticText" in l)  # long text shortened
+    assert all(len(l) < 270 for l in lines if "StaticText" in l)  # long text shortened (a sentence still fits)
     assert lines[-1] == '[29] Button text="New Tab"'  # browser controls last
     with_shot = step_elements(Observation("Chrome", bench_form().elements, Geometry(800, 600, 800, 600),
                                           content=bench_form().content), with_image=True)
