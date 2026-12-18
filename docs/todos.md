@@ -152,8 +152,18 @@ Stage 3, before any real-cursor run (handoff section 7), in progress on `wip/s2-
       "Never" chosen mid-run holds; a new tab is accepted only for the page's site, or at the deadline only if it
       is the single new tab and he touched nothing; addresses go through an allowlist; engine notices reach the
       panel; late learning is stamped with its own task; panel polish
-- [~] Spend ledger checked against real providers (synthetic text; at most $0.60 OpenAI, $0.40 OpenRouter):
-      accuracy, missing usage, cancelled calls, caps, two processes, the evaluation kit's path
+- [x] Spend ledger checked against real providers (2026-12-18, `eval/results/2026-12-18-spend-check/`; 314 calls,
+      about $0.06 OpenAI and $0.06 OpenRouter): never charged less than the provider billed; equal to list price
+      on all 90 normal calls; refused before sending at a cap with $0 overshoot; a restart and two processes
+      still refuse; corrupt or unreadable records fail closed; a cancelled call is charged its whole output cap
+      (10 to 18 times what was billed)
+- [ ] Moving or deleting `spend.json` resets the day to $0 (by design; a running process can also rewrite it
+      without another run's total). Decide whether a missing record after spend was seen should fail closed
+- [ ] OpenRouter: a model's catalog price can be below its dearest endpoint (qwen4: half), so the ledger could
+      under-count by up to twice if routing picked it; price at the dearest endpoint or pin providers
+- [ ] An unpriced model is charged 46 to 212 times its real cost, so cheap models need prices set to be usable;
+      ship prices for the models Wingman recommends
+- [ ] Not checked on real providers: images, cached-prompt pricing, hidden thinking, Anthropic, Google direct
 - [ ] A cancelled gpt-4.1-mini Reactive request is charged its whole output cap (safe, but it will make the
       hourly figure run ahead of the real bill); a site that redirects to another domain is only accepted at the
       8 s deadline
