@@ -158,7 +158,7 @@ def test_a_call_the_ledger_refused_is_not_counted_as_the_model_failing():
     e.spend.set_caps(hourly=0, soft=0, daily=0)
     why = run_until(e, 1, app=app)
     assert why == "budget" and brain.seen == []  # never asked
-    assert sum("Paused: hosted models reached the hourly cap ($0" in line for line in logs) == 1
+    assert sum("Hosted models are off: the hourly cap is $0" in line for line in logs) == 1  # $0: off, said once
 
 
 # ---------------------------------------------------------------------------------------------- closing models

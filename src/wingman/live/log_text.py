@@ -124,6 +124,8 @@ def lines_of(ev, daily_cap: float | None = None) -> list[str]:
         return [f"👀 {words.get(ev.stage, ev.stage)}"]
     if kind == "budget":
         words = budget_words(ev)
+        if ev.state == "off":  # a cap of $0: hosted models off, not a pause (written once, on the change)
+            return [f"$ {_one(ev.line)}"]
         if words is None:
             return [f"$ spend under the caps again: {money(float(ev.hour))} in the last hour · "
                     f"{money(float(ev.day))} of {money(float(ev.daily_cap))} today"]

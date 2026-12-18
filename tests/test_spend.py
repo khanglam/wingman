@@ -812,3 +812,61 @@ def test_both_attempts_lost_after_sending_are_both_charged():
         "".join(make_client(HOSTED, httpx.MockTransport(handler)).stream("s", "u"))
     ledger = spend.ledger()
     assert ledger.calls == 2 and ledger.reserved() == 0
+
+
+# ---------------------------------------------------------------------------------------------- read-only, $0, clock
+
+
+def test_a_read_only_home_with_a_valid_record_counts_in_memory_from_its_day_total(tmp_path):
+    folder = tmp_path / "ro"
+    folder.mkdir()
+    path = folder / "spend.json"
+    Spend(path=path).charge(Usage(input_tokens=300_000, output_tokens=0), profile=HOSTED)  # $0.30 recorded today
+    (folder / "spend.json.lock").unlink()  # as on a home that was copied, or made read-only, without it
+    folder.chmod(0o500)  # no lock file can be made beside it now
+    try:
+        ledger = Spend(path=path)
+        assert not ledger.broken and ledger.state()["state"] == "ok"
+        assert ledger.today() == pytest.approx(0.30)  # never from $0
+        ledger.admit(HOSTED, 10)
+        ledger.charge(Usage(input_tokens=100_000, output_tokens=0), profile=HOSTED)
+        ledger.charge(Usage(input_tokens=100_000, output_tokens=0), profile=HOSTED)
+        assert ledger.today() == pytest.approx(0.50)
+    finally:
+        folder.chmod(0o700)
+    said = [n for n in ledger.notices if "can be read but not written" in n]
+    assert len(said) == 1 and "$0.300" in said[0]
+    assert not any("cannot be written" in n for n in ledger.notices)
+
+
+def test_a_cap_of_zero_means_hosted_models_are_off_said_once_not_paused():
+    ledger = Spend(hourly=0.0, soft=0.0, daily=10)
+    seen = []
+    ledger.listen(lambda kind, line: seen.append((kind, line)))
+    first, again = ledger.state(), ledger.state()
+    assert first["state"] == again["state"] == "off" and first["cap"] == "off"
+    assert first["line"].startswith("Hosted models are off: the hourly cap is $0")
+    assert [k for k, _ in seen] == ["notice"]  # said once
+    with pytest.raises(CapReached) as got:
+        ledger.admit(HOSTED, 10)  # still no hosted call
+    assert got.value.cap == "off" and spend.cap_of(str(got.value)) == "off"
+    assert Spend(hourly=5, soft=0.5, daily=0.0).state()["state"] == "off"
+    from wingman.live.face import budget_words
+    from wingman.live.log_text import lines_of
+
+    b = ev.Budget(**first)
+    assert budget_words(b) is None  # no pause banner on the card for local-only work
+    assert lines_of(b) == ["$ " + first["line"]]
+
+
+def test_a_clock_set_back_across_midnight_keeps_the_days_spend(tmp_path):
+    path = tmp_path / "spend.json"
+    after_midnight = time.mktime((2026, 12, 19, 0, 5, 0, 0, 0, -1))
+    ledger, clock = ledger_at(path, after_midnight)
+    ledger.charge(Usage(input_tokens=200_000, output_tokens=0), profile=HOSTED)  # $0.20 on the 19th
+    clock[0] -= 600  # set back to 23:55 on the 18th
+    assert ledger.today() == pytest.approx(0.20)
+    ledger.charge(Usage(input_tokens=100_000, output_tokens=0), profile=HOSTED)
+    clock[0] += 1200  # forward again, the 19th
+    assert ledger.today() == pytest.approx(0.30)
+    assert ledger_at(path, clock[0])[0].today() == pytest.approx(0.30)

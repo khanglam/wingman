@@ -14,12 +14,16 @@ script authoring, a Settings test) is admitted here before it is sent and charge
   holds a reservation of the most it can cost, so parallel calls cannot overshoot a cap. At a hard cap no hosted call
   is started (CapReached, with one plain line). Only he raises a cap, in Settings or the config file.
 - The day and the last hour are kept in <home>/spend.json, so a restart resets neither. A record that cannot be read
-  counts as the cap reached (fails closed), and the line says how to start again.
+  counts as the cap reached (fails closed), and the line says how to start again. A record that can be read but not
+  written (a read-only home) is counted from in memory for the session, starting from its day total, said once.
+  A clock set back across midnight never resets the day's spend.
+- An hourly or daily cap of $0 means hosted models are off (state "off", said once), not a pause.
 - Per task: begin_task() .. task_spend(): the task's hosted cost by role and model, and the day's running total.
 """
 
 from __future__ import annotations
 
+import errno
 import fcntl
 import json
 import math
@@ -137,6 +141,8 @@ class Spend:
         self._task: dict[tuple[str, str], dict] = {}
         self._unpriced: set[str] = set()
         self._write_said = False
+        self.read_only = False   # the record can be read but not written here: counted in memory from its totals
+        self._off_said = False
         self.notices: list[str] = []   # plain lines said once (an unpriced model, a record that cannot be written)
         self._listeners: list = []
         self._load()
@@ -347,6 +353,8 @@ class Spend:
         """(line, cap): a new call reserving `extra` could pass a cap (extra 0: a cap is reached now)."""
         if self.broken:
             return self.broken, "ledger"
+        if off := self._off():
+            return off, "off"
         hour, day = self.last_hour(), self.day_total
         pending = self.reserved() + extra if extra else 0.0
         if (hour + pending > self.hourly) if extra else hour >= self.hourly:
@@ -361,6 +369,14 @@ class Spend:
                     "local model and say resume.", "daily")
         return "", ""
 
+    def _off(self) -> str:
+        """The plain line when a cap of $0 turns hosted models off (not a pause: local models carry on), else ""."""
+        which = "hourly cap" if self.hourly <= 0 else "daily cap" if self.daily <= 0 else ""
+        if not which:
+            return ""
+        return (f"Hosted models are off: the {which} is $0. Local models carry on; to use a hosted model, raise it in "
+                "Settings ▸ Behaviour.")
+
     def _frees_in(self, pending: float) -> str:
         """How long until the last hour's spend leaves room again (the oldest calls leave the hour first)."""
         now, left = self.clock(), self.last_hour() + pending
@@ -372,16 +388,22 @@ class Spend:
 
     def state(self) -> dict:
         """For the panel: spent this hour and today, the rate, the caps, and "ok" / "throttled" / "paused" (cap: which
-        one, line: what was said), and task_cost: the current task's spend so far."""
+        one, line: what was said) / "off" (a cap of $0: hosted models are off, said once), and task_cost: the current
+        task's spend so far."""
         with self._lock:
             self._roll()
             line, cap = self._blocked(0.0)
             per = self.per_hour()
             slow = self.throttled() or (self.soft > 0 and per >= self.soft)
-            return {"hour": round(self.last_hour(), 4), "day": round(self.day_total, 4), "per_hour": round(per, 3),
-                    "hourly_cap": self.hourly, "soft_target": self.soft, "daily_cap": self.daily,
-                    "state": "paused" if line else "throttled" if slow else "ok", "cap": cap, "line": line,
-                    "task_cost": round(self.task_total, 4)}
+            state = ("off" if cap == "off" else "paused") if line else "throttled" if slow else "ok"
+            tell = state == "off" and not self._off_said
+            self._off_said = state == "off"
+            out = {"hour": round(self.last_hour(), 4), "day": round(self.day_total, 4), "per_hour": round(per, 3),
+                   "hourly_cap": self.hourly, "soft_target": self.soft, "daily_cap": self.daily,
+                   "state": state, "cap": cap, "line": line, "task_cost": round(self.task_total, 4)}
+        if tell:
+            self._notice(line)
+        return out
 
     # ------------------------------------------------------------------ per task
 
@@ -402,8 +424,8 @@ class Spend:
         self._heal()
         now = self.clock() if now is None else now
         today = _today(now)
-        if today != self.day:  # a new day starts at $0 (the rolling hour goes on across midnight)
-            self.day, self.own_day, self._others_day = today, 0.0, 0.0
+        if today > self.day:  # a new day starts at $0 (the rolling hour goes on across midnight); a clock set back
+            self.day, self.own_day, self._others_day = today, 0.0, 0.0  # keeps the later day and its larger total
         while self._log and now - self._log[0][0] > HOUR_S:
             self._log.popleft()
 
@@ -447,8 +469,7 @@ class Spend:
         self._others_at = now
         try:
             self.path.stat()
-            with self._locked():
-                data = self._read()
+            data = self._read_locked()
         except FileNotFoundError:
             return
         except ValueError as e:
@@ -459,10 +480,27 @@ class Spend:
             return
         self._others(data, now)
 
+    def _read_locked(self) -> dict | None:
+        """The record, read under its lock; in a home that cannot be written to (no lock file can be made there), read
+        without it, and this session counts in memory from what it holds (read_only, said once)."""
+        try:
+            with self._locked():
+                return self._read()
+        except Spend._NoLock:
+            data = self._read()
+            if not self.read_only:
+                self.read_only = True
+                runs = (data or {}).get("runs") or {}
+                day = sum(float(r["total"]) for r in runs.values() if r["day"] == max(_today(self.clock()), self.day))
+                self._notice(f"⚠️  The spend record {self.path} can be read but not written here, so this session "
+                             f"counts spend in memory from today's recorded {money(day)}; a restart would not know "
+                             "this session's spend.")
+            return data
+
     def _others(self, data: dict | None, now: float) -> dict:
         """The other runs in the record, and what they add up to now (their calls in the last hour, today's total)."""
         runs = {k: v for k, v in ((data or {}).get("runs") or {}).items() if k != self._run_id}
-        today = _today(now)
+        today = max(_today(now), self.day)  # a clock set back across midnight: still the later day
         self._others_hour = [(float(t), float(c)) for r in runs.values() for t, c in r.get("hour", [])
                              if now - t <= HOUR_S]
         self._others_day = sum(float(r["total"]) for r in runs.values() if r["day"] == today)
@@ -500,8 +538,7 @@ class Spend:
         except OSError:
             pass  # there, but not readable: _read says why, and it fails closed
         try:
-            with self._locked():
-                data = self._read()
+            data = self._read_locked()
         except ValueError as e:
             self._fail_closed(str(e))
             return
@@ -521,7 +558,7 @@ class Spend:
         """This run's entry in the record (its spend today, its calls in the last hour in BUCKET_S buckets, each
         dated by its last call so it leaves the hour late, never early), written under a file lock beside the
         other runs' entries, which are read again meanwhile."""
-        if self.path is None or self.broken:
+        if self.path is None or self.broken or self.read_only:
             return
         try:
             with self._locked():
@@ -535,7 +572,7 @@ class Spend:
                 for t, c in self._log:
                     b = buckets.setdefault(int(t // BUCKET_S), [t, 0.0])
                     b[0], b[1] = max(b[0], t), b[1] + c
-                runs[self._run_id] = {"day": _today(now), "total": round(self.own_day, 8),
+                runs[self._run_id] = {"day": self.day, "total": round(self.own_day, 8),
                                       "hour": [[round(t, 3), round(c, 8)] for t, c in sorted(buckets.values())]}
                 tmp = self.path.with_name(self.path.name + ".tmp")
                 tmp.write_text(json.dumps({"runs": runs}), encoding="utf-8")
@@ -546,13 +583,21 @@ class Spend:
                 self._notice(f"⚠️  The spend record {self.path} cannot be written ({e.strerror or e}): today's spend "
                              "is still counted while Wingman runs, but a restart would not know it.")
 
+    class _NoLock(OSError):
+        """The lock file cannot be made: the home is read-only (or not ours to write)."""
+
     class _FileLock:
         def __init__(self, path: Path):
             self.path = path
 
         def __enter__(self):
-            self.path.parent.mkdir(parents=True, exist_ok=True)
-            self.f = open(self.path, "a")  # noqa: SIM115 - held for the block
+            try:
+                self.path.parent.mkdir(parents=True, exist_ok=True)
+                self.f = open(self.path, "a")  # noqa: SIM115 - held for the block
+            except OSError as e:
+                if e.errno in (errno.EACCES, errno.EPERM, errno.EROFS):
+                    raise Spend._NoLock(e.errno, e.strerror) from e
+                raise
             fcntl.flock(self.f, fcntl.LOCK_EX)
             return self
 
@@ -571,7 +616,7 @@ def cap_of(line: str) -> str:
     for key, words in (("hourly", "the hourly cap ("), ("daily", "today's cap ("), ("ledger", "the spend record ")):
         if line.startswith("⏸  Paused: ") and words in line:
             return key
-    return line
+    return "off" if line.startswith("Hosted models are off: ") else line
 
 
 def soft_line(hour: float, per_hour: float, soft: float) -> str:
