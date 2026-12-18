@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import argparse
+import contextlib
+import signal
 import sys
 import time
 from pathlib import Path
@@ -118,6 +120,24 @@ def _engine(s: Settings, args):
                          executor=DryRunExecutor(print) if args.dry_run else None, speak=args.say)
 
 
+@contextlib.contextmanager
+def term_as_interrupt():
+    """SIGTERM ends `wingman run` / `wingman bench` the way Ctrl-C does (KeyboardInterrupt), so closing the agent still
+    keeps what the task confirmed (HeadlessAgent.close flushes its learning). The old handler is put back after."""
+    def interrupt(signum, frame):
+        raise KeyboardInterrupt
+
+    try:
+        old = signal.signal(signal.SIGTERM, interrupt)
+    except ValueError:  # not the main thread
+        yield
+        return
+    try:
+        yield
+    finally:
+        signal.signal(signal.SIGTERM, old)
+
+
 RESUME_HOURS = 12.0  # `wingman run resume`: a long task carried on in a terminal stops after this long at most
 
 
@@ -139,15 +159,16 @@ def cmd_run(args) -> int:
         print(f"wingman: an unfinished long task is saved ({saved.get('goal')}); `wingman run resume` carries on "
               "with it")
     agent = _engine(s, args)
-    try:
-        console = Console(agent, read_lines(lambda: input()), interactive=sys.stdin.isatty(),
-                          **({"timeout": RESUME_HOURS * 3600} if resuming else {}))
-        result = console.run_one(request)
-    except KeyboardInterrupt:
-        agent.session.stop_task()
-        return 130
-    finally:
-        agent.close()
+    with term_as_interrupt():
+        try:
+            console = Console(agent, read_lines(lambda: input()), interactive=sys.stdin.isatty(),
+                              **({"timeout": RESUME_HOURS * 3600} if resuming else {}))
+            result = console.run_one(request)
+        except KeyboardInterrupt:
+            agent.session.stop_task()
+            return 130
+        finally:
+            agent.close()
     if result.get("spend"):
         from wingman.live.spend import task_line
 
@@ -370,14 +391,16 @@ def cmd_bench(args, make_agent=None, suite=None, log=print) -> int:
         info = agent.run(request, timeout, app=app, keep=keep)  # the harness already scaled the timeout
         return {**info, "memory": "fresh" if args.fresh else "home", "kept": str(keep)}
 
-    try:
-        results = (suite or run_suite)(task_ids, run_request, open_url=open_in_new_chrome_window, label=label,
-                                       repeats=args.repeats, results_path=results_path,
-                                       close_page=close_chrome_windows_with, log=log, timeout_scale=args.timeout_scale)
-    finally:
-        agent.close()
-        for home in cold_homes:
-            shutil.rmtree(home, ignore_errors=True)
+    with term_as_interrupt():
+        try:
+            results = (suite or run_suite)(task_ids, run_request, open_url=open_in_new_chrome_window, label=label,
+                                           repeats=args.repeats, results_path=results_path,
+                                           close_page=close_chrome_windows_with, log=log,
+                                           timeout_scale=args.timeout_scale)
+        finally:
+            agent.close()  # a signal too: the task cut short keeps what it confirmed (HeadlessAgent.close)
+            for home in cold_homes:
+                shutil.rmtree(home, ignore_errors=True)
     print(render_table(results))
     print(f"runs kept in {keep_root}")
     return 0

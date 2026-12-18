@@ -22,7 +22,7 @@ from typing import Callable
 from wingman import author, grounding
 from wingman.actions import Action
 from wingman.develop import develop, loop_rate
-from wingman.lessons import TOLD, RunFacts, Step, explicit_lesson, scope_site, site_of
+from wingman.lessons import TOLD, RunFacts, Step, explicit_lesson, lesson_site, scope_site, site_of
 from wingman.live import events as ev
 from wingman.live.protocol import step_elements
 from wingman.live.words import plain
@@ -106,6 +106,11 @@ class Task:
     apps: Counter = field(default_factory=Counter)
     target_app: str = ""                  # the app it was announced working in (never Wingman's own window)
     site: str = ""                        # where in the app it last looked: a page's host, "*.ext", or ""
+    place: str = ""                       # ... as lessons are filed (lessons.lesson_site: a local page with its path)
+    learned_n: int = 0                    # the last action (Step.n) learned from mid-task (a milestone slice)
+    confirmed_n: int = 0                  # the last action before a confirmed milestone (learned or still pending)
+    milestone_at: float | None = None     # when a milestone slice was last learned (None: the task's start)
+    run_id: str = ""                      # the run its lessons' evidence names (one per task)
     trace: list = field(default_factory=list)  # every action as lessons.Step, refused ones too
     shown_lessons: list = field(default_factory=list)  # ids of the lessons its prompts showed
     final_texts: list = field(default_factory=list)  # texts on screen at its last read
@@ -415,6 +420,10 @@ class SkillDriver:
         if self.memory is not None and self._learning and not dry:
             self.memory.add_score(score)
         if self._learning and not task.already_done and not task.answered and not dry:
+            if task.confirmed_n > task.learned_n and not self._trusted(task, success) and self._may_learn(task):
+                pending = self._slice(task, task.confirmed_n, "confirmed before it was stopped or failed")
+                if pending is not None:  # a failed end's review keeps only what got past a failure: learn it first
+                    self.learner.submit("lessons (milestone)", lambda: self._learn_lessons(pending))
             if task.ongoing is None:
                 self._learn(task, success, summary)
             if task.advisor_advice is not None and self._trusted(task, success) and task.verified:
@@ -522,17 +531,18 @@ class SkillDriver:
         else:
             task.apps[app] += 1
         site = site_of(obs, self.session.target_title or "") if obs is not None and not own else ""
+        place = lesson_site(obs, self.session.target_title or "") if obs is not None and not own else ""
         if obs is not None and not own:
-            task.site = site
+            task.site, task.place = site, place
             task.final_texts = [t for e in obs.elements for t in (e.label, e.value) if t][:200]
-        key = (app, site)
+        key = (app, place)
         if key not in task.prompt_cache:  # once per task, app and site: the stable part must not drift
             request = " ".join(self.session.requests[-2:] + self.session.typed) or task.goal
             lessons, skills, owner = [], [], []
             try:
-                owner = self.owner_notes(app, site)  # his standing instructions: apart, and whether learning or not
+                owner = self.owner_notes(app, place)  # his standing instructions: apart, and whether learning or not
                 if self.memory is not None and self._learning and app:
-                    picked = [l for l in self.memory.lesson_store.for_prompt(app, site, limit=8)
+                    picked = [l for l in self.memory.lesson_store.for_prompt(app, place, limit=8)
                               if l.source != TOLD][:4]
                     task.shown_lessons.extend(l.id for l in picked if l.id not in task.shown_lessons)
                     lessons = [l.prompt_line() for l in picked]
@@ -670,6 +680,9 @@ class SkillDriver:
             obs = None
         try:
             ongoing.checkpoint(reason, obs)
+            task = self._task()
+            if task.trace:  # the checkpoint learned its stretch (ongoing._learn_facts): a milestone, already learned
+                task.learned_n = task.confirmed_n = max(task.learned_n, task.trace[-1].n)
         except Halt:
             raise
         except Exception as e:  # noqa: BLE001 - a failed checkpoint must not end hours of work
@@ -705,6 +718,78 @@ class SkillDriver:
             progressed = primary is None or primary.rate(ongoing.active, primary.seg_from) > 0
             run_id = getattr(self.session.run_dir, "name", "") or time.strftime("%Y%m%d-%H%M%S")
             self.learner.submit("lessons", lambda: ongoing._learn_facts(segment, progressed, run_id))
+
+    # ------------------------------------------------------------------ learning mid-task
+
+    def _may_learn(self, task: Task) -> bool:
+        return (self.memory is not None and self._learning and bool(task.goal)
+                and not (task.dry_run or self.session.dry_run))
+
+    def _run_id(self, task: Task) -> str:
+        if not task.run_id:
+            run_dir = getattr(self.session, "run_dir", None)
+            task.run_id = run_dir.name if run_dir is not None else time.strftime("%Y%m%d-%H%M%S")
+        return task.run_id
+
+    def _slice(self, task: Task, upto: int, why: str) -> RunFacts | None:
+        """The actions after the last learned one up to `upto` (Step.n): a stretch that reached a confirmed sub-goal,
+        learned like a successful run (lessons.worth_learning still filters it), not crediting the lessons shown (the
+        end-of-task review does). Marks them learned."""
+        steps = [s for s in task.trace if task.learned_n < s.n <= upto]
+        task.learned_n = max(task.learned_n, upto)
+        if not steps:
+            return None
+        return RunFacts(run=self._run_id(task), app=task.app, goal=task.goal, success=True,
+                        outcome=f"SUB-GOAL CONFIRMED: {why}", steps=steps, window_title=self.session.target_title or "",
+                        site=task.place or task.site, final=False)
+
+    def milestone(self, why: str) -> None:
+        """A sub-goal was confirmed mid-task (a setup's result check passed, a real-time phase reached its `until`, a
+        long task's checkpoint saw progress): the stretch since the last milestone is learned now, on the learner's
+        thread, at most once every settings.milestone_minutes; one confirmed sooner waits for the next milestone, the
+        end, or a flush."""
+        task = self.task
+        if task is None or not task.trace or not self._may_learn(task):
+            return
+        task.confirmed_n = task.trace[-1].n
+        now = self.session.clock()
+        last = task.milestone_at if task.milestone_at is not None else task.started
+        due = now - last >= self._s.milestone_minutes * 60
+        self.session.record_event({"event": "milestone", "why": why, "learning": due})
+        if not due:
+            return
+        task.milestone_at = now
+        run = self._slice(task, task.confirmed_n, why)
+        if run is not None:
+            self.learner.submit("lessons (milestone)", lambda: self._learn_lessons(run))
+
+    def _recovered(self, task: Task) -> None:
+        """An action failed, then another one worked (the first kind of lessons.derive_facts): recorded as soon as the
+        screen shows the second one worked, from the last few actions, with no model call."""
+        tail = task.trace[-4:]
+        if (len(tail) < 2 or not tail[-1].ok or tail[-1].changed is False or all(s.ok for s in tail[:-1])
+                or not self._may_learn(task)):
+            return
+        run = RunFacts(run=self._run_id(task), app=task.app, goal=task.goal, success=False,
+                       outcome="RECOVERED: an action failed, then another one worked", steps=list(tail),
+                       site=task.place or task.site, final=False)
+        self.learner.submit("lessons (recovered)", lambda: self._learn_lessons(run, model=False))
+
+    def flush(self, wait: float = 0.0, why: str = "flushed") -> None:
+        """The task may never reach its end-of-task review (a termination signal, the process quitting) or waits (a
+        spend cap): the confirmed stretch not learned yet is learned now, without a model (the lessons' templates),
+        then the learner gets up to `wait` seconds for what is queued (a milestone's model pass is dropped if not)."""
+        deadline = time.monotonic() + wait
+        task = self.task
+        if task is not None and task.confirmed_n > task.learned_n and self._may_learn(task):
+            run = self._slice(task, task.confirmed_n, why)
+            if run is not None:
+                try:
+                    self._learn_lessons(run, model=False)
+                except Exception as e:  # noqa: BLE001 - best-effort, on the way out
+                    self.session.detail(f"(could not write the lessons of this task: {e})")
+        if wait > 0:
+            self.learner.drain(max(0.0, deadline - time.monotonic()))
 
     # ------------------------------------------------------------------ recording steps
 
@@ -764,7 +849,7 @@ class SkillDriver:
         if len(task.trace) >= TRACE_CAP:
             del task.trace[: len(task.trace) - TRACE_CAP + 1]
         task.trace.append(Step(n=(task.trace[-1].n + 1) if task.trace else 1, app=obs.app,
-                               site=site_of(obs, self.session.target_title or ""),
+                               site=lesson_site(obs, self.session.target_title or ""),
                                kind=action.kind, target=label, point=action.targets_screen and target is None,
                                text=(action.text or "")[:60] if action.kind == "select" else "",
                                outcome=outcome, foreground="used your cursor" in outcome))
@@ -779,6 +864,7 @@ class SkillDriver:
         if self.task is None or changed is None:
             return
         if changed:
+            self._recovered(self.task)
             self.task.steps.extend(self.task.batch)
         self.task.batch = []
 
@@ -1802,20 +1888,19 @@ class SkillDriver:
 
     def _run_facts(self, task: Task, success: bool, summary: str) -> RunFacts:
         """What lessons are learned from (lessons.py), taken when the task ends: the next task changes the session."""
-        run_dir = getattr(self.session, "run_dir", None)
         verdict = task.verdict or {}
-        return RunFacts(run=run_dir.name if run_dir is not None else time.strftime("%Y%m%d-%H%M%S"),
+        return RunFacts(run=self._run_id(task),
                         app=task.app, goal=task.goal, success=self._trusted(task, success),
                         outcome=("SUCCESS: " if success else "FAILED: ") + summary.lstrip("✅🛑 "),
                         steps=list(task.trace), evidence=verdict.get("evidence", "") if verdict.get("complete") else "",
                         final_texts=list(task.final_texts), window_title=self.session.target_title or "",
-                        site=task.site, shown=list(task.shown_lessons),
+                        site=task.place or task.site, shown=list(task.shown_lessons),
                         told=[(u["lesson"], u["after_action"]) for u in task.utterances if u.get("lesson")],
                         corrected=bool(self._not_clean(task)))
 
-    def _learn_lessons(self, run: RunFacts) -> None:
+    def _learn_lessons(self, run: RunFacts, model: bool = True) -> None:
         phrase = same = None
-        if self.deliberate is not None:
+        if self.deliberate is not None and model:
             def phrase(r, facts):
                 return author.phrase_lessons(self.deliberate, r.goal, r.outcome, facts)
 

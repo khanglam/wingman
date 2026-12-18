@@ -534,6 +534,7 @@ class Engine(Inputs, FramesLoop, LooksLoop, TaskSession, WorkingWindowParts, Pla
                 if self.clock() - self._spend_said.get(key, self.clock()) > SAID_FRESH_S:
                     self._spend_said.pop(key, None)
         self._say_spend(line)
+        self.skills.flush(why="a spend cap paused it")  # it may never be resumed: what it confirmed is kept now
         self.record_event({"event": "paused", "why": "spend cap", "line": line})
         self._status("paused", "a spend cap is reached")
         self.control.paused.set()
