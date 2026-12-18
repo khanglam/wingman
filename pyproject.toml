@@ -34,6 +34,7 @@ wingman = "wingman.cli:main"
 [dependency-groups]
 dev = [
     "pytest>=8",
+    "pytest-xdist>=3.9.0",
     "vulture>=2.16",
 ]
 
