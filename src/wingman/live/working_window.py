@@ -1,12 +1,16 @@
-"""The task's working window: the one window of the target app a task works in, pinned by its window number when the
-task is established (and pinned again only when the target is announced: _announce_target, _reestablish_target).
+"""The task's working window: the one window of the target app a task works in, pinned by its window number once the
+task has settled where it works (place.py: the window he points at or names, else a place of its own), and pinned
+again only by the rules there (docs/working-window.md).
 
 - Both brains read and capture that window by number (PinnedObserver, Engine._grab_window, WindowFrames), never
-  "whichever window of the app is focused". Closed, minimised or unreadable, the task says so and asks; it never
-  moves to another window on its own.
-- The guard on his pages works by identity: every other window of the app (by number), and the tabs that were in
-  the working window when it first read it (by their titles then), except what his request names and tabs that
-  appeared since (the task's own, or a title that is both his and the task's: never refused on a mere collision).
+  "whichever window of the app is focused". Nothing of the target app is read while no window is settled
+  (withheld). Closed, minimised or unreadable, the task says so and asks; it never moves to a window of his on its
+  own. A window that appears after the task's own action (a dialog, a sheet, a compose window) is the task's: while
+  it is key it is the working window, and when it closes the task goes back to the window it came from.
+- The guard on his pages works by identity: every window of the app that was there before the task (by number)
+  and was not adopted, and the tabs that were in the working window at its first read (by Accessibility element,
+  and position where none), except what his request names. On every read of a browser's working window, one of his
+  tabs in front is not read: the task says so and goes back to its own tab.
 - One function (Engine.picture_for) makes every picture that may go to a model that leaves the Mac: only the working
   window, its password fields masked from a read of that same window taken with the capture, nothing while he is
   typing or any process holds secure input. Whether a picture leaves is decided by where the receiving model runs.
@@ -16,7 +20,6 @@ from __future__ import annotations
 
 import re
 import time
-from collections import Counter
 from dataclasses import dataclass, field
 
 from PIL import Image
@@ -26,6 +29,21 @@ from wingman.perception import Element, Geometry, Observation as Read
 
 TAB_ROLES = {"AXRadioButton", "AXTab", "AXTabButton"}  # a browser's tabs (outside the page)
 KEY_KINDS = {"key", "type", "key_down", "key_up", "hold"}
+HIS_TAB = "(one of your tabs)"  # what a read shows of a tab of his that the request does not name
+# keys that switch tabs: a browser's next / previous tab and tab by number
+TAB_SWITCH_KEYS = re.compile(r"(?:ctrl\+(?:shift\+)?tab|cmd\+[1-9]|cmd\+opt\+(?:left|right)|opt\+cmd\+(?:left|right)|"
+                             r"cmd\+shift\+[\[\]]|shift\+cmd\+[\[\]]|cmd\+[{}]|ctrl\+(?:pageup|pagedown))")
+
+
+@dataclass(frozen=True)
+class Tab:
+    """One tab of a browser window: its Accessibility element (compared by identity), whether it is selected, its
+    title (for matching what he names, never kept or sent) and its box."""
+
+    ref: object
+    selected: bool
+    title: str = ""
+    box: tuple = (0, 0, 0, 0)
 
 
 @dataclass(frozen=True)
@@ -64,10 +82,10 @@ class MacDesktop:
 
         window = _ax(AXUIElementCreateApplication(pid), "AXFocusedWindow")
         return None if window is None else ax_window_number(window, pid)
-
     def content(self, pid: int, number: int) -> str:
         """What of his the window holds: "page" (a browser window: web pages), "document" (Accessibility names its
-        document, or it shows text he typed: an untitled document), else "" (Calculator, a settings pane)."""
+        document, or it shows text he typed: an untitled document), else "" (Calculator, a settings pane). Raises
+        LookupError when the window cannot be matched to its number: it is then taken as his."""
         from AppKit import NSRunningApplication
         from ApplicationServices import AXUIElementCreateApplication
 
@@ -76,13 +94,66 @@ class MacDesktop:
         app = NSRunningApplication.runningApplicationWithProcessIdentifier_(pid)
         if app is not None and str(app.bundleIdentifier() or "") in BROWSER_BUNDLES:
             return "page"
-        window = next((w for w in _ax(AXUIElementCreateApplication(pid), "AXWindows") or []
-                       if ax_window_number(w, pid) == number), None)
+        window = self._ax_window(pid, number)
         if window is None:
-            return ""
+            raise LookupError(f"window {number} cannot be told apart")
         if str(_ax(window, "AXDocument") or ""):
             return "document"
         return "document" if _typed_text_in(window, 8) else ""
+
+    def _ax_window(self, pid: int, number: int):
+        from ApplicationServices import AXUIElementCreateApplication
+
+        from wingman.perception import _ax, ax_window_number
+
+        return next((w for w in _ax(AXUIElementCreateApplication(pid), "AXWindows") or []
+                     if ax_window_number(w, pid) == number), None)
+
+    def bundle(self, pid: int) -> str:
+        from AppKit import NSRunningApplication
+
+        app = NSRunningApplication.runningApplicationWithProcessIdentifier_(pid)
+        return str(app.bundleIdentifier() or "") if app is not None else ""
+
+    def tabs(self, pid: int, number: int) -> list[Tab] | None:
+        """The tabs of window `number` (a browser's tab strip: AXRadioButton or AXTab under an AXTabGroup), in
+        order; None when the window cannot be found."""
+        from wingman.perception import _ax
+
+        window = self._ax_window(pid, number)
+        if window is None:
+            return None
+        out, queue = [], [(window, 0)]
+        while queue:
+            el, depth = queue.pop(0)
+            role = _ax(el, "AXRole")
+            if role == "AXTabGroup":
+                for t in _ax(el, "AXChildren") or []:
+                    if _ax(t, "AXRole") in TAB_ROLES:
+                        out.append(Tab(t, _ax(t, "AXValue") in (1, True), str(_ax(t, "AXTitle") or ""), _ax_box(t)))
+            elif role != "AXWebArea" and depth < 10:
+                queue.extend((c, depth + 1) for c in _ax(el, "AXChildren") or [])
+        return out
+
+    def new_item_keys(self, pid: int) -> str | None:
+        """"cmd+n" when the app's File menu has a New item (New, New Document, New Window...) on cmd+N, read through
+        Accessibility; else None."""
+        from ApplicationServices import AXUIElementCreateApplication
+
+        from wingman.perception import _ax
+
+        bar = _ax(AXUIElementCreateApplication(pid), "AXMenuBar")
+        for top in _ax(bar, "AXChildren") or [] if bar is not None else []:
+            if _ax(top, "AXTitle") != "File":
+                continue
+            for menu in _ax(top, "AXChildren") or []:
+                for item in _ax(menu, "AXChildren") or []:
+                    title = str(_ax(item, "AXTitle") or "")
+                    if (re.match(r"New(?: (?:Document|Window|File|Note))?…?$", title)
+                            and str(_ax(item, "AXMenuItemCmdChar") or "").upper() == "N"
+                            and _ax(item, "AXMenuItemCmdModifiers") in (0, None)):
+                        return "cmd+n"
+        return None
 
     def off_screen(self, pid: int, number: int) -> str:
         """Why a window Quartz lists as not on screen is not: "minimised" (AXMinimized), "hidden" (its app is
@@ -122,6 +193,20 @@ class MacDesktop:
         return img.convert("RGB"), info.box
 
 
+
+def _ax_box(el) -> tuple:
+    from ApplicationServices import AXValueGetValue, kAXValueCGPointType, kAXValueCGSizeType
+
+    from wingman.perception import _ax
+
+    pos, size = _ax(el, "AXPosition"), _ax(el, "AXSize")
+    if pos is None or size is None:
+        return (0, 0, 0, 0)
+    ok1, p = AXValueGetValue(pos, kAXValueCGPointType, None)
+    ok2, s = AXValueGetValue(size, kAXValueCGSizeType, None)
+    return (p.x, p.y, s.width, s.height) if ok1 and ok2 else (0, 0, 0, 0)
+
+
 def _typed_text_in(el, depth: int) -> bool:
     from wingman.perception import _ax
 
@@ -133,19 +218,34 @@ def _typed_text_in(el, depth: int) -> bool:
 @dataclass
 class WorkingWindow:
     pid: int | None = None
-    number: int | None = None      # None: not known (no desktop to ask, or it could not be told)
+    number: int | None = None      # None: not settled, or not known (no desktop to ask)
     title: str = ""
     start_windows: dict = field(default_factory=dict)  # pid -> the app's window numbers when the task first met it
-    his_tabs: Counter | None = None  # the tabs in it at its first read (not the selected one), by title; None: unread
-    withheld: bool = False  # its window is his and it could not open its own: nothing of the app is read
+    mine: set = field(default_factory=set)  # window numbers the task may use: adopted, opened, appeared after its action
+    came_from: list = field(default_factory=list)  # (number, title) of the windows a dialog of the task's covers
+    his_tabs: list | None = None   # (position, element) of the tabs at its first read that are his; None: unread
+    task_tab: tuple | None = None  # (position, element) of the tab the task works in
+    names: tuple = ()              # what his request names (place.names): never refused, read when in front
+    withheld: bool = False  # no window is settled (it is his and none of its own could be made): nothing is read
+    his_tab_in_front: bool = False  # the last read of the working window found one of his tabs in front: withheld
 
     def number_for(self, pid: int | None) -> int | None:
         return self.number if pid is not None and pid == self.pid else None
 
+    def is_his_tab(self, position: int, ref) -> bool:
+        """A tab that was his at the first read: the same Accessibility element, else (no element) the same
+        position."""
+        for p, r in self.his_tabs or []:
+            if (r == ref) if (r is not None and ref is not None) else p == position:
+                return True
+        return False
+
 
 class PinnedObserver:
     """The observer, reading the working window by its number for the target app (another app: as before). A
-    window that is no longer open raises LookupError: it is never swapped for another."""
+    window that is no longer open raises LookupError: it is never swapped for another. Nothing of the target app is
+    read while its window is withheld; a read of a browser's working window with one of his tabs in front comes back
+    empty (working.his_tab_in_front), so nothing of that tab reaches a model or a file."""
 
     def __init__(self, inner, working: WorkingWindow):
         object.__setattr__(self, "_inner", inner)
@@ -155,13 +255,38 @@ class PinnedObserver:
         if self.working.withheld and pid is not None and pid == self.working.pid:
             return Read("", [], pid=pid)  # his window: not read while it waits for a window of its own
         n = self.working.number_for(pid)
-        return self._inner.observe(vision, pid) if n is None else self._inner.observe(vision, pid, window=n)
+        read = self._inner.observe(vision, pid) if n is None else self._inner.observe(vision, pid, window=n)
+        return self._screen(read, n)
 
     def read_all(self, pid: int | None, **kwargs) -> Read:
         if self.working.withheld and pid is not None and pid == self.working.pid:
             return Read("", [], pid=pid)
         n = self.working.number_for(pid)
-        return self._inner.read_all(pid, **kwargs, **({"window": n} if n is not None else {}))
+        return self._screen(self._inner.read_all(pid, **kwargs, **({"window": n} if n is not None else {})), n)
+
+    def _screen(self, read: Read, n: int | None) -> Read:
+        ww = self.working
+        if n is None or read is None or read.page is None or read.window != n:
+            return read
+        tabs = tabs_of(read)
+        if not tabs:
+            return read
+        if ww.his_tabs is None:  # its first read: every tab but the one in front (the page he pointed at) is his
+            ww.his_tabs = [(i, e.ref) for i, e in enumerate(tabs) if e.value != "1"]
+        front = next(((i, e) for i, e in enumerate(tabs) if e.value == "1"), None)
+        if front is not None and ww.is_his_tab(front[0], front[1].ref) and not named(_tab_title(front[1]), ww.names):
+            ww.his_tab_in_front = True
+            return Read(read.app, [], pid=read.pid, window=read.window, page=read.page)
+        ww.his_tab_in_front = False
+        if front is not None:
+            ww.task_tab = (front[0], front[1].ref)
+        his = [e for i, e in enumerate(tabs) if ww.is_his_tab(i, e.ref) and not named(_tab_title(e), ww.names)]
+        if his:  # his tabs' titles are his too: never in a prompt or a file; the tab itself stays (and is guarded)
+            from dataclasses import replace
+
+            ids = {id(e) for e in his}
+            read.elements = [replace(e, label=HIS_TAB) if id(e) in ids else e for e in read.elements]
+        return read
 
     def __getattr__(self, name):
         return getattr(self._inner, name)
@@ -183,42 +308,7 @@ class Picture:
 
 # ---------------------------------------------------------------------------------------------- what he names
 
-DETERMINERS = {"my", "the", "this", "that", "to", "your", "our", "his", "her", "in", "on", "at", "from", "of"}
-NAMES_A_PAGE = re.compile(r"([\w][\w .:'&-]{0,80}?)\s+(?:tab|window|page)\b", re.IGNORECASE)
-QUOTED = re.compile(r"[\"“']([^\"”']{2,80})[\"”']")
-
-
-def names(requests: list[str]) -> list[str]:
-    """What his requests name as a page: quoted titles, and the words before "tab", "window" or "page" ("switch to my
-    YouTube tab" -> "YouTube")."""
-    out = []
-    for text in requests:
-        out += [q.strip() for q in QUOTED.findall(text or "")]
-        for m in NAMES_A_PAGE.finditer(text or ""):
-            words = m.group(1).split()
-            cut = max((i for i, w in enumerate(words) if w.lower() in DETERMINERS), default=None)
-            words = words[cut + 1:] if cut is not None else words[-1:]
-            if words:
-                out.append(" ".join(words[-4:]))
-    return [n for n in dict.fromkeys(out) if n]
-
-
-FILE_NAME = re.compile(r"(?<![\w/])([\w][\w .-]{0,60}\.[A-Za-z0-9]{1,6})(?![\w])")
-PAGE_NOUNS = r"(?:window|document|doc|page|tab|file|note|notes|text|draft|sheet|spreadsheet|email|message|one)"
-REFERS = re.compile(rf"\b(?:this|the\s+current|the\s+front|the\s+frontmost|the\s+open|my\s+current)\s+(?:\w+\s+)?"
-                    rf"{PAGE_NOUNS}\b", re.IGNORECASE)
-
-
-def refers_to(title: str, requests: list[str]) -> bool:
-    """His request means this window: it says "this" ("add a line to this document"), "the current / front window",
-    or names the window (its title or part of it: "my notes.txt", "my YouTube tab")."""
-    if any(REFERS.search(r or "") for r in requests):
-        return True
-    files = [m.strip() for r in requests for m in FILE_NAME.findall(r or "")]
-    return named(title, names(requests) + [f.split()[-1] for f in files])
-
-
-def named(title: str, said: list[str]) -> bool:
+def named(title: str, said) -> bool:
     """A page title one of his named pages means: the name as words of it ("YouTube" in "Lo-fi beats - YouTube")."""
     t = " ".join((title or "").lower().split())
     for name in said:
@@ -245,101 +335,54 @@ class WorkingWindowParts:
 
     # --- pinning
 
-    def _pin_working(self, why: str, opened: bool = False) -> None:
-        """Pin the target app's window the task now works in: the window _resolve_target chose, else the app's focused
-        window. opened: the task itself opened it (a new tab or window), so none of its tabs are his."""
+    def _pin_working(self, why: str, opened: bool = False, consented: bool = False) -> bool:
+        """Pin the target app's window the task now works in: the window settled for it (_resolved_number: adopted
+        or its own), else the app's focused window if the task may use it: one it opened or that appeared after its
+        action, or (consented: he said resume to work in the window in front) any. A window of his that was there
+        before the task, or one that cannot be told (R6), is never pinned by itself: the window is withheld and
+        False returned. opened: the task itself opened it (a new window): none of its tabs are his."""
         ww, pid = self.working, self.target_pid
         number, title = self._resolved_number, self._resolved_title
         self._resolved_number = self._resolved_title = None
+        settled = number is not None
+        windows: list = []
         if pid is not None and self.desktop is not None:
             try:
                 windows = self.desktop.windows(pid)
+                ww.start_windows.setdefault(pid, {w.number for w in windows})
                 if number is None:
                     number = self.desktop.focused(pid)
-                ww.start_windows.setdefault(pid, {w.number for w in windows})
-            except Exception:  # noqa: BLE001 - not known: the brain is told when it looks
-                windows, number = [], None
-            info = next((w for w in windows if w.number == number), None)
-            if info is not None and info.title:
-                title = title or info.title
+            except Exception:  # noqa: BLE001 - not known: taken as his below
+                number = None
+            if not settled and not consented and (number is None or self._is_his_window(pid, number)):
+                self._withhold_window(pid)
+                return False
+        info = next((w for w in windows if w.number == number), None)
         changed = (pid, number) != (ww.pid, ww.number)
         ww.pid, ww.number, ww.withheld = pid, number, False
-        ww.title = title or ww.title
+        if self.desktop is not None:
+            ww.title = (info.title if info is not None else "") or (title or "")
+            if number is not None and (opened or settled or consented):
+                ww.mine.add(number)
+        else:
+            ww.title = title or ww.title
         if changed:
-            his = pid is not None and number is not None and number in ww.start_windows.get(pid, set())
-            ww.his_tabs = None if (his or self.desktop is None) and not opened else Counter()
+            ww.his_tabs = [] if opened else None  # None: his tabs are the ones at its first read
+            ww.task_tab, ww.his_tab_in_front = None, False
         self.record_event({"event": "working_window", "why": why, "pid": pid, "number": number, "title": ww.title})
+        return True
 
-    def _make_own_place(self, request_names_app: bool) -> None:
-        """The window just pinned was there before the task and holds his content (a document, a web page): it is
-        his. It is adopted only when his request refers to it ("this document", its title, "my notes.txt"). Else,
-        for a request that names an app, the task opens its own place by the app's normal means (a new document or
-        window, cmd+n; a new tab in a browser, cmd+t) and pins that; if it cannot, it says so and asks."""
-        ww, pid = self.working, self.working.pid
-        if (self.desktop is None or pid is None or ww.number is None or not request_names_app
-                or ww.number not in ww.start_windows.get(pid, set())):
-            return
-        try:
-            kind = self.desktop.content(pid, ww.number)
-        except Exception:  # noqa: BLE001 - cannot tell: taken as his
-            kind = "document"
-        if not kind or refers_to(ww.title, self._task_requests()):
-            return
-        app = self._app_name() or "the app"
-        try:
-            before = {w.number for w in self.desktop.windows(pid)}
-        except Exception:  # noqa: BLE001
-            before = set()
-        keys = "cmd+t" if kind == "page" else "cmd+n"
-        mine = None
-        from wingman.live import events as ev
-        from wingman.runner import succeeded
+    def _is_his_window(self, pid: int, number: int) -> bool:
+        """A window of his: there when the task first met the app, and not adopted or opened by the task."""
+        ww = self.working
+        return number in ww.start_windows.get(pid, set()) and number not in ww.mine
 
-        said = f"Opening a new {'tab' if kind == 'page' else 'window'} in {app} (yours stays as it is)"
-        aid, acting = self.events.next_id(), self.clock()
-        self.events(ev.ActionStart(id=aid, said=said, tool="key", target="", point=None, model="", by="instant"))
-        outcome = "not done: it did not run"
-        try:
-            outcome = self.runner.run(Action("key", keys=keys), Read(app, [], pid=pid, window=ww.number))
-        finally:
-            self.events(ev.ActionEnd(id=aid, said=said, ok=succeeded(outcome), cause="" if succeeded(outcome) else
-                                     outcome, outcome=outcome, seconds=round(self.clock() - acting, 3)))
-
-        if succeeded(outcome):
-            for _ in range(20):
-                try:
-                    now = self.desktop.windows(pid)
-                except Exception:  # noqa: BLE001
-                    now = []
-                if kind == "page":
-                    mine = ww.number  # a new tab in the same window: the tabs he had stay his (_note_start_tabs)
-                    break
-                new = [w.number for w in now if w.number not in before and w.on_screen]
-                if len(new) == 1:
-                    mine = new[0]
-                    break
-                self.sleep(0.1)
-        if mine is None:
-            where = f" (“{_short(ww.title)}”)" if ww.title else ""
-            line = (f"The {app} window that is open{where} is yours, so I did not work in it, and I could not open a "
-                    f"new one. Open one and say resume, or say resume to work in the window in front then.")
-            self.log(f"🪟 {line}")
-            self.events(self._say_event(line))
-            self._status("paused", "waiting for a window of its own")
-            self.record_event({"event": "paused", "why": "own window", "kept_off": ww.title})
-            self.working.number, self.working.withheld = None, True
-            self.control.paused.set()
-            self._paused_announced = True
-            return
-        self._tabs_opened[pid] = self._tabs_opened.get(pid, 0) + 1
-        if kind == "page":
-            ww.his_tabs = None  # read at its first look: every tab but the new one, selected
-            self.log(f"   (your {app} page stays as it is: working in a new tab)")
-            return
-        self.log(f"   (your {app} window{f' “{_short(ww.title)}”' if ww.title else ''} stays as it is: "
-                 "working in a new one)")
-        self._resolved_number = mine
-        self._announce_target("its own new window", opened=True)
+    def _withhold_window(self, pid: int | None) -> None:
+        """No window of the app is settled: nothing of it is read (PinnedObserver) or captured until one is."""
+        ww = self.working
+        if ww.pid != pid or ww.number is not None:
+            ww.his_tabs = ww.task_tab = None
+        ww.pid, ww.number, ww.title, ww.withheld = pid, None, "", True
 
     def _task_requests(self) -> list[str]:
         """What he asked in this task (the request, then corrections), not earlier tasks of the session."""
@@ -348,61 +391,35 @@ class WorkingWindowParts:
         said += [r for r in (task.requests if task is not None else []) if r not in said]
         return said + list(self.typed)
 
-    def _windows_before(self, action: Action) -> set | None:
-        """The target app's window numbers before an action that opens a window (cmd+n), else None."""
-        if (self.desktop is None or self.working.pid is None or action.kind != "key"
-                or (action.keys or "").replace(" ", "").lower() != "cmd+n"):
-            return None
-        try:
-            return {w.number for w in self.desktop.windows(self.working.pid)}
-        except Exception:  # noqa: BLE001
-            return None
+    def _names_said(self) -> list[str]:
+        """What his requests in this task name as a window, tab or file (place.names)."""
+        from wingman.live.place import names
 
-    def _after_new_window(self, action: Action, outcome: str, before: set | None) -> None:
-        """It opened a window of its own (cmd+n, any app): once that window shows, it is where it works (announced).
-        Waits up to 2 s for it; one new window only, else it stays where it was."""
-        from wingman.runner import succeeded
-
-        if before is None or not succeeded(outcome) or not self.task_active:
-            return
-        for _ in range(20):
-            try:
-                new = [w.number for w in self.desktop.windows(self.working.pid) if w.number not in before
-                       and w.on_screen]
-            except Exception:  # noqa: BLE001
-                return
-            if len(new) == 1:
-                self._resolved_number = new[0]
-                self._announce_target("opened", opened=True)
-                return
-            if len(new) > 1:
-                return
-            self.sleep(0.1)
-
-    def _note_start_tabs(self, read: Read) -> None:
-        """The working window's tabs as they are at its first read: his (the selected one is the page it works on)."""
-        ww = self.working
-        if ww.his_tabs is not None or read is None or read.pid != ww.pid or read.page is None:
-            return
-        if ww.number is not None and read.window is not None and read.window != ww.number:
-            return
-        ww.his_tabs = Counter(_tab_title(e) for e in tabs_of(read) if e.value != "1")
+        return list(dict.fromkeys([n for r in self._task_requests() for n in names(r)] + list(self.working.names)))
 
     def _working_gone(self) -> str:
-        """Why the working window cannot be worked in now ("" when it can): closed or minimised. With no window
-        pinned (the app had none open, or it could not be told), the window in front is pinned now if there is one
-        (announced), else it is said."""
+        """Why the working window cannot be worked in now ("" when it can): closed or minimised. A window of the
+        task's own (a dialog) that closed hands back to the window it came from. With no window pinned and none
+        withheld, the window in front is pinned now if the task may use it (announced), else it is said."""
         ww = self.working
         if self.desktop is None or ww.pid is None or not self.task_active or ww.withheld:
             return ""
         if ww.number is None:
             self._reestablish_target("its window is open now")
-            return "could not be found" if ww.number is None else ""
+            return "could not be found" if ww.number is None and not ww.withheld else ""
         try:
-            info = next((w for w in self.desktop.windows(ww.pid) if w.number == ww.number), None)
+            windows = self.desktop.windows(ww.pid)
         except Exception:  # noqa: BLE001 - cannot tell: the read says
             return ""
+        info = next((w for w in windows if w.number == ww.number), None)
         if info is None:
+            while ww.came_from:  # a dialog or window of the task's closed: back to the window it came from
+                number, title = ww.came_from.pop()
+                back = next((w for w in windows if w.number == number), None)
+                if back is not None:
+                    self._resolved_number = number
+                    self._announce_target("back from the window it opened")
+                    return "" if back.on_screen else self._working_gone()
             return "was closed"
         if not info.on_screen:
             try:
@@ -419,10 +436,22 @@ class WorkingWindowParts:
         line = (f"The window I was working in{where} {why}. Bring it back and say resume, or say resume to work in "
                 "the window in front now.")
         self.recent.append(f"the window it worked in{where} {why}: waiting for the user")
+        self._window_asked = True  # a resume now means the window in front
         self.log(f"🪟 {line}")
         self.events(self._say_event(line))
         self._status("paused", f"the window {why}")
         self.record_event({"event": "paused", "why": "window", "detail": why})
+        self.control.paused.set()
+        self._paused_announced = True
+
+    def _ask_for_a_window(self, line: str, status: str) -> None:
+        """No window of the app may be worked in (his, and none of its own appeared): one plain line, and it waits.
+        Nothing of his window is named (it is not his request's)."""
+        self.log(f"🪟 {line}")
+        self.events(self._say_event(line))
+        self._status("paused", status)
+        self.record_event({"event": "paused", "why": "own window"})
+        self._window_asked = True
         self.control.paused.set()
         self._paused_announced = True
 
@@ -442,16 +471,57 @@ class WorkingWindowParts:
             return None
         return info.title if info is not None and info.title else None
 
+    # --- his tabs
+
+    def _note_start_tabs(self, read: Read) -> None:
+        """The working window's tabs at its first read: every one but the one in front is his (with a desktop the
+        pinned observer notes them on every read; this is for an engine without one)."""
+        ww = self.working
+        if ww.his_tabs is not None or read is None or read.pid != ww.pid or read.page is None:
+            return
+        if ww.number is not None and read.window is not None and read.window != ww.number:
+            return
+        ww.his_tabs = [(i, e.ref) for i, e in enumerate(tabs_of(read)) if e.value != "1"]
+
+    def _back_to_task_tab(self) -> bool:
+        """One of his tabs is in front of the working window (he switched to it): said once, nothing of it read, and
+        the task's own tab is selected again. False when that cannot be done (it then waits for him)."""
+        ww, app = self.working, self._app_name() or "the browser"
+        tab = None
+        if ww.task_tab is not None and self.desktop is not None:
+            try:
+                tabs = self.desktop.tabs(ww.pid, ww.number) or []
+            except Exception:  # noqa: BLE001
+                tabs = []
+            want_pos, want_ref = ww.task_tab
+            tab = next((t for t in tabs if want_ref is not None and t.ref == want_ref), None)
+            if tab is None and want_ref is None and want_pos < len(tabs):
+                tab = tabs[want_pos]
+        if tab is None:
+            self._ask_for_a_window(f"One of your own tabs is in front in {app}, so I am not reading it, and I cannot "
+                                   "find my tab. Switch to it and say resume.", "your own tab is in front")
+            return False
+        from wingman.runner import succeeded
+
+        self.log(f"🛡  one of your own tabs is in front in {app}: not reading it; going back to my tab")
+        x, y, w, h = tab.box
+        el = Element(1, "AXRadioButton", tab.title, "0", x, y, w, h, ref=tab.ref)
+        outcome = self.runner.run(Action("click", element=1),
+                                  Read(app, [el], pid=ww.pid, window=ww.number, content=0, page=True))
+        return succeeded(outcome)
+
     # --- the guard on his pages
 
     def _guard_pages(self, action: Action, target: Element | None, obs: Read) -> str:
-        """Why an action would land on one of his pages ("" when it does not): another window of the app, or one of
-        the tabs that were in the working window when it began (unless his request names it, or a tab of that title
-        has appeared since). Acting in the working window's current page is always allowed."""
+        """Why an action would land on one of his pages ("" when it does not): another window of the app that the
+        task may not use, one of the tabs that were his at the working window's first read (by identity), or a key
+        that switches tabs while he has tabs there (unless his request names what it lands on). Acting in the working
+        window's current page is always allowed."""
         ww = self.working
         if self.skills.task is None or ww.pid is None or obs.pid != ww.pid:
             return ""
-        said = names(self._task_requests())
+        said = self._names_said()
+        self._note_start_tabs(obs)
         if ww.number is not None and self.desktop is not None:
             landing = obs.window if obs.window is not None and obs.window != ww.number else None  # where it lands
             other = landing is not None
@@ -472,17 +542,23 @@ class WorkingWindowParts:
                     focused = None
                 other = focused is not None and focused != ww.number
                 landing = focused if other else None
+            if other and landing is not None and landing in ww.mine:
+                other = False  # a window the task opened, or one that appeared after its action
             if other and not self._names_window(obs.pid, landing, said):
                 return f"that is another of your windows, not the one I am working in (“{_short(ww.title)}”)"
-        self._note_start_tabs(obs)
-        if (ww.his_tabs and target is not None and target.role in TAB_ROLES and action.kind in POINTER_KINDS
-                and target in tabs_of(obs)):
+        tabs = tabs_of(obs)
+        if (ww.his_tabs and action.kind == "key" and TAB_SWITCH_KEYS.fullmatch(_keys(action.keys))
+                and any(ww.is_his_tab(i, e.ref) and not named(_tab_title(e), said) for i, e in enumerate(tabs))):
+            return "switching tabs with keys could land on one of your own tabs; click the tab to work in"
+        if ww.his_tabs and target is not None and target.role in TAB_ROLES and action.kind in POINTER_KINDS:
+            at = next((i for i, e in enumerate(tabs) if e is target or (e.ref is not None and e.ref == target.ref)),
+                      None)
             title = _tab_title(target)
-            now = Counter(_tab_title(e) for e in tabs_of(obs))
-            if ww.his_tabs.get(title, 0) >= now.get(title, 0) > 0 and target.value != "1" and not named(title, said):
+            if at is not None and target.value != "1" and ww.is_his_tab(at, target.ref) and not named(title, said):
                 if self.skills.setup_running():
                     return "that is one of your own tabs; work in the new tab"
-                return f"that is one of your own tabs (“{_short(title)}”); I leave it alone"
+                named_as = f" (“{_short(title)}”)" if title and title != HIS_TAB else ""
+                return f"that is one of your own tabs{named_as}; I leave it alone"
         return ""
 
     def _working_box(self) -> tuple | None:
@@ -502,6 +578,7 @@ class WorkingWindowParts:
         except Exception:  # noqa: BLE001
             return False
         return info is not None and named(info.title, said)
+
 
     # --- the one picture function
 
@@ -621,6 +698,14 @@ def _same_pixels(fp, image) -> bool:
 
     moved = change.moving(fp, _print(image))
     return moved is not None and not moved.any()
+
+
+def _keys(keys: str | None) -> str:
+    """A key combination in one spelling: "Command+Option+Left" -> "cmd+opt+left"."""
+    k = (keys or "").replace(" ", "").lower()
+    for long, short in (("command", "cmd"), ("control", "ctrl"), ("option", "opt"), ("alt", "opt"), ("⌘", "cmd")):
+        k = k.replace(long, short)
+    return k
 
 
 def _inside(box: tuple, x: float, y: float) -> bool:

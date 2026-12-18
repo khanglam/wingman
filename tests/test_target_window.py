@@ -74,7 +74,7 @@ def test_a_title_that_is_nowhere_is_refused_without_acting(tmp_path):
     sess.submit_text('In the Chrome window titled "Wingman bench: Catch", press Start')
     run_until_idle(sess)
     assert brain.calls == [] and theirs.log == []
-    assert '🛑 I cannot find a window titled "Wingman bench: Catch"; the one in front is "Reddit - LLM labs"' in logs
+    assert '🛑 I cannot find a window titled "Wingman bench: Catch"' in logs  # his window in front is not named
     assert sess.skills.last_score["outcome"] == "not done"
 
 

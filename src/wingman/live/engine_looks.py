@@ -88,6 +88,14 @@ class LooksLoop:
         frame = self.screen.latest() if self.screen is not None else None
         question = self.skills.task is not None and self.skills.is_question()
         read = self._read_app(full=self.text.full_next, many_texts=question)
+        if self.working.his_tab_in_front:  # he switched to one of his tabs: not read; back to the task's own tab
+            if not self._back_to_task_tab():
+                return None
+            read = self._read_app(full=self.text.full_next, many_texts=question)
+            if self.working.his_tab_in_front:
+                self._ask_for_a_window("One of your own tabs is still in front, so I am not reading it. Switch to "
+                                       "my tab and say resume.", "your own tab is in front")
+                return None
         notice = getattr(self.runner, "notice", None)
         if notice is not None:  # the site changed by itself after a click (an ad): it went back; say so
             went_back = notice(read)
@@ -195,7 +203,7 @@ class LooksLoop:
             before = self._print(read)
             self._busy, self._print_acted = change.moving(self._seen_print, before), before
         tabs = self._titles_before_new_tab(item, read)
-        windows_before = self._windows_before(item)
+        windows_before = self._before_action(item)
         self._in_own_tab = self._wingman_tab_in_front(read.pid)
         at = self.clock() - self._pass_at
         said = friendly(item, read)
@@ -232,7 +240,7 @@ class LooksLoop:
                             done_at, outcome, said)
         self._acted_on_sig = self._current_sig
         self._retarget(item)
-        self._after_new_window(item, outcome, windows_before)
+        self._after_action(item, outcome, windows_before)
         took = getattr(how, "took_over", False)
         if took and self.skills.task is not None:
             self.skills.task.foreground_actions += 1

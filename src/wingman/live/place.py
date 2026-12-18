@@ -1,0 +1,606 @@
+"""Which window a request means, and how an app makes a place of the task's own (docs/working-window.md).
+
+- meant(): the request names no app and no site, or points at what he is looking at ("this document", "the front
+  window", "here"): the window in front ("front"). It names a window, tab or file of his (a quote, "my YouTube tab",
+  "notes.txt"): that one ("named"). It gives a web address or names a site: a new tab ("url"). It names an app:
+  a place of the task's own in that app ("own"). Pointing words count only with a window noun, never inside quoted
+  text or the text to type after a colon or "saying".
+- OWN_PLACE: per app (bundle id), how the task gets a place of its own: "cmd+n" (a new document or window), "tab"
+  (a browser: a new tab), "main" (one main window over a library or a tool: it is adopted and said), or
+  "ask:<why>" (it withholds and asks). An app not listed: the shortcut of its File menu's New item, if it has one
+  (read through Accessibility), else it asks; a window of it that holds no document is adopted as a tool.
+"""
+
+from __future__ import annotations
+
+import os
+import re
+from dataclasses import dataclass
+
+from wingman.perception import BROWSER_BUNDLES
+
+# --- the decision
+
+
+@dataclass(frozen=True)
+class Meant:
+    kind: str               # "front" | "named" | "url" | "own"
+    app: str = ""           # the app the request names ("" for none)
+    names: tuple = ()       # the windows, tabs and files it names (never refused to the task)
+    url: str = ""           # kind "url": the address ("" for a site named without one: a new empty tab)
+    this_tab: bool = False  # "in this tab": a web address may be opened in the tab in front
+
+
+WINDOW_NOUNS = (r"(?:window|document|doc|page|webpage|site|website|tab|file|note|draft|sheet|spreadsheet|"
+                r"presentation|slide|email|message|chat|conversation|thread|folder|pdf|dialog|form|list)s?")
+POINTING = re.compile(rf"\b(?:this|the\s+current|the\s+front|the\s+frontmost|the\s+open|my\s+current|the\s+same)"
+                      rf"\s+(?:[\w-]+\s+)?{WINDOW_NOUNS}\b(?!\s*:)", re.IGNORECASE)
+HERE = re.compile(r"\b(?:right\s+)?here\b(?!\s*(?:is|are|'s)\b)", re.IGNORECASE)
+THIS_TAB = re.compile(r"\b(?:in|on|use)\s+(?:this|the\s+current|the\s+same)\s+tab\b", re.IGNORECASE)
+QUOTE = re.compile(r"[\"“”]([^\"“”]{1,200})[\"“”]|(?<!\w)'([^']{1,200})'(?!\w)")
+# the text to type: after a colon, "saying", "that says", "the words"
+PAYLOAD = re.compile(r":\s|\b(?:saying|that\s+says|which\s+says|the\s+words)\b", re.IGNORECASE)
+TYPING_VERB = re.compile(r"\b(?:type|write|enter|paste|say|search(?:\s+for)?|find|look\s+up|call\s+it|name\s+it|"
+                         r"titled|rename\s+it\s+to)\s*$", re.IGNORECASE)
+
+NAMED = re.compile(rf"\b(?:my|the|our|your|his|her)\s+((?:[\w.'&-]+\s+){{0,3}}?[\w.'&-]+)\s+{WINDOW_NOUNS}\b",
+                   re.IGNORECASE)
+NOT_A_NAME = {"new", "next", "previous", "prev", "last", "first", "second", "third", "other", "another", "same",
+              "current", "front", "frontmost", "open", "opened", "blank", "empty", "this", "that", "a", "an", "the",
+              "my", "our", "your", "active", "main", "old", "own", "whole", "entire", "top", "bottom", "left", "right",
+              "one", "only", "start", "home", "web", "untitled", "browser", "app", "settings", "following"}
+FILE_EXT = (r"txt|md|rtf|rtfd|doc|docx|pdf|pages|numbers|key|xls|xlsx|csv|ppt|pptx|py|js|ts|json|html|css|swift|"
+            r"png|jpe?g|gif|heic|mov|mp4|zip|log|xml|yaml|yml|toml|sh")
+FILE_NAME = re.compile(rf"(?<![\w/.])([\w-]+(?:\s[\w-]+){{0,4}}\.(?:{FILE_EXT}))(?![\w.])", re.IGNORECASE)
+CUT_WORDS = {"in", "on", "at", "of", "to", "from", "for", "with", "into", "onto", "open", "edit", "save", "close",
+             "my", "the", "this", "that", "his", "her", "our", "your", "a", "an", "and", "or", "called", "named"}
+URL = re.compile(r"\bhttps?://[^\s\"'<>]+|\b(?:www\.)?[a-z0-9-]+(?:\.[a-z0-9-]+)*\.(?:com|org|net|io|gov|edu|co|uk|"
+                 r"dev|app|ai|me|tv|info|biz|us|ca|de|fr|jp|vn|au|in|ly|gg|so|xyz)\b(?:/[^\s\"'<>]*)?", re.IGNORECASE)
+SITES = ("youtube", "gmail", "google", "wikipedia", "reddit", "github", "amazon", "facebook", "instagram", "twitter",
+         "netflix", "linkedin", "ebay", "bing", "yahoo", "humanbenchmark")
+SITE = re.compile(rf"\b(?:{'|'.join(SITES)})\b", re.IGNORECASE)
+
+
+def _pointing_text(request: str) -> str:
+    """The request without what it quotes and without the text to type."""
+    text = QUOTE.sub(" ", request or "")
+    m = PAYLOAD.search(text)
+    return (text[:m.start()] + (":" if text[m.start()] == ":" else "")) if m else text  # the colon kept: "this X:"
+
+
+def _after_cut(words: list[str]) -> list[str]:
+    """The words after the last preposition, article or verb among them ("the form on the current" -> "current")."""
+    cut = max((i for i, w in enumerate(words) if w.lower() in CUT_WORDS), default=-1)
+    return words[cut + 1:]
+
+
+def names(request: str) -> list[str]:
+    """What the request names as a window, tab or file of his: a quote (not the text to type or search for), a
+    possessive or determiner with title words before a window noun ("my YouTube tab" -> "YouTube"; never "the next
+    page" or "a new tab"), a file name ("notes.txt")."""
+    text = request or ""
+    out = []
+    for m in QUOTE.finditer(text):
+        if not TYPING_VERB.search(text[:m.start()]) and not PAYLOAD.search(text[:m.start()]):
+            out.append((m.group(1) or m.group(2)).strip())
+    head = _pointing_text(text)
+    for m in NAMED.finditer(head):
+        words = _after_cut(m.group(1).split())
+        words = [w for w in words if w.lower().strip(".'") not in NOT_A_NAME]
+        if words:
+            out.append(" ".join(words))
+    for f in FILE_NAME.findall(head):
+        words = _after_cut(f.split())
+        if words and not URL.fullmatch(" ".join(words)):
+            out.append(" ".join(words))
+    return [n for n in dict.fromkeys(out) if n]
+
+
+def named_app(request: str, running: list[str], installed: list[str] = ()) -> str:
+    """The app the request names: a running one in any case ("in calculator"), an installed one only as its name is
+    written ("open Weather", not "check the weather"); the longest name first."""
+    from wingman.live.engine_parts import APP_ALIASES
+
+    text = _pointing_text(request)
+    for name in sorted(set(running), key=len, reverse=True):
+        if name and re.search(rf"\b{re.escape(name)}\b", text, re.IGNORECASE):
+            return name
+    for alias, name in APP_ALIASES.items():
+        if name in running and re.search(rf"\b{alias}\b", text, re.IGNORECASE):
+            return name
+    for name in sorted(set(installed), key=len, reverse=True):
+        if name and re.search(rf"\b{re.escape(name)}\b", text):
+            return name
+    for alias, name in APP_ALIASES.items():
+        if name in installed and re.search(rf"\b{alias.capitalize()}\b", text):
+            return name
+    return ""
+
+
+def meant(request: str, running: list[str], installed: list[str] = ()) -> Meant:
+    """Which window the request means (docs/working-window.md, R2)."""
+    head = _pointing_text(request)
+    app = named_app(request, running, installed)
+    said = tuple(names(request))
+    this_tab = bool(THIS_TAB.search(head))
+    if POINTING.search(head) or HERE.search(head):
+        return Meant("front", app, said, this_tab=this_tab)
+    if said:
+        return Meant("named", app, said)
+    rest = re.sub(re.escape(app), " ", head, flags=re.IGNORECASE) if app else head
+    url = URL.search(rest)
+    if url is not None and not FILE_NAME.fullmatch(url.group(0)):
+        address = url.group(0).rstrip(".,;:!?)")
+        return Meant("url", app, said, url=address if "://" in address else f"https://{address}")
+    if SITE.search(rest):
+        return Meant("url", app, said)
+    if app:
+        return Meant("own", app, said)
+    return Meant("front", "", said)
+
+
+# --- how an app makes a place of the task's own
+
+MAIN = "main"
+OWN_PLACE = {
+    # documents in windows: a new one with cmd+n
+    "com.apple.TextEdit": "cmd+n", "com.apple.ScriptEditor2": "cmd+n", "com.microsoft.Word": "cmd+n",
+    "com.microsoft.Excel": "cmd+n", "com.microsoft.Powerpoint": "cmd+n", "com.apple.Terminal": "cmd+n",
+    "com.googlecode.iterm2": "cmd+n", "com.apple.finder": "cmd+n", "com.apple.Stickies": "cmd+n",
+    # cmd+n is not "a new window" here, or it opens in his window
+    "com.apple.Preview": "ask:Preview has no empty document of its own to open",
+    "com.microsoft.VSCode": "ask:a new file there opens in your window, next to your files",
+    "com.sublimetext.4": "ask:a new file there opens in your window, next to your files",
+    "com.barebones.bbedit": "ask:a new document there opens in your window, next to your documents",
+    "com.apple.dt.Xcode": "ask:a new file there asks for a template and a place to save it",
+    "com.apple.iWork.Pages": "ask:a new document there starts with a template to choose",
+    "com.apple.iWork.Numbers": "ask:a new spreadsheet there starts with a template to choose",
+    "com.apple.iWork.Keynote": "ask:a new presentation there starts with a template to choose",
+    # one main window over a library or a tool: adopted, and said
+    "com.apple.calculator": MAIN, "com.apple.systempreferences": MAIN, "com.apple.Notes": MAIN,
+    "com.apple.mail": MAIN, "com.apple.MobileSMS": MAIN, "com.apple.iCal": MAIN, "com.apple.reminders": MAIN,
+    "com.apple.Music": MAIN, "com.apple.Photos": MAIN, "com.apple.podcasts": MAIN, "com.apple.AppStore": MAIN,
+    "com.apple.Maps": MAIN, "com.apple.weather": MAIN, "com.apple.clock": MAIN, "com.apple.ActivityMonitor": MAIN,
+    "com.apple.AddressBook": MAIN, "com.apple.FaceTime": MAIN, "com.apple.TV": MAIN, "com.apple.iBooksX": MAIN,
+    "com.apple.Home": MAIN, "com.apple.shortcuts": MAIN, "com.tinyspeck.slackmacgap": MAIN, "com.hnc.Discord": MAIN,
+    "ru.keepcoder.Telegram": MAIN, "net.whatsapp.WhatsApp": MAIN, "com.microsoft.teams2": MAIN,
+    "us.zoom.xos": MAIN, "com.spotify.client": MAIN,
+    **{b: "tab" for b in BROWSER_BUNDLES},
+}
+
+
+def own_place(bundle: str, new_item_keys: str | None = None) -> str | None:
+    """How app `bundle` gives the task a place of its own: "cmd+n", "tab", "main", "ask:<why>"; for an app not in
+    the table, the shortcut of its File menu's New item (new_item_keys, "cmd+n") if it has one, else None (it
+    cannot be told: the caller adopts a window that holds no document, and asks for one that does)."""
+    if bundle in OWN_PLACE:
+        return OWN_PLACE[bundle]
+    return new_item_keys or None
+
+
+# --- the engine's part
+
+OWN_WAIT_S = 3.0      # a new window or tab asked for shows within this, or it is said
+LAUNCH_WAIT_S = 15.0  # an app launched shows its first window within this
+SETTLE_WINDOWS_S = 1.0  # windows it restores at launch keep appearing for about this long
+
+
+class PlaceParts:
+    """Engine methods: where a task works, settled before anything of a window that was there before it is read
+    (docs/working-window.md, R1-R4)."""
+
+    def _front_window(self) -> tuple:
+        """(pid, focused window number) of the app in front as he asks (aim): the window "this" points at."""
+        pid = self.target_pid
+        if pid is None or self.desktop is None:
+            return pid, None
+        try:
+            return pid, self.desktop.focused(pid)
+        except Exception:  # noqa: BLE001 - cannot tell
+            return pid, None
+
+    def _app_names(self) -> tuple[list[str], list[str]]:
+        running = [n for n, p in self.windows.running() if p not in (self.runner.host_pid, os.getpid())] \
+            if self.windows is not None else []
+        try:
+            installed = list(self.apps())
+        except Exception:  # noqa: BLE001
+            installed = []
+        return running, installed
+
+    def _settle_start(self, text: str):
+        """Decide where the task works before anything is read (R1, R2). A window he points at or names is adopted
+        (_resolved_number); else nothing is settled yet (withheld) and the returned function, run once TaskStart is
+        out, makes the task's own place: it launches the app, opens a new document or window, or a new tab."""
+        running, installed = self._app_names()
+        m = self._meant = meant(text, running, installed)
+        ww = self.working
+        ww.names = m.names
+        pid = self.target_pid
+        front_pid, front_no = self._front
+        if pid is not None:
+            try:
+                ww.start_windows.setdefault(pid, {w.number for w in self.desktop.windows(pid)})
+            except Exception:  # noqa: BLE001
+                pass
+        if self._refusal:  # the window his request quotes is not open: it ends without reading anything
+            self._withhold_window(pid)
+            return None
+        app_running = bool(m.app) and any(n.lower() == m.app.lower() for n in running)
+        if m.kind in ("url", "own") and self._instant_opens(text):
+            self._withhold_window(pid)  # "open <app or address>": the instant table opens it, then _retarget
+            return None
+        if m.app and not app_running and m.kind != "url":
+            self._withhold_window(pid)
+            return lambda: self._launch_then_place(m.app)
+        if m.kind in ("front", "named"):
+            number = self._resolved_number
+            if number is None and m.kind == "named":
+                number = self._window_named(pid, m.names)
+            if number is None and (m.kind == "front" or not m.app):
+                number = front_no if pid == front_pid else self._focused(pid)
+                if m.kind == "named" and number is not None and self._is_browser(pid):
+                    self._adopt(number)  # his tab it names: switched to before anything is read
+                    self._withhold_window(pid)
+                    return lambda: self._to_named_tab(pid, number, m.names)
+            if number is not None:
+                self._adopt(number)
+                return None
+            if m.kind == "front" or not m.app:  # it cannot be told which window is in front (R6)
+                self._withhold_window(pid)
+                return lambda: self._ask_for_a_window(
+                    f"I could not tell which {self._app_name() or 'app'} window is in front. Click the one you mean "
+                    "and say resume.", "which window")
+        if m.kind == "url" and not (m.app and self._is_browser(pid) and app_running):
+            self._withhold_window(pid)
+            return lambda: self._open_url_place(m.url or "", pid if self._is_browser(pid) else None)
+        self._withhold_window(pid)
+        return lambda: self._own_place_in(pid)
+
+    def _instant_opens(self, text: str) -> bool:
+        from wingman.live import instant
+
+        try:
+            hit = instant.match(text, None, self.apps) if instant.candidate(text) else None
+        except Exception:  # noqa: BLE001
+            hit = None
+        return hit is not None and hit.kind.startswith("open")
+
+    def _adopt(self, number: int) -> None:
+        self._resolved_number = number
+        self.working.mine.add(number)
+
+    def _focused(self, pid: int | None) -> int | None:
+        if pid is None:
+            return None
+        try:
+            return self.desktop.focused(pid)
+        except Exception:  # noqa: BLE001
+            return None
+
+    def _is_browser(self, pid: int | None) -> bool:
+        if pid is None or self.desktop is None:
+            return False
+        try:
+            return self.desktop.bundle(pid) in BROWSER_BUNDLES
+        except Exception:  # noqa: BLE001
+            return False
+
+    def _window_named(self, pid: int | None, said) -> int | None:
+        """The one window of the app whose title his request names; with several, the focused one among them."""
+        from wingman.live.working_window import named
+
+        if pid is None or not said:
+            return None
+        try:
+            hits = [w.number for w in self.desktop.windows(pid) if named(w.title, said)]
+            focused = self.desktop.focused(pid) if len(hits) > 1 else None
+        except Exception:  # noqa: BLE001
+            return None
+        return hits[0] if len(hits) == 1 else focused if focused in hits else None
+
+    # --- making its own place
+
+    def _run_own(self, action, said: str, pid: int | None, app: str) -> str:
+        """One action of the engine's own (launching, a new window or tab), through the ActionRunner and its checks,
+        with its ActionStart / ActionEnd."""
+        from wingman.live import events as ev
+        from wingman.perception import Observation as Read
+        from wingman.runner import succeeded
+
+        aid, acting = self.events.next_id(), self.clock()
+        self.events(ev.ActionStart(id=aid, said=said, tool=action.kind, target="", point=None, model="",
+                                   by="instant"))
+        outcome = "not done: it did not run"
+        try:
+            outcome = self.runner.run(action, Read(app, [], pid=pid))
+        finally:
+            self.events(ev.ActionEnd(id=aid, said=said, ok=succeeded(outcome), cause="" if succeeded(outcome) else
+                                     outcome, outcome=outcome, seconds=round(self.clock() - acting, 3)))
+        return outcome
+
+    def _launch_then_place(self, app: str) -> None:
+        """The app his request names is not running: it is launched, its first window waited for (F14), and the
+        windows it shows by itself at launch are his (restored documents); then its own place is made."""
+        from wingman.actions import Action
+        from wingman.runner import succeeded
+
+        outcome = self._run_own(Action("open_app", app=app), f"Opening {app}", None, app)
+        if not succeeded(outcome) or not self.task_active:
+            return
+        pid, deadline = None, self.clock() + LAUNCH_WAIT_S
+        while pid is None and self.clock() < deadline:
+            pid = self._pid_for_app(app)
+            if pid is None:
+                self.sleep(0.2)
+        if pid is None:
+            self._ask_for_a_window(f"I opened {app}, but it did not start. Open it and say resume.", "launching")
+            return
+        self.target_pid = pid
+        numbers = self._windows_appearing(pid, deadline)
+        self.working.start_windows[pid] = numbers  # shown at launch, not after an action of its own: his
+        self._own_place_in(pid, launched=True)
+
+    def _windows_appearing(self, pid: int, deadline: float) -> set:
+        """The app's window numbers once its first window shows and no more appear for SETTLE_WINDOWS_S (or the
+        deadline passes)."""
+        seen, quiet_from = set(), None
+        while self.clock() < deadline:
+            try:
+                now = {w.number for w in self.desktop.windows(pid)}
+            except Exception:  # noqa: BLE001
+                now = set()
+            if now != seen:
+                seen, quiet_from = now, self.clock()
+            elif seen and self.clock() - quiet_from >= SETTLE_WINDOWS_S:
+                break
+            self.sleep(0.2)
+        return seen
+
+    def _own_place_in(self, pid: int | None, launched: bool = False) -> None:
+        """The task's own place in app `pid` by the app's own means (OWN_PLACE): its main window adopted (said), a
+        new document or window, or a new tab, waited for until it is seen (R3); or it says why it cannot and waits."""
+        from wingman.actions import Action
+
+        app = self._app_name() or "the app"
+        if pid is None:
+            self._ask_for_a_window("There is no app to work in. Open one and say resume.", "no app")
+            return
+        try:
+            bundle = self.desktop.bundle(pid)
+            windows = [w for w in self.desktop.windows(pid) if w.on_screen]
+        except Exception:  # noqa: BLE001
+            bundle, windows = "", []
+        how = own_place(bundle)
+        focused = self._focused(pid)
+        if how is None:  # not in the table
+            kind = "document"
+            if focused is not None:
+                try:
+                    kind = self.desktop.content(pid, focused)
+                except Exception:  # noqa: BLE001 - cannot be told apart: taken as his (R6)
+                    kind = "document"
+            if focused is not None and kind == "":  # a tool's window: nothing of his in it
+                how = MAIN
+            else:
+                try:
+                    how = self.desktop.new_item_keys(pid) or ""
+                except Exception:  # noqa: BLE001
+                    how = ""
+                how = how or "ask:it has no New item in its File menu that I can use"
+        if how == MAIN:
+            number = focused if focused is not None else (windows[0].number if len(windows) == 1 else None)
+            if number is None:
+                self._ask_for_a_window(f"{app} shows no window I can work in. Open its window and say resume.",
+                                       "no window")
+                return
+            self._adopt(number)
+            self.log(f"   (working in {app}'s main window: it is the only one it has)")
+            self._announce_target("its main window")
+            return
+        if how.startswith("ask:"):
+            self._ask_for_a_window(f"I do not work in your {app} windows unless you point at one, and I cannot open a "
+                                   f"new one of my own here: {how[4:]}. Open a new one and say resume, or say which "
+                                   "window to use.", "waiting for a window of its own")
+            return
+        browser_tab = how == "tab" and focused is not None
+        keys = "cmd+t" if browser_tab else "cmd+n"
+        said = f"Opening a new {'tab' if browser_tab else 'window'} in {app} (yours stay as they are)"
+        before = self._place_snapshot(pid)
+        outcome = self._run_own(Action("key", keys=keys), said, pid, app)
+        self._find_new_place(pid, before, outcome, launched)
+
+    def _open_url_place(self, url: str, pid: int | None) -> None:
+        """A web address: opened in a new tab of the task's browser (never by navigating a tab that was there), which
+        is waited for (R2c)."""
+        from wingman.actions import Action
+
+        if not url:  # a site named with no address: a new tab of the browser in front, or a new window
+            if pid is not None:
+                self._own_place_in(pid)
+                return
+            self._ask_for_a_window("Which address should I open? Say it and I will open it in a new tab.", "address")
+            return
+        before = self._browsers_snapshot()
+        outcome = self._run_own(Action("open_url", url=url), f"Opening {url} in a new tab", pid, "")
+        if pid is None:
+            pid = (self._pid_for_url(url) if self.background_only else None) or self._frontmost()[1]
+            if pid in (self.runner.host_pid, os.getpid()):
+                pid = None
+        if pid is not None:
+            self.target_pid = pid
+        self._find_new_place(pid, before.get(pid) or {}, outcome, launched=pid not in before)
+
+    def _place_snapshot(self, pid: int | None) -> dict:
+        """The app's window numbers and each window's tabs (by element), before an action that may open one."""
+        if pid is None or self.desktop is None:
+            return {}
+        try:
+            windows = self.desktop.windows(pid)
+        except Exception:  # noqa: BLE001
+            return {}
+        tabs = {}
+        if self._is_browser(pid):
+            for w in windows:
+                try:
+                    tabs[w.number] = [t.ref for t in self.desktop.tabs(pid, w.number) or []]
+                except Exception:  # noqa: BLE001
+                    tabs[w.number] = []
+        return {"windows": {w.number for w in windows}, "tabs": tabs}
+
+    def _new_tab_or_window(self, pid: int, before: dict) -> tuple | None:
+        """(window number, its new selected tab or None): a window not there before, or a selected tab that was not
+        in that window before (by element, never by title); None when none shows (yet)."""
+        try:
+            windows = [w for w in self.desktop.windows(pid) if w.on_screen]
+        except Exception:  # noqa: BLE001
+            return None
+        new = [w.number for w in windows if w.number not in before.get("windows", set())]
+        if len(new) > 1:
+            focused = self._focused(pid)
+            new = [focused] if focused in new else []
+        browser = self._is_browser(pid)
+        for number in new or [w.number for w in windows if browser]:
+            if not browser:
+                return number, None, []
+            try:
+                tabs = self.desktop.tabs(pid, number) or []
+            except Exception:  # noqa: BLE001
+                tabs = []
+            had = before.get("tabs", {}).get(number, [])
+            fresh = [t for t in tabs if t.selected and not any(t.ref == r for r in had)]
+            if fresh:
+                return number, (tabs.index(fresh[0]), fresh[0].ref), [
+                    (i, t.ref) for i, t in enumerate(tabs) if t is not fresh[0]]
+            if number in new and not tabs:
+                return number, None, []
+        return None
+
+    def _find_new_place(self, pid: int | None, before: dict, outcome: str, launched: bool = False) -> None:
+        """Wait until the new window or tab the task asked for is seen (bounded), and work there; else say so in one
+        line and wait (R3)."""
+        from wingman.runner import succeeded
+
+        app = self._app_name() or "the app"
+        found = None
+        if pid is not None and succeeded(outcome):
+            deadline = self.clock() + (LAUNCH_WAIT_S if launched else OWN_WAIT_S)
+            while found is None and self.clock() < deadline and self.task_active:
+                found = self._new_tab_or_window(pid, before)
+                if found is None:
+                    self.sleep(0.1)
+        if found is None:
+            self._ask_for_a_window(f"I asked {app} for a new window or tab of my own and none appeared, so I did not "
+                                   "work in yours. Open one and say resume, or say which window to use.",
+                                   "waiting for a window of its own")
+            return
+        number, tab = found[0], found[1]
+        ww = self.working
+        ww.mine.add(number)
+        self._tabs_opened[pid] = self._tabs_opened.get(pid, 0) + 1
+        self._resolved_number = number
+        self._announce_target("its own new tab" if tab is not None else "its own new window", opened=tab is None)
+        if tab is not None:
+            ww.task_tab, ww.his_tabs = tab, found[2]  # every other tab there is his, restored ones too
+            self.log(f"   (your {app} tabs stay as they are: working in a new tab)")
+        else:
+            self.log(f"   (your {app} windows stay as they are: working in a new one)")
+
+    def _to_named_tab(self, pid: int, number: int, said) -> None:
+        """His request names one of his tabs ("my YouTube tab"): it is selected (by the tab strip alone, nothing of
+        a page read) and the task works there; not found, it says so and waits."""
+        from wingman.actions import Action
+        from wingman.live.working_window import named
+        from wingman.perception import Element, Observation as Read
+        from wingman.runner import succeeded
+
+        app = self._app_name() or "the browser"
+        try:
+            tabs = self.desktop.tabs(pid, number) or []
+        except Exception:  # noqa: BLE001
+            tabs = []
+        hits = [(i, t) for i, t in enumerate(tabs) if named(t.title, said)]
+        if len(hits) != 1:
+            self._ask_for_a_window(f"I could not find {'that tab' if not hits else 'which of those tabs you mean'} in "
+                                   f"{app}. Switch to it and say resume.", "which tab")
+            return
+        i, tab = hits[0]
+        if not tab.selected:
+            x, y, w, h = tab.box
+            el = Element(1, "AXRadioButton", tab.title, "0", x, y, w, h, ref=tab.ref)
+            outcome = self.runner.run(Action("click", element=1),
+                                      Read(app, [el], pid=pid, window=number, content=0, page=True))
+            if not succeeded(outcome):
+                self._ask_for_a_window(f"I could not switch to that tab in {app}. Switch to it and say resume.",
+                                       "which tab")
+                return
+        self._resolved_number = number
+        self._announce_target("the tab you named")
+        self.working.task_tab = (i, tab.ref)
+        self.working.his_tabs = [(j, t.ref) for j, t in enumerate(tabs) if j != i]
+
+    # --- windows that appear during the task (R4)
+
+    def _before_action(self, action) -> dict | None:
+        """What may change with one of the task's actions, taken before it: for open_url, every running browser's
+        windows and tabs; for open_app, the apps running; else the target app's windows (and the working window's
+        tabs)."""
+        ww = self.working
+        if self.desktop is None or action.kind == "wait":
+            return None
+        if action.kind == "open_url":
+            return {"browsers": self._browsers_snapshot()}
+        if action.kind == "open_app":
+            return {"running": {n.lower() for n in self._app_names()[0]}}
+        if ww.pid is None or ww.withheld:
+            return None
+        return self._place_snapshot(ww.pid)
+
+    def _browsers_snapshot(self) -> dict:
+        """pid -> _place_snapshot, for every running browser."""
+        out = {}
+        for _, pid in (self.windows.running() if self.windows is not None else []):
+            if self._is_browser(pid):
+                out[pid] = self._place_snapshot(pid)
+        return out
+
+    def _after_action(self, action, outcome: str, before: dict | None) -> None:
+        """A window of the app that appeared after the task's action is the task's (a dialog, a sheet, a compose
+        window, a new document): it may be used; if it is the focused one, it is where the task works while it is
+        open (said once), and the window it came from is kept to go back to. A tab that appeared in the working
+        window is the task's too."""
+        from wingman.runner import succeeded
+
+        ww = self.working
+        if (before is None or "windows" not in before or not succeeded(outcome) or not self.task_active
+                or ww.pid is None):
+            return
+        for _ in range(20):
+            try:
+                windows = [w for w in self.desktop.windows(ww.pid) if w.on_screen]
+            except Exception:  # noqa: BLE001
+                return
+            new = [w for w in windows if w.number not in before.get("windows", set())]
+            if new or not (action.kind == "key" and (action.keys or "").replace(" ", "").lower() == "cmd+n"):
+                break
+            self.sleep(0.1)  # a window asked for by name: waited for a moment
+        ww.mine |= {w.number for w in new}
+        focused = self._focused(ww.pid)
+        mine = next((w for w in new if w.number == focused), None) or (new[0] if len(new) == 1 else None)
+        if mine is not None and mine.number != ww.number:
+            if ww.number is not None:
+                ww.came_from.append((ww.number, ww.title))
+            self._resolved_number = mine.number
+            what = f"the “{mine.title}” window" if mine.title else "the window it opened"
+            self.log(f"   (working in {what} while it is open)")
+            self._announce_target("a window it opened", opened=True)
+            return
+        if ww.number is not None and ww.his_tabs is not None and ww.number in before.get("tabs", {}):
+            try:
+                tabs = self.desktop.tabs(ww.pid, ww.number) or []
+            except Exception:  # noqa: BLE001
+                tabs = []
+            had = before["tabs"][ww.number]
+            fresh = [(i, t.ref) for i, t in enumerate(tabs) if t.selected and not any(t.ref == r for r in had)]
+            if fresh:
+                ww.task_tab = fresh[0]

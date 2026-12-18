@@ -44,6 +44,7 @@ from wingman.live.engine_looks import LooksLoop
 from wingman.live.engine_parts import (ERRORS_STOP, TRACE_KEEP, _Elements, _focused_frame,  # noqa: F401
                                        _focused_title, _going_in_circles, _TaskState)
 from wingman.live.engine_task import TaskSession
+from wingman.live.place import PlaceParts
 from wingman.live.frames import FrameDiff, Shot, WindowFrames, pad, view_of  # noqa: F401 - re-exported
 from wingman.live.keepawake import KeepAwake
 from wingman.live.screen_stream import ScreenStream
@@ -173,7 +174,7 @@ class _Call:
     started: float
 
 
-class Engine(Inputs, FramesLoop, LooksLoop, TaskSession, WorkingWindowParts):
+class Engine(Inputs, FramesLoop, LooksLoop, TaskSession, WorkingWindowParts, PlaceParts):
     def __init__(self, settings: Settings, brain, screen: ScreenStream | None, observer, runner: ActionRunner,
                  control: Control, log: Callable[[str], None] = print, say: Callable[[str], None] | None = None,
                  run_log=None, clock: Callable[[], float] = time.monotonic,
@@ -209,7 +210,10 @@ class Engine(Inputs, FramesLoop, LooksLoop, TaskSession, WorkingWindowParts):
         self._resolved_number: int | None = None  # the window _resolve_target chose, pinned when it is announced
         self._resolved_title: str | None = None
         self._pictures_said: dict = {}  # model -> why the last picture was withheld (said once)
-        self._his_window_check = False  # a window just pinned may be his (a document, a page): _make_own_place
+        self._meant = None  # which window the task's request means (place.meant)
+        self._front: tuple = (None, None)  # the app and window in front as he asked: what "this" points at
+        self._window_asked = False  # it said it waits for a window: a resume now means the window in front
+        self._before_open: dict | None = None  # the windows and tabs before an open_app / open_url (_retarget)
         self.observer = PinnedObserver(observer, self.working) if desktop is not None else observer
         self.runner = runner
         self.control = control

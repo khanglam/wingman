@@ -88,17 +88,39 @@ import time  # noqa: E402
 from PIL import Image  # noqa: E402
 
 from wingman.perception import Element, Observation  # noqa: E402
-from wingman.live.working_window import PinnedObserver, WindowInfo  # noqa: E402
+from wingman.live.working_window import PinnedObserver, Tab, WindowInfo  # noqa: E402
+
+
+class TabRef:
+    """A tab's Accessibility element: the same object on every read (compared by identity), its title free to
+    change."""
+
+    role = "AXRadioButton"
+
+    def __init__(self, title):
+        self.title = title
+
+    @property
+    def label(self):
+        return self.title
+
+
+BUNDLES = {"TextEdit": "com.apple.TextEdit", "Calculator": "com.apple.calculator", "Mail": "com.apple.mail",
+           "Preview": "com.apple.Preview", "Pages": "com.apple.iWork.Pages"}
 
 
 class Windows(FakeApp):
     """An app whose windows have numbers: each its own elements (a browser's: a page, then its tabs), one focused.
     The observer reads a window by number (or the focused one), stamping its number, as perception does. cmd+n
-    opens a new empty window (focused), cmd+t a "New Tab" (selected) in the focused window."""
+    opens a new empty window (focused), cmd+t a "New Tab" (selected) in the focused window. running=False: not
+    launched yet; open_app launches it, showing the windows `on_launch` makes (restored ones)."""
 
-    def __init__(self, name="Google Chrome", pid=42, browser=True):
+    def __init__(self, name="Google Chrome", pid=42, browser=True, bundle=None, running=True, on_launch=None):
         super().__init__(name=name, pid=pid)
         self.browser = browser
+        self.bundle = bundle if bundle is not None else ("com.google.Chrome" if browser else BUNDLES.get(name, ""))
+        self.running, self.on_launch = running, on_launch
+        self.new_item = None  # unknown apps: "cmd+n" when its File menu has a New item on cmd+N
         self.wins: dict[int, dict] = {}
         self.focus = None
         self.reads: list[int] = []
@@ -106,12 +128,18 @@ class Windows(FakeApp):
     def window(self, number, title, x=0, page=(), tabs=(), selected=None, kind=None, on=True):
         els = [Element(0, role, label, value, x + 20, 40 + 30 * i, 120, 20) for i, (role, label, value) in
                enumerate(page)]
-        self.wins[number] = {"title": title, "box": (x, 0, 800, 600), "els": els, "tabs": list(tabs),
-                             "selected": selected, "kind": kind if kind is not None else ("page" if self.browser
-                                                                                         else ""), "on": on}
+        refs = [TabRef(t) for t in tabs]
+        self.wins[number] = {"title": title, "box": (x, 0, 800, 600), "els": els, "tabs": refs,
+                             "selected": next((r for r in refs if r.title == selected), None),
+                             "kind": kind if kind is not None else ("page" if self.browser else ""), "on": on}
         if self.focus is None:
             self.focus = number
         return els
+
+    def tab_elements(self, number):
+        w = self.wins[number]
+        return [Element(0, "AXRadioButton", r.title, "1" if r is w["selected"] else "0", w["box"][0] + 100 * i, 5,
+                        90, 20, ref=r) for i, r in enumerate(w["tabs"])]
 
     def observe(self, vision, pid=None, window=None):
         number = self.focus if window is None else window
@@ -122,28 +150,30 @@ class Windows(FakeApp):
             raise WindowGone(f"window {number} is not open")
         self.reads.append(number)
         page = list(w["els"])
-        tabs = [Element(0, "AXRadioButton", t, "1" if t == w["selected"] else "0", w["box"][0] + 100 * i, 5, 90, 20)
-                for i, t in enumerate(w["tabs"])]
-        tab_refs = {t: e for t, e in zip(w["tabs"], tabs)}
-        w["tab_refs"] = tab_refs
-        els = [Element(i, e.role, e.label, e.value, e.x, e.y, e.w, e.h, ref=e, secure=e.secure)
-               for i, e in enumerate(page + tabs, start=1)]
+        els = [Element(i, e.role, e.label, e.value, e.x, e.y, e.w, e.h, ref=e if e.ref is None else e.ref,
+                       secure=e.secure) for i, e in enumerate(page + self.tab_elements(number), start=1)]
         return Observation(self.name, els, pid=self.pid, content=len(page) if self.browser else None,
                            page=True if self.browser else None, window=number)
 
     def execute(self, action, point, pid=None, ref=None):
         super().execute(action, point, pid, ref)
         keys = (action.keys or "").replace(" ", "").lower()
-        if action.kind == "key" and keys == "cmd+n":
-            number = max(self.wins) + 1
-            self.window(number, "Untitled", x=50, page=[("AXTextArea", "", "")] if not self.browser else ())
+        if action.kind == "open_app" and not self.running:
+            self.running = True
+            if self.on_launch:
+                self.on_launch(self)
+        elif action.kind == "key" and keys == "cmd+n":
+            number = max(self.wins, default=0) + 1
+            self.window(number, "Untitled", x=50, page=[("AXTextArea", "", "")] if not self.browser else (),
+                        tabs=["New Tab"] if self.browser else (), selected="New Tab")
             self.focus = number
         elif action.kind == "key" and keys == "cmd+t":
             w = self.wins[self.focus]
-            w["tabs"].append("New Tab")
-            w["selected"] = "New Tab"
-        elif action.kind == "click" and ref is not None and ref.role == "AXRadioButton":
-            self.wins[self.focus]["selected"] = ref.label
+            w["tabs"].append(TabRef("New Tab"))
+            w["selected"] = w["tabs"][-1]
+        elif action.kind == "click" and isinstance(ref, TabRef):
+            win = next(w for w in self.wins.values() if ref in w["tabs"])
+            win["selected"] = ref
 
 
 class Desk:
@@ -152,9 +182,10 @@ class Desk:
     def __init__(self, app):
         self.app, self.captured = app, []
 
-    def windows(self, pid):
+    def windows(self, pid):  # a browser window's title is its selected tab's
         a = self.app
-        return [WindowInfo(n, w["title"], w["box"], w["on"]) for n, w in a.wins.items()] if pid == a.pid else []
+        return [WindowInfo(n, w["selected"].title if w["selected"] is not None else w["title"], w["box"], w["on"])
+                for n, w in a.wins.items()] if pid == a.pid and a.running else []
 
     def focused(self, pid):
         return self.app.focus
@@ -172,6 +203,18 @@ class Desk:
     def off_screen(self, pid, number):
         return self.app.wins[number].get("off", "minimised")
 
+    def bundle(self, pid):
+        return self.app.bundle
+
+    def tabs(self, pid, number):
+        if not self.app.browser or number not in self.app.wins:
+            return None
+        w = self.app.wins[number]
+        return [Tab(e.ref, e.value == "1", e.label, (e.x, e.y, e.w, e.h)) for e in self.app.tab_elements(number)]
+
+    def new_item_keys(self, pid):
+        return self.app.new_item
+
 
 class Titles:
     """perception.MacWindows over a Windows app: Accessibility titles, the focused window first."""
@@ -180,7 +223,7 @@ class Titles:
         self.app = app
 
     def running(self):
-        return [(self.app.name, self.app.pid)]
+        return [(self.app.name, self.app.pid)] if self.app.running else []
 
     def titles(self, pid):
         a = self.app
@@ -279,8 +322,30 @@ def test_resume_after_the_window_closed_pins_the_window_in_front_and_announces_i
     sess, brain, logs = session(tmp_path, [[{"action": "wait", "seconds": 0.1}]], app)
     brain.on_pass = lambda n: (app.wins.pop(1, None), setattr(app, "focus", 2)) if n == 1 else None
     run(sess, "press Start on the reaction page")
-    sess._reestablish_target("you said resume")
+    assert sess.control.paused.is_set()  # it said the window closed: "say resume to work in the window in front"
+    sess.submit_text("resume")
+    sess.tick(0)
     assert sess.working.number == 2 and sess.target_title.startswith("Other")
+
+
+def test_resume_after_a_take_over_keeps_the_working_window_and_never_pins_his_window_by_itself(tmp_path):
+    """Surviving mutant reestablish_switch, and F4: a resume after he took over keeps the working window even with
+    his other window focused; with the working window gone and nobody asked, his window in front is not pinned."""
+    app = Windows()
+    app.window(1, "Reaction", page=[("AXButton", "Start", "")])
+    app.window(2, "Mail", x=900, page=[("AXStaticText", "Your bank statement", "")])
+    sess, brain, logs = session(tmp_path, [], app)
+    run(sess, "press Start on the reaction page")
+    sess.task_active = True
+    app.focus = 2  # he took over and clicked his mail window
+    sess.control.paused.set()
+    sess.submit_text("resume")
+    sess.tick(0)
+    assert sess.working.number == 1 and not sess.working.withheld
+    del app.wins[1]  # then the working window closes while nobody was asked about it
+    sess._reestablish_target("you took over")
+    assert sess.working.number is None and sess.working.withheld and 2 not in app.reads[-1:]
+    assert any("is one of yours, so I am not working in it" in line for line in logs)
 
 
 # ---------------------------------------------------------------- 2b: the guard on his pages, by identity
@@ -290,12 +355,13 @@ def test_one_window_many_tabs_his_tab_is_protected_and_the_tasks_new_tab_is_free
     app = Windows()
     app.window(1, "Reaction", page=[("AXButton", "Start", "")], tabs=["Inbox - Gmail", "Reaction"],
                selected="Reaction")
-    passes = [[{"action": "click", "label": "Inbox - Gmail"}], [{"action": "key", "keys": "cmd+t"}],
+    passes = [[{"action": "click", "element": 2}], [{"action": "key", "keys": "cmd+t"}],  # 2: his "Inbox - Gmail"
               [{"action": "click", "label": "Reaction"}], [{"action": "click", "label": "New Tab"}]]
     sess, brain, logs = session(tmp_path, passes, app)
     run(sess, "press Start on the reaction page")
     assert ("click", "Inbox - Gmail", None) not in app.log
-    assert any("that is one of your own tabs (“Inbox - Gmail”)" in line for line in refused(logs))
+    assert any("that is one of your own tabs; I leave it alone" in line for line in refused(logs))
+    assert all("Gmail" not in c["prompt"] for c in brain.calls)  # his tab's title is not shown either
     assert ("click", "Reaction", None) in app.log and ("click", "New Tab", None) in app.log
 
 
@@ -324,17 +390,21 @@ def test_switch_to_my_tab_and_pause_it_is_allowed(tmp_path):
     assert ("click", "Lo-fi beats - YouTube", None) in app.log and not refused(logs)
 
 
-def test_a_title_collision_never_refuses(tmp_path):
-    """"New Tab" both his and the task's; the same article open in both windows: nothing refused for a title."""
+def test_tabs_are_told_apart_by_identity_never_by_a_title_his_and_the_tasks_share(tmp_path):
+    """"New Tab" both his and the task's; the same article open in both windows: his "New Tab" (there at the first
+    read) is refused, the task's own "New Tab" is not, whatever the titles."""
     app = Windows()
     app.window(1, "Article - Site", page=[("AXButton", "Next page", "")], tabs=["New Tab", "Article - Site"],
                selected="Article - Site")
     app.window(2, "Article - Site", x=900, page=[("AXButton", "Next page", "")])
     passes = [[{"action": "key", "keys": "cmd+t"}], [{"action": "click", "label": "Article - Site"}],
-              [{"action": "click", "element": 2}], [{"action": "click", "label": "Next page"}]]  # 2: his "New Tab"
+              [{"action": "click", "element": 2}], [{"action": "click", "element": 4}],
+              [{"action": "click", "label": "Next page"}]]  # 2: his "New Tab"; 4: the task's
     sess, brain, logs = session(tmp_path, passes, app)
     run(sess, "go to the next page of the article")
-    assert not refused(logs)
+    assert [line for line in refused(logs)] == ["🛡  not done: that is one of your own tabs; I leave it alone"]
+    his, mine = app.wins[1]["tabs"][0], app.wins[1]["tabs"][2]
+    assert his not in app.targets and mine in app.targets
     assert [label for _, label, _ in app.log if label] == ["Article - Site", "New Tab", "Next page"]
 
 
@@ -405,6 +475,7 @@ def _picture_session(tmp_path):
     app.window(2, "Inbox", x=900, page=[("AXSecureTextField", "Other password", "")])
     sess, brain, logs = session(tmp_path, [], app)
     sess.target_pid = app.pid
+    sess._adopt(1)  # the window a task works in (he pointed at it)
     sess._announce_target()
     return sess, app, logs
 
@@ -592,7 +663,7 @@ def test_when_it_cannot_make_its_own_window_it_says_so_and_asks(tmp_path):
     app.execute = lambda action, point, pid=None, ref=None: None  # cmd+n opens nothing
     run(sess, "Open TextEdit and write a note")
     assert sess.control.paused.is_set() and brain.calls == []
-    assert any("is yours, so I did not work in it" in line for line in logs)
+    assert any("none appeared, so I did not work in yours" in line for line in logs)
     assert app.reads == []
 
 
@@ -692,6 +763,7 @@ def test_an_engine_given_a_desktop_reads_and_captures_by_the_pinned_number_itsel
     assert isinstance(e.observer, PinnedObserver)
     e.target_pid = app.pid
     e._frontmost = lambda: (app.name, app.pid)
+    e._adopt(1)
     e._announce_target()
     app.focus = 2
     assert e.observer.observe(False, app.pid).window == 1 and e._grab_window(app.pid)[1] == (0, 0, 800, 600)
@@ -793,3 +865,403 @@ def test_the_reactive_path_says_when_the_working_window_closed_and_waits(tmp_pat
     st = _frame_state(False, SimpleNamespace(next=lambda after, timeout: None, visible=False))
     assert sess._next_frame(st) is None
     assert sess.control.paused.is_set() and any("(“Sign in”) was closed" in line for line in logs)
+
+
+# ---------------------------------------------------------------- review 4: which window a request means
+
+from wingman.live.place import meant  # noqa: E402
+
+RUNNING = ["Google Chrome", "TextEdit", "Calculator"]
+INSTALLED = ["Weather", "Notes", "Pages", "Preview", "Mail", "Safari", "Google Chrome", "TextEdit", "Calculator"]
+
+# (request, kind, app, names): R2's table
+MEANT = [
+    ("scroll down", "front", "", ()),
+    ("add a line to this document", "front", "", ()),
+    ("summarise this page", "front", "", ()),
+    ("what does it say here?", "front", "", ()),
+    ("fill in the form on the current page", "front", "", ()),
+    ("In TextEdit, add a line to this document", "front", "TextEdit", ()),
+    ("type this text: hello", "front", "", ()),                 # "this text" before a colon: what to type
+    ("write this note: buy milk", "front", "", ()),
+    ("put this one at the top", "front", "", ()),
+    ("type 'this page is great' in the box", "front", "", ()),  # quoted: what to type
+    ("reply to this email saying I agree with this page", "front", "", ()),
+    ("open a new tab", "front", "", ()),                        # "new" is never a name
+    ("go to the next page of the article", "front", "", ()),    # nor "next"
+    ("look up the weather", "front", "", ()),                   # an installed app only as its name is written
+    ("check the weather", "front", "", ()),
+    ("make a new note saying hi", "front", "", ()),
+    ("Open TextEdit and write a two-line note saying hello from Wingman.", "own", "TextEdit", ()),
+    ("Open TextEdit and write a note about this weekend", "own", "TextEdit", ()),  # "this weekend": no window noun
+    ("Open TextEdit and write this note: buy milk", "own", "TextEdit", ()),   # "this note:" is what to write
+    ("Open TextEdit and write a note saying add it to this document", "own", "TextEdit", ()),
+    ("In Calculator, work out 2 plus 2", "own", "Calculator", ()),
+    ("open Weather", "own", "Weather", ()),
+    ("Open Pages and write a letter", "own", "Pages", ()),
+    ("open Chrome and search for cats", "own", "Google Chrome", ()),
+    ("go to example.com and find the price", "url", "", ()),
+    ("play lo-fi on YouTube", "url", "", ()),
+    ("open https://news.ycombinator.com in this tab", "front", "", ()),
+    ("switch to my YouTube tab and pause it", "named", "", ("YouTube",)),
+    ("press Start on the reaction page", "named", "", ("reaction",)),
+    ('press Start in the "Reaction" window', "named", "", ("Reaction",)),
+    ("In TextEdit, in my notes.txt, add a line saying hi", "named", "TextEdit", ("notes.txt",)),
+    ("open the budget.xlsx file", "named", "", ("budget.xlsx",)),
+    ("search for 'my YouTube tab'", "front", "", ()),           # a quote searched for is not a name
+]
+
+
+@pytest.mark.parametrize("request_, kind, app, said", MEANT)
+def test_which_window_a_request_means(request_, kind, app, said):
+    m = meant(request_, RUNNING, INSTALLED)
+    assert (m.kind, m.app, m.names) == (kind, app, said)
+
+
+def test_a_web_address_is_taken_whole_and_in_this_tab_is_noticed():
+    assert meant("go to example.com/pricing.", RUNNING).url == "https://example.com/pricing"
+    assert meant("open https://news.ycombinator.com in this tab", RUNNING).this_tab is True
+
+
+class Apps:
+    """Several Windows apps at once: observer, executor, window titles and desktop for all of them."""
+
+    name = "apps"
+
+    def __init__(self, *apps):
+        self.apps = {a.pid: a for a in apps}
+        self.desks = {a.pid: Desk(a) for a in apps}
+        self.log = [x for a in apps for x in a.log]
+
+    def _app(self, pid):
+        return self.apps.get(pid)
+
+    def observe(self, vision, pid=None, window=None):
+        return self.apps[pid].observe(vision, pid, window)
+
+    def execute(self, action, point, pid=None, ref=None):
+        app = next((a for a in self.apps.values() if a.name == action.app), None) if action.kind == "open_app" \
+            else self.apps.get(pid)
+        if app is not None:
+            app.execute(action, point, pid, ref)
+
+    def running(self):
+        return [(a.name, a.pid) for a in self.apps.values() if a.running]
+
+    def titles(self, pid):
+        return Titles(self.apps[pid]).titles(pid) if pid in self.apps else []
+
+    def raise_window(self, pid, title):
+        return True
+
+    def __getattr__(self, name):  # the desktop's methods, by the pid they are given
+        if name in ("windows", "focused", "capture", "content", "off_screen", "bundle", "tabs", "new_item_keys"):
+            return lambda pid, *a: getattr(self.desks[pid], name)(pid, *a) if pid in self.desks else (
+                [] if name == "windows" else None)
+        raise AttributeError(name)
+
+
+def multi_session(tmp_path, passes, front, *others, **settings):
+    apps = Apps(front, *others)
+    sess, brain, logs = live_session(tmp_path, passes, apps, **settings)
+    sess.windows = sess.desktop = apps
+    sess.observer = PinnedObserver(apps, sess.working)
+    sess._frontmost = lambda: (front.name, front.pid)
+    sess._pid_for_app = lambda name: next((a.pid for a in apps.apps.values() if a.name == name and a.running), None)
+    sess.apps = lambda: [a.name for a in apps.apps.values()]
+    del sess._grab_window
+    return sess, brain, logs
+
+
+def on_disk(tmp_path) -> str:
+    return "\n".join(p.read_text(errors="ignore") for p in tmp_path.rglob("*") if p.is_file())
+
+
+def _his_chrome():
+    chrome = Windows()
+    chrome.window(1, "Inbox - Gmail", page=[("AXStaticText", "Your bank statement is ready", "")],
+                  tabs=["Inbox - Gmail", "Bank - Statement"], selected="Inbox - Gmail")
+    return chrome
+
+
+def test_an_app_that_is_not_running_is_launched_and_nothing_of_the_window_in_front_is_read(tmp_path):
+    """F1 / R1 / F14: "Open TextEdit and write..." with his Gmail in front and TextEdit not running: Gmail is never
+    read (nor by the instant table, nor into a prompt or the run log); TextEdit's restored document is his; the task
+    writes in a new document of its own, once TextEdit's first window has shown."""
+    chrome = _his_chrome()
+    launches = {"n": 0}
+
+    def restore(app):  # its first window shows a moment after the launch
+        launches["n"] += 1
+
+    textedit = Windows(name="TextEdit", pid=9, browser=False, running=False, on_launch=restore)
+    shown = {"after": 3}
+    real_windows = Desk.windows
+
+    def windows_late(self, pid):
+        a = self.app
+        if a is textedit and a.running and not a.wins:
+            shown["after"] -= 1
+            if shown["after"] <= 0:
+                a.window(5, "notes.txt", page=[("AXTextArea", "", "his private note: call the bank")],
+                         kind="document")
+        return real_windows(self, pid)
+
+    passes = [[{"action": "type", "element": 1, "text": "hello from Wingman"}]]
+    sess, brain, logs = multi_session(tmp_path, passes, chrome, textedit)
+    for d in sess.desktop.desks.values():
+        d.windows = windows_late.__get__(d)
+    run(sess, "Open TextEdit and write a note saying hello from Wingman")
+    assert chrome.reads == [] and launches["n"] == 1
+    assert set(textedit.reads) == {6} and textedit.wins[6]["els"][0].value == "hello from Wingman"
+    assert textedit.wins[5]["els"][0].value == "his private note: call the bank"
+    assert all("bank" not in c["prompt"] and "Gmail" not in c["prompt"] for c in brain.calls)
+    disk = on_disk(tmp_path)
+    assert "Gmail" not in disk and "bank" not in disk and "notes.txt" not in disk
+
+
+def test_a_web_address_opens_in_a_new_tab_that_is_seen_and_his_tabs_are_never_read(tmp_path):
+    """R2c / F3: the address opens in a new tab (open_url), which is waited for and identified by element; nothing
+    of his tab in front is read, and his other tabs stay his."""
+    chrome = _his_chrome()
+
+    def open_url(action, point, pid=None, ref=None):
+        Windows.execute(chrome, action, point, pid, ref)
+        if action.kind == "open_url":
+            w = chrome.wins[1]
+            w["tabs"].append(TabRef("Example Domain"))
+            w["selected"] = w["tabs"][-1]
+            w["els"] = [Element(0, "AXStaticText", "Example Domain: price 9", "", 20, 40, 200, 20)]
+
+    chrome.execute = open_url
+    passes = [[{"action": "click", "element": 3}]]  # his "Bank - Statement" tab
+    sess, brain, logs = multi_session(tmp_path, passes, chrome)
+    run(sess, "go to example.com and find the price")
+    assert ("open_url", None, "https://example.com") in chrome.log
+    assert sess.working.number == 1 and sess.working.task_tab[1] is chrome.wins[1]["tabs"][2]
+    assert brain.calls and all("bank" not in c["prompt"].lower() for c in brain.calls)  # nor his tabs' titles
+    assert not any(kind == "click" for kind, _, _ in chrome.log) and refused(logs)
+
+
+def test_a_new_tab_that_never_shows_is_not_assumed(tmp_path):
+    """F3: cmd+t asked for, nothing new seen: it says so and waits; it never works in his tab."""
+    chrome = _his_chrome()
+    chrome.execute = lambda action, point, pid=None, ref=None: chrome.log.append((action.kind, None, action.keys))
+    sess, brain, logs = multi_session(tmp_path, [[{"action": "click", "label": "Bank - Statement"}]], chrome)
+    run(sess, "open Chrome and search for cats")
+    assert ("key", None, "cmd+t") in chrome.log and chrome.reads == [] and brain.calls == []
+    assert sess.control.paused.is_set() and sess.working.withheld
+    assert any("none appeared, so I did not work in yours" in line for line in logs)
+
+
+@pytest.mark.parametrize("name, bundle, new_item, kind, expect", [
+    ("Preview", "com.apple.Preview", None, "document", "ask"),
+    ("Pages", "com.apple.iWork.Pages", None, "document", "ask"),
+    ("Calculator", "com.apple.calculator", None, "", "adopt"),
+    ("Notes", "com.apple.Notes", None, "document", "adopt"),           # one main window over his library: adopted
+    ("Scrivener", "com.example.scrivener", "cmd+n", "document", "cmd+n"),  # not in the table: its File ▸ New
+    ("Ledger", "com.example.ledger", None, "document", "ask"),         # not in the table, no New item: asks
+    ("Tuner", "com.example.tuner", None, "", "adopt"),                 # not in the table, a tool's window: adopted
+    ("Vault", "com.example.vault", None, LookupError, "ask"),          # cannot be told apart: his (R6)
+])
+def test_its_own_place_is_made_by_the_apps_own_means(tmp_path, name, bundle, new_item, kind, expect):
+    """R3 / F6 / F5: the table per app, not a blanket cmd+n."""
+    app = Windows(name=name, pid=21, browser=False, bundle=bundle)
+    app.new_item = new_item
+    app.window(1, "Mine", page=[("AXTextArea", "", "his words")], kind="document" if kind is LookupError else kind)
+    sess, brain, logs = multi_session(tmp_path, [], app)
+    if kind is LookupError:
+        sess.desktop.desks[21].content = lambda pid, n: (_ for _ in ()).throw(LookupError("not matched"))
+    run(sess, f"In {name}, write hello")
+    keys = [k for kind_, _, k in app.log if kind_ == "key"]
+    if expect == "adopt":
+        assert sess.working.number == 1 and keys == []
+        assert any("main window" in line for line in logs) or kind == ""
+    elif expect == "cmd+n":
+        assert keys == ["cmd+n"] and sess.working.number == 2 and 1 not in app.reads
+    else:
+        assert keys == [] and sess.working.withheld and app.reads == [] and sess.control.paused.is_set()
+        assert any("I cannot open a new one of my own here" in line for line in logs)
+
+
+def test_a_dialog_the_task_opens_is_its_working_window_until_it_closes_then_it_goes_back(tmp_path):
+    """R4 / F10: a window that appears after the task's own action is the task's: acting there is allowed, it is
+    the working window while open (said once), and when it closes the task returns without a "was closed" pause."""
+    app = Windows(name="TextEdit", pid=9, browser=False)
+    app.window(1, "Draft", page=[("AXButton", "Save", "")], kind="")
+
+    def save(a, action):
+        a.window(7, "Save", x=100, page=[("AXButton", "Save", ""), ("AXTextField", "Save As", "")])
+        a.focus = 7
+
+    real = app.execute
+
+    def execute(action, point, pid=None, ref=None):
+        real(action, point, pid, ref)
+        if action.kind == "click" and getattr(ref, "label", "") == "Save" and app.focus == 1:
+            save(app, action)
+        elif action.kind == "key" and action.keys == "return" and 7 in app.wins:
+            del app.wins[7]
+            app.focus = 1
+
+    app.execute = execute
+    passes = [[{"action": "click", "label": "Save"}], [{"action": "type", "label": "Save As", "text": "x"}],
+              [{"action": "key", "keys": "return"}], [{"action": "wait", "seconds": 0.1}]]
+    sess, brain, logs = session(tmp_path, passes, app)
+    run(sess, "save this document")
+    assert ("type", "Save As", "x") in app.log and not refused(logs)
+    assert any("working in the “Save” window while it is open" in line for line in logs)
+    assert sess.working.number == 1 and not any("was closed" in line for line in logs)
+    assert not sess.control.paused.is_set()
+
+
+def test_his_tab_in_front_is_never_read_and_the_task_goes_back_to_its_own(tmp_path):
+    """R5 / F12: on every read, one of his tabs in front (he switched to it) is withheld from the model and the
+    disk, said in one line, and the task's own tab is selected again; tab-switching keys are refused."""
+    app = Windows()
+    app.window(1, "Reaction", page=[("AXButton", "Start", "")], tabs=["Bank - Statement", "Reaction"],
+               selected="Reaction")
+    app.wins[1]["els"].append(Element(0, "AXStaticText", "", "", 0, 0, 1, 1))
+
+    def he_switches(n):
+        if n == 1:
+            app.wins[1]["selected"] = app.wins[1]["tabs"][0]
+
+    real_observe = app.observe
+
+    def observe(vision, pid=None, window=None):  # each tab its own page
+        w = app.wins[1]
+        w["els"][1].label = "balance 12,345" if w["selected"] is w["tabs"][0] else ""
+        return real_observe(vision, pid, window)
+
+    app.observe = observe
+
+    passes = [[{"action": "key", "keys": "ctrl+tab"}], [{"action": "click", "label": "Start"}]]
+    sess, brain, logs = session(tmp_path, passes, app)
+    brain.on_pass = he_switches
+    run(sess, "press Start on the reaction page")
+    assert any("switching tabs with keys" in line for line in refused(logs))
+    assert any("one of your own tabs is in front" in line for line in logs)
+    assert app.wins[1]["selected"] is app.wins[1]["tabs"][1]  # back on the task's tab
+    assert all("12,345" not in c["prompt"] for c in brain.calls) and "12,345" not in on_disk(tmp_path)
+    assert ("click", "Start", None) in app.log
+
+
+def test_a_name_must_be_whole_words_of_a_title(tmp_path):
+    """Surviving mutant named_substring: "my Mail window" never names a window titled "Gmail"."""
+    from wingman.actions import Action
+
+    app = Windows()
+    app.window(1, "Reaction", page=[("AXButton", "Start", "")])
+    app.window(2, "Gmail", x=900, page=[("AXButton", "Archive", "")])
+    sess, brain, logs = session(tmp_path, [], app)
+    run(sess, "press Start on the reaction page, then check my Mail window")
+    sess.skills._task()
+    app.focus = 2
+    assert "another of your windows" in sess._guard_pages(Action("key", keys="e"), None,
+                                                          app.observe(False, app.pid, window=1))
+
+
+def test_pinning_another_window_takes_its_own_title_not_the_last_ones(tmp_path):
+    """F20: the working window's title is the pinned window's, "" when it has none."""
+    app = Windows(name="TextEdit", pid=9, browser=False)
+    app.window(1, "notes.txt", page=[("AXTextArea", "", "")], kind="")
+    app.window(2, "", x=50, page=[("AXTextArea", "", "")], kind="")
+    sess, brain, logs = session(tmp_path, [], app)
+    run(sess, "add a line to this document")
+    assert sess.working.title == "notes.txt"
+    sess.working.mine.add(2)
+    sess._resolved_number = 2
+    sess._announce_target("a window it opened", opened=True)
+    assert sess.working.number == 2 and sess.working.title == ""
+
+
+def test_a_cold_launch_waits_for_the_apps_first_window_before_saying_it_has_none(tmp_path):
+    """F14: Calculator not running; its window shows a moment after the launch: adopted (its main window), not
+    "shows no window"."""
+    chrome = _his_chrome()
+    calc = Windows(name="Calculator", pid=11, browser=False, running=False)
+    late = {"calls": 0}
+    sess, brain, logs = multi_session(tmp_path, [], chrome, calc)
+    desk = sess.desktop.desks[11]
+    real = Desk.windows
+
+    def windows(pid):
+        if calc.running and not calc.wins:
+            late["calls"] += 1
+            if late["calls"] > 4:
+                calc.window(1, "Calculator", page=[("AXButton", "2", "")], kind="")
+        return real(desk, pid)
+
+    desk.windows = windows
+    run(sess, "In Calculator, work out 2 plus 2")
+    assert sess.working.pid == 11 and sess.working.number == 1 and chrome.reads == []
+    assert not any("shows no window" in line for line in logs)
+
+
+def test_his_tabs_are_told_by_their_element_wherever_they_move():
+    from wingman.live.working_window import WorkingWindow
+
+    a, b = object(), object()
+    ww = WorkingWindow(his_tabs=[(0, a)])
+    assert ww.is_his_tab(3, a) is True    # his tab, moved
+    assert ww.is_his_tab(0, b) is False   # a new tab now where his was
+    ww.his_tabs = [(1, None)]             # no element to tell by: its position
+    assert ww.is_his_tab(1, None) and not ww.is_his_tab(2, None)
+
+
+def _opens_url_late(chrome, polls=3):
+    """open_url in this fake: a new selected tab, shown only after a few looks at the window list."""
+    real, pending = chrome.execute, {"n": None}
+
+    def execute(action, point, pid=None, ref=None):
+        Windows.execute(chrome, action, point, pid, ref)
+        if action.kind == "open_url":
+            pending["n"] = polls
+
+    chrome.execute = execute
+    return pending
+
+
+def test_open_an_address_is_opened_once_and_the_tab_waited_for(tmp_path):
+    """The instant table's "open <address>" opens it (once: the start does not open it too), and the new tab is
+    waited for before it is worked in; his tab is never read."""
+    chrome = _his_chrome()
+    pending = _opens_url_late(chrome)
+    sess, brain, logs = multi_session(tmp_path, [], chrome)
+    desk = sess.desktop.desks[42]
+    real = Desk.windows
+
+    def windows(pid):
+        if pending["n"] is not None:
+            pending["n"] -= 1
+            if pending["n"] <= 0:
+                pending["n"] = None
+                w = chrome.wins[1]
+                w["tabs"].append(TabRef("Example Domain"))
+                w["selected"] = w["tabs"][-1]
+        return real(desk, pid)
+
+    desk.windows = windows
+    run(sess, "open example.com")
+    assert [k for k, _, _ in chrome.log].count("open_url") == 1
+    assert sess.working.task_tab is not None and sess.working.task_tab[1] is chrome.wins[1]["tabs"][2]
+    assert chrome.reads == [] or all(chrome.wins[1]["selected"].title == "Example Domain" for _ in chrome.reads)
+
+
+def test_a_new_window_asked_for_is_waited_for_until_it_shows(tmp_path):
+    """R3: after cmd+n the new window may take a moment: it is waited for, not given up on at once."""
+    sess, brain, logs, app = _textedit(tmp_path, [])
+    desk = sess.desktop
+    real, seen = Desk.windows, {"n": 0}
+
+    def windows(pid):
+        out = real(desk, pid)
+        if 2 in app.wins and seen["n"] < 5:
+            seen["n"] += 1
+            return [w for w in out if w.number != 2]
+        return out
+
+    desk.windows = windows
+    run(sess, "Open TextEdit and write a note")
+    assert sess.working.number == 2 and not sess.control.paused.is_set()

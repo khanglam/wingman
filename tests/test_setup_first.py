@@ -242,7 +242,8 @@ def test_setup_never_types_into_the_address_bar_or_page_of_the_users_tab(tmp_pat
     assert not browser.on_user_page()  # neither the address bar typing nor the click reached the user's tab
     assert ("New Tab - Google Chrome", "type", "Address and search bar", "https://example.com/counter\n") in browser.log
     refused = [e["why"] for e in events(tmp_path) if e["event"] == "refused"]
-    assert len(refused) == 3 and "user's own page (its address bar)" in refused[0] and "own page," in refused[1]
+    assert len(refused) == 3 and "user's own page (its address bar)" in refused[0] and refused[1].endswith("own page")
+    assert not any("Which lab" in why for why in refused)  # his page's title is not written (R7)
     assert refused[2] == "that is one of your own tabs; work in the new tab"
     assert 'not done: open a new tab first (key "cmd+t", or open_url)' in brain.calls[1]["prompt"]
     assert browser.count == 3 and len(coder.prompts) == 1

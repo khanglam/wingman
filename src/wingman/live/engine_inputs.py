@@ -9,7 +9,7 @@ import queue
 from wingman.actions import Action
 from wingman.live import events as ev
 from wingman.live import instant
-from wingman.live.engine_parts import NEW_TAB_KEYS, _cause, _done, _named_app, _short_text, _target_words
+from wingman.live.engine_parts import NEW_TAB_KEYS, _cause, _done, _short_text, _target_words
 from wingman.live.text_brain import friendly
 from wingman.live.timeline import action_line
 from wingman.perception import Observation
@@ -74,7 +74,7 @@ class Inputs:
                         continue
                 if self.task_active:
                     self.log("▶️  resuming" + self._took_over_note())
-                    self._reestablish_target("you pressed resume")
+                    self._reestablish_target("you pressed resume", consented=self._window_asked)
                     self._want_full = True
 
     def _transcribe(self, audio) -> str:
@@ -97,6 +97,8 @@ class Inputs:
         was_active = self.task_active
         self.taken += 1
         self.aim()  # the app you were looking at when you asked
+        if not was_active:
+            self._front = self._front_window()  # and its window in front: what "this" points at
         self._task_actions = 0
         self.text.new_instruction()  # planned for what you said before
         if not was_active:
@@ -127,15 +129,17 @@ class Inputs:
             self._open_run(text)
             if self.run_log is None or self.pinned_log:  # no record of its own: the panel still hears of it
                 self._notify({"event": "task_start", "request": text})
+            self._window_asked = False
             self._resolve_target(text)
             if self.pin_target is not None:
                 self.target_pid = self.pin_target
+            # where it works is settled before anything of a window that was there before the task is read
+            place = self._settle_start(text) if self.desktop is not None and self.pin_target is None else None
             self._announce_target()
             self.events(ev.TaskStart(request=text, app=self._app_name(), window=self.target_title))
             self._announce_model("--brain fast" if self.picked is self.reactive else "default")
-            if self._his_window_check:  # the window it found may be his: adopted only if the request means it
-                self._his_window_check = False
-                self._make_own_place(bool(_named_app(text, [self._app_name()])))
+            if place is not None:  # its own place: launched, a new window or tab, or it says why not and waits
+                place()
         if self.uncover is not None and not was_active:
             self.uncover.new_task()
         self.skills.begin(text, was_active)
@@ -182,7 +186,7 @@ class Inputs:
             self._paused_announced = False
             self._fail_streak = 0
             self.log("▶️  resuming" + self._took_over_note())
-            self._reestablish_target("you said resume")
+            self._reestablish_target("you said resume", consented=self._window_asked)
             self._want_full = True
         return True
 
@@ -215,7 +219,7 @@ class Inputs:
         outcome, said = "ok", ""
         for action in hit.actions:
             tabs = self._titles_before_new_tab(action, obs)
-            before = self._windows_before(action)
+            before = self._before_action(action)
             said = friendly(action, obs)
             point = resolve(action, obs)[1]
             aid = self.events.next_id()
@@ -243,7 +247,7 @@ class Inputs:
                 return True
             self._retarget(action)
             self._note_new_tab(action, obs, tabs, outcome)
-            self._after_new_window(action, outcome, before)
+            self._after_action(action, outcome, before)
             if hit.kind == "close tab" and succeeded(outcome) and obs.pid in self._tabs_opened:
                 self._tabs_opened[obs.pid] -= 1
             self.recent.append(f"[{obs.app}] {said} -> {outcome}")
