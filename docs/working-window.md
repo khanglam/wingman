@@ -61,6 +61,12 @@ attribute, a text area), never by reading what it holds.
 **R7. Nothing of yours on disk.** The run log, the agent log, the panel's events, saved skills and lessons carry
 only the titles of windows it works in (adopted or its own). Refusals do not name your pages.
 
+**R8. Input goes only to the working window.** The working window's number is the one window every real click,
+key and wheel step must reach (none at all while it is withheld), and keys posted to the app with no element go only
+while it has the keyboard; how each input is checked, and when, is in `docs/real-cursor-checklist.md` ("The task's
+window is the working window"). A resumed long task carries on in the window it had (its saved number and title), or
+asks; it never makes a new place.
+
 ## How each app gives it a place of its own
 
 | App | What it does |

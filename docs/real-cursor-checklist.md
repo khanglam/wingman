@@ -16,10 +16,9 @@ enforces, so it is no longer something the operator has to make sure of.
 6. **For a local model, downloaded first,** so the first decision is not slowed by loading it.
 7. **Exactly one browser window, with one tab.** Keys are matched to the watched window by window number and its
    page by title (see below). If Accessibility gives no number, the title alone decides (said once in the log), and
-   two windows with the same title still look alike then; so do two tabs with the same title. At the start, frames
-   take the frontmost window whose title matches. A second window of the same app no longer lets a click or a key
-   land in it (see below), but with the task's window number unknown it refuses every real click where the two
-   overlap.
+   two windows with the same title still look alike then. Frames watch the working window by its number. A second
+   window of the same app no longer lets a click or a key land in it (see below), but with the task's window number
+   unknown it refuses every real click where the two overlap.
 8. **Nothing floating over the target window,** and **notifications silenced.** A banner or an always-on-top window
    over the click point refuses the click before the app is brought forward; an ordinary window of another app (a
    chat window, the terminal) is moved behind the target by bringing the target app forward, so the click goes
@@ -45,8 +44,10 @@ path unless a line says otherwise.
 
 - **No foreground lane without the input watcher.** If the event tap is not running (no Input Monitoring, or macOS
   switched it off and it did not come back), nothing is done with the real cursor, keys or wheel, on any path: the
-  action is refused with one line saying to allow Input Monitoring and restart Wingman, before anything is brought
-  forward and before the etiquette's wait. A Reactive run also pauses on it. If macOS switches the tap off for a moment
+  action is refused with one line saying to allow Input Monitoring and restart Wingman, and what to do instead
+  (elements and keys in the background, or ask him), before anything is brought forward and before the etiquette's
+  wait; the model gets the full line once per task, then a short one. The startup warning says that real cursor and
+  keys are off without the permission. A Reactive run also pauses on it. If macOS switches the tap off for a moment
   after an action began (a timeout, a secure prompt), the action is called off before its next mouse-down, key press
   or wheel step, and a Reactive run gives the cursor back and says why. A moment when the tap was off does not count
   as a quiet moment for the etiquette. An executor wired without the watcher refuses the foreground lane.
@@ -59,17 +60,21 @@ path unless a line says otherwise.
     to be quiet for 1.5 s; if he keeps working it goes ahead anyway and says so ("you kept working; using your
     cursor/keyboard anyway"). For 3 s after, his input pauses the task. This needs the watcher (above). It is the
     owner's rule to change.
-- **The task's window, from the task.** The window every real click, key and wheel step must reach is the task's
-  window by number, never the window found at the point: the engine pins the target app's focused window when it
-  announces the target (at the start of a task, after opening an app or a page, after a setup) and lets go at the end
-  of the task; a Reactive model's clicks use the watched window (the frames' pinned window). One hook,
-  `pin_task_window`, sets it, for a caller that knows the task's window better.
+- **The task's window is the working window.** Which window a task works in is decided once, by the rules in
+  `docs/working-window.md` (R1-R7: the window he points at or names, else a place of its own, a window the task's own
+  action opened while it is open, and back). The window every real click, key and wheel step must reach is that
+  window's number, never the window found at the point nor the app's focused window: `Engine._sync_task_window` sets
+  it on the driver whenever the working window is pinned or moves, and clears it at the end of the task. While no
+  working window is settled (withheld), nothing is done with the real cursor, keys or wheel at all ("I have not
+  settled which window I am working in yet"). A Reactive run watches the working window; if the working window
+  moves during the run, its clicks and keys are refused and the run stops, and the next run watches the new one.
 - **A click lands only in the task's window.** Just before the pointer is moved, and again just before each
   mouse-down, the topmost window at the point that takes clicks must be the task's window, and the app's element at
   the point must be in that window (with two of the app's windows overlapping, the one in front there may be his).
   Anything else refuses the click with one plain line (the same refusal is not repeated in a row): a Wingman window
-  that takes clicks, a notification banner, another app's window, another window of the same app (its menus and
-  pop-ups too: the window list cannot tell who opened one), or nothing at all. Wingman's windows that let clicks
+  that takes clicks, a notification banner, another app's window, another window of the same app, a menu, pop-up or
+  suggestion list of the app above its ordinary windows (with its own line: pick from it by its element or keys in
+  the background, or wait), or nothing at all. Wingman's windows that let clicks
   through at that moment (the capture anchor, the marker's mark, the pill without its stop button, the panel during
   its click-through) are skipped; other apps' windows never are, transparent or not. The windows at the point are
   read last, after the read of every window. If the window list cannot be read, the click is refused.
@@ -83,12 +88,21 @@ path unless a line says otherwise.
   refuse here; the check after the activation decides.
 - **Repeated refusals back off.** After two "covered" refusals in a row (a banner, another window over the point),
   real-cursor actions are refused at once, without bringing anything forward or reading anything, for 1 s, doubling
-  with each further refusal up to 8 s. An action that goes through ends the row. For a Reactive model those refusals
+  with each further refusal up to 8 s. An action that goes through ends the row, and so does a new task. For a Reactive model those refusals
   count toward the stall (below).
-- **Real keys go only to the task's window.** Just before each real key press: the caller's rule (Reactive: he is
-  quiet), the watcher, the target app in front, and its focused window is the task's window by number (with the
-  number unknown, an app with more than one window refuses; with one, the log says what was not checked). Releases
-  are never held back, so no key stays down.
+- **Real keys go only to the task's window, checked per key.** Just before each real key press, and before each
+  character of text typed through the real keyboard: the caller's rule (Reactive: he is quiet), the watcher, the
+  target app in front, and its focused window is the task's window by number (with the number unknown, an app with
+  more than one window refuses; with one, the log says what was not checked). Typing that stops part-way says exactly
+  how many characters, and which, were typed. **Releases are never held back:** a held key's release goes at once,
+  unchecked, to where its press went (the app's process or the real keyboard), and a release inside a press is never
+  checked, so no key stays down waiting for the 5 s automatic release.
+- **Keys posted to the app (the background lane) go only to the task's window.** Keys posted to the app's process
+  with no element made main first (a key, typed text, any held key, the page keys of a scroll with no element) land
+  in whichever of its windows has the keyboard: just before they are posted, the app's main and focused windows must
+  be the task's window, else nothing is posted and the model is told to aim at an element of its window or wait. A
+  key aimed at an element goes to that element's window (made main first), and elements come only from reads of the
+  working window. Releases always go.
 - **The real wheel scrolls only the task's window.** Just before each wheel step (it moves his pointer to the point
   first): the caller's rule, the watcher, and the click's landing rule at the point.
 - **The order inside a click.** The caller's rule and the watcher are asked before the foreground lane is entered;
@@ -125,13 +139,16 @@ path unless a line says otherwise.
   report `dropped_presses` (the reaction task shows it next to `false_starts`). A late reply to an earlier run is
   counted against the run it answered (its record names that run), never against the run or request now going.
 - **Reactive keys go only to the watched window and the page it showed.** The focused window must have the watched
-  window's number (the first one captured, pinned for the run, so a same-titled window brought forward never becomes
-  it), and its title must be the title pinned for the run, less the app's name at its end and an unread counter in
+  window's number (the working window's, pinned for the run, so a same-titled window brought forward never becomes
+  it), one of his tabs must not be selected there (by identity, as in `docs/working-window.md` R5, a same-titled tab
+  too), and its title must be the title pinned for the run, less the app's name at its end and an unread counter in
   parentheses or brackets ("(3) Inbox", "[12]", "(99+)"). Anything else that differs is another page ("Game 1" and
   "Game 2", "Score 12" and "Score 13", a mark like "●"), in any script: the keys stop, with one line, and the run
   pauses; "resume" re-establishes and announces the target, and the next run pins its title. A title that cannot be
   read, or is empty, gets no key and pauses too. Without a window number, the title alone decides, said once per run.
-  An unknown window gets no key.
+  An unknown window gets no key. This title rule is stricter than R5 on purpose: the task's own tab navigating to
+  another page pauses the Reactive keys (a key at reaction rate into a page the model was not shown), where the text
+  brain may carry on there.
 - **Only the task's key is pressed.** That is the configured key (`reactive_key`); with none configured, the key
   the Reactive model's prompt offers; with neither, no key at all. Any other key from a model, and a "press" with
   nothing to press, is dropped ("not the set key"), logged once per run and counted.
@@ -149,9 +166,10 @@ hands-off run, and write what was seen in the log:
    anchor and the pill without its stop button let it through; the pill with its stop button refuses it. During the
    panel's click-through (a text-brain click), the panel lets it through.
 3. **A notification banner over the point** refuses the click (banner shown with notifications on, for this check).
-4. **Window numbers from Accessibility.** The focused window's number (Reactive keys, and the task's window pinned
-   when the target is announced) and the number of the window of the element under a click point come back;
-   otherwise the log says title-only matching, or that which window a click or key went to was not checked.
+4. **Window numbers from Accessibility.** The focused and main windows' numbers (Reactive keys, real keys, keys
+   posted to the app) and the number of the window of the element under a click point come back and equal the
+   working window's (Quartz) number; otherwise the log says title-only matching, or keys are refused as "cannot
+   tell".
 5. **The tap's state.** With Input Monitoring off for the app, a run refuses the cursor and pauses with its line
    (saying to restart Wingman). With it on, a forced tap timeout (a long stall of the main thread) gives the cursor
    back with the watcher line.
@@ -181,3 +199,15 @@ hands-off run, and write what was seen in the log:
     as another window on top; note which window layer it has (this decides whether such menus could ever be told
     apart safely).
 
+15. **The task's own new window.** A task that opens a Save dialog or a new document window: a real click and a real
+    key in that window go through; after it closes, real input goes to the window it came from; with one of his
+    windows focused instead, a real key and a key posted to the app are refused.
+16. **Keys posted to the app while his window has the keyboard.** In an app with his document and the task's window
+    open, his document main and focused: a key with no element (and a script's held key) is refused with its line and
+    nothing reaches his document; with the task's window main and focused, it goes. That AXMainWindow and
+    AXFocusedWindow give the window numbers the window list has.
+17. **A held real key's release.** A held key pressed through the real keyboard, then his mouse moved (so a press
+    would be refused): the release still goes at once (no key stays down; no repeated characters appear in any app).
+    Note what a held real key does while focus is given back to his app between press and release.
+18. **Typing stopped part-way.** Real typing of a long string with focus moved to another app mid-string stops
+    within one character; the outcome's count matches what appeared.
