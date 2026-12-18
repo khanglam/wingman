@@ -261,7 +261,7 @@ def test_settings_of_removed_features_still_load_and_are_ignored(tmp_path):
     s = load_settings(tmp_path / "c.toml")
     assert s.marker is True and not any(hasattr(s, k) for k in RETIRED)
     (tmp_path / "prefs.json").write_text('{"ui": "pill", "show_transcript": true, "cursor": "never", "live_model": '
-                                         '"qwen3-vl-fast", "hidden_models": ["qwen3-vl-fast"], "models": {"omni": '
+                                         '"gemma3-gone", "hidden_models": ["gemma3-gone"], "models": {"omni": '
                                          '{"provider": "mlx-omni", "model": "x"}}}')
     assert Prefs.load(tmp_path).cursor == "never"
     (tmp_path / "c.toml").write_text(f'home = "{tmp_path}"\n[models.omni]\nprovider = "mlx-omni"\nmodel = "x"\n')
