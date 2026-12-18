@@ -600,6 +600,24 @@ def test_a_go_that_went_back_to_wait_before_the_reply_is_not_acted_on():
     assert e.max_age() == pytest.approx(0.9)
 
 
+def test_a_click_is_judged_old_by_the_time_click_answers_take_not_by_the_short_waits():
+    """The real run: "wait" in ~130 ms filled the median, so every ~340 ms click in a timed phase was "old"."""
+    e, app, logs, records = engine(ColourBrain(), knobs=Knobs(max_age=0.3))
+    e.decisions.extend([0.13] * 40)
+    now = time.monotonic()
+    go = Shot(page(GREEN, 200, 120), 0, 0, 200, 120, now - 0.34, 0)
+    st = _timed_state(e, [go])
+    st.title = "Reaction - Google Chrome"
+    e._handle(st, _reply(st, go, 0.34), lambda w: False, False)
+    assert st.drops == {"old": 1}  # the first: no click answer measured yet
+    go2 = Shot(page(GREEN, 200, 120), 0, 0, 200, 120, now - 0.2, 0)
+    st = _timed_state(e, [go2])
+    st.title = "Reaction - Google Chrome"
+    e._handle(st, _reply(st, go2, 0.34), lambda w: False, False)
+    assert st.drops == {} and app.log == [("key", None, "space")]
+    assert e.max_age() == pytest.approx(0.3) and e.max_age(acting=True) == pytest.approx(0.68)
+
+
 def test_out_of_order_and_too_old_replies_are_dropped():
     e, app, logs, records = engine(ColourBrain(), knobs=Knobs(max_age=0.3))
     now = time.monotonic()

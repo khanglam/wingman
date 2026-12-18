@@ -26,6 +26,10 @@ from wingman.perception import Observation as Read
 from wingman.runner import succeeded
 
 
+def _acting(event: BrainEvent) -> bool:
+    return event.kind == "action" and event.action is not None and event.action.kind != "wait"
+
+
 def _secure_why(secure_input_pid) -> str:
     """Why nothing may leave the Mac for secure input ("" when none is on): any process holding it, or it cannot be
     told."""
@@ -354,6 +358,8 @@ class FramesLoop:
         why = self._too_late(st, event) if not final else "stopping"
         if event.first_token is not None:  # measured after the check: a reply never stretches its own limit
             self.decisions.append(event.decided - event.obs.sent)
+            if _acting(event):  # a click answer is several tokens longer than "wait": its own measure
+                self.act_decisions.append(event.decided - event.obs.sent)
         if why:
             self._drop(st, event, entry, why)
             if why != "stopping":
@@ -456,10 +462,12 @@ class FramesLoop:
                      "age_ms": age, "raw": (event.raw or "")[:60], "run": event.obs.run})
         self.detail(f"   (the reactive model's {a.describe()} was not acted on: {DROP_WORDS.get(why, why)})")
 
-    def max_age(self) -> float:
+    def max_age(self, acting: bool = False) -> float:
         """The backstop on a reply's age in a timed phase: the setting, or twice this brain's median decision time
-        (measured as it runs) when that is longer."""
-        recent = sorted(self.decisions)
+        (measured as it runs) when that is longer. For an action, the median of its action replies once there is
+        one: with only "wait" (4 characters, ~130 ms on Holo) in the median, every "click X Y" (~340 ms) was "old"
+        for 6 s after each action, and a reaction test measured 1.7 s a trial."""
+        recent = sorted(self.act_decisions if acting and self.act_decisions else self.decisions)
         p50 = recent[len(recent) // 2] if recent else 0.0
         return max(self.k.max_age, 2 * p50)
 
@@ -480,7 +488,7 @@ class FramesLoop:
             return "changed"
         if not self._timed(st):
             return ""
-        if event.decided - frame.ts > self.max_age():
+        if event.decided - frame.ts > self.max_age(_acting(event)):
             return "old"
         return ""
 
