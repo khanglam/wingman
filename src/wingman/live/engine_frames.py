@@ -326,18 +326,24 @@ class FramesLoop:
         self.events(ev.ActionStart(id=aid, said=said, tool=a.kind, target="", point=point, model=brain.name,
                                    by="reactive model"))
         acting = self.clock()
-        if st.tools is not None and kind not in st.tools:  # only what its prompt offered, in code
-            outcome = f"not done: {a.kind} was not offered to the reactive model"
-        elif kind == "click_at":
-            outcome = self._cursor_click(st, a, read, frame)
-        elif a.kind == "key" and (why := self._not_key_window(st, pid)):
-            outcome = f"not done: {why}"
-        else:
-            if a.kind == "key" and not a.keys:
-                a.keys = self.k.key
-            read.geometry = frame.geometry if frame is not None else None
-            outcome = self.runner.run(a, read)
-            entry["acting"], entry["acted"] = acting, self.clock()
+        try:
+            if st.tools is not None and kind not in st.tools:  # only what its prompt offered, in code
+                outcome = f"not done: {a.kind} was not offered to the reactive model"
+            elif kind == "click_at":
+                outcome = self._cursor_click(st, a, read, frame)
+            elif a.kind == "key" and (why := self._not_key_window(st, pid)):
+                outcome = f"not done: {why}"
+            else:
+                if a.kind == "key" and not a.keys:
+                    a.keys = self.k.key
+                read.geometry = frame.geometry if frame is not None else None
+                outcome = self.runner.run(a, read)
+                entry["acting"], entry["acted"] = acting, self.clock()
+        except Exception as e:  # every ActionStart gets its ActionEnd (docs/events.md)
+            outcome = f"error: {e}"
+            self.events(ev.ActionEnd(id=aid, said=said, ok=False, cause=_cause(outcome), outcome=outcome,
+                                     model=brain.name, seconds=round(self.clock() - acting, 3), point=point))
+            raise
         cloud = "☁ " if brain.cloud else ""
         how = (getattr(self.runner, "last", None) or (None, None, None))[2]
         self.events(ev.ActionEnd(id=aid, said=said, ok=succeeded(outcome), cause=_cause(outcome), outcome=outcome,

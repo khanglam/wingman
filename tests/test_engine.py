@@ -710,3 +710,74 @@ def test_a_reply_after_one_that_ended_the_task_is_not_acted_on():
     e.runner.run = real_run
     e._handle(st, _reply(st, second, 0.05), lambda w: False, False)
     assert app.log == [] and st.drops == {"ended": 1}
+
+
+def test_event_ids_are_unique_when_taken_from_many_threads_at_once():
+    """Calls are published from the learner thread and a Reactive model's workers too: no two share an id."""
+    import sys
+
+    from wingman.live import events as ev
+
+    stream = ev.Stream()
+    got: list[int] = []
+    before = sys.getswitchinterval()
+    sys.setswitchinterval(1e-6)
+    try:
+        def take():
+            got.extend(stream.next_id() for _ in range(5000))
+
+        threads = [threading.Thread(target=take) for _ in range(8)]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join()
+    finally:
+        sys.setswitchinterval(before)
+    assert len(got) == len(set(got)) == 40000
+
+
+def _paired(events):
+    from wingman.live import events as ev
+
+    starts = [x.id for x in events if isinstance(x, ev.ActionStart)]
+    ends = [x for x in events if isinstance(x, ev.ActionEnd)]
+    return starts, ends
+
+
+def test_an_action_whose_runner_raises_still_ends_in_the_stream_reactive_model():
+    e, app, logs, records = engine(ColourBrain())
+    published = []
+    e.events.sink = published.append
+
+    def broken(action, read, *a):
+        raise RuntimeError("the executor fell over")
+
+    e.runner.run = broken
+    now = time.monotonic()
+    shot = Shot(page(GREEN, 200, 120), 0, 0, 200, 120, now - 0.1, 0)
+    from wingman.live.engine import _TaskState
+
+    st = _TaskState("g", 42, "Google Chrome", now, run=1, diff=FrameDiff(), brain=e.reactive,
+                    title="Reaction - Google Chrome")
+    with pytest.raises(RuntimeError):
+        e._handle(st, _reply(st, shot, 0.05), lambda w: False, False)
+    starts, ends = _paired(published)
+    assert len(starts) == 1 and [x.id for x in ends] == starts
+    assert not ends[0].ok and "fell over" in ends[0].outcome
+
+
+def test_an_action_whose_runner_raises_still_ends_in_the_stream_text_brain():
+    from test_live import run_until_idle, session
+
+    sess, brain, ex, logs = session([[{"action": "click", "element": 1}]])
+    published = []
+    sess.events.sink = published.append
+
+    def broken(action, read, *a):
+        raise RuntimeError("the executor fell over")
+
+    sess.runner.run = broken
+    sess.submit_text("write a letter")
+    run_until_idle(sess, 3)
+    starts, ends = _paired(published)
+    assert starts and [x.id for x in ends] == starts and not ends[0].ok and "fell over" in ends[0].outcome
