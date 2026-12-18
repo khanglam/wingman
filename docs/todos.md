@@ -93,6 +93,14 @@ gating were on. Real cursor only after section 1 stage 3 is reviewed.
 - [ ] A turn-based game against a computer
 - [ ] The grind game
 - [ ] A real RPG: reach a character, talk, accept a quest (stretch: walk a 3D world)
+  - Shortlist from page reads only, none run yet (2026-12-17). First pick: Paperstory
+    (`giminycricket0.itch.io/paperstory`): single-player HTML5 side-scroller, own setting, ropes, ladders, doors,
+    HP/MP potions, no network once loaded, save export for resets. To check on load: that it runs here, and whether
+    potions have a keyboard key. Second: Maplelike (`gretagarbok.itch.io/maplelike`), keys 1/2/3 are potions.
+    Lighter fallback: Castaway on archive.org under Ruffle (top-down; dying in the field ends the game).
+  - [ ] Smoke-test the first pick in the dedicated browser profile
+  - [ ] These are young prototypes that may change: build the original home-made side-scroller as the lasting
+        regression target (exposes HP, kills, deaths to the harness, not to the model)
 
 ## 7. After that
 
