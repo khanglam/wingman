@@ -1,0 +1,22 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>CFBundleName</key><string>Wingman</string>
+  <key>CFBundleDisplayName</key><string>Wingman</string>
+  <key>CFBundleIdentifier</key><string>@BUNDLE_ID@</string>
+  <key>CFBundleExecutable</key><string>Wingman</string>
+  <key>CFBundlePackageType</key><string>APPL</string>
+  <key>CFBundleVersion</key><string>@VERSION@</string>
+  <key>CFBundleShortVersionString</key><string>@VERSION@</string>
+  <key>LSMinimumSystemVersion</key><string>14.0</string>
+  <key>LSUIElement</key><true/>
+  <key>NSHighResolutionCapable</key><true/>
+  <key>NSMicrophoneUsageDescription</key>
+  <string>Wingman listens when you hold the talk key, to turn what you say into a request.</string>
+  <key>NSSpeechRecognitionUsageDescription</key>
+  <string>Wingman transcribes what you say while you hold the talk key.</string>
+  <key>NSAppleEventsUsageDescription</key>
+  <string>Wingman asks apps you point it at to do things for you.</string>
+</dict>
+</plist>
