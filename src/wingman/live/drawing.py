@@ -11,9 +11,19 @@ from dataclasses import dataclass
 
 from AppKit import (NSAttributedString, NSBezierPath, NSColor, NSFont, NSFontAttributeName,
                     NSForegroundColorAttributeName, NSMakeRect, NSMutableParagraphStyle,
-                    NSParagraphStyleAttributeName, NSTextField, NSView)
+                    NSPanel, NSParagraphStyleAttributeName, NSTextField, NSView)
 
 Colour = tuple  # (r, g, b, a), sRGB
+
+
+class KeyablePanel(NSPanel):
+    """A non-activating panel (the popover, its anchor, the marker) that takes the keyboard only when allowed."""
+
+    def canBecomeKeyWindow(self):
+        return bool(getattr(self, "allows_key", False))
+
+    def canBecomeMainWindow(self):
+        return False
 
 
 @dataclass(frozen=True)

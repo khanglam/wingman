@@ -27,7 +27,7 @@ from wingman.prefs import Prefs
 from wingman.runner import ActionRunner
 from wingman.skills import SkillStore
 from wingman.world import WindowPixelSource
-from wingman.talkkey import parse_talk_key
+from wingman.talkkey import TALK_PRESETS, parse_talk_key
 
 
 class ClickThrough:
@@ -49,13 +49,13 @@ class ClickThrough:
 
 
 def run_panel_app(s: Settings, model: str | None, dry_run: bool, confirm_flag: str | None = None,
-                  say: bool = False, ui_choice: str | None = None, notes: list[str] = ()) -> int:
-    """The panel app, on settings from prefs.user_settings (Settings' models and roles already applied; `notes` are
-    what loading them said, shown in the panel). ui_choice (--ui) wins over prefs, which win over the config file's
-    `ui`: "popover" (the menu-bar item with the task timeline and the marker) or "pill". Both get the same wiring."""
-    from wingman.live import panel as ui
+                  say: bool = False, notes: list[str] = ()) -> int:
+    """The menu-bar popover app, on settings from prefs.user_settings (Settings' models and roles already applied;
+    `notes` are what loading them said, shown in the panel)."""
+    from AppKit import NSApplication, NSApplicationActivationPolicyAccessory
+    from PyObjCTools import AppHelper
 
-    from wingman.model_list import can_fill
+    from wingman.live.popover import Popover
 
     prefs = Prefs.load(s.home)
     try:
@@ -66,23 +66,13 @@ def run_panel_app(s: Settings, model: str | None, dry_run: bool, confirm_flag: s
     chosen = model or (prefs.live_model if prefs.live_model in s.models else None) or s.live_model
     profile = s.profile(chosen)
 
-    kind = ui_choice or prefs.ui or s.ui
     mode = "dry_run" if dry_run else prefs.mode
     marker_on = s.marker if prefs.show_marker is None else prefs.show_marker
 
-    ui.start_app()
-    models = [(name, p.provider == "mlx-omni") for name, p in sorted(s.models.items())
-              if name not in prefs.hidden_models and can_fill(p, "reactive")]
-    if kind == "pill":
-        panel = ui.Panel.alloc().initWithModels_current_askMode_talkLabel_showTranscript_(
-            models, profile.name, ask_mode, talk_key.label, prefs.show_transcript)
-    else:
-        from wingman.live.popover import Popover
-
-        panel = Popover.alloc().initWithTalkLabel_(talk_key.label)
-        panel._show_marker = marker_on
-        panel.build(live=True)
-    panel._ui = kind
+    NSApplication.sharedApplication().setActivationPolicy_(NSApplicationActivationPolicyAccessory)
+    panel = Popover.alloc().initWithTalkLabel_(talk_key.label)
+    panel._show_marker = marker_on
+    panel.build(live=True)
     panel.set_mode(mode, locked=dry_run)
     speaker = Speaker(say or s.speak or prefs.speak_replies)
     panel._speak_replies = speaker.enabled
@@ -164,7 +154,7 @@ def run_panel_app(s: Settings, model: str | None, dry_run: bool, confirm_flag: s
         on_partial=lambda a: with_session(lambda x: x.on_speech_partial(a)),
         on_end=lambda a: with_session(lambda x: x.on_speech_end(a)),
         on_level=lambda lvl: panel.set_level(max(lvl, 0.02) if ptt.holding else 0.0),
-        words=LiveWords(panel.dictate, log) if hasattr(panel, "dictate") else None,
+        words=LiveWords(panel.dictate, log),
     )
     if ptt.words is not None:
         ptt.words.prepare_in_background()
@@ -204,10 +194,6 @@ def run_panel_app(s: Settings, model: str | None, dry_run: bool, confirm_flag: s
                 use_talk_key(key)
         control.record_talk_key(got)
 
-    def transcript_toggled(on: bool) -> None:
-        prefs.show_transcript = on
-        prefs.save(s.home)
-
     def speak_toggled(on: bool) -> None:
         speaker.enabled = on
         prefs.speak_replies = on
@@ -236,14 +222,8 @@ def run_panel_app(s: Settings, model: str | None, dry_run: bool, confirm_flag: s
     def marker_toggled(on: bool) -> None:
         prefs.show_marker = on
         prefs.save(s.home)
-        if hasattr(panel, "set_marker"):
-            panel.set_marker(on)
+        panel.set_marker(on)
         log(f"⚙️  marker: {'on' if on else 'off'}")
-
-    def ui_chosen(choice: str) -> None:
-        prefs.ui = choice
-        prefs.save(s.home)
-        log(f"⚙️  interface: {choice}, from the next launch")
 
     def quit_all() -> None:
         runner.release_keys()
@@ -252,22 +232,14 @@ def run_panel_app(s: Settings, model: str | None, dry_run: bool, confirm_flag: s
         stop.set()
         screen.stop()
         control.stop()
-        ui.quit_app()
+        AppHelper.callAfter(lambda: NSApplication.sharedApplication().terminate_(None))
 
     panel.on_submit = lambda text: with_session(lambda x: x.submit_text(text))
     panel.on_stop = lambda: with_session(lambda x: x.stop_task())
     panel.on_resume = lambda: with_session(lambda x: x.resume())
-    panel.on_model = switch_model
-    panel.on_ask_mode = set_ask_mode
     panel.on_talk_press = on_talk_press
     panel.on_talk_release = on_talk_release
     panel.on_quit = quit_all
-    panel.on_talk_key_preset = lambda name: use_talk_key(parse_talk_key(name))
-    panel.on_record_talk_key = record_talk_key
-    panel.on_transcript_toggled = transcript_toggled
-    panel.on_speak_toggled = speak_toggled
-    panel.on_marker_toggled = marker_toggled
-    panel.on_ui_choice = ui_chosen
 
     from wingman.live.settings_window import SettingsWindow
 
@@ -278,7 +250,6 @@ def run_panel_app(s: Settings, model: str | None, dry_run: bool, confirm_flag: s
     actions.on_confirm = set_ask_mode
     actions.on_speak = speak_toggled
     actions.on_marker = marker_toggled
-    actions.on_ui = ui_chosen
     actions.on_talk_preset = lambda name: use_talk_key(parse_talk_key(name))
     actions.on_record_talk_key = record_talk_key
     actions.on_quit = quit_all
@@ -290,7 +261,7 @@ def run_panel_app(s: Settings, model: str | None, dry_run: bool, confirm_flag: s
 
     threading.Thread(target=boot, name="wingman-session", daemon=True).start()
     try:
-        ui.run_app()
+        AppHelper.runEventLoop(installInterrupt=True)
     finally:
         stop.set()
     return 0
@@ -314,14 +285,12 @@ class SettingsActions:
     """What the Settings window reads and changes: the prefs (saved at once) and the running pieces they steer."""
 
     def __init__(self, s: Settings, prefs: Prefs, runner, control, speaker, panel, dry_run_locked: bool, log):
-        from wingman.live.panel import TALK_PRESETS
-
         self.settings, self.prefs, self.runner, self.control = s, prefs, runner, control
         self.speaker, self.panel, self.dry_run_locked, self.log = speaker, panel, dry_run_locked, log
         self.talk_presets = TALK_PRESETS
         noop = lambda *a: None  # noqa: E731
         self.on_role_live = self.on_roles_changed = self.on_mode = self.on_confirm = noop
-        self.on_speak = self.on_marker = self.on_ui = self.on_talk_preset = noop
+        self.on_speak = self.on_marker = self.on_talk_preset = noop
         self.on_record_talk_key = self.on_quit = noop
         self.task_running = lambda: False  # a task is running on a model on this Mac (pulling would slow it)
 
@@ -471,8 +440,6 @@ class SettingsActions:
             self.on_speak(bool(value))
         elif name == "marker":
             self.on_marker(bool(value))
-        elif name == "ui":
-            self.on_ui(value)
         elif name == "talk_key" and value:
             self.on_talk_preset(value)
 

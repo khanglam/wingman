@@ -1,7 +1,7 @@
 """Choices you make in the panel and the Settings window, remembered between launches in ~/.wingman/prefs.json.
 Command-line flags still win for that run; a choice left unset (None) falls back to the config file.
 
-`user_settings` is how every entry point loads its settings (live, run, chat, resume, doctor, models): the
+`user_settings` is how every entry point loads its settings (live, run, doctor, memory): the
 config file, then the models added and the roles chosen in Settings. Only the benchmark reads the config file alone.
 
 API keys are never stored here: they are in the macOS Keychain (wingman.secrets)."""
@@ -12,7 +12,6 @@ import json
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
-UIS = ("popover", "pill")
 CURSOR_CHOICES = ("fallback", "never")         # use my cursor and keyboard: when nothing else works / never
 ADVISOR_WHEN = ("auto", "ask", "never")
 ADVISOR_VIEW = ("screen", "window")
@@ -30,11 +29,9 @@ class Prefs:
     hidden_models: list = field(default_factory=list)  # built-in / config models left out of Settings' menus
     model_overrides: dict = field(default_factory=dict)  # built-in / config models edited in Settings: {name: fields}
     confirm: str | None = None
-    show_transcript: bool = False
     speak_replies: bool = False
     cursor: str = "fallback"             # "fallback": when nothing else works; "never": never (was "Background")
     dry_run: bool = False                # show what it would do, do nothing
-    ui: str | None = None                # "popover" | "pill"; None: the config file's `ui`
     show_marker: bool | None = None      # the companion marker; None: the config file's `marker`
     advisor_enabled: bool = True
     advisor_model: str = ""              # "provider:model" (or a bare provider id = its default); "" = none
@@ -74,8 +71,6 @@ class Prefs:
                                    "the panel's default, not your choice). Choose “Never” in Settings to change it.")
         if prefs.cursor not in CURSOR_CHOICES:
             prefs.cursor = cls.cursor
-        if prefs.ui not in (None, *UIS):
-            prefs.ui = None
         if prefs.advisor_when not in ADVISOR_WHEN:
             prefs.advisor_when = cls.advisor_when
         if prefs.advisor_view not in ADVISOR_VIEW:

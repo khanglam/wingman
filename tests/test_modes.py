@@ -218,16 +218,16 @@ def test_the_panel_hears_every_step_through_on_event(tmp_path):
 # ---------------------------------------------------------------- prefs
 
 
-def test_cursor_use_dry_run_the_interface_and_the_marker_are_remembered(tmp_path):
-    assert Prefs.load(tmp_path).mode == "drive" and Prefs.load(tmp_path).ui is None
-    Prefs(cursor="never", ui="pill", show_marker=False).save(tmp_path)
+def test_cursor_use_dry_run_and_the_marker_are_remembered(tmp_path):
+    assert Prefs.load(tmp_path).mode == "drive"
+    Prefs(cursor="never", show_marker=False).save(tmp_path)
     p = Prefs.load(tmp_path)
-    assert (p.mode, p.cursor, p.ui, p.show_marker, p.notes) == ("background", "never", "pill", False, [])
+    assert (p.mode, p.cursor, p.show_marker, p.notes) == ("background", "never", False, [])
     Prefs(cursor="never", dry_run=True).save(tmp_path)
     assert Prefs.load(tmp_path).mode == "dry_run"  # dry run wins over cursor use
     (tmp_path / "prefs.json").write_text('{"cursor": "guide", "ui": "window", "advisor_when": "x"}')
     p = Prefs.load(tmp_path)
-    assert (p.mode, p.ui, p.advisor_when) == ("drive", None, "auto")  # never an unknown value
+    assert (p.mode, p.advisor_when) == ("drive", "auto")  # never an unknown value; the old "ui" key is ignored
 
 
 def test_the_old_background_default_is_reset_once_and_said(tmp_path):
@@ -254,12 +254,11 @@ def test_prefs_keep_keys_written_by_others_and_never_hold_a_key(tmp_path):
     assert not any("key" in k and "api" in k for k in saved)
 
 
-def test_ui_setting_is_validated(tmp_path):
-    from wingman.config import load_settings
+def test_settings_of_removed_features_still_load_and_are_ignored(tmp_path):
+    from wingman.config import RETIRED, load_settings
 
-    (tmp_path / "c.toml").write_text('ui = "pill"\n')
+    (tmp_path / "c.toml").write_text('ui = "pill"\npractice_margin = 1.0\nscore_from_screen = true\n')
     s = load_settings(tmp_path / "c.toml")
-    assert s.ui == "pill" and s.marker is True
-    s.ui = "window"
-    with pytest.raises(ValueError, match="ui must be popover or pill"):
-        s.validate()
+    assert s.marker is True and not any(hasattr(s, k) for k in RETIRED)
+    (tmp_path / "prefs.json").write_text('{"ui": "pill", "show_transcript": true, "cursor": "never"}')
+    assert Prefs.load(tmp_path).cursor == "never"

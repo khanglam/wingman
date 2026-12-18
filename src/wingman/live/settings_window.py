@@ -319,7 +319,6 @@ class SettingsWindow(NSObject):
         f.y += 30
         f.checkbox("Speak replies aloud", a.speak, "speak")
         f.checkbox("Show the on-screen marker where it works", a.marker_on, "marker")
-        f.popup("Interface (next launch)", sm.UI_LABELS, pr.ui or a.settings.ui, "ui")
         f.y += 14
         f.button("Quit Wingman", "quit", "quit:", X0)
 

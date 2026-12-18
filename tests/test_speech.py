@@ -74,7 +74,7 @@ def test_speak_setting_flag_and_prefs(tmp_path):
     p = Prefs(speak_replies=True)
     p.save(tmp_path)
     assert Prefs.load(tmp_path).speak_replies is True
-    for cmd in (["live", "--say"], ["run", "x", "--say"], ["chat", "--say"]):
+    for cmd in (["live", "--say"], ["run", "x", "--say"]):
         assert build_parser().parse_args(cmd).say is True
 
 

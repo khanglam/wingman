@@ -202,7 +202,6 @@ class Settings:
     learn: bool = True
     keep_runs: int = 50                 # run logs kept under <home>/runs, one folder per task (0 = none)
     speak: bool = False                 # say short replies aloud: questions, "done", "I'm stuck"
-    ui: str = "popover"                 # `wingman live`: "popover" (menu-bar item, task timeline) or "pill"
     marker: bool = True                 # popover: the small marker that shows where Wingman is working
     # The advisor: a much stronger cloud model, asked only when the local models are stuck, and for writing a
     # routine's first program (advisor.py). Settings (prefs.json) wins over these; its key is in the Keychain.
@@ -275,12 +274,14 @@ class Settings:
             raise ValueError(f"advisor_when must be one of {ADVISOR_WHEN}, got {self.advisor_when!r}")
         if self.advisor_view not in ADVISOR_VIEW:
             raise ValueError(f"advisor_view must be one of {ADVISOR_VIEW}, got {self.advisor_view!r}")
-        if self.ui not in ("popover", "pill"):
-            raise ValueError(f"ui must be popover or pill, got {self.ui!r}")
         self.profile()
         for role in ROLES:
             self.role_profile(role)
         self.deep_coder_profile()
+
+
+# Settings of features that were removed, ignored when an older config file still has them.
+RETIRED = {"practice_confirm_runs", "practice_margin", "score_from_screen", "ui"}
 
 
 def load_settings(path: Path | None = None) -> Settings:
@@ -298,6 +299,8 @@ def load_settings(path: Path | None = None) -> Settings:
         raw_models[name] = {**raw_models.get(name, {}), **spec}
 
     known = {f.name for f in fields(Settings)} - {"models"}
+    for key in RETIRED & set(data):  # settings of removed features: an older config file still loads
+        data.pop(key)
     unknown = set(data) - known
     if unknown:
         raise ValueError(f"unknown settings in {path}: {', '.join(sorted(unknown))}")

@@ -121,17 +121,6 @@ class HeadlessAgent:
         log(f"brain: {brain.profile.name} · deliberate: {_name(deliberate)} · coder: {_name(coder)}"
             + (f" (deep: {_name(deep)})" if deep is not None else ""))
 
-    @property
-    def model_name(self) -> str:
-        return self.session.brain.profile.name
-
-    def set_model(self, name: str) -> None:
-        """Another reactive brain from the next pass on (raises KeyError for an unknown profile)."""
-        profile = self.s.profile(name)
-        brain = _load_brain(reactive_profile(profile, self.s.live_max_tokens), self.log)
-        self.s.live_model = name
-        self.session.brain = brain  # between tasks: no pass is running
-
     def runs_done(self) -> int:
         return self._runs
 

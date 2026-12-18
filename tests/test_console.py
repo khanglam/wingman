@@ -32,7 +32,6 @@ class FakeAgent:
         self.s = Settings(home=tmp_path)
         self.s.models = {"qwen4": ModelProfile(name="qwen4", provider="ollama", model="m"),
                          "claude": ModelProfile(name="claude", provider="anthropic", model="c")}
-        self.model_name = "qwen4"
         self.requests = []
 
     def run(self, request, timeout):
@@ -40,10 +39,6 @@ class FakeAgent:
         self.done.wait(5)
         self.done.clear()
         return {"success": self.session.stopped == 0}
-
-    def set_model(self, name):
-        self.s.profile(name)
-        self.model_name = name
 
 
 def feed(*lines):
@@ -71,21 +66,6 @@ def test_stop_ends_the_task(tmp_path):
     agent = FakeAgent(tmp_path)
     result = Console(agent, feed("/stop")).run_one("loop forever")
     assert agent.session.stopped == 1 and result == {"success": False}
-
-
-def test_chat_commands_and_requests(tmp_path):
-    agent = FakeAgent(tmp_path)
-    out = []
-    lines = feed("/models", "/model claude", "/model nope", "/skills", "/what", "open notes", "that's enough", "/quit")
-    assert Console(agent, lines, out=out.append).chat() == 0
-    assert out[0].startswith("Wingman chat · brain: qwen4")
-    assert "claude, qwen4   (current: qwen4)" in out and "🔁 brain: claude" in out
-    assert any("unknown model 'nope'" in o for o in out) and "no skills yet" in out
-    assert any(o.startswith("unknown command") for o in out) and agent.requests == ["open notes"]
-
-
-def test_end_of_input_ends_chat(tmp_path):
-    assert Console(FakeAgent(tmp_path), feed(None)).chat() == 0
 
 
 def test_flags_map_onto_the_engine_and_listen_is_gone(tmp_path):

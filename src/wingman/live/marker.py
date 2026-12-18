@@ -25,8 +25,7 @@ from AppKit import (NSApplication, NSBackingStoreBuffered, NSColor, NSEvent, NSM
                     NSTimer)
 
 from wingman.live import drawing as d
-from wingman.live.drawing import SEMIBOLD, Tap, canvas, font
-from wingman.live.panel import KeyablePanel
+from wingman.live.drawing import SEMIBOLD, KeyablePanel, Tap, canvas, font
 from wingman.live.timeline import Marker, glide, marker_spot
 
 MARK_BOX = 56.0      # the mark's window: room for the rings around the diamond

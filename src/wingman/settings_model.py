@@ -44,7 +44,6 @@ CURSOR_LABELS = [("fallback", "When nothing else works"), ("never", "Never")]
 ADVISOR_WHEN_LABELS = [("auto", "Automatically when stuck"), ("ask", "Ask me first"), ("never", "Never")]
 ADVISOR_VIEW_LABELS = [("screen", "Whole screen"), ("window", "Only the window being worked in")]
 CONFIRM_LABELS = [("risky", "Risky actions only"), ("all", "Every action"), ("never", "Never")]
-UI_LABELS = [("popover", "Menu-bar panel"), ("pill", "Slim pill")]
 THINK_LABELS = {  # the Add model sheet's Thinking menu: (stored value, title); Ollama's `think`, else `effort`
     "ollama": [(None, "Model's default"), (False, "Off"), (True, "On"), ("low", "Low"), ("medium", "Medium"),
                ("high", "High")],

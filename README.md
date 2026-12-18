@@ -218,7 +218,7 @@ left out (`hidden_models`) and "Show removed models" puts it back. A model that 
 cannot be removed until another takes its place; a
 name is unique across the three, and an older choice of a pulled model (`"ollama:<model>"`) became a list entry.
 Every entry point loads settings the same way (`prefs.user_settings`: the config file, then the models and roles
-chosen in Settings, then that command's flags): `live`, `run`, `chat`, `resume`, `doctor`, and `models`.
+chosen in Settings, then that command's flags): `live`, `run`, `resume`, `doctor`, and `models`.
 Only `bench` reads the config file alone, on purpose, so its results compare the configured models run to run.
 
 To try another model by hand, add a profile to `~/.config/wingman/config.toml` (see `config.example.toml`; a file only
@@ -293,9 +293,8 @@ retried once. If the advisor fails, the local second opinion is asked instead.
 ## Ways to use it
 
 ```bash
-uv run wingman live                       # the menu-bar panel; --ui pill for the slim bar; --terminal for this terminal
+uv run wingman live                       # the menu-bar panel
 uv run wingman run "make a note titled groceries"   # one request; exit code 0 if it was done
-uv run wingman chat                       # requests one after another; /model NAME, /models, /skills, /quit
 uv run wingman doctor                     # what is missing, and how to fix it (--json for scripts)
 uv run wingman resume                     # carry on with a long task a crash, a restart or quitting interrupted
 uv run wingman notebook                   # what it knows per place, its strategy pages, a long task's numbers
@@ -346,7 +345,7 @@ timings here.
 **Where the detail is.** Everything else goes to the task's folder, `~/.wingman/runs/<run>/`: `agent.log` (one
 technical line per action, e.g. `▶ click element [16]  (6.2s)  → ok`, with the ⏱ timing of each pass, refusal
 details, element ids and lanes) and `run.jsonl` (every record, including each thinking model's full thinking).
-`agent.log` holds each action once. The terminal and `wingman chat` print the plain lines.
+`agent.log` holds each action once. `wingman run` prints the plain lines.
 
 ## Settings
 
@@ -387,7 +386,7 @@ A normal window (the panel's gear, or right-click the menu-bar diamond ▸ Setti
   run in the cloud besides it.
 - **Behaviour:** ask before risky actions; **Use my cursor and keyboard: When nothing else works** (the default) or
   **Never**; **Dry run: show what it would do, do nothing**; the talk key (presets or Record…); speak replies; show
-  the marker; the interface (panel or pill, from the next launch); Quit.
+  the marker; Quit.
 - **Memory:** where it is stored (Reveal in Finder), how many lessons, notes and saved skills; per place (app and
   site) how many lessons and notes it holds and its current strategy page, with **Reset** (forgets that place's
   lessons, notes and strategy pages); the numbers an unfinished long task tracks, with their last value and rate;
@@ -430,9 +429,6 @@ models and the advisor) leaves out the windows at or above an invisible anchor w
 the marker. The panel and the marker are not hidden from screen capture, so they show in your own screenshots (they
 used to be, which made the panel look see-through in them).
 
-**The old pill:** `wingman live --ui pill`, Settings ▸ Behaviour ▸ Interface (from the next launch), or `ui = "pill"`
-in the config. Its ⋯ menu has Settings… too. Both interfaces run on the same session wiring.
-
 `--say` (or "Speak replies" in Settings, or `speak = true`) reads short replies aloud: its questions, "done", "I'm
 stuck". Logs are never read aloud.
 
@@ -448,7 +444,7 @@ region, +10 ms per full display, about 0.7 s once at start).
 - **Esc Esc** (within a second), anywhere, or the panel's (or the marker's) stop button: ends the task. So does typing or saying
   "stop" on its own; "pause" and "resume" pause and resume it.
 - **Talk or type over it**: it stops what it is doing and follows the newest instruction.
-- Risky actions (send, delete, buy, submit, ...) ask first (in the panel, or the pill turns amber); `--confirm
+- Risky actions (send, delete, buy, submit, ...) ask first (in the panel); `--confirm
   all|never` changes that.
 
 ## Your input and its input

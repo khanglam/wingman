@@ -45,6 +45,7 @@ PRESETS = {
     "mouse4": TalkKey("mouse", 3),
     "mouse5": TalkKey("mouse", 4),
 }
+TALK_PRESETS = [("Right ⌥", "right_option"), ("F13", "f13"), ("Mouse 4", "mouse4"), ("Mouse 5", "mouse5")]  # Settings
 
 
 def parse_talk_key(spec: str) -> TalkKey:

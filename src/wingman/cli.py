@@ -1,4 +1,4 @@
-"""wingman run "goal" | chat | live | resume | skills | apps | lessons | notebook | bench | doctor |
+"""wingman run "goal" | live | resume | skills | apps | lessons | notebook | bench | doctor |
 models"""
 
 from __future__ import annotations
@@ -27,13 +27,8 @@ def build_parser() -> argparse.ArgumentParser:
     run = sub.add_parser("run", help="do one request and exit (type to correct it while it works)")
     run.add_argument("goal", nargs="+")
     _common(run)
-    chat = sub.add_parser("chat", help="type requests one after another; /model to switch the brain")
-    _common(chat)
     live = sub.add_parser("live", help="Skydive-style live session: talk (or type) and it works while you watch")
     _common(live)
-    live.add_argument("--terminal", action="store_true", help="no panel: type in this terminal, hold the talk key "
-                                                              "(right ⌥) to speak")
-    live.add_argument("--ui", choices=["popover", "pill"], help="the menu-bar popover (default) or the slim pill")
     doc = sub.add_parser("doctor", help="is Wingman ready? permissions, models per role, memory, home, config")
     doc.add_argument("--config", type=Path)
     doc.add_argument("--json", action="store_true", help="print the checks as JSON")
@@ -136,112 +131,13 @@ def cmd_run(args) -> int:
     return 0 if result.get("success") else 1
 
 
-def cmd_chat(args) -> int:
-    from wingman.live.console import Console, read_lines
-
-    s = _settings(args)
-    agent = _engine(s, args)
-    try:
-        return Console(agent, read_lines(lambda: input("\nwingman> "))).chat()
-    except KeyboardInterrupt:
-        print()
-        return 0
-    finally:
-        agent.close()
-
-
 def cmd_live(args) -> int:
-    import threading
-    import time
-
-    from wingman.author import checker_clients, deep_coder_client, role_clients
-    from wingman.control import Control
-    from wingman.etiquette import ForegroundPolicy, UncoverPolicy, mac_executor
-    from wingman.executor import DryRunExecutor
-    from wingman.live.brains import make_brain
-    from wingman.live.headless import first_frame_problem
-    from wingman.live.protocol import reactive_profile
-    from wingman.live.ptt import PushToTalk
-    from wingman.live.speech import Speaker
-    from wingman.live.screen_stream import ScreenStream
-    from wingman.live.session import LiveSession
-    from wingman.memory import CapabilityStore, Memory
-    from wingman.perception import MacObserver, MacWindows, host_app_pid
-    from wingman.runner import ActionRunner
-    from wingman.safety import ask_dialog
-    from wingman.skills import SkillStore
-    from wingman.world import WindowPixelSource
+    """The menu-bar popover: talk or type, and it works while you watch."""
+    from wingman.live.app import run_panel_app
 
     notes: list[str] = []
-    s = _settings(args, notes if not args.terminal else None)
-    if not args.terminal:
-        from wingman.live.app import run_panel_app
-
-        return run_panel_app(s, args.model, args.dry_run, args.confirm, say=args.say, ui_choice=args.ui,
-                             notes=notes)
-    profile = s.profile(args.model or s.live_model)
-    brain = make_brain(reactive_profile(profile, s.live_max_tokens))
-    if hasattr(brain, "load"):
-        brain.load()
-
-    control = Control(moves_pause=False)
-    if not control.start():
-        print("⚠️  Input watcher is off (grant Input Monitoring): double-Esc and takeover-pause won't work.")
-    foreground = ForegroundPolicy(control)
-    executor = DryRunExecutor() if args.dry_run else mac_executor(control, foreground)
-    confirm = control.confirm_via(ask_dialog)
-    runner = ActionRunner(executor, confirm, s.confirm, host_app_pid(), capabilities=CapabilityStore(s.home))
-    uncover = UncoverPolicy(s.uncover_target, ask=confirm, foreground=foreground)
-    screen = ScreenStream(fps=s.live_fps).start()
-    problem = first_frame_problem(screen)
-    if problem:
-        print(f"wingman: {problem}", file=sys.stderr)
-        return 2
-    speaker = Speaker(args.say or s.speak)
-
-    deliberate, coder = role_clients(s)
-    triager, verifier = checker_clients(s)
-    session = LiveSession(s, brain, screen, MacObserver(s.screenshot_width, s.max_elements), runner, control,
-                          say=speaker, skills=SkillStore(s.home), memory=Memory(s.home),
-                          deliberate=deliberate, coder=coder, coder_deep=deep_coder_client(s), foreground=foreground,
-                          uncover=uncover, pixels=WindowPixelSource(), triager=triager, verifier=verifier,
-                          windows=MacWindows())
-    if not brain.hears_audio:  # speech to text, as in the panel, so every brain can be talked to
-        from wingman.live.ears import Ears
-
-        session.ears = Ears(s.voice_model, print)
-        session.ears.load_in_background()
-    ptt = PushToTalk(session.on_speech_start, session.on_speech_partial, session.on_speech_end)
-    control.on_talk_key = lambda down: ptt.press() if down else ptt.release()
-
-    stop = threading.Event()
-
-    def read_keyboard() -> None:
-        while not stop.is_set():
-            try:
-                line = input()
-            except EOFError:
-                return  # no keyboard (e.g. stdin closed): keep running on voice; Ctrl+C still quits
-            if line.strip() in ("/quit", "/q", "/exit"):
-                stop.set()
-            elif line.strip():
-                session.submit_text(line.strip())
-            else:
-                session.resume()
-
-    threading.Thread(target=read_keyboard, name="wingman-keyboard", daemon=True).start()
-    hearing = "hold right ⌥ to talk, or type"
-    print(f"Wingman live · brain: {profile.name} ({profile.model}) · {hearing} · Esc Esc stops a task · "
-          f"move the mouse to take over, Enter to resume · /quit")
-    try:
-        session.run_forever(stop)
-    except KeyboardInterrupt:
-        print()
-    finally:
-        runner.release_keys()
-        screen.stop()
-        control.stop()
-    return 0
+    s = _settings(args, notes)
+    return run_panel_app(s, args.model, args.dry_run, args.confirm, say=args.say, notes=notes)
 
 
 def cmd_doctor(args, probes=None) -> int:
@@ -497,7 +393,7 @@ def _bench_runs(task_ids: list[str], repeats: int, first_seed: int = 1) -> dict[
 def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
     try:
-        return {"run": cmd_run, "chat": cmd_chat, "live": cmd_live, "doctor": cmd_doctor,
+        return {"run": cmd_run, "live": cmd_live, "doctor": cmd_doctor,
                 "models": cmd_models, "skills": cmd_skills, "apps": cmd_apps, "lessons": cmd_lessons,
                 "notebook": cmd_notebook, "resume": cmd_resume,
                 "bench": cmd_bench}[args.cmd](args)

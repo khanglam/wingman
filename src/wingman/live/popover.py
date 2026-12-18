@@ -37,8 +37,7 @@ from AppKit import (NSApplication, NSAppearance, NSBackingStoreBuffered, NSColor
 from PyObjCTools import AppHelper
 
 from wingman.live import drawing as d
-from wingman.live.drawing import BOLD, MEDIUM, SEMIBOLD, Flipped, Tap, canvas, font, label
-from wingman.live.panel import KeyablePanel
+from wingman.live.drawing import BOLD, MEDIUM, SEMIBOLD, Flipped, KeyablePanel, Tap, canvas, font, label
 from wingman.live.timeline import ACTIVE, UPCOMING, WAITING, Timeline
 
 W = 360
@@ -146,7 +145,6 @@ class Popover(NSObject):
         self.on_quit: Callable[[], None] = noop
         self._talk_label = talk_label
         self._show_marker = True
-        self._ui = "popover"
         self._mode = "drive"
         self.tl = Timeline()
         self.dark: bool | None = None  # None: follow the system's appearance
