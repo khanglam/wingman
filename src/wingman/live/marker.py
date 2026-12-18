@@ -11,7 +11,7 @@ only states that tell you something, and is hidden while Wingman is idle:
 It is an overlay that never takes input (the mark is click-through; only the small pill's stop button takes a
 click, and Wingman's own clicks pass through it too), is left out of Wingman's screen captures (it sits above the
 capture anchor), and it only ever moves itself: it never moves your cursor. What it shows comes
-from timeline.Timeline.marker(); its movement from timeline.marker_spot / glide. The painters are plain functions
+from face.Face.marker(); its movement from words.marker_spot / glide. The painters are plain functions
 so a state can be drawn offscreen.
 """
 
@@ -25,8 +25,9 @@ from AppKit import (NSApplication, NSBackingStoreBuffered, NSColor, NSEvent, NSM
                     NSTimer)
 
 from wingman.live import drawing as d
+from wingman.live import own_windows
 from wingman.live.drawing import SEMIBOLD, KeyablePanel, Tap, canvas, font
-from wingman.live.timeline import Marker, glide, marker_spot
+from wingman.live.words import Marker, glide, marker_spot
 
 MARK_BOX = 56.0      # the mark's window: room for the rings around the diamond
 MARK_SIZE = 22.0     # the diamond, tip to tip
@@ -91,11 +92,11 @@ def paint_stop(p: d.Palette, view, b) -> None:
 
 
 class MarkerOverlay(NSObject):
-    def initWithTimeline_(self, timeline):
+    def initWithFace_(self, face):
         self = objc.super(MarkerOverlay, self).init()
         if self is None:
             return None
-        self.tl = timeline
+        self.face = face
         self.on_stop = lambda: None
         self.enabled = False
         self.level = 0.0
@@ -125,6 +126,7 @@ class MarkerOverlay(NSObject):
     def _build(self):
         self.mark_win = self._panel(MARK_BOX, MARK_BOX)
         self.mark_win.setIgnoresMouseEvents_(True)  # never takes a click
+        own_windows.set_passive(self.mark_win.windowNumber(), True)  # so a click under the mark is not refused
         self.mark_view = canvas(NSMakeRect(0, 0, MARK_BOX, MARK_BOX), self._paint_mark)
         self.mark_win.setContentView_(self.mark_view)
         self.pill_win = self._panel(120, PILL_H)
@@ -173,7 +175,14 @@ class MarkerOverlay(NSObject):
     @objc.python_method
     def set_click_through(self, on: bool) -> None:
         self._through = on
-        self.pill_win.setIgnoresMouseEvents_(on or not self.shown.stop)
+        self._pill_ignores(on or not self.shown.stop)
+
+    @objc.python_method
+    def _pill_ignores(self, ignores: bool) -> None:
+        """The pill lets clicks through (True) or takes them; a real-cursor click over it is refused only when it
+        takes them (own_windows)."""
+        self.pill_win.setIgnoresMouseEvents_(ignores)
+        own_windows.set_passive(self.pill_win.windowNumber(), ignores)
 
     @objc.python_method
     def pill_rect_cg(self):
@@ -184,7 +193,7 @@ class MarkerOverlay(NSObject):
         dt, self._last_tick = now - self._last_tick, now
         if not self.enabled:
             return
-        m = shown_marker(self.tl.marker())
+        m = shown_marker(self.face.marker())
         if m.kind == "error" and self.shown.kind != "error":
             self._error_at = now
         self.shown = m
@@ -203,6 +212,7 @@ class MarkerOverlay(NSObject):
         self.mark_win.setFrameOrigin_((x, main_h - y - MARK_BOX))
         if not self.mark_win.isVisible():
             self.mark_win.orderFrontRegardless()
+            own_windows.set_passive(self.mark_win.windowNumber(), True)  # kept passive if it was pruned meanwhile
         self.mark_view.setNeedsDisplay_(True)
         if m.label:
             w = pill_width(m.label, m.stop)
@@ -211,7 +221,7 @@ class MarkerOverlay(NSObject):
             self.pill_view.setFrame_(NSMakeRect(0, 0, w, PILL_H))
             self.stop_view.setFrame_(NSMakeRect(w - 24, 5, 18, 18))
             self.stop_view.setHidden_(not m.stop)
-            self.pill_win.setIgnoresMouseEvents_(self._through or not m.stop)
+            self._pill_ignores(self._through or not m.stop)
             self.pill_view.setNeedsDisplay_(True)
             if not self.pill_win.isVisible():
                 self.pill_win.orderFrontRegardless()

@@ -184,7 +184,7 @@ def test_bench_runs_every_supported_task_with_risky_actions_allowed(tmp_path, ca
                      suite=fake_suite(record), log=logs.append)
     assert code == 0
     agent = made[0]
-    assert record["task_ids"] == ["tictactoe", "reaction", "form", "grind", "calc", "textedit"]
+    assert record["task_ids"] == ["tictactoe", "reaction", "form", "grind", "vale", "calc", "textedit"]
     assert record["label"] == "qwen4+claude" and record["close_page"] is close_chrome_windows_with
     assert record["results_path"] == tmp_path / "bench" / "results.jsonl"
     assert agent.confirm("press Submit", "risky") is True and any("risky actions are allowed" in l for l in logs)
@@ -264,3 +264,73 @@ def test_bench_passes_prints_where_each_pass_went(tmp_path, capsys):
     assert out[0].endswith("run.jsonl") and "1st action" in out[1]
     assert out[2].split()[:4] == ["1", "0.07", "0.90", "1.40"] and "1500/60" in out[2]
     assert out[3].split()[3] == "-" and out[4].startswith(" med")
+
+
+def test_cursor_use_never_puts_every_engine_in_background_mode_however_it_was_started(tmp_path):
+    """Settings ▸ cursor use "Never" (prefs.json) held only in the panel: `wingman run` and `wingman bench` built
+    their runner in "drive" mode, so the real cursor and keyboard fallback was on (UAT round 1, bug 2)."""
+    import json
+
+    from wingman.cli import _settings, cmd_bench
+    from wingman.config import load_settings
+
+    (tmp_path / "prefs.json").write_text(json.dumps({"cursor": "never"}))
+    args = bench_args(tmp_path, tasks=["tictactoe"])
+    assert load_settings(args.config).cursor == "never"  # the benchmark's config-file-only load sees it too
+    made = []
+    cmd_bench(args, make_agent=lambda *a, **k: made.append(FakeAgent(*a, **k)) or made[-1], suite=fake_suite({}),
+              log=lambda *_: None)
+    assert made[0].settings.cursor == "never"
+    run_args = Namespace(config=args.config, confirm=None, max_steps=None, no_learn=False, dry_run=False, brain=None,
+                         reactive_model=None, model=None)
+    s = _settings(run_args)  # what `wingman run` builds its HeadlessAgent from
+    assert s.cursor == "never"
+    a, _ = agent(tmp_path, [], FakeApp(name="Google Chrome", pid=42))
+    try:
+        assert a.session.runner.mode == "drive"  # Settings() without the choice: the default
+    finally:
+        a.close()
+    s.home = tmp_path
+    a = HeadlessAgent(s, log=lambda *_: None, brain=ScriptedBrain([]), observer=FakeApp(), executor=FakeApp(),
+                      screen=FakeScreen(), control=Control(), clients=(None, None), frontmost=lambda: ("", None),
+                      poll=0.005)
+    try:
+        assert a.session.runner.mode == "background"
+    finally:
+        a.close()
+
+
+def test_the_config_file_can_say_never_too_and_either_never_wins(tmp_path):
+    import json
+
+    from wingman.config import load_settings
+
+    config = tmp_path / "config.toml"
+    config.write_text(f'home = "{tmp_path}"\ncursor = "never"\n')
+    (tmp_path / "prefs.json").write_text(json.dumps({"cursor": "fallback"}))
+    assert load_settings(config).cursor == "never"
+    config.write_text(f'home = "{tmp_path}"\n')
+    assert load_settings(config).cursor == "fallback"
+    config.write_text(f'home = "{tmp_path}"\ncursor = "sometimes"\n')
+    with pytest.raises(ValueError, match="cursor must be one of"):
+        load_settings(config)
+
+
+def test_a_run_reports_the_presses_dropped_in_its_own_runs_only(tmp_path):
+    app = FakeApp(name="Google Chrome", pid=42)
+    a, _ = agent(tmp_path, [[{"action": "done", "summary": "ok"}]], app)
+    sess = a.session
+    submit = sess.submit_text
+
+    def with_drops(text):  # the drops the engine counted: an earlier request's run, and this request's
+        sess.drops_by_run[sess._run_no] = {"key": {"other run": 4}}
+        sess.drops_by_run[sess._run_no + 1] = {"key": {"changed": 2, "old": 1}, "click_at": {"stale": 1}}
+        submit(text)
+
+    sess.submit_text = with_drops
+    try:
+        result = a.run("do it", timeout=10)
+    finally:
+        a.close()
+    assert result["dropped_presses"] == 3
+    assert result["dropped_actions"] == {"key": {"changed": 2, "old": 1}, "click_at": {"stale": 1}}

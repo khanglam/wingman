@@ -25,6 +25,7 @@ recorded at any other time, nor what you do in Wingman's own panel.
 
 from __future__ import annotations
 
+import contextlib
 import itertools
 import math
 import queue
@@ -40,6 +41,8 @@ from wingman import author
 from wingman.control import secure_input
 from wingman.executor import KEYCODES, MODIFIER_FLAGS
 from wingman.lessons import MAX_CHARS, SHOWN, SUPERSEDE_SIMILARITY, host_of, plain_words, rejection, similarity, site_of
+from wingman.live import events as ev
+from wingman.live.engine_parts import _outcome, _result_text
 from wingman.live.instant import control_intent, normalize
 from wingman.live.skill_driver import MACRO_MAX_STEPS, MACRO_MIN_STEPS
 from wingman.perception import TEXT_INPUT_ROLES, Element, Observation
@@ -1269,9 +1272,12 @@ class Demonstration:
         else:
             self.before = []
             sess.aim()
+            sess.task_no += 1  # a task of its own in the event stream: its own card, folder and number
+            sess.events.task = sess.task_no
             sess._open_run(said)
             if sess.run_log is None or sess.pinned_log:
                 sess._notify({"event": "task_start", "request": said})
+            sess.events(ev.TaskStart(request=said, app=sess._app_name(), window=sess.target_title))
         sess.log(f"⌨️  {said}")
         if self.probe is None:
             self.probe = MacProbe(sess.observer, sess.windows)
@@ -1316,7 +1322,7 @@ class Demonstration:
         sess.record_event({"event": "demonstration", "stage": "cancelled", "why": why, "steps": len(acts(steps))})
         sess.log(f"👀 Stopped watching ({why}); nothing kept.")
         if self.own_run:
-            sess.record_event({"event": "task_end", "success": False, "message": f"stopped: {why}"})
+            self._own_end(f"stopped: {why}")
             sess._status("stopped", why)
         elif sess.task_active:
             self._carry_on(None)
@@ -1341,7 +1347,7 @@ class Demonstration:
         sess.log("👀 Stopped watching: something went wrong while reading what you did; nothing kept.")
         sess.record_event({"event": "demonstration", "stage": "cancelled", "why": "an error", "steps": 0})
         if self.own_run:
-            sess.record_event({"event": "task_end", "success": False, "message": "stopped: watching failed"})
+            self._own_end("stopped: watching failed")
             sess._status("stopped", "watching failed")
         elif sess.task_active:
             self._carry_on(None)
@@ -1393,7 +1399,10 @@ class Demonstration:
             said = [s.text for s in steps if s.kind == "said"]
             goal = k.task.goal if self.task_running and k.task is not None else ""
             try:
-                reply = author.understand_shown(client, where_words(app, site), goal, self.before, lines(steps), said)
+                as_role = getattr(client, "as_role", None)  # engine.Metered: the panel labels this call "read-back"
+                with as_role("read-back") if as_role else contextlib.nullcontext():
+                    reply = author.understand_shown(client, where_words(app, site), goal, self.before, lines(steps),
+                                                    said)
             except (Exception, Halt) as e:  # noqa: BLE001 - the steps' own wording stands in
                 sess.detail(f"(could not word what you showed: {e})")
         u = understood(reply, steps, app, site)
@@ -1432,16 +1441,26 @@ class Demonstration:
             self._carry_on(kept)
             return
         if self.own_run:
-            sess.record_event({"event": "task_end", "success": kept is not None, "message":
-                               f"✅ {readback}" if kept is not None else f"🛑 {readback}"})
+            self._own_end(f"✅ {readback}" if kept is not None else f"stopped: {readback}")
             sess._status("done" if kept is not None else "stopped", readback)
         if kept is not None:
             steps, u = kept
             app, site = scope(steps)
             self.correcting = (sess.clock() + CORRECT_S, app, site, lines(steps), u.readback)
 
+    def _own_end(self, message: str) -> None:
+        """The end of a demonstration that was a task of its own: its task_end record and its TaskEnd."""
+        sess = self.session
+        ended = getattr(sess, "_task_spend_ended", None)  # its hosted spend (the read-back may be hosted)
+        spent = ended() if ended is not None else {"cost": 0.0, "by": [], "day": 0.0}
+        sess.record_event({"event": "task_end", "success": message.startswith("✅"), "message": message,
+                           "cost": spent["cost"], "spend": spent["by"], "day_cost": spent["day"]})
+        sess.events(ev.TaskEnd(outcome=_outcome(message), result=_result_text(message), cost=spent["cost"],
+                               spend=tuple(spent["by"]), day_cost=spent["day"]))
+
     def _carry_on(self, kept: tuple | None) -> None:
-        """The task resumes from the screen as you left it, with your steps in its prompt."""
+        """The task resumes from the screen as you left it, with your steps in its prompt, as after a take-over: the
+        runner forgets its last click and the target window is read and published again."""
         sess = self.session
         task = sess.skills.task
         if kept is not None:
@@ -1456,6 +1475,7 @@ class Demonstration:
         sess.plan = sess.nudge = ""
         sess.skills.reset_ladder()
         sess.log("▶️  resuming" + sess._took_over_note())
+        sess._reestablish_target("you showed me how")  # you may have gone elsewhere: not its last click's doing
         sess._want_full = True
 
     def _correction(self, text: str) -> bool:

@@ -75,6 +75,8 @@ class ActionRunner:
         self.frame_url: Callable[[Element], str] = _frame_url
         # After a click in a browser: (pid, the site before, what was clicked), checked against the next read.
         self._clicked: tuple[int | None, str, str] | None = None
+        self._said: str = ""  # the last refusal logged: the same line again is not repeated
+        self._noted: str = ""  # the last note on what a real click's check could not check (said when it changes)
         if capabilities is not None and hasattr(executor, "load_capabilities"):
             executor.load_capabilities(capabilities.load())
             self._saved = self._snapshot()
@@ -150,12 +152,13 @@ class ActionRunner:
             result = self._execute(action, target, point, obs.pid)
         except Refused as e:  # nothing was tried: wait or do something else, not an input method that failed
             self.last = (obs.pid, obs.app, e.outcome)
-            self.log(f"    ⏸  not done: {e}")
+            self._say_once(f"    ⏸  not done: {e}")  # a Reactive model may be refused like this many times a second
             return f"not done: {e}"
         except Exception as e:  # noqa: BLE001 - report to the model, keep going
             self.last = None  # nothing to judge: the previous action's method must not take the blame
             self.log(f"    ⚠️  action failed: {e}")
             return f"error: {e}"
+        self._said = ""
         outcome = result if isinstance(result, Outcome) else None
         self.last = (obs.pid, obs.app, outcome)
         if action.kind in POINTER_KINDS | {"click_at"} and (site := _site(obs)):
@@ -194,14 +197,21 @@ class ActionRunner:
         self.log(f"↩️  {line}")
         return line + ". Pick an element with a clear label on the page you meant"
 
+    def forget_click(self) -> None:
+        """The last click is not checked against later reads (notice): the task ended, or you took over and may
+        have gone elsewhere since, so a site change is not that click's doing."""
+        self._clicked = None
+
     def _back(self, obs: Observation) -> bool:
+        """Back, as an action like any other: through every check of run (Wingman's own console, a human check, the
+        guard on your own pages, confirmation), so undoing a click never does what an action could not."""
         if self._mode == "dry_run":
             return False
+        last, typed = self.last, self._typed  # what the action being checked did stays its own (effect, ActionEnd)
         try:
-            result = self.executor.execute(Action("key", keys=BACK_KEYS), None, pid=obs.pid, ref=None)
-        except Exception:  # noqa: BLE001 - said in the line
-            return False
-        return not isinstance(result, Outcome) or result.ok
+            return succeeded(self.run(Action("key", keys=BACK_KEYS), obs))
+        finally:
+            self.last, self._typed = last, typed
 
     def _human_check(self, action: Action, target: Element | None, obs: Observation) -> str:
         frame = ""
@@ -235,9 +245,23 @@ class ActionRunner:
             return "ok" if result.ok else f"not done: {result.detail}"
         return "ok"
 
+    def _say_once(self, line: str) -> None:
+        """Log `line` unless it is the line logged last (cleared by an action carried out)."""
+        if line != self._said:
+            self._said = line
+            self.log(line)
+
+    def _note(self, line: str) -> None:
+        if line != self._noted:
+            self._noted = line
+            self.log(f"    🖱 {line}")
+
     def _execute(self, action: Action, target: Element | None, point, pid: int | None):
         ref = target.ref if target else None
         k, ex = action.kind, self.executor
+        driver = getattr(ex, "driver", None)
+        if driver is not None and hasattr(driver, "on_note"):  # what a real click's check could not check
+            driver.on_note = self._note
         if k == "click_at":
             if not hasattr(ex, "click_at"):
                 raise RuntimeError("this executor cannot click at a point")

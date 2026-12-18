@@ -22,6 +22,7 @@ KEY_PROVIDERS = {"ANTHROPIC_API_KEY": "anthropic", "OPENAI_API_KEY": "openai", "
 ADVISOR_WHEN = ("auto", "ask", "never")
 ADVISOR_VIEW = ("screen", "window")
 CONFIRM_MODES = ("risky", "all", "never")
+CURSOR_USE = ("fallback", "never")  # your cursor and keyboard: when nothing else works / never
 ROLES = ("reactive", "deliberate", "coder", "triage", "verify")
 LOCAL_HOSTS = ("localhost", "127.0.0.1", "::1")
 
@@ -58,6 +59,12 @@ class ModelProfile:
     top_k: int | None = None
     presence_penalty: float | None = None
     repeat_penalty: float | None = None
+    # The live text brain's reply is started with this text (the assistant turn prefilled; the model continues it),
+    # put back in front of the streamed text before it is parsed. Ollama only. "" = none.
+    live_prefill: str = ""
+    # When a live reply ends right after its check line (not complete, no action), it is continued once from the
+    # reply so far plus this text, in a second call on the same prompt. Ollama only, as live_prefill. "" = never.
+    live_continue: str = ""
 
     def __post_init__(self) -> None:
         if self.provider not in PROVIDERS:
@@ -121,6 +128,14 @@ BUILTIN_MODELS: dict[str, dict] = {
     # off a reply ran away to 831 lines). docs/experiments.md, "Coder without thinking".
     "qwen4-code": {"provider": "ollama", "model": "qwen4:35b-a3b-q4_K_M", "vision": True, "think": False,
                    "temperature": 0.7, "top_p": 0.8, "presence_penalty": 1.5, "max_tokens": 4000},
+    # Qwen3-VL-30B-A3B (about 19 GB) for Macs where qwen4 does not fit (32 GB); a config file selects it per role.
+    # Points on a 0-1000 grid. eval/results/2026-12-17-m5/ has its measurements on an M5 with 32 GB.
+    # Its live replies mostly skip the required check line; a prefilled '{"check":' gives it 60 of 60 times
+    # (eval/results/2026-12-18-m5-planner-2/). On real prompts it then often ends the reply after that line: 44 of
+    # 60 replies with no action; continued with '\n{"action":' the reply acts 58 of 60 times and is usable 60 of 60
+    # (eval/results/2026-12-18-uat-1-fixes/).
+    "qwen3-vl-fast": {"provider": "ollama", "model": "qwen3-vl:30b-a3b-instruct-q4_K_M", "vision": True,
+                      "coord_scale": 1000, "live_prefill": '{"check":', "live_continue": '\n{"action":'},
     # Thinking cannot be turned off on Opus 5.5; low effort keeps it short for time to first action.
     "claude": {"provider": "anthropic", "model": "claude-opus-5-5", "api_key_env": "ANTHROPIC_API_KEY", "vision": True,
                "effort": "low", "fallbacks": "default", "input_usd_per_mtok": 4.0, "output_usd_per_mtok": 20.0,
@@ -231,16 +246,28 @@ class Settings:
     reactive_key: str = "space"         # what "press" presses
     reactive_max_actions: int = 0       # actions per task (0 = no limit; a stop or the page ends it)
     reactive_real_cursor: bool = False  # may click with your cursor where nothing else can (it gives it back)
-    reactive_budget_per_hour: float = 5.00  # hard cap (USD in any hour) for a cloud reactive model: it pauses there
-    reactive_soft_per_hour: float = 0.50    # above this rate it sends fewer requests
     reactive_inspected_ok: list = field(default_factory=list)  # hosts you allowed although HTTPS is inspected
     reactive_max_age: float = 0.3       # s: in a timed phase, a reply whose frame is older than this is dropped
+    # Spend on every model call that leaves the Mac, whatever makes it (live/spend.py), in USD at list prices. Hard
+    # caps: a rolling hour and a calendar day (kept in <home>/spend.json): at either, no hosted call is started and
+    # the task pauses with one line. The soft target: past it in an hour the Reactive model asks less often and the
+    # advisor waits (the local models carry on). Settings (prefs.json) wins over these; only you raise them.
+    spend_hourly_cap: float = 5.00
+    spend_soft_target: float = 0.50
+    spend_daily_cap: float = 10.00
+    # Cursor use: "fallback" (your real cursor and keyboard when nothing else works) or "never" (Background mode).
+    # load_settings also takes Settings' choice from <home>/prefs.json; either one saying "never" means never. The
+    # engine puts its runner in that mode whatever started it (the panel, `wingman run`, the benchmark).
+    cursor: str = "fallback"
     home: Path = DEFAULT_HOME
     voice_model: str = "mlx-community/whisper-large-v3-turbo"
     models: dict[str, ModelProfile] = field(default_factory=dict)
     # What loading the config file left out or changed (retired settings and profiles, a role naming a model that is
     # gone): said by `wingman doctor` and at start. Not a setting.
     load_notes: list[str] = field(default_factory=list, repr=False, compare=False)
+    # Cursor use as the config file says it, before Settings' choice is applied (cursor is the effective value).
+    # None: these settings were not loaded from a file (cursor is then what they were made with). Not a setting.
+    config_cursor: str | None = field(default=None, repr=False, compare=False)
 
     def profile(self, name: str | None = None) -> ModelProfile:
         name = name or self.default_model
@@ -275,22 +302,72 @@ class Settings:
             raise ValueError(f"advisor_when must be one of {ADVISOR_WHEN}, got {self.advisor_when!r}")
         if self.advisor_view not in ADVISOR_VIEW:
             raise ValueError(f"advisor_view must be one of {ADVISOR_VIEW}, got {self.advisor_view!r}")
+        if self.cursor not in CURSOR_USE:
+            raise ValueError(f"cursor must be one of {CURSOR_USE}, got {self.cursor!r}")
         if self.brain not in ("step", "fast"):
             raise ValueError(f"brain must be step or fast, got {self.brain!r}")
         if not 1 <= self.reactive_overlap <= 3:
             raise ValueError(f"reactive_overlap must be 1, 2 or 3, got {self.reactive_overlap!r}")
+        for note in spend_cap_notes(self.spend_hourly_cap, self.spend_soft_target, self.spend_daily_cap):
+            if note not in self.load_notes:
+                self.load_notes.append(note)
         self.profile()
         for role in ROLES:
             self.role_profile(role)
         self.deep_coder_profile()
 
 
+def spend_cap_notes(hourly, soft, daily) -> list[str]:
+    """The spend caps checked: a negative or non-number cap is refused (ValueError); caps out of the usual order
+    (soft target <= hourly cap <= daily cap) are allowed, since he set them, with a warning line each."""
+    import math
+
+    for name, v in (("spend_hourly_cap", hourly), ("spend_soft_target", soft), ("spend_daily_cap", daily)):
+        if isinstance(v, bool) or not isinstance(v, (int, float)) or not math.isfinite(v) or v < 0:
+            raise ValueError(f"{name} must be an amount of dollars, 0 or more, got {v!r}")
+    notes = []
+    if soft > hourly:
+        notes.append(f"the spend soft target (${soft:.2f} an hour) is above the hourly cap (${hourly:.2f}): it "
+                     "pauses at the cap before it ever slows down")
+    if hourly > daily:
+        notes.append(f"the hourly spend cap (${hourly:.2f}) is above the daily cap (${daily:.2f}): the daily cap "
+                     "is reached first")
+    return notes
+
+
+# Settings renamed: an older config file's value is used under the new name.
+RENAMED = {"reactive_budget_per_hour": "spend_hourly_cap", "reactive_soft_per_hour": "spend_soft_target"}
 # Settings of features that were removed, ignored when an older config file still has them.
 RETIRED = {"practice_confirm_runs", "practice_margin", "score_from_screen", "ui", "scout", "scout_actions",
            "scout_seconds", "screenshot_width", "max_steps", "speed", "history_steps"}
 MODEL_SETTINGS = ("default_model", "live_model", "deliberate_model", "coder_model", "coder_deep_model", "triage_model",
                   "verify_model")
 RETIRED_PROVIDERS = {"mlx-omni"}  # the local audio-hearing brain (Qwen3-Omni through mlx-vlm)
+
+
+def cursor_use(config: str, chosen: str) -> str:
+    """The cursor use in force: "never" when the config file or Settings says never, whichever was changed last."""
+    return "never" if "never" in (config, chosen) else config  # anything else in the file: validate() says so
+
+
+def cursor_source(config: str, chosen: str) -> str:
+    """Where a "never" comes from, in words ("" when cursor use is not never)."""
+    return {(True, True): "the config file and Settings", (True, False): "the config file",
+            (False, True): "Settings"}.get((config == "never", chosen == "never"), "")
+
+
+def _cursor_use(settings: Settings, notes: list[str]) -> str:
+    """Cursor use: "never" when the config file or Settings (prefs.json in the home) says never. Read here because
+    every way of loading settings comes through load_settings, the benchmark's config-file-only load included: a
+    choice that keeps his real cursor and keyboard out of it must not depend on how Wingman was started. A prefs.json
+    that cannot be read counts as "never" (Prefs.load), and says so."""
+    from wingman.prefs import Prefs
+
+    prefs = Prefs.load(settings.home)
+    if prefs.unreadable:
+        notes.append(prefs.unreadable)
+    settings.config_cursor = settings.cursor
+    return cursor_use(settings.cursor, prefs.cursor)
 
 
 def load_settings(path: Path | None = None) -> Settings:
@@ -312,7 +389,13 @@ def load_settings(path: Path | None = None) -> Settings:
             continue
         raw_models[name] = {**raw_models.get(name, {}), **spec}
 
-    known = {f.name for f in fields(Settings)} - {"models", "load_notes"}
+    for old, new in RENAMED.items():  # it caps every hosted call now, not only a cloud Reactive model's
+        if old in data:
+            value = data.pop(old)
+            data.setdefault(new, value)
+            notes.append(f"{old} in {path} is now {new} (it caps every hosted model call, not only the Reactive "
+                         f"model's): using {data[new]!r}")
+    known = {f.name for f in fields(Settings)} - {"models", "load_notes", "config_cursor"}
     retired = sorted(RETIRED & set(data))
     for key in retired:  # settings of removed features: an older config file still loads
         data.pop(key)
@@ -331,6 +414,7 @@ def load_settings(path: Path | None = None) -> Settings:
             data.pop(attr)
     settings = Settings(**{k: v for k, v in data.items()})
     settings.home = Path(settings.home).expanduser()
+    settings.cursor = _cursor_use(settings, notes)
     settings.models = {name: ModelProfile(name=name, **spec) for name, spec in raw_models.items()}
     settings.load_notes = notes
     settings.validate()

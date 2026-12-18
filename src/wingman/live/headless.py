@@ -41,7 +41,7 @@ class HeadlessAgent:
         replies aloud. The other keyword-only arguments replace the real desktop pieces (tests pass fakes)."""
         from wingman.author import checker_clients, deep_coder_client, role_clients
         from wingman.etiquette import ForegroundPolicy, UncoverPolicy, mac_executor
-        from wingman.live.session import LiveSession
+        from wingman.live.engine import Engine, attach_engine
         from wingman.runner import ActionRunner
 
         self.s = settings
@@ -102,22 +102,15 @@ class HeadlessAgent:
         runner = ActionRunner(executor, confirm, settings.confirm, host_pid, log,
                               capabilities=CapabilityStore(settings.home))
         self.control, self.screen = control, screen
-        session_class = LiveSession
-        if settings.brain == "fast":
-            from wingman.live.engine import reactive_session_class
-
-            session_class = reactive_session_class()
-        self.session = session_class(settings, brain, screen, observer, runner, control, log=self.log,
-                                   clock=clock, skills=SkillStore(settings.home),
-                                   memory=Memory(settings.home), deliberate=deliberate, coder=coder, coder_deep=deep,
-                                   windows=windows,
-                                   foreground=foreground, uncover=uncover, pixels=pixels, triager=checkers[0],
-                                   verifier=checkers[1], say=Speaker(speak or settings.speak))
+        self.session = Engine(settings, brain, screen, observer, runner, control, log=self.log,
+                              clock=clock, skills=SkillStore(settings.home),
+                              memory=Memory(settings.home), deliberate=deliberate, coder=coder, coder_deep=deep,
+                              windows=windows,
+                              foreground=foreground, uncover=uncover, pixels=pixels, triager=checkers[0],
+                              verifier=checkers[1], say=Speaker(speak or settings.speak))
         if frontmost is not None:
             self.session._frontmost = frontmost
         if settings.brain == "fast":
-            from wingman.live.engine import attach_engine
-
             attach_engine(self.session, settings, reactive)
         self._stop = threading.Event()
         self._thread = threading.Thread(target=self.session.run_forever, args=(self._stop,), name="wingman-session",
@@ -168,12 +161,13 @@ class HeadlessAgent:
         if app:
             self._wait_front(app)
         sess, driver = self.session, self.session.skills
-        if not self._wait(lambda: not sess.task_active and sess.events.empty(), STOP_GRACE):
+        if not self._wait(lambda: not sess.task_active and sess.inputs.empty(), STOP_GRACE):
             raise HeadlessError("the previous task is still running")
         sess.new_conversation()
         store = driver.skills
         before_skills = {s.name for s in store.all()} if store is not None else set()
         before, taken = driver.finished, sess.taken
+        last_run = getattr(sess, "_run_no", 0)  # runs after this one are this request's
         started = self.clock()
         sess.submit_text(request)
         if not self._wait(lambda: sess.taken > taken, HANDOVER):  # never report a request nobody took up
@@ -192,6 +186,7 @@ class HeadlessAgent:
         score = driver.last_score if driver.finished > before else None
         after_skills = {s.name for s in store.all()} if store is not None else set()
         score = score or {}
+        dropped = drops_of_runs(getattr(sess, "drops_by_run", {}), after=last_run)
         return {
             "passes": score.get("passes", 0), "actions": score.get("actions", 0),
             "method": score.get("method", "none"), "skill": score.get("skill"),
@@ -199,6 +194,8 @@ class HeadlessAgent:
             "fast_path": score.get("fast_path", False), "skills_saved": sorted(after_skills - before_skills),
             "success": bool(score.get("success", False)), "timed_out": timed_out, "stopped": stopped,
             "seconds": score.get("seconds", round(self.clock() - started, 2)), "models": score.get("models", {}),
+            "dropped_actions": dropped, "dropped_presses": sum(dropped.get("key", {}).values()),
+            "spend": dict(getattr(sess, "last_spend", None) or {}),  # the task's hosted spend (live/spend.py)
         }
 
     def close(self) -> None:
@@ -227,6 +224,19 @@ class HeadlessAgent:
                 return False
             time.sleep(self.poll)
         return True
+
+def drops_of_runs(by_run: dict, after: int) -> dict:
+    """A Reactive model's actions not acted on in the runs numbered above `after` ({kind: {reason: n}}, from
+    Engine.drops_by_run): a late reply to an earlier request's run is counted there, never here."""
+    out: dict = {}
+    for run, kinds in list(by_run.items()):
+        if run <= after:
+            continue
+        for kind, reasons in kinds.items():
+            for why, n in reasons.items():
+                out.setdefault(kind, {})[why] = out.get(kind, {}).get(why, 0) + n
+    return out
+
 
 def first_frame_problem(screen, timeout: float = 10.0, permitted=None) -> str:
     """"" once the screen stream delivers a frame (waiting twice), else why it did not, in words: the capture's own

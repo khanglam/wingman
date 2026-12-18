@@ -1,4 +1,4 @@
-"""Speech end -> first action through the real LiveSession: real Whisper (live/ears.py), the real brain (as configured:
+"""Speech end -> first action through the real engine (live/engine.py): real Whisper (live/ears.py), the real brain (as configured:
 qwen4), a FAKE app, so nothing on the desktop is touched. The speech is synthesised with macOS `say`. Also prints how
 long Whisper alone takes per clip. Needs the voice extra; run it twice and read the second run:
 
@@ -18,7 +18,7 @@ from wingman.control import Control
 from wingman.live.brains import ClientBrain
 from wingman.live.ears import Ears
 from wingman.live.protocol import reactive_profile
-from wingman.live.session import LiveSession
+from wingman.live.engine import Engine
 from wingman.models import make_client
 from wingman.perception import Element, Observation
 from wingman.runner import ActionRunner
@@ -73,7 +73,7 @@ for name, app in CASES:
     triager = make_client(dataclasses.replace(s.role_profile("triage"), max_tokens=s.triage_max_tokens))
     runner = ActionRunner(app, lambda d, r: True, "never", None, log=lambda *_: None)
     logs = []
-    sess = LiveSession(settings, brain, Screen(), app, runner, Control(), log=logs.append, coder=NoCoder(),
+    sess = Engine(settings, brain, Screen(), app, runner, Control(), log=logs.append, coder=NoCoder(),
                        triager=triager, verifier=triager, deliberate=None, ears=ears)
     sess._frontmost = lambda: (app.name, 7)
     sess._grab_window = lambda pid: None

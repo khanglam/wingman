@@ -4,7 +4,7 @@
                the model list: Add model… (add_model_sheet.py), Edit…, Remove, Hide / Show
     API keys   Anthropic, OpenAI, OpenRouter, Ollama Cloud: a secure field, Save, Remove, where the key is
     Advisor    on/off, when to ask it, what it sees, and what leaves the Mac when it is used
-    Behaviour  ask before, cursor use, dry run, talk key, speak replies, marker, interface
+    Behaviour  ask before, cursor use, dry run, talk key, speak replies, marker, panel text size, spending caps
     Memory     where it is stored, the notebook per place with its strategy page (Reset), the numbers a long task
                tracks, lessons (Forget), saved skills (Forget)
     History    the last tasks, each with its detailed log
@@ -27,7 +27,7 @@ from PyObjCTools import AppHelper
 from wingman import model_list, secrets
 from wingman import settings_model as sm
 from wingman.live.drawing import Flipped
-from wingman.live.timeline import ago, duration, recent_runs
+from wingman.live.words import ago, duration, recent_runs
 
 WIN_W, WIN_H = 720, 760
 LABEL_W = 200
@@ -303,7 +303,12 @@ class SettingsWindow(NSObject):
         pr = a.prefs
         f.section("Behaviour")
         f.popup("Ask before", sm.CONFIRM_LABELS, a.confirm_mode, "confirm")
-        f.popup("Use my cursor and keyboard", sm.CURSOR_LABELS, pr.cursor, "cursor")
+        from wingman.prefs import cursor_shown
+
+        cursor, where = cursor_shown(a.settings, pr)  # the value in force, and a "never" from elsewhere
+        f.popup("Use my cursor and keyboard", sm.CURSOR_LABELS, cursor, "cursor")
+        if where:
+            f.note(where)
         f.note("Most actions are done without your cursor. Some (a click on a game or a canvas) need it; with "
                "“Never” those are refused and it says what it could not do. Move the mouse to take over.")
         f.checkbox("Dry run: show what it would do, do nothing", a.dry_run, "dry_run", enabled=not a.dry_run_locked)
@@ -319,6 +324,13 @@ class SettingsWindow(NSObject):
         f.y += 30
         f.checkbox("Speak replies aloud", a.speak, "speak")
         f.checkbox("Show the on-screen marker where it works", a.marker_on, "marker")
+        f.popup("Panel text size", [("small", "Small"), ("medium", "Medium"), ("large", "Large")], pr.text_size,
+                "text_size")
+        f.section("Spending on hosted models")
+        for name in sm.SPEND_CHOICES:
+            current = float(getattr(a.settings, name))
+            f.popup(sm.SPEND_LABELS[name], sm.spend_options(name, current), f"{current:g}", name)
+        f.note(sm.spend_note(a.settings), lines=5)
         f.y += 14
         f.button("Quit Wingman", "quit", "quit:", X0)
 

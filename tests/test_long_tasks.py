@@ -561,7 +561,7 @@ def test_waiting_for_a_change_notices_pixels_on_a_canvas(tmp_path):
 
 
 def test_the_same_key_with_a_visible_effect_is_play_not_a_circle():
-    from wingman.live.session import NO_CHANGE, _going_in_circles
+    from wingman.live.engine_parts import NO_CHANGE, _going_in_circles
 
     same = ["[Game] Pressing right -> ok"] * 3
     assert _going_in_circles(same) and not _going_in_circles(same, lenient=True)
@@ -592,19 +592,16 @@ def test_settings_memory_and_wingman_memory_show_places_strategy_and_tracked_num
     assert sm.memory_view(tmp_path).places == []
 
 
-def test_the_live_log_shows_a_checkpoint_line():
-    from wingman.live.timeline import Timeline
+def test_the_panel_shows_a_checkpoint_line_with_the_strategy_and_numbers():
+    from wingman.live.events import Checkpoint, TaskStart
+    from wingman.live.face import Face
 
-    t = Timeline(clock=lambda: 100.0)
-    t.event({"event": "task_start", "request": "grind"}, at=1)
-    t.event({"event": "ongoing", "stage": "start", "minutes": 0, "trackers": [{"name": "XP"}]}, at=2)
-    t.event({"event": "checkpoint", "line": "10 min: 420 XP/min, up from 310. Now fighting in the east cave.",
-             "summary": "s"}, at=3)
-    t.event({"event": "took_over", "seconds": 40}, at=4)
-    texts = [r.text for r in t.card.rows]
-    assert "No finish: it keeps going until you stop it and tracks XP" in texts
-    assert "10 min: 420 XP/min, up from 310. Now fighting in the east cave." in texts
-    assert "You took over for 40 s" in texts
+    f = Face(clock=lambda: 100.0)
+    f.apply(TaskStart(request="grind", ts=1))
+    f.apply(Checkpoint(index=1, line="10 min: 420 XP/min, up from 310. Now fighting in the east cave.",
+                       strategy="Fight in the east cave.", numbers={"XP/min": "420"}, ts=3))
+    assert [r.text for r in f.rows] == ["10 min: 420 XP/min, up from 310. Now fighting in the east cave."]
+    assert (f.card.strategy, f.card.numbers) == ("Fight in the east cave.", {"XP/min": "420"})
 
 
 def test_a_number_drawn_on_a_canvas_gets_a_region_found_by_the_digit_reader(tmp_path):

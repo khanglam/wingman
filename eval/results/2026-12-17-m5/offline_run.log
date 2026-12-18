@@ -1,0 +1,69 @@
+START 22:55:13  1.64 1.64 1.82
+NAME    ID    SIZE    PROCESSOR    CONTEXT    RUNNER    UNTIL 
+loaded mlx-community/LFM2.5-VL-450M-8bit in 0.2s click_ids=[8725, 14042, 24426] wait_ids=[7498, 38468, 44514]
+LFM2.5-VL-450M-8bit                      logit     256      ntok=  118 pre=   1.3 med=   31.2 min=   31.0 max=   31.8 acc=0.88 falseclick=3 miss=0 | {'red': "lp_click=-2.88 lp_wait=-0.11 top='wait'", 'green': "lp_click=0.02 lp_wait=-4.44 top='click'"}
+LFM2.5-VL-450M-8bit                      prefix    256      ntok=  118 pre=   1.3 med=   30.9 min=   30.7 max=   32.4 acc=0.92 falseclick=2 miss=0 | {'red': "lp_click=-2.88 lp_wait=-0.11 top='wait'", 'green': "lp_click=0.02 lp_wait=-4.31 top='click'"}
+LFM2.5-VL-450M-8bit                      gen       256      ntok=  118 pre=   1.3 med=   35.3 min=   35.0 max=   36.2 acc=0.76 falseclick=6 miss=0 | {'red': 'wait', 'green': 'click'}
+LFM2.5-VL-450M-8bit                      logit     crop64   ntok=  105 pre=   1.1 med=   31.8 min=   31.1 max=   34.8 acc=0.80 falseclick=5 miss=0 | {'red': "lp_click=-2.81 lp_wait=-0.12 top='wait'", 'green': "lp_click=0.01 lp_wait=-6.28 top='click'"}
+LFM2.5-VL-450M-8bit                      prefix    crop64   ntok=  105 pre=   1.1 med=   30.7 min=   30.5 max=   31.2 acc=0.80 falseclick=5 miss=0 | {'red': "lp_click=-2.88 lp_wait=-0.12 top='wait'", 'green': "lp_click=0.01 lp_wait=-6.34 top='click'"}
+LFM2.5-VL-450M-8bit                      gen       crop64   ntok=  105 pre=   1.1 med=   35.1 min=   34.8 max=   35.5 acc=0.60 falseclick=10 miss=0 | {'red': 'wait', 'green': 'click'}
+peak_mem_GB 1.074872186 | load: 22:55  up 31 days, 22 mins, 3 users, load averages: 1.59 1.63 1.82
+loaded mlx-community/Holo-3.1-4B-4bit in 1.0s click_ids=[2525, 3552, 4066] wait_ids=[3655, 11158, 13784]
+Holo-3.1-4B-4bit                         prefix    crop64   ntok=  106 pre=   0.8 med=   89.5 min=   88.6 max=   91.9 acc=1.00 falseclick=0 miss=0 | {'red': "lp_click=-5.09 lp_wait=0.01 top='wait'", 'green': "lp_click=0.01 lp_wait=-4.94 top='click'"}
+Holo-3.1-4B-4bit                         logit     crop64   ntok=  106 pre=   0.9 med=  104.3 min=  103.3 max=  106.4 acc=1.00 falseclick=0 miss=0 | {'red': "lp_click=-5.31 lp_wait=0.01 top='wait'", 'green': "lp_click=0.01 lp_wait=-4.09 top='click'"}
+Holo-3.1-4B-4bit                         gen       crop64   ntok=  106 pre=   0.9 med=  127.2 min=  126.1 max=  129.4 acc=1.00 falseclick=0 miss=0 | {'red': 'wait', 'green': 'click'}
+Holo-3.1-4B-4bit                         prefix    256      ntok=  119 pre=   1.1 med=  104.2 min=  103.8 max=  105.5 acc=1.00 falseclick=0 miss=0 | {'red': "lp_click=-4.25 lp_wait=0.01 top='wait'", 'green': "lp_click=0.02 lp_wait=-6.31 top='click'"}
+Holo-3.1-4B-4bit                         logit     256      ntok=  119 pre=   1.1 med=  116.0 min=  115.2 max=  118.5 acc=1.00 falseclick=0 miss=0 | {'red': "lp_click=-4.12 lp_wait=0.01 top='wait'", 'green': "lp_click=0.01 lp_wait=-6.75 top='click'"}
+Holo-3.1-4B-4bit                         gen       256      ntok=  119 pre=   1.1 med=  138.2 min=  137.5 max=  140.7 acc=1.00 falseclick=0 miss=0 | {'red': 'wait', 'green': 'click'}
+peak_mem_GB 3.44054624 | load: 22:55  up 31 days, 22 mins, 3 users, load averages: 1.72 1.65 1.83
+loaded exla-ai/offstage-macos-ground-v2-4b-mlx-8bit in 1.0s click_ids=[2612, 3678, 4205] wait_ids=[3783, 11489, 14190]
+offstage-macos-ground-v2-4b-mlx-8bit     prefix    256      ntok=  115 pre=   1.1 med=  106.4 min=  105.7 max=  109.4 acc=1.00 falseclick=0 miss=0 | {'red': "lp_click=-7.25 lp_wait=0.00 top='wait'", 'green': "lp_click=0.00 lp_wait=-7.75 top='click'"}
+peak_mem_GB 5.432967311 | load: 22:55  up 31 days, 22 mins, 3 users, load averages: 1.67 1.65 1.82
+ROUND 1 22:55:56  1.70 1.65 1.82
+{"npool": 64, "repo": "mlx-community/LFM2.5-VL-450M-8bit", "mode": "logit", "size": "256", "gate": false, "trials": 30, "delay": [2.0, 5.0], "median": 76.4, "p90": 91.6, "best": 60.0, "worst": 94.4, "false_clicks": 0, "red_frames_judged": 2918, "timeouts": 0, "decision_median": 34.8, "load_before": "1.70 1.65 1.82", "load_after": "1.99 1.73 1.83", "when": "22:57:41"}
+{"npool": 64, "repo": "mlx-community/LFM2.5-VL-450M-8bit", "mode": "prefix", "size": "256", "gate": true, "trials": 30, "delay": [2.0, 5.0], "median": 78.3, "p90": 82.9, "best": 69.3, "worst": 86.3, "false_clicks": 0, "red_frames_judged": 30, "timeouts": 0, "decision_median": 52.2, "load_before": "1.99 1.73 1.83", "load_after": "1.40 1.63 1.78", "when": "22:59:26"}
+{"npool": 64, "repo": "mlx-community/Holo-3.1-4B-4bit", "mode": "prefix", "size": "crop64", "gate": false, "trials": 30, "delay": [2.0, 5.0], "median": 175.1, "p90": 206.4, "best": 126.7, "worst": 212.3, "false_clicks": 0, "red_frames_judged": 1050, "timeouts": 0, "decision_median": 99.7, "load_before": "1.40 1.63 1.78", "load_after": "1.08 1.45 1.69", "when": "23:01:14"}
+{"npool": 64, "repo": "mlx-community/Holo-3.1-4B-4bit", "mode": "prefix", "size": "256", "gate": true, "trials": 30, "delay": [2.0, 5.0], "median": 157.7, "p90": 164.9, "best": 148.5, "worst": 167.3, "false_clicks": 0, "red_frames_judged": 30, "timeouts": 0, "decision_median": 131.9, "load_before": "1.08 1.44 1.68", "load_after": "0.89 1.25 1.58", "when": "23:03:03"}
+ROUND 2 23:03:03  0.89 1.25 1.58
+{"npool": 64, "repo": "mlx-community/LFM2.5-VL-450M-8bit", "mode": "logit", "size": "256", "gate": false, "trials": 30, "delay": [2.0, 5.0], "median": 77.4, "p90": 107.3, "best": 60.5, "worst": 111.6, "false_clicks": 0, "red_frames_judged": 2846, "timeouts": 0, "decision_median": 35.0, "load_before": "0.89 1.25 1.58", "load_after": "2.46 1.54 1.64", "when": "23:04:48"}
+{"npool": 64, "repo": "mlx-community/LFM2.5-VL-450M-8bit", "mode": "prefix", "size": "256", "gate": true, "trials": 30, "delay": [2.0, 5.0], "median": 82.3, "p90": 90.1, "best": 72.4, "worst": 100.4, "false_clicks": 0, "red_frames_judged": 30, "timeouts": 0, "decision_median": 56.4, "load_before": "2.42 1.54 1.64", "load_after": "2.49 1.76 1.71", "when": "23:06:33"}
+{"npool": 64, "repo": "mlx-community/Holo-3.1-4B-4bit", "mode": "prefix", "size": "crop64", "gate": false, "trials": 30, "delay": [2.0, 5.0], "median": 170.5, "p90": 224.3, "best": 132.5, "worst": 233.0, "false_clicks": 0, "red_frames_judged": 1005, "timeouts": 0, "decision_median": 104.0, "load_before": "2.85 1.84 1.74", "load_after": "2.38 1.95 1.79", "when": "23:08:22"}
+{"npool": 64, "repo": "mlx-community/Holo-3.1-4B-4bit", "mode": "prefix", "size": "256", "gate": true, "trials": 30, "delay": [2.0, 5.0], "median": 188.4, "p90": 220.0, "best": 149.4, "worst": 242.4, "false_clicks": 0, "red_frames_judged": 30, "timeouts": 0, "decision_median": 162.7, "load_before": "2.51 1.98 1.80", "load_after": "2.04 1.94 1.80", "when": "23:10:12"}
+model                                  mode     size    gate runs  trials  dec_med  react_med[per-run]          p90   best  worst  falseclk/redframes  green_frames>1  timeouts
+LFM2.5-VL-450M-8bit                    logit    256     -       2     60     34.8     76.6 [76, 77]              91.6   60.0  111.6     0/5764              0         0
+LFM2.5-VL-450M-8bit                    prefix   256     Y       2     60     54.0     79.9 [78, 82]              87.8   69.3  100.4     0/60                0         0
+Holo-3.1-4B-4bit                       prefix   crop64  -       2     60    101.9    172.9 [175, 170]           215.0  126.7  233.0     0/2055              0         0
+Holo-3.1-4B-4bit                       prefix   256     Y       2     60    139.1    165.2 [158, 188]           204.2  148.5  242.4     0/60                0         0
+mlx-community/Holo-3.1-4B-4bit prefix crop64 p0 red200:0/200 jitter_red:0/20 shift_red:0/10 occluded_red:0/10 jpeg20_red:0/20 jitter_green:0/20 shift_green:0/10 occluded_green:10/10 jpeg20_green:0/20 (32s)
+mlx-community/LFM2.5-VL-450M-8bit logit 256 p0 red200:0/200 jitter_red:0/20 shift_red:0/10 occluded_red:0/10 jpeg20_red:0/20 jitter_green:0/20 shift_green:0/10 occluded_green:10/10 jpeg20_green:0/20 (13s)
+aim:raw:768 {'peak_gb': 3.861990624}
+aim:marks:768 {'peak_gb': 3.864379634}
+{"model": "mlx-community/Holo-3.1-4B-4bit", "load_s": 0.5910937919979915, "mem_loaded_gb": 3.034558472, "aim:raw:768": {"peak_gb": 3.861990624}, "aim:marks:768": {"peak_gb": 3.864379634}}
+chimp:raw:768 {'peak_gb': 3.851124176}
+chimp:marks:768 {'peak_gb': 3.869181154}
+seq:hybgt:512 {'peak_gb': 3.713675546}
+{"model": "mlx-community/Holo-3.1-4B-4bit", "load_s": 0.6017907499335706, "mem_loaded_gb": 3.034558472, "chimp:raw:768": {"peak_gb": 3.851124176}, "chimp:marks:768": {"peak_gb": 3.869181154}, "seq:hybgt:512": {"peak_gb": 3.713675546}}
+aim:raw:512 {'peak_gb': 5.657140104}
+aim:raw:768 {'peak_gb': 5.777595208}
+{"model": "exla-ai/offstage-macos-ground-v2-4b-mlx-8bit", "load_s": 0.8765080830780789, "mem_loaded_gb": 5.106544648, "aim:raw:512": {"peak_gb": 5.657140104}, "aim:raw:768": {"peak_gb": 5.777595208}}
+chimp:raw:768 {'peak_gb': 5.777601355}
+seq:hybgt:512 {'peak_gb': 5.657140104}
+{"model": "exla-ai/offstage-macos-ground-v2-4b-mlx-8bit", "load_s": 0.5065168340224773, "mem_loaded_gb": 5.106544648, "chimp:raw:768": {"peak_gb": 5.777601355}, "seq:hybgt:512": {"peak_gb": 5.657140104}}
+| task | method | frame | n | err p50 pt | err p90 pt | hit | hit 12-24 | hit 24-48 | hit 48-120 | plain | busy | lat p50 ms | lat p90 ms | in tok | $/action |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| aim | holo4b-marks | 768 | 80 | 1 | 844 | 0.72 | 0.52 (25) | 0.81 (21) | 0.82 (34) | 0.85 | 0.60 | 532 | 549 | 422 | 0.000000 |
+| aim | holo4b-raw | 768 | 80 | 9 | 36 | 0.72 | 0.52 (25) | 0.76 (21) | 0.85 (34) | 0.88 | 0.57 | 778 | 789 | 449 | 0.000000 |
+| aim | offstage-raw | 512 | 80 | 5 | 133 | 0.86 | 0.72 (25) | 0.90 (21) | 0.94 (34) | 0.95 | 0.78 | 1672 | 1683 | 440 | 0.000000 |
+| aim | offstage-raw | 768 | 80 | 3 | 5 | 0.95 | 0.88 (25) | 0.95 (21) | 1.00 (34) | 1.00 | 0.90 | 1881 | 1898 | 640 | 0.000000 |
+| chimp | holo4b-marks | 768 | 40 | 0 | 2000 | 0.65 | - | 0.60 (5) | 0.66 (35) | 0.65 | - | 524 | 528 | 425 | 0.000000 |
+| chimp | holo4b-raw | 768 | 40 | 9 | 17 | 1.00 | - | 1.00 (5) | 1.00 (35) | 1.00 | - | 804 | 808 | 452 | 0.000000 |
+| chimp | offstage-raw | 768 | 40 | 3 | 5 | 1.00 | - | 1.00 (5) | 1.00 (35) | 1.00 | - | 1929 | 1951 | 643 | 0.000000 |
+
+| task | method | frame | n | recall exact | recall frac | clicks in a tile | exact by length | lat p50 ms | in tok | $/answer |
+|---|---|---|---|---|---|---|---|---|---|---|
+| seq | holo4b-hybgt | 512 | 40 | 1.00 | 1.00 | - | 3:1.00, 4:1.00, 5:1.00, 6:1.00 | 2716 | 0 | 0.000000 |
+| seq | offstage-hybgt | 512 | 40 | 1.00 | 1.00 | - | 3:1.00, 4:1.00, 5:1.00, 6:1.00 | 7667 | 0 | 0.000000 |
+
+spent $0.0000 of $1.00
+DONE 23:27:41  1.48 1.57 1.63
+mlx-community/Holo-3.1-4B-4bit prefix 256 p0 red200:0/200 jitter_red:0/20 shift_red:0/10 occluded_red:0/10 jpeg20_red:0/20 jitter_green:0/20 shift_green:0/10 occluded_green:0/10 jpeg20_green:0/20 (35s)

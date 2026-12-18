@@ -527,3 +527,202 @@ def test_client_brain_overrides_reach_a_client_that_only_has_complete():
     got.clear()
     list(brain.stream("s", "p", None, threading.Event()))
     assert got == {}  # nothing extra for old-style clients when no override is given
+
+
+def _live_brain(profile, t):
+    from wingman.live.brains import ClientBrain
+    from wingman.live.protocol import reactive_profile
+
+    return ClientBrain(make_client(reactive_profile(profile, 300), t))
+
+
+def _chunks(*texts, done=True):
+    return ndjson(*[{"message": {"content": c}, "done": False} for c in texts],
+                  *([{"message": {"content": ""}, "done": True, "done_reason": "stop"}] if done else []))
+
+
+def test_qwen3_vl_fast_live_replies_start_from_a_prefilled_check_line_with_a_screenshot_and_a_stable_prime():
+    """The live text brain on qwen3-vl-fast (its replies mostly skip the check line): the assistant turn is prefilled
+    with '{"check":' after the screenshot's user message, the prime request is not prefilled, and the prefix comes
+    back in front of the first streamed text, so the reply parses with its check line first."""
+    from PIL import Image
+
+    from wingman.live import protocol
+
+    profile = ModelProfile(name="qwen3-vl-fast", **BUILTIN_MODELS["qwen3-vl-fast"])
+    seen, t = transport(ollama_ok(), httpx.Response(200, stream=Gated(
+        [b"".join(_chunks(' "page shown", "complete": false', ', "next": "click"}\n{"action": "wait"}'))])))
+    brain = _live_brain(profile, t)
+    got = list(brain.stream("sys", "volatile", Image.new("RGB", (8, 8)), threading.Event(), stable="stable"))
+    prime, full = seen[0][2], seen[1][2]
+    assert [m["role"] for m in prime["messages"]] == ["system", "user"]
+    assert [m["role"] for m in full["messages"]] == ["system", "user", "user", "assistant"]
+    assert len(full["messages"][2]["images"]) == 1
+    assert full["messages"][3]["content"] == '{"check":'
+    assert got[0].startswith('{"check": "page shown"')
+    first = protocol.parse_line(next(protocol.lines(got)))
+    assert isinstance(first, protocol.Check)
+    assert brain.client.last_usage.first_text_s is not None
+
+
+def test_other_profiles_and_other_calls_on_qwen3_vl_fast_are_not_prefilled():
+    seen, t = transport(ollama_ok(), ollama_ok(), ollama_ok())
+    _live_brain(ModelProfile(name="qwen4", **BUILTIN_MODELS["qwen4"]), t)
+    list(_live_brain(ModelProfile(name="qwen4", **BUILTIN_MODELS["qwen4"]), t).stream(
+        "sys", "p", None, threading.Event()))
+    profile = ModelProfile(name="qwen3-vl-fast", **BUILTIN_MODELS["qwen3-vl-fast"])
+    assert make_client(profile, t).complete("sys", "triage this") == "ok"  # a role call, not the live brain
+    assert all(m["role"] != "assistant" for _, _, b in seen for m in b["messages"])
+    assert all(not spec.get("live_prefill") for name, spec in BUILTIN_MODELS.items() if name != "qwen3-vl-fast")
+
+
+def test_a_prefill_is_ignored_where_the_server_does_not_continue_an_assistant_turn():
+    seen, t = transport(httpx.Response(200, json={"choices": [{"message": {"content": "ok"}}]}))
+    assert "".join(make_client(OPENAI, t).stream("sys", "p", prefill='{"check":')) == "ok"
+    assert [m["role"] for m in seen[0][2]["messages"]] == ["system", "user"]
+
+
+def _ollama_reply(*texts, eval_count=30):
+    return httpx.Response(200, stream=Gated([b"".join(
+        ndjson(*[{"message": {"content": c}, "done": False} for c in texts],
+               {"message": {"content": ""}, "done": True, "done_reason": "stop", "eval_count": eval_count,
+                "prompt_eval_count": 900}))]))
+
+
+def test_a_reply_that_ends_after_its_check_line_is_continued_into_an_action_on_qwen3_vl_fast():
+    """UAT round 1: 49 of 99 Planner passes were the prefilled check line and nothing else (the model ended its turn
+    right after it; finish=stop, about 30 tokens). Such a reply is continued once from what it wrote plus '\\n{"action":'
+    and only the new text goes on, so the session gets the check line and then the action."""
+    from wingman.live import protocol
+
+    profile = ModelProfile(name="qwen3-vl-fast", **BUILTIN_MODELS["qwen3-vl-fast"])
+    check = ' "Calculator open", "complete": false, "next": "Click All Clear"}'
+    seen, t = transport(_ollama_reply(check, eval_count=25), _ollama_reply(' "click", "label": "All Clear"}',
+                                                                            eval_count=12))
+    brain = _live_brain(profile, t)
+    got = "".join(brain.stream("sys", "volatile", None, threading.Event()))
+    items = [protocol.parse_line(line) for line in protocol.lines([got])]
+    assert isinstance(items[0], protocol.Check) and not items[0].complete
+    assert items[1] == protocol.parse_line('{"action": "click", "label": "All Clear"}') and len(items) == 2
+    second = seen[1][2]["messages"]
+    assert second[-1] == {"role": "assistant", "content": '{"check":' + check + '\n{"action":'}
+    assert brain.continued and brain.client.last_usage.output_tokens == 37
+
+
+def test_a_reply_that_acts_or_says_it_is_complete_is_not_continued():
+    profile = ModelProfile(name="qwen3-vl-fast", **BUILTIN_MODELS["qwen3-vl-fast"])
+    for text in (' "page", "complete": false, "next": "x"}\n{"action": "wait"}', ' "all done", "complete": true}'):
+        seen, t = transport(_ollama_reply(text))
+        brain = _live_brain(profile, t)
+        assert "".join(brain.stream("sys", "volatile", None, threading.Event())) == '{"check":' + text
+        assert len(seen) == 1 and not brain.continued
+    seen, t = transport(_ollama_reply(' "page", "complete": false, "next": "x"}'))
+    other = _live_brain(ModelProfile(name="qwen4", **BUILTIN_MODELS["qwen4"]), t)  # not set for other profiles
+    list(other.stream("sys", "volatile", None, threading.Event()))
+    assert len(seen) == 1 and not other.continued
+    assert all(not spec.get("live_continue") for name, spec in BUILTIN_MODELS.items() if name != "qwen3-vl-fast")
+
+
+class _Replies:
+    """A streaming client with Ollama's prefill: each call gives the prefill back in front of its reply. replies:
+    [(chunks, Usage)]. It keeps every stream it made, so only an explicit close closes one (not garbage collection),
+    and `during(call, i)` runs before the i-th chunk of a call (to stop the reply there)."""
+
+    def __init__(self, *replies, during=None):
+        from wingman.models import Usage  # noqa: F401 - replies are built with it
+
+        self.profile = ModelProfile(name="qwen3-vl-fast", **BUILTIN_MODELS["qwen3-vl-fast"])
+        self.replies, self.during = list(replies), during or (lambda call, i: None)
+        self.calls, self.made, self.closed, self.last_usage = [], [], [], None
+
+    def stream(self, system, prompt, image, cancel, *, stable="", prefill="", **kw):
+        n = len(self.calls)
+        self.calls.append(prefill)
+        chunks, usage, *fresh = self.replies[n]  # fresh: the server ignored the prefill (it is not given back)
+        lead = "" if fresh else prefill
+
+        def gen():
+            try:
+                self.last_usage = usage
+                for i, chunk in enumerate(chunks):
+                    self.during(n, i)  # a chunk already read is handed over even after a stop
+                    yield (lead + chunk) if i == 0 else chunk
+            finally:
+                self.closed.append(n)
+
+        g = gen()
+        self.made.append(g)
+        return g
+
+
+CHECK_ONLY = ' "Calculator open", "complete": false, "next": "Click All Clear"}'
+
+
+def _usage(**kw):
+    from wingman.models import Usage
+
+    return Usage(**{"finish": "stop", "input_tokens": 900, "output_tokens": 25, "total_s": 1.0, **kw})
+
+
+def test_a_continuation_the_server_did_not_continue_is_dropped_closed_and_not_called_continued():
+    from wingman.live.brains import ClientBrain
+
+    client = _Replies(([CHECK_ONLY], _usage()), (['{"check": "a fresh reply that is longer than the reply so far was", "complete": false}',
+                                         '\n{"action": "key", "keys": "escape"}', "\n"], _usage(), "fresh"))
+    brain = ClientBrain(client)
+    got = "".join(brain.stream("sys", "p", None, threading.Event()))
+    assert got == '{"check":' + CHECK_ONLY and len(client.calls) == 2
+    assert not brain.continued  # nothing of the second call was used
+    assert client.closed == [0, 1]  # closed by the brain, not left to the garbage collector
+
+
+def test_a_stop_before_or_during_the_continuation_ends_it_and_closes_its_stream():
+    from wingman.live.brains import ClientBrain
+
+    cancel = threading.Event()
+    client = _Replies(([CHECK_ONLY], _usage()), ([' "click",', ' "label": "All Clear"}'], _usage()),
+                      during=lambda call, i: cancel.set() if (call, i) == (0, 1) else None)
+    client.replies[0] = ([CHECK_ONLY, ""], _usage())  # the stop comes as the first reply ends
+    brain = ClientBrain(client)
+    assert "".join(brain.stream("sys", "p", None, cancel)) == '{"check":' + CHECK_ONLY
+    assert len(client.calls) == 1  # no second call after a stop
+
+    cancel = threading.Event()
+    client = _Replies(([CHECK_ONLY], _usage()), ([' "click",', ' "label": "All Clear"}', "\n"], _usage()),
+                      during=lambda call, i: cancel.set() if (call, i) == (1, 1) else None)
+    brain = ClientBrain(client)
+    got = "".join(brain.stream("sys", "p", None, cancel))
+    assert got == '{"check":' + CHECK_ONLY + '\n{"action": "click",' and client.closed == [0, 1]
+    assert got.endswith("\"click\",")  # nothing after the stop
+
+
+def test_a_reply_cut_at_its_output_cap_is_not_continued():
+    from wingman.live.brains import ClientBrain
+
+    client = _Replies(([CHECK_ONLY], _usage(finish="length")), ([' "click", "label": "x"}'], _usage()))
+    brain = ClientBrain(client)
+    list(brain.stream("sys", "p", None, threading.Event()))
+    assert len(client.calls) == 1 and not brain.continued
+
+
+def test_a_continued_pass_records_both_calls_tokens_and_says_continued(tmp_path):
+    from fakes import FakeApp, live_session, run_until_idle
+    from wingman.live.brains import ClientBrain
+
+    app = FakeApp(name="Calculator")
+    app.add("AXButton", "All Clear")
+    sess, _, _ = live_session(tmp_path, [], app)
+    client = _Replies(([CHECK_ONLY], _usage(input_tokens=900, output_tokens=25, cache_read_tokens=0)),
+                      ([' "click", "label": "All Clear"}'], _usage(input_tokens=940, output_tokens=12,
+                                                                   cache_read_tokens=930)),
+                      ([' "cleared", "complete": true}'], _usage()))
+    sess.brain = ClientBrain(client)
+    sess.submit_text("clear the calculator")
+    run_until_idle(sess)
+    assert ("click", "All Clear", None) in app.log
+    events = [json.loads(line) for line in (sess.run_dir / "run.jsonl").read_text().splitlines()]
+    first = next(e for e in events if e["event"] == "pass")
+    assert first["continued"] is True
+    assert (first["input_tokens"], first["output_tokens"]) == (1840, 37)  # both calls, not only the second's
+    second = [e for e in events if e["event"] == "pass"][1]
+    assert second["continued"] is False
