@@ -44,6 +44,22 @@ def test_a_yes_in_a_browser_whose_tab_in_front_cannot_be_told_is_not_kept_and_ev
     assert sess._gate_question(Action("type", element=2, text="z"), None, _obs(chrome, 1))[0] != ""
 
 
+def test_a_selected_tab_with_no_element_is_a_tab_that_cannot_be_told(tmp_path):
+    from wingman.live.working_window import Tab
+
+    chrome = Windows()
+    chrome.window(1, "Docs", page=[("AXTextField", "Title", "")], tabs=["Docs"], selected="Docs")
+    sess, brain, logs = session(tmp_path, [], chrome)
+    run(sess, "summarise this page")
+    _in_task(sess)
+    sess.desktop.tabs = lambda pid, number: [Tab(None, True, "Docs", (0, 0, 90, 20))]  # no element to tell it by
+    asked = []
+    sess.runner.confirm = lambda d, r: asked.append(d) or True
+    sess.runner.run(Action("type", element=1, text="x"), _obs(chrome, 1))
+    sess.runner.run(Action("type", element=1, text="y"), _obs(chrome, 1))
+    assert len(asked) == 2 and sess.working.confirmed == set()
+
+
 # ---------------------------------------------------------------- F3: replacing a file always confirms
 
 @pytest.mark.parametrize("label", ["Replace", "Overwrite", "Replace All"])
@@ -161,6 +177,23 @@ def test_a_tab_he_opens_in_a_window_the_task_made_is_his(tmp_path):
     sess._after_action(click, "ok", before)
     assert sess.working.is_his_tab(len(w["tabs"]) - 1, w["selected"])
     assert sess._gate_question(click, None, _obs(chrome, 2))[0].startswith("I'm about to")
+
+
+def test_a_tab_of_his_in_front_of_a_window_it_made_asks_before_its_own_tabs_are_known(tmp_path):
+    sess, chrome, asked = _made_browser(tmp_path)
+    ww, w = sess.working, chrome.wins[2]
+    ww.task_tabs, ww.task_tab = [], None  # nothing known of its own tabs yet
+    ww.his_tabs.append((len(w["tabs"]) - 1, w["selected"]))  # the tab in front is one of his
+    assert sess._gate_question(Action("click", element=1), None, _obs(chrome, 2))[0].startswith("I'm about to")
+
+
+def test_in_a_window_it_made_a_tab_with_no_element_is_told_by_its_position(tmp_path):
+    from wingman.live.working_window import Tab
+
+    sess, chrome, asked = _made_browser(tmp_path)
+    sess.desktop.tabs = lambda pid, number: [Tab(None, False, "", (0, 0, 90, 20)), Tab(None, True, "", (90, 0, 90, 20))]
+    sess.working.his_tabs.append((1, None))  # the tab at position 1 is one he opened
+    assert sess._gate_question(Action("click", element=1), None, _obs(chrome, 2))[0].startswith("I'm about to")
 
 
 def test_reopening_a_closed_tab_always_asks_and_the_tab_it_brings_back_is_his(tmp_path):

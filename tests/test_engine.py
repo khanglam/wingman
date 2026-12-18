@@ -762,6 +762,23 @@ def test_after_a_no_a_queued_decision_is_dropped_and_the_gate_itself_refuses_it_
     assert out == f"not done: {SHUT}" and app.log == [] and len(asked) == 1
 
 
+def test_a_decision_of_a_run_inside_a_task_that_has_ended_is_refused_by_the_gate():
+    """With no task running the gate refuses; only a run that never had a task (st.hosted False, tests only) acts."""
+    from wingman.live.engine import _TaskState
+    from wingman.live.yours import NO_TASK
+
+    e, app, logs, records = engine(ColourBrain())
+    now = time.monotonic()
+    shot = Shot(page(GREEN, 200, 120), 0, 0, 200, 120, now - 0.1, 0)
+    st = _TaskState("g", 42, "Google Chrome", now, run=1, diff=FrameDiff(), hosted=True, brain=e.reactive,
+                    title="Reaction - Google Chrome")
+    assert not e.task_active  # it ended some other way (Stop, a human check)
+    real_run, outs = e.runner.run, []
+    e.runner.run = lambda *a: outs.append(real_run(*a)) or outs[-1]
+    e._act(st, Action("key", keys="space"), _reply(st, shot, 0.05), {})
+    assert outs == [f"not done: {NO_TASK}"] and app.log == []
+
+
 def test_event_ids_are_unique_when_taken_from_many_threads_at_once():
     """Calls are published from the learner thread and a Reactive model's workers too: no two share an id."""
     import sys

@@ -179,12 +179,12 @@ class YoursParts:
         return None
 
     def _front_of(self, pid: int | None, number, held: bool = False) -> tuple | None:
-        """(position, element) of the selected tab in browser window `number` (None: not a browser, or cannot be
-        told: no tab strip read, none selected, or a tab with no element)."""
+        """(position, element) of the selected tab in browser window `number` (None: not a browser, or no tab strip
+        read, or none selected; the element is None when the tab has none: then a yes cannot be kept for it)."""
         if not self._is_browser(pid) or not isinstance(number, int):
             return None
         tabs = self._now(("tabs", pid, number), lambda: self.desktop.tabs(pid, number), fresh=not held) or []
-        return next(((i, t.ref) for i, t in enumerate(tabs) if t.selected and t.ref is not None), None)
+        return next(((i, t.ref) for i, t in enumerate(tabs) if t.selected), None)
 
     def _front_tab(self, pid: int | None, number, held: bool = False) -> object:
         """The selected tab's element in browser window `number` (None: not a browser, or cannot be told)."""
@@ -212,8 +212,7 @@ class YoursParts:
             return True
         if number in ww.appeared or number in ww.pointed:
             return True
-        key = self._yes_key(pid, number, held)
-        if key is not None and key in ww.confirmed:
+        if self._yes_key(pid, number, held) in ww.confirmed:  # None (a tab not told) is never stored
             return True
         if self.desktop is None:
             return False
@@ -222,7 +221,8 @@ class YoursParts:
     def _his_tab_in_made(self, pid: int | None, number, held: bool = False) -> bool:
         """In a browser window the task made and works in, the tab in front is his: one he opened there or that its
         cmd+shift+t brought back (his_tabs), or one neither his nor the task's once the task's tabs are known (it
-        appeared since the last read). A tab that cannot be told leaves the window the task's."""
+        appeared since the last read). A tab with no element is told by its position; no tab strip read leaves the
+        window the task's."""
         ww = self.working
         if number != ww.number or not self._is_browser(pid):
             return False

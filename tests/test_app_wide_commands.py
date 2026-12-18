@@ -116,6 +116,26 @@ def test_in_a_browser_a_yes_for_one_tab_never_covers_quitting(tmp_path):
     assert asked == [f"I'm about to quit Google Chrome, {HIS_TOO}"] and chrome.log == []
 
 
+def test_in_a_browser_window_he_pointed_at_quitting_asks_while_it_has_tabs_of_his(tmp_path):
+    chrome = Windows()
+    chrome.window(1, "Docs", page=[("AXButton", "Archive", "")], tabs=["Docs", "Inbox - Gmail"], selected="Docs")
+    sess, brain, logs = session(tmp_path, [], chrome)
+    run(sess, "summarise this page")
+    _in_task(sess)
+    sess.working.pointed.add(1)
+    asked = []
+    sess.runner.confirm = lambda d, r: asked.append(d) or False
+    sess.runner.run(Action("key", keys="cmd+q"), _obs(chrome, 1))
+    assert sess.working.his_tabs and asked == [f"I'm about to quit Google Chrome, {HIS_TOO}"] and chrome.log == []
+
+
+def test_an_app_wide_command_is_refused_when_he_said_no_to_one_of_its_windows(tmp_path):
+    sess, app, asked = _made(tmp_path, mode="never")
+    sess.working.refused.add(1)
+    out = sess.runner.run(Action("key", keys="cmd+q"), _obs(app, 2))
+    assert out.startswith("not done: you said no") and asked == [] and ("key", None, "cmd+q") not in app.log
+
+
 def test_the_app_wide_commands_are_one_list():
     """Every key and menu label of the list is judged app-wide by the one function the gate uses, and nothing else."""
     for combo in APP_WIDE_KEYS:
