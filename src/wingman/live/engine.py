@@ -396,7 +396,6 @@ class Engine(Inputs, FramesLoop, LooksLoop, TaskSession, WorkingWindowParts, Pla
         self.can_ask = True       # someone can answer a question (`wingman run` piped: no; console.Console sets it)
         self.unanswered = False   # the task ended on a question nobody could answer (`wingman run` exits 2)
         self._goal = ""
-        self._model_said: tuple | None = None
         self._sup = None  # the Planner supervising this task's Reactive runs (supervise.py)
         self._phase_keys: tuple = ()  # a real-time phase's named keys, the only keys it may press (handoff.py)
         if reactive is not None:

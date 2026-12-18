@@ -226,7 +226,7 @@ class Face:
         self.clock = clock
         self.live_rows = live_rows
         self.version = 0                     # bumped on every change: redraw only when needed
-        self.status_state, self.status_detail, self.status_at = "idle", "", clock()
+        self.status_state, self.status_at = "idle", clock()
         self.chip: Chip | None = None
         self.card: Card | None = None
         self.rows: list[Row] = []
@@ -281,7 +281,7 @@ class Face:
     # ------------------------------------------------------------------ events
 
     def _on_status(self, ev, at):
-        self.status_state, self.status_detail, self.status_at = ev.state, ev.detail or "", at
+        self.status_state, self.status_at = ev.state, at
 
     def _on_model(self, ev, at):
         self.chip = Chip(ev.name, ev.where, ev.role)

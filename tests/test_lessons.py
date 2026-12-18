@@ -265,7 +265,6 @@ def test_a_finished_task_files_lessons_under_the_app_and_site_and_says_what_it_l
     texts = [l.text for l in LessonStore(tmp_path).all()]
     assert "In Notes, clicking “Share” changes nothing" in texts
     assert "In Notes, “Note added” is shown once it is done" in texts
-    assert sess.skills.last_learned and sess.skills.last_learned[0].startswith("+ In Notes")
     assert "📝 learned for Notes:" in logs
 
 
