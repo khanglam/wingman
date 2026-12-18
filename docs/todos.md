@@ -135,9 +135,15 @@ Stage 3, before any real-cursor run (handoff section 7), in progress on `wip/s2-
 
 ## 2. Panel (Track B)
 
-- [~] Bring `wip/face-panel` onto main (it was built on the old loop); render from the event stream; suite green
-- [~] Fix: the demonstration read-back shows labelled as the planner; and U8, U9 from UAT
-- [ ] Screenshots of every panel state for Khang; consistency pass over wording and layout
+- [x] The new panel is on local main (2026-12-18, 1595 passed), rendered from the event stream
+- [x] Read-back labelled as itself; U8 and U9 fixed (plain endings, nothing cut, one line per ending, a card takes
+      only its own task's events)
+- [x] Seventeen off-screen renders in `docs/panel/` (no window shown); wording and layout pass done
+- [ ] Polish seen in the renders: "No reasoning returned" shown on every box that has none; the model chip ends in
+      a stray "·"; a refused human check ends red as "Couldn't finish", though it is a hand-over, not a failure
+- [ ] Engine lines that never reach the panel (no event for them): using or giving back his cursor, budget pauses,
+      model errors mid-task, Input Monitoring off, "I didn't catch that". Add a notice event
+- [ ] Engine: late learner events are stamped with the next task; `Metered.as_role` is shared across threads
 - [!] Khang looks at it on a real screen
 
 ## 3. S3: the Planner as supervisor
