@@ -78,7 +78,7 @@ class ColourBrain(RequestBrain):
         return ev
 
 
-def engine(brain, app=None, knobs=None, control=None, read="ok", logs=None, records=None):
+def engine(brain, app=None, knobs=None, control=None, read="ok", logs=None, records=None, task=True):
     app = app or FakeApp(name="Google Chrome", pid=42)
     runner = ActionRunner(app, lambda d, r: True, "risky", None, log=lambda *_: None)
     reader = None
@@ -96,6 +96,7 @@ def engine(brain, app=None, knobs=None, control=None, read="ok", logs=None, reco
                frames_for=lambda pid, title, fps: Frames(app=app), key_window=lambda pid: "Reaction - Google Chrome")
     if read is None:
         e.read = None  # no reader of the window at all
+    e.task_active = task  # a Reactive run acts inside a task: the gate refuses a change with none
     return e, app, logs, records
 
 
@@ -242,7 +243,7 @@ def test_a_cloud_brain_is_sent_nothing_without_a_fresh_read_of_the_window():
 
     for kw, said in (({"read": None}, "cannot read the window"), ({"read": broken}, "cannot read the window")):
         brain = cloud_brain()
-        e, app, logs, _ = engine(brain, **kw)
+        e, app, logs, _ = engine(brain, task=False, **kw)
         t = time.monotonic()
         e.run("g", 42, should_stop=lambda: "t" if time.monotonic() - t > 0.3 else "")
         assert not brain.seen and any(said in line for line in logs)
@@ -781,11 +782,11 @@ def test_after_a_no_a_queued_decision_is_dropped_and_the_gate_itself_refuses_it_
 
 
 def test_a_decision_of_a_run_inside_a_task_that_has_ended_is_refused_by_the_gate():
-    """With no task running the gate refuses; only a run that never had a task (st.hosted False, tests only) acts."""
+    """With no task running the gate refuses."""
     from wingman.live.engine import _TaskState
     from wingman.live.yours import NO_TASK
 
-    e, app, logs, records = engine(ColourBrain())
+    e, app, logs, records = engine(ColourBrain(), task=False)
     now = time.monotonic()
     shot = Shot(page(GREEN, 200, 120), 0, 0, 200, 120, now - 0.1, 0)
     st = _TaskState("g", 42, "Google Chrome", now, run=1, diff=FrameDiff(), hosted=True, brain=e.reactive,

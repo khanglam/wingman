@@ -106,7 +106,6 @@ class YoursParts:
 
     _own_cmd = None  # place._run_own: the engine's own new-window command being run (the gate lets it through)
     _gate_shut = False  # he said no, or a question went unanswered: nothing more acts until a new task starts
-    _bare_run = False  # a Reactive decision of a run with no task (engine_frames._run_decision; tests only)
 
     # --- pictures for models off the Mac (D7): one function for the text brain's pictures and the Reactive frames
 
@@ -351,7 +350,7 @@ class YoursParts:
         if self._gate_shut:
             return SHUT
         if not self.task_active:
-            return "" if self._bare_run else NO_TASK
+            return NO_TASK
         if not getattr(self.s, "ask_before_changing_yours", True):
             return ""  # his choice in the config file: changes to his windows are not asked about
         question, pid, number = self._gate_question(action, target, obs)
