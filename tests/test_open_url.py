@@ -368,7 +368,7 @@ def test_this_mac_private_addresses_and_dev_servers_get_http_and_a_bare_word_is_
 
 
 def test_a_page_inside_the_browser_goes_to_the_tasks_browser_and_never_through_open():
-    for page in ("chrome://settings", "about:blank"):
+    for page in ("about:blank",):  # the only one allowed: the browser's own pages are refused (below)
         browsers = FakeBrowsers({TEST: [["Example Domain", "https://example.com/"]]})
         tick, sleep = clock()
         pid, win, how = open_in(browsers, page, TEST, background=True, clock=tick, sleep=sleep)
@@ -381,6 +381,27 @@ def test_a_page_inside_the_browser_goes_to_the_tasks_browser_and_never_through_o
     browsers._new_tab = lambda pid, url: None
     with pytest.raises(RuntimeError, match="no new tab or window showed it"):  # not "handed to" another app
         open_in(browsers, "about:blank", TEST, background=True, clock=tick, sleep=sleep)
+
+
+@pytest.mark.parametrize("page", ["chrome://settings", "chrome://settings/passwords", "about:config",
+                                  "about:preferences", "edge://settings", "arc://settings", "brave://wallet",
+                                  "vivaldi://settings", "opera://settings", "view-source:https://example.com",
+                                  "chrome-extension://abc/options.html", "safari-extension://abc/x",
+                                  "moz-extension://abc/x"])
+def test_the_browsers_own_pages_are_never_opened_only_web_pages_and_about_blank(page):
+    """F8: a browser's own pages hold his things (passwords, history, settings, extensions): open_url refuses them
+    (check_address), in the task's browser too; nothing is sent."""
+    from wingman.browsers import check_address
+
+    browsers = FakeBrowsers({TEST: [["Example Domain", "https://example.com/"]]})
+    tick, sleep = clock()
+    with pytest.raises(RuntimeError, match="one of the browser's own pages"):
+        open_in(browsers, page, TEST, background=True, clock=tick, sleep=sleep)
+    assert browsers.sent == [] and browsers.opened == []
+    with pytest.raises(RuntimeError, match="one of the browser's own pages"):
+        check_address(page, f"open {page}")  # naming it does not allow it
+    check_address("about:blank", None)
+    check_address("https://example.com/", None)
 
 
 @pytest.mark.parametrize("state, says", [("not asked", "wingman doctor --ask-automation"),

@@ -8,6 +8,7 @@ Every task works in one window, its **working window**. Two separate things deci
    in it comes from your words.
 
 Tests: `tests/test_where.py`, `test_asking_where.py`, `test_changes_ask_first.py`, `test_gate_held_keys.py`,
+`test_app_wide_commands.py`, `test_gate_gaps.py`,
 `test_windows_that_appear.py`, `test_question_count.py`, `test_acts_not_words.py`, `test_no_bypass.py`,
 `test_no_bypass_planted.py`, `test_cloud_pictures.py`.
 
@@ -47,7 +48,8 @@ Finder, Stickies, Mail and the browsers make a new window or document with cmd+n
 Notes, Messages, Calendar, Reminders, Music, Photos and other library apps have one main window, adopted and said
 ("Working in Notes' main window; it shows your notes."); Preview, Pages, Numbers, Keynote, VS Code, Sublime Text,
 BBEdit and Xcode cannot make one of their own (it says why and waits). Any other app: it asks once *"I haven't worked
-in Stocks before. Use its window?"* (remembered per app; a no ends the task plainly).
+in Stocks before. Use its window?"*, naming the window when the app has several (*"Use its window “Watchlist”?"*;
+remembered per app; a no ends the task plainly).
 
 ## The where-question
 
@@ -69,21 +71,38 @@ AXScrollToVisible) and waiting: every click (links and text fields included), ev
 keys, cmd+f/g/a/c included), held keys, menu items, choosing a value. Before the first change in a task to such a
 window it asks once:
 
-> I'm about to type into your open document in TextEdit. OK?
+> I'm about to type “Dear Sam,” into your open document in TextEdit. OK?
 
-The verb names the change ("press “Send” in", "save", "close", "paste into"; any other key "make changes in"); a
-button is named by its label, never its value; the window's title is added when the app has several windows. A yes
-covers that window for the rest of the task; in a browser, that window **and the tab in front**: another tab in
-front (when the answer arrives or at any later change) is asked about again. A **no** ends the task with one
-sentence: *"OK, I didn't change anything in your open document in TextEdit. You can ask me to do it in a new
+The verb names the change ("press “Send” in", "save", "close", "paste into", "type “…” into": the text to be typed,
+on one line, shortened to about 60 characters, never a password field's; any other key "make changes in"); a button
+is named by its label, never its value; the window's title is added when the app has several windows. A yes covers
+that window for the rest of the task; in a browser, that window **and the tab in front**: another tab in front (when
+the answer arrives or at any later change) is asked about again. When the tab in front cannot be told (no tab strip
+read, as in Arc, or none selected), no yes is kept: every change in that window asks again. A **no** ends the task
+with one sentence: *"OK, I didn't change anything in your open document in TextEdit. You can ask me to do it in a new
 document instead."* No answer in time ends it the same way (*"I didn't get an answer, …"*), without refusing the
-window. A no is refused at every layer (the gate and the guard) for the rest of the task.
+window. A no is refused at every layer (the gate and the guard) for the rest of the task, and a no or no answer
+**shuts the gate**: any action that still arrives (a queued Reactive decision, a script still running) is refused by
+the gate itself until a new task starts. With no task running the gate refuses every action; the one exception is a
+Reactive decision of a run with no task at all (`engine_frames._run_decision`, `st.hosted` false), which only tests
+drive (`tests/test_engine.py`, `tests/test_real_cursor_safety.py`): src runs the Reactive loop inside a task.
+
+**Commands that act on every window of the app** (one list: `yours.APP_WIDE_KEYS`, `APP_WIDE_MENU`): cmd+q,
+cmd+opt+w (Close All), cmd+h, cmd+opt+m (Minimize All), and menu items named Quit, Close All, Hide, Minimize All land
+on every window of the app, not only the one with the keyboard. They go unasked only when every window of the app is
+the task's own (made, appeared, pointed at, or confirmed; in a browser made, appeared or pointed at with no tab of
+his in it, since a yes covers one tab); otherwise one question naming the app: *"I'm about to quit TextEdit, which
+has windows of yours open. OK?"*; a window list that cannot be read asks too. cmd+opt+h and Hide Others, Log Out,
+Restart and Shut Down act on other apps too: always asked. cmd+shift+t (reopen a closed tab) always asks, and the tab
+it brings back is his. A yes to any of these is for that one action. This is the gate, so it holds under
+`--confirm never`.
 
 A window is **exempt** (changed without asking) only by an act, never by words (quotes and file names included):
 
 - the task made it: a window of the engine's own new-window step, except in Finder, Terminal, iTerm and Mail (their
   new windows show your files, your shell, or send as you); a sheet hanging from such a window; a later standard
-  window holding no document that its own action opened in an app where it already made one;
+  window holding no document that its own action opened in an app where it already made one. In a browser window it
+  made, a tab you opened there (or one that appeared since the last read), or one cmd+shift+t brought back, is yours;
 - you chose it answering Wingman's own question about it: a yes to "Use its window?" just now, or "use it" (only
   those exact words) about a window that opened that it can't be sure of;
 - "watch me", or a harness pin;
@@ -93,10 +112,15 @@ Anything else that appears is yours: a Save or Open panel or a sheet over your w
 settings panel), a document its action opened, anything in an app where the task made no window. Whatever cannot be told counts as yours: a role or content that cannot be read, no window number (then it
 asks every time), nothing settled yet.
 
-A key or menu item with no element is judged by the window that has the keyboard at the moment of acting; if that
-cannot be told it is yours. **Held keys** and a Reactive run's actions read which window has the keyboard (and its
-front tab) at most every 250 ms, and again after any decision (a yes, a no, its own new window): 2000 held keys over
-10 seconds make about 40 reads. If the focused window cannot be read, held keys go only into an exempt or confirmed
+A key, typing or a menu item with no element is judged by the window that has the keyboard at the moment of acting;
+if that cannot be told it is yours. **Held keys** (key_down, key_up, hold repeats), and only they, read which window
+has the keyboard (and its front tab) at most every 250 ms, and again after any decision (a yes, a no, its own new
+window): 2000 held keys over 10 seconds make 41 focus reads and 42 tab reads (with the fakes, about 8 µs per key for
+the whole runner). So for up to 250 ms after he clicks into another window of the same app, or switches tabs, held
+keys may still go to the window that had the keyboard at the last read, if that one was exempt or confirmed; nothing
+shorter is promised. Every other action, a Reactive run's clicks and keys included, reads afresh: 2000 Reactive
+clicks make 2002 tab reads (about 46 µs per click with the fakes; a real Accessibility read costs more and is not
+measured here). If the focused window cannot be read, held keys go only into an exempt or confirmed
 window that had the keyboard at the last read that could tell; otherwise *"I can't tell which window has the
 keyboard, so I'm not pressing keys there."*
 
@@ -106,6 +130,9 @@ press “Send” in Mail. OK?"*
 
 The one action let through unasked is the engine's own new-window command while nothing of yours is the target. A
 dry run says where it would ask.
+
+open_url opens http, https and about:blank; never a browser's own pages (chrome://, about:config, edge://, arc://,
+brave://, an extension's), which hold your passwords, history and settings (`browsers.check_address`).
 
 **No path around it**: every action of every model, skill, script, macro and demonstration replay goes through
 `ActionRunner.run`. `tests/test_no_bypass.py` reads all of `src/` and fails on any direct or aliased call to an
@@ -143,3 +170,12 @@ with that number (`MacDesktop.role`); which apps give their Save, Open, Get Info
 than `AXStandardWindow`; the front-to-back order of `MacDesktop.apps_in_front`; whether a 250 ms old focus answer is
 ever wrong for held keys in practice; the card's focus and arming behaviour; `wingman run`'s dialog and exit status
 from a real script.
+
+## Known limits
+
+- Settings or Get Info windows may qualify as "a standard window holding no document" its own action opened (made):
+  needs a real Mac to tell their subroles.
+- Scrolling a web page sent as arrow or page keys is a change (asked about); only the scroll action is not.
+- open_url may add its tab to his front browser window (the browser's most recent window).
+- The bench harness's confirm answers yes for any window, so a bench run never exercises a no.
+- Pictures of a Save sheet on a window the task made follow the made window's rule (no rule of their own).

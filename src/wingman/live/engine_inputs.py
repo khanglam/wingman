@@ -137,6 +137,7 @@ class Inputs:
             self._goal = text
             self._cloud_of = {}  # where each model runs is read again: a tag renamed meanwhile counts from now
             self.working.__init__()  # pinned when the task's target is announced (below)
+            self._gate_shut = False  # a no closed the gate for that task only (yours.py)
             self.unanswered = False
             self._use_it = None
             self.working.active = True

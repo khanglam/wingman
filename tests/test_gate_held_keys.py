@@ -3,7 +3,7 @@ Accessibility read per key: which window has the keyboard (and its front tab) is
 again after any decision; a focus that cannot be read lets held keys go only into an exempt window focused at the
 last read that could tell."""
 
-from test_working_window import Windows, run, session  # noqa: F401
+from test_working_window import TabRef, Windows, run, session  # noqa: F401
 from wingman.actions import Action
 from wingman.live.yours import FOCUS_TTL_S
 from wingman.perception import Observation
@@ -92,14 +92,31 @@ def test_a_typed_key_reads_the_focus_afresh(tmp_path):
     assert sess.desktop.calls.get("focused", 0) > before
 
 
-def test_a_reactive_runs_clicks_read_the_front_tab_at_most_every_quarter_second(tmp_path):
+def test_a_reactive_runs_clicks_read_the_front_tab_afresh_every_time(tmp_path):
+    """F4: only held keys take a cached answer; a Reactive run's click reads the tab in front each time (2000 clicks,
+    2000 reads), so a tab he switched to a moment ago is never clicked on a yes for another."""
     sess, app, asked = _reaction(tmp_path)
     sess.runner.reactive_lane(True)
     read = app.observe(False, 42, window=1)
     for _ in range(2000):
         sess.runner.run(Action("click", element=1), read)
         sess.clock.now += 0.005
-    assert len(asked) == 1 and sess.desktop.calls.get("tabs", 0) <= 2000 * 0.005 / FOCUS_TTL_S + 3
+    assert len(asked) == 1 and sess.desktop.calls.get("tabs", 0) >= 2000
+
+
+def test_a_reactive_click_200_ms_after_he_switched_tabs_asks(tmp_path):
+    """F4, the reviewer's r13 probe inverted: a yes with the Reaction tab in front; he switches to his Bank tab; a
+    Reactive click 200 ms later is asked about (no 250 ms old front tab)."""
+    sess, app, asked = _reaction(tmp_path)
+    app.wins[1]["tabs"].append(TabRef("Bank"))
+    sess.runner.reactive_lane(True)
+    read = app.observe(False, 42, window=1)
+    sess.runner.run(Action("click", element=1), read)
+    assert len(asked) == 1
+    app.wins[1]["selected"] = app.wins[1]["tabs"][-1]
+    sess.clock.now += 0.2
+    sess.runner.run(Action("click", element=1), read)
+    assert len(asked) == 2
 
 
 def test_a_window_he_clicks_into_gets_no_held_keys_once_the_quarter_second_is_over(tmp_path):

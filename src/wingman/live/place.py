@@ -13,7 +13,7 @@ from __future__ import annotations
 import os
 
 from wingman.live.where import FOLLOW_UP_S, Meant, app_in, app_named, meant, names  # noqa: F401
-from wingman.live.yours import MADE_BUT_HIS, YoursParts
+from wingman.live.yours import ALWAYS_ASK_KEYS, MADE_BUT_HIS, YoursParts, combo
 from wingman.perception import BROWSER_BUNDLES
 
 
@@ -458,8 +458,11 @@ class PlaceParts(YoursParts):
         focused = self._focused(pid)
         chose = []
         if how is None:  # not in the table (D6): no "New" command (it may make an item in his library); asked once
-            use = self._app_choice(bundle, app, "use_window", f"I haven't worked in {app} before. Use its window?",
-                                   chose)
+            title = next((w.title for w in windows if w.number == focused), "") if len(windows) > 1 else ""
+            # several windows: the one it would use, named (by its title; else "in front")
+            which = f" “{' '.join(title.split())[:60]}”" if title else (" in front" if len(windows) > 1 else "")
+            use = self._app_choice(bundle, app, "use_window", f"I haven't worked in {app} before. Use its window"
+                                   f"{which}?", chose)
             if not use and self.task_active:
                 self._end_task(f"💬 OK, I won't work in {whose(app)} window; nothing was changed.")
             if not use:
@@ -887,8 +890,12 @@ class PlaceParts(YoursParts):
             except Exception:  # noqa: BLE001
                 tabs = []
             had = before["tabs"][ww.number]
-            fresh = [(i, t.ref) for i, t in enumerate(tabs) if t.selected and not any(t.ref == r for r in had)]
-            if fresh and not self._his_input_since(before):
+            new = [(i, t.ref, t.selected) for i, t in enumerate(tabs) if not any(t.ref == r for r in had)]
+            fresh = [(i, ref) for i, ref, selected in new if selected]
+            reopened = action.kind == "key" and combo(action.keys) in ALWAYS_ASK_KEYS  # a closed tab of his, back
+            if reopened or (new and self._his_input_since(before)):
+                ww.his_tabs.extend((i, ref) for i, ref, _ in new)  # his, in a window the task made too
+            elif fresh:
                 ww.own_tab(*fresh[0])
 
     _appearing: tuple | None = None  # (the snapshot before the task's last action, its kind) while looked for

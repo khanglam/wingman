@@ -15,9 +15,11 @@ window of its own (place._run_own), sent while nothing of his is the target.
 
 from __future__ import annotations
 
+import re
+
 from wingman.actions import Action
 from wingman.perception import Element, Observation
-from wingman.safety import action_words, needs_confirmation
+from wingman.safety import action_words, keys_of, needs_confirmation
 
 # tools that hold nothing of his: changes in their standard windows are not asked about (by bundle id)
 EXEMPT_APPS = frozenset({"com.apple.calculator", "com.apple.Dictionary", "com.apple.Chess"})
@@ -27,11 +29,43 @@ MADE_BUT_HIS = frozenset({"com.apple.finder", "com.apple.Terminal", "com.googlec
 # what changes nothing: reading, scrolling, waiting (and actions that act in no window: the place rules cover them)
 NOT_CHANGES = frozenset({"scroll", "wait", "look", "read", "done", "ask_user", "open_app", "open_url"})
 KEY_KINDS = frozenset({"key", "key_down", "key_up", "hold"})
+KEYLESS_KINDS = KEY_KINDS | {"type"}  # with no element: they land in the window that has the keyboard
 HELD_KINDS = frozenset({"key_down", "key_up", "hold"})
+# The one list of commands that act on every window of the app, not only the one with the keyboard: what each does,
+# as words for the question. BEYOND: it acts on other apps or the whole Mac too, so it is always asked about.
+BEYOND = "beyond"
+APP_WIDE_KEYS = {frozenset({"cmd", "q"}): "quit", frozenset({"cmd", "opt", "w"}): "close every window of",
+                 frozenset({"cmd", "h"}): "hide every window of",
+                 frozenset({"cmd", "opt", "m"}): "minimize every window of",
+                 frozenset({"cmd", "opt", "h"}): BEYOND}
+APP_WIDE_MENU = re.compile(r"^(hide others|quit|close all|hide|minimize all|log out|restart|shut down)\b")
+MENU_WORDS = {"hide others": BEYOND, "quit": "quit", "close all": "close every window of",
+              "hide": "hide every window of", "minimize all": "minimize every window of", "log out": BEYOND,
+              "restart": BEYOND, "shut down": BEYOND}
+# keys that are a change wherever they land, asked about every time: reopening a closed tab brings back his tab
+ALWAYS_ASK_KEYS = {frozenset({"cmd", "shift", "t"}): "reopen a tab you closed in"}
 MENU_ROLES = {"AXMenuItem", "AXMenuBarItem", "AXMenuButton"}
 FOCUS_TTL_S = 0.25  # which window has the keyboard (and its front tab) is read again after this, or after a decision
 WHY_ASKED = "this window was open before I started, so it may hold your work"
 NO_KEY_WINDOW = "I can't tell which window has the keyboard, so I'm not pressing keys there"
+SHUT = "you said no (or did not answer) in this task, so I change nothing more until you ask for something new"
+NO_TASK = "no task is running, so I change nothing"
+
+
+def combo(keys: str | None) -> frozenset:
+    return frozenset(keys_of(keys).split("+"))
+
+
+def app_wide(action: Action, target: Element | None) -> str:
+    """What `action` does to every window of its app, as words for the question ("quit", "close every window of"),
+    BEYOND when it acts on other apps or the whole Mac too, or "" when it is not one of APP_WIDE_KEYS / APP_WIDE_MENU
+    (a key with no element, or a menu item by its label)."""
+    if action.kind in KEY_KINDS:  # a shortcut acts on the app whatever element it is aimed at
+        return APP_WIDE_KEYS.get(combo(action.keys), "")
+    if target is not None and target.role in MENU_ROLES and action.kind not in NOT_CHANGES:
+        m = APP_WIDE_MENU.match(" ".join((target.label or "").split()).lower())
+        return MENU_WORDS[m.group(1)] if m else ""
+    return ""
 
 
 def changes(action: Action, target: Element | None) -> str:
@@ -44,6 +78,8 @@ class YoursParts:
     """Engine methods for the gate on changes to his windows and pictures of them off the Mac."""
 
     _own_cmd = None  # place._run_own: the engine's own new-window command being run (the gate lets it through)
+    _gate_shut = False  # he said no, or a question went unanswered: nothing more acts until a new task starts
+    _bare_run = False  # a Reactive decision of a run with no task (engine_frames._run_decision; tests only)
 
     # --- pictures for models off the Mac (D7): one function for the text brain's pictures and the Reactive frames
 
@@ -142,16 +178,26 @@ class YoursParts:
             return last[1]
         return None
 
-    def _front_tab(self, pid: int | None, number, held: bool = False) -> object:
-        """The selected tab's element in browser window `number` (None: not a browser, or cannot be told)."""
+    def _front_of(self, pid: int | None, number, held: bool = False) -> tuple | None:
+        """(position, element) of the selected tab in browser window `number` (None: not a browser, or cannot be
+        told: no tab strip read, none selected, or a tab with no element)."""
         if not self._is_browser(pid) or not isinstance(number, int):
             return None
         tabs = self._now(("tabs", pid, number), lambda: self.desktop.tabs(pid, number), fresh=not held) or []
-        return next((t.ref for t in tabs if t.selected), None)
+        return next(((i, t.ref) for i, t in enumerate(tabs) if t.selected and t.ref is not None), None)
+
+    def _front_tab(self, pid: int | None, number, held: bool = False) -> object:
+        """The selected tab's element in browser window `number` (None: not a browser, or cannot be told)."""
+        front = self._front_of(pid, number, held)
+        return front[1] if front is not None else None
 
     def _yes_key(self, pid: int | None, number, held: bool = False) -> object:
-        """What a yes covers: the window; in a browser the window and the tab in front (A4)."""
-        return (number, self._front_tab(pid, number, held)) if self._is_browser(pid) else number
+        """What a yes covers: the window; in a browser the window and the tab in front (A4). None in a browser whose
+        tab in front cannot be told: no yes is kept for it, so every change there asks."""
+        if not self._is_browser(pid):
+            return number
+        tab = self._front_tab(pid, number, held)
+        return (number, tab) if tab is not None else None
 
     def _standard(self, pid: int, number) -> bool:
         """A standard window (not a sheet, dialog or panel); cannot be told: not."""
@@ -162,27 +208,56 @@ class YoursParts:
         """Changes in window `number` of app `pid` go unasked: the task made it, he pointed at it by an act, he said
         yes to it (in a browser: with this tab in front), or it is a standard window of an exempt tool."""
         ww = self.working
-        if number in ww.made or number in ww.appeared or number in ww.pointed:
+        if number in ww.made and not self._his_tab_in_made(pid, number, held):
             return True
-        if self._yes_key(pid, number, held) in ww.confirmed:
+        if number in ww.appeared or number in ww.pointed:
+            return True
+        key = self._yes_key(pid, number, held)
+        if key is not None and key in ww.confirmed:
             return True
         if self.desktop is None:
             return False
         return self._bundle(pid) in EXEMPT_APPS and self._standard(pid, number)
 
+    def _his_tab_in_made(self, pid: int | None, number, held: bool = False) -> bool:
+        """In a browser window the task made and works in, the tab in front is his: one he opened there or that its
+        cmd+shift+t brought back (his_tabs), or one neither his nor the task's once the task's tabs are known (it
+        appeared since the last read). A tab that cannot be told leaves the window the task's."""
+        ww = self.working
+        if number != ww.number or not self._is_browser(pid):
+            return False
+        front = self._front_of(pid, number, held)
+        if front is None:
+            return False
+        if ww.is_his_tab(*front):
+            return True
+        known = bool(ww.task_tabs) or ww.task_tab is not None
+        return known and not ww.is_task_tab(*front)
+
+    def _wholly_exempt(self, pid: int | None, number) -> bool:
+        """Window `number` may be changed as a whole (an app-wide command): exempt, and in a browser, not by a yes
+        (a yes covers one tab) and with no tab of his in it."""
+        ww = self.working
+        if not self._is_browser(pid):
+            return self._exempt(pid, number)
+        if number not in ww.made and number not in ww.appeared and number not in ww.pointed:
+            return False
+        return number != ww.number or ww.his_tabs == []
+
     # --- the gate
 
     def _fast(self, action: Action) -> bool:
-        """Held keys, and every action of a Reactive run: at a game's rate, so read at most every FOCUS_TTL_S."""
-        return action.kind in HELD_KINDS or bool(getattr(self.runner, "_reactive", False))
+        """Held keys (key_down, key_up, hold repeats): at a game's rate, so read at most every FOCUS_TTL_S. Every
+        other action (a Reactive run's clicks and keys too) reads afresh."""
+        return action.kind in HELD_KINDS
 
     def _landing(self, action: Action, target: Element | None, obs: Observation, pid: int | None):
-        """The window `action` lands in: for a key with no element or a menu item, the window with the keyboard at
-        the moment of acting (A3); else the window that was read. None: cannot be told."""
+        """The window `action` lands in: for a key or typing with no element, or a menu item, the window with the
+        keyboard at the moment of acting (A3); else the window that was read. None: cannot be told."""
         ww = self.working
         if self.desktop is None:
             return ("app", pid) if pid is not None else None  # no window list at all (fakes): the app's one window
-        if (action.kind in KEY_KINDS and (target is None or target.ref is None)) or (
+        if (action.kind in KEYLESS_KINDS and (target is None or target.ref is None)) or (
                 target is not None and target.role in MENU_ROLES):
             return self._key_window(pid, held=self._fast(action))
         if ww.withheld and pid == ww.pid:
@@ -200,12 +275,35 @@ class YoursParts:
             return "", None, None
         ww = self.working
         pid = obs.pid if obs.pid is not None else self.target_pid
+        if action.kind in KEY_KINDS and (always := ALWAYS_ASK_KEYS.get(combo(action.keys))):
+            return f"I'm about to {always} {self._app_of(pid, obs)}. OK?", pid, None
+        if wide := app_wide(action, target):
+            return self._wide_question(wide, pid, obs)
         number = self._landing(action, target, obs, pid)
         if number is not None and number in ww.refused:
             return "refused", pid, number
         if number is not None and self._exempt(pid, number, held=self._fast(action)):
             return "", pid, number
         return f"I'm about to {verb} your open {self._what(pid, number)} in {self._app_of(pid, obs)}. OK?", pid, number
+
+    def _wide_question(self, wide: str, pid: int | None, obs: Observation) -> tuple[str, int | None, object]:
+        """An app-wide command lands on every window of the app: unasked only when every one is the task's own (or
+        exempt as a whole); a window list that cannot be read, or a command that acts beyond the app, asks."""
+        ww, app = self.working, self._app_of(pid, obs)
+        if wide == BEYOND:
+            return (f"I'm about to do something that acts on your other apps too, from {app}, and they may hold your "
+                    "work. OK?"), pid, None
+        try:
+            numbers = [w.number for w in self.desktop.windows(pid)] if pid is not None else []
+        except Exception:  # noqa: BLE001 - cannot be told: asked
+            numbers = []
+        if any(n in ww.refused for n in numbers):
+            return "refused", pid, None
+        if numbers and all(self._wholly_exempt(pid, n) for n in numbers):
+            return "", pid, None
+        if not numbers:
+            return f"I'm about to {wide} {app}, and I can't tell which of its windows are yours. OK?", pid, None
+        return f"I'm about to {wide} {app}, which has windows of yours open. OK?", pid, None
 
     def _what(self, pid: int | None, number) -> str:
         """"page", "document" or "window" (told by what it has, never by reading it), with its title when the app has
@@ -236,8 +334,10 @@ class YoursParts:
         """"" when `action` may go; else why not. Asks once per window of his (see the module's docstring); a no ends
         the task with one plain sentence. When the risky-label confirmation would ask about the same action, this
         one card answers both (runner.gate_asked)."""
+        if self._gate_shut:
+            return SHUT
         if not self.task_active:
-            return ""
+            return "" if self._bare_run else NO_TASK
         question, pid, number = self._gate_question(action, target, obs)
         if not question:
             return ""
@@ -251,11 +351,12 @@ class YoursParts:
         self._forget_now()
         if answer and self.task_active:
             self.runner.gate_asked = True
-            if number is not None:
-                ww.confirmed.add((number, asked_tab) if self._is_browser(pid) else number)
+            if number is not None and not (self._is_browser(pid) and asked_tab is None):
+                ww.confirmed.add((number, asked_tab) if self._is_browser(pid) else number)  # a tab not told: none
             if self._front_tab(pid, number) != asked_tab:
                 return "the tab in front changed while I asked; I'll ask about that tab before changing anything there"
             return ""
+        self._gate_shut = True  # the gate itself refuses what comes after (a queued decision, a running script)
         self.record_event({"event": "refused", "action": action.describe(),
                            "why": "he said no to changing it" if answer is not None else "no answer"})
         if number is not None and answer is not None:

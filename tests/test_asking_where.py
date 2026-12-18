@@ -121,7 +121,7 @@ def test_a_request_that_creates_nothing_reads_the_window_in_front_and_asks_befor
         [{"action": "type", "element": 1, "text": "x"}], DONE])
     run(sess, "make the title bold")
     assert (sess.working.pid, sess.working.number) == (9, 1)
-    assert asked == ["I'm about to type into your open document in TextEdit. OK?"]
+    assert asked == ["I'm about to type “x” into your open document in TextEdit. OK?"]
 
 
 # ---------------------------------------------------------------- the terminal Wingman runs in
@@ -208,5 +208,5 @@ def test_copy_from_one_app_into_another_starts_in_the_sources_window_and_moves_t
     run(sess, "copy the address from Safari and paste it in Notes")
     assert ("key", None, "cmd+n") not in safari.log and 2 in safari.reads and textedit.reads == []
     assert "123 Main St" in brain.calls[0]["prompt"]
-    assert ("type", "", "123 Main St") in notes.log and asked == ["I'm about to type into your open document in "
+    assert ("type", "", "123 Main St") in notes.log and asked == ["I'm about to type “123 Main St” into your open document in "
                                                                   "Notes. OK?"]

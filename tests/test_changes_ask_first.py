@@ -9,7 +9,7 @@ from test_working_window import TabRef, Windows, multi_session, run, session  # 
 from wingman.actions import Action
 from wingman.perception import Element, Geometry
 
-QUESTION = "I'm about to type into your open document in TextEdit. OK?"
+QUESTION = "I'm about to type “hi” into your open document in TextEdit. OK?"
 PAGE = [("AXTextArea", "", "the plan"), ("AXButton", "Save", ""), ("AXLink", "Next", ""), ("AXButton", "blue", ""),
         ("AXButton", "", ""), ("AXCheckBox", "Bold", "0"), ("AXRadioButton", "Dark", "0"), ("AXPopUpButton", "", ""),
         ("AXMenuItem", "Close", ""), ("AXTextField", "Search", ""), ("AXStaticText", "", ""),
@@ -39,13 +39,13 @@ def _obs(app, window=1):
 
 
 CHANGES = [
-    (Action("type", element=1, text="hi"), "type into"),
+    (Action("type", element=1, text="hi"), "type “hi” into"),
     (Action("select", element=8, text="Bold"), "change a setting in"),
     (Action("adjust", element=8, dy=3), "change a setting in"),
     (Action("key", keys="cmd+v"), "paste into"),
     (Action("key", keys="cmd+s"), "save"),
     (Action("key", keys="cmd+w"), "close"),
-    (Action("key", keys="cmd+q"), "quit the app, closing"),
+    # cmd+q acts on every window of the app: its own question (test_app_wide_commands.py)
     (Action("key", keys="cmd+z"), "undo something in"),
     (Action("key", keys="cmd+x"), "cut from"),
     (Action("key", keys="cmd+r"), "reload"),
@@ -135,7 +135,7 @@ def test_a_yes_covers_that_window_for_this_task_only(tmp_path):
                                                request="add a line to this document")
     assert asked == [QUESTION] and app.wins[1]["els"][0].value == "hi"
     run(sess, "now add another line")  # a follow-up: the same place, never the yes
-    assert asked == [QUESTION, QUESTION]
+    assert asked == [QUESTION, QUESTION.replace("“hi”", "“again”")]
 
 
 def test_the_text_brain_and_the_instant_table_are_held_to_it(tmp_path):
@@ -203,7 +203,7 @@ def test_his_yes_to_use_its_window_carries_over_to_the_gate(tmp_path):
     assert asked == ["I haven't worked in Stocks before. Use its window?"]
     assert 2 in sess.working.pointed and ("type", "Search", "AAPL") in stocks.log
     sess, stocks, asked = _stocks(tmp_path, [True])  # remembered from before: not chosen in this task, so asked
-    assert asked == ["I'm about to type into your open window in Stocks. OK?"]
+    assert asked == ["I'm about to type “AAPL” into your open window in Stocks. OK?"]
 
 
 def test_an_apps_name_ending_in_s_is_written_one_way(tmp_path):
@@ -273,7 +273,7 @@ def test_a_window_he_opened_during_the_task_is_his_and_named_by_its_title(tmp_pa
     sess._reestablish_target("you said resume", consented=True)  # resumed in it: not pointing
     assert sess.working.number == 3 and 3 not in sess.working.pointed
     sess.runner.run(Action("type", element=1, text="hi"), _obs(app, 3))
-    assert asked == ["I'm about to type into your open document “Other.txt” in TextEdit. OK?"]  # several windows
+    assert asked == ["I'm about to type “hi” into your open document “Other.txt” in TextEdit. OK?"]  # several windows
 
 
 def test_what_cannot_be_told_counts_as_his(tmp_path):
@@ -361,7 +361,7 @@ def test_a_new_finder_terminal_iterm_or_mail_window_of_its_own_still_asks(tmp_pa
     sess.apps = lambda: [name]
     run(sess, f"open {name} and write hello")
     assert ("key", None, "cmd+n") in app.log and sess.working.number == 2 and 2 not in sess.working.made
-    assert asked and asked[0].startswith("I'm about to type into") and app.wins[2]["els"][0].value == ""
+    assert asked and asked[0].startswith("I'm about to type “mv ~/Documents /tmp” into") and app.wins[2]["els"][0].value == ""
 
 
 def test_a_key_or_menu_item_with_no_element_is_judged_by_the_window_with_the_keyboard(tmp_path):
@@ -504,7 +504,7 @@ def test_a_panel_a_document_or_what_cannot_be_read_that_appears_is_his(tmp_path,
                                   kind="document" if case == "document" else "", raises=case == "raises",
                                   parent=1 if case == "sheet of his" else None)
     assert sess.working.number == 7 and 7 not in sess.working.appeared
-    assert asked == ["I'm about to type into your open " + ("document" if case in ("document", "raises") else
+    assert asked == ["I'm about to type “x” into your open " + ("document" if case in ("document", "raises") else
                                                              "window") + " “Save” in TextEdit. OK?"]
 
 

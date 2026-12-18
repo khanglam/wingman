@@ -180,7 +180,7 @@ def test_a_save_panel_its_own_click_opens_over_his_window_is_worked_in_but_his(t
     sess.pin_target = 9  # his draft is pointed at by the harness: only the dialog's own status is in question
     run(sess, "save this document")
     assert sess.working.number == 7 and 7 not in sess.working.appeared
-    assert asked == ["I'm about to type into your open window “Save” in TextEdit. OK?"]
+    assert asked == ["I'm about to type “my name” into your open window “Save” in TextEdit. OK?"]
     assert app.wins[7]["els"][0].value == "my name"
 
 
@@ -293,4 +293,4 @@ def test_a_document_its_own_action_opens_is_worked_in_but_asked_about(tmp_path):
     sess.pin_target = 9
     run(sess, "open my file")
     assert 7 not in sess.working.appeared and app.wins[7]["els"][0].value == "his taxes"
-    assert asked == ["I'm about to type into your open document “Taxes 2026.rtf” in TextEdit. OK?"]
+    assert asked == ["I'm about to type “x” into your open document “Taxes 2026.rtf” in TextEdit. OK?"]

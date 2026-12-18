@@ -16,7 +16,7 @@ from wingman.perception import Element
 RISKY_LABEL = re.compile(
     r"\b(send|delete|remove|erase|discard|trash|pay|purchase|buy|order|checkout|check out|submit|transfer|"
     r"publish|post|tweet|reply all|sign|agree|accept|confirm|approve|unsubscribe|uninstall|format|"
-    r"empty trash|wipe|factory reset|reset password|revoke|merge|deploy|book|reserve)\b",
+    r"empty trash|wipe|factory reset|reset password|revoke|merge|deploy|book|reserve|replace|overwrite)\b",
     re.IGNORECASE,
 )
 RISKY_KEYS = {"cmd+delete", "cmd+backspace", "cmd+shift+delete", "cmd+shift+backspace", "cmd+alt+shift+delete",
@@ -83,11 +83,18 @@ def keys_of(keys: str | None) -> str:
     return k
 
 
+def typed_words(text: str) -> str:
+    """The text an action types, for a question: on one line, quoted, shortened to about 60 characters."""
+    one = " ".join(text.split())
+    return f"“{one[:59] + '…' if len(one) > 60 else one}”"
+
+
 def action_words(action: Action, target: Element | None) -> str:
     """What `action` does, in plain words ending where its place goes: "press “Send” in", "type into", "save"."""
     kind = action.kind
-    if kind == "type":
-        return "type into"
+    if kind == "type":  # what it types, so he knows what he says yes to (never what a password field gets)
+        return f"type {typed_words(action.text)} into" if action.text and not (target and target.masked) else \
+            "type into"
     if kind in ("select", "adjust"):
         return "change a setting in"
     if kind in ("key", "key_down", "key_up", "hold"):
