@@ -39,7 +39,6 @@ from wingman.lessons import explicit_lesson
 from wingman.live import instant
 
 KINDS = ("act", "answer", "about_agent", "teach", "control")
-ATTRIBUTES = ("timed", "ongoing", "wait")
 
 # The decision prompt (research prompt_v4). Its reply examples never show a key set to false ("timed": false): the
 # model copies what the examples show, so an attribute is a key present only when it is true.
@@ -55,7 +54,6 @@ For act, add only the keys that apply:
 "timed": true: the screen must be answered within a second, faster than looking allows (a reaction test, whack-a-mole, catching falling things, an arcade game), or they ask for a script or automation. Turn-based games and forms are not timed.
 "ongoing": true: no finish line: it goes on until they stop it or for a stretch of time ("grind until I stop you", "farm gold for 30 minutes", "keep doing this and get better at it"). Leave it out when something ends it: a win, a score, a count, a timer ("keep playing until you win", "farm 3 tomatoes and stop", "until you score under 200 ms").
 "wait": true: they want to be told, or have something done, when something happens later."""
-PROMPT_BUDGET = 2500  # chars of SYSTEM: the measured prompt is 2,328; a change that grows it past this is re-measured
 LAST_ACTIONS = 4  # of the running task's actions, shown to the model
 
 
@@ -131,7 +129,7 @@ class Decision:
     reason for the call, or that nothing called for one). called: the model was asked; seconds: how long it took.
     control: "stop" | "pause" | "resume" for a control word. noop: an acknowledgement during a task, nothing to do.
     lesson: for "remember ...", the lesson as said. shown: "watch me" (a demonstration starts). wait: the result
-    says so; acting on it is not supported yet. handed_back: the step brain gave the message back (hand_back)."""
+    says so; acting on it is not supported yet."""
 
     kind: str
     timed: bool = False
@@ -145,7 +143,6 @@ class Decision:
     lesson: str = ""
     shown: bool = False
     raw: str = ""
-    handed_back: bool = False
 
 
 def _starts_demonstration(text: str) -> bool:
@@ -253,38 +250,3 @@ def decide(text: str, client=None, task: str = "", previous: str = "", last: Ite
     reply = client.complete(SYSTEM, user_text(text, task, previous, last))
     return replace(parse(reply, text), why=why, called=True, seconds=round(time.perf_counter() - started, 3))
 
-
-# ---------------------------------------------------------------------------------------------------- hand back
-# The step brain may still be handed a question about the assistant or a teach request as a task (a missed gate, a
-# model slip). Its first reply can say so with a "hand_back" key, {"hand_back": "about_agent"} or "teach", and the
-# message is decided again as that kind, before anything was done.
-
-HAND_BACK_KINDS = ("about_agent", "teach")
-HAND_BACK_LINE = ('If what the user said is a question about you (what you are doing, why, whether you are stuck) or '
-                  'teaches you how things are done rather than asks for them, reply only {"hand_back": "about_agent"} '
-                  'or {"hand_back": "teach"}.')
-
-
-def hand_back_kind(reply) -> str:
-    """The kind a step brain's reply hands the message back as ("about_agent" | "teach"), or "" for none. reply: the
-    reply's text or its parsed JSON object."""
-    if isinstance(reply, str):
-        try:
-            reply = _extract_json(re.sub(r"<think>.*?</think>", "", reply, flags=re.S))
-        except ActionParseError:
-            return ""
-    if not isinstance(reply, dict):
-        return ""
-    kind = str(reply.get("hand_back") or "").strip().lower().replace("-", "_").replace(" ", "_")
-    return kind if kind in HAND_BACK_KINDS else ""
-
-
-def hand_back(decision: Decision, kind: str) -> Decision:
-    """The decision redone as `kind` ("about_agent" or "teach"), with act's attributes dropped. Only an act can be
-    handed back: anything else was not given to the step brain as a task."""
-    if kind not in HAND_BACK_KINDS:
-        raise ValueError(f"cannot hand back as {kind!r}; one of {HAND_BACK_KINDS}")
-    if decision.kind != "act":
-        raise ValueError(f"only an act is handed back, not {decision.kind!r}")
-    return Decision(kind, why=f"handed back by the step brain ({decision.why})", called=decision.called,
-                    seconds=decision.seconds, raw=decision.raw, handed_back=True)

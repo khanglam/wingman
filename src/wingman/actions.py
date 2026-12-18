@@ -38,7 +38,7 @@ class Action:
     risky: bool = False
     button: str = "left"  # click_at
     count: int = 1        # click_at: 2 = double click
-    append: bool = False  # type: add to the field's text instead of replacing it
+    append: bool = False  # for type: add to the field's text instead of replacing it
     label: str = ""       # the target's text as the model read it: checked against the element number
 
     @property
