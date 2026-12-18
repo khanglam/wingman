@@ -36,6 +36,8 @@ Stage 2, the S1 review items:
 - [ ] Models closed after a task
 - [ ] Back off and stop a failing model
 - [ ] Cost per task; tighter cap accounting
+- [ ] Spend caps as a safeguard over every hosted call (Reactive, Planner, helper, advisor): the hourly cap, plus a
+      total cap per day (default $10, a setting); pause with one plain line at either; shown in the panel
 - [ ] Per-model instruction wording (checked on the real model, numbers recorded)
 - [ ] `runner.stop` and `runner.notice` wired, so a human-verification refusal ends the task
 
@@ -115,6 +117,8 @@ Results in `eval/results/<date>-uat/`; each failure becomes a bug below with its
       a wrong lesson gets corrected; something Khang told it once is applied in a later session; a lesson from one
       task helps a similar task on the same site
 - [ ] Model table: each scenario per Planner and Reactive Model candidate (local and hosted); passes of 3, time, cost
+- [ ] Per role, the cheapest model that passes: local first; a paid model only where local fails the scenario or
+      loses a lot; cost per hour stated beside the gain
 - [ ] Round 1 after S2 stage 1
 - [ ] Round 2 after S2 stages 2 and 3 and the panel
 - [ ] Round 3 after S3
