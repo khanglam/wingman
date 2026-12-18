@@ -154,6 +154,9 @@ class HeadlessAgent:
         self.session.run_log = RunLog(keep / "run.jsonl")
         try:
             result = self._run(request, timeout, app)
+        except HeadlessError as e:  # said in the kept folder too, so it is not left empty
+            self.log(f"⚠️  {e}")
+            raise
         finally:
             self.session.run_log, self._kept, self.session.pinned_log = previous_log, None, pinned
         _write_attempts(keep)

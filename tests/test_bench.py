@@ -389,6 +389,7 @@ def test_applescript_takes_values_as_arguments_and_checks_every_tab():
     # Chrome's own terms ("mode" is a window property) must not be used as variable names inside the tell block
     assert "set mode " not in t and "matchMode" in t
     assert "make new window" in chrome.OPEN_WINDOW and "set URL of active tab of w to item 1 of argv" in chrome.OPEN_WINDOW
+    assert "\nactivate\n" in chrome.OPEN_WINDOW  # the harness waits for Chrome in front: a new window alone is not
 
 
 def test_open_uses_the_running_chrome_and_falls_back_to_open_a():

@@ -3,7 +3,9 @@
 `open -na "Google Chrome"` starts a second Chrome process that hands over to the running one and makes Chrome
 offer "Restore pages?"; an agent once clicked that bubble. So a running Chrome is told over AppleScript to make a
 new window with the URL, which also gives the window and tab ids; `open -a` is only used when Chrome is not
-running. Closing matched only the active tab of each window before, and a page stayed open for half an hour and
+running. Making a window does not bring Chrome to the front, and the harness waits for Chrome in front (a run
+from Terminal ended after 10 s with nothing sent), so the script also activates Chrome, as native tasks activate
+their app. Closing matched only the active tab of each window before, and a page stayed open for half an hour and
 blocked other desktop tests. Now every tab of every window is checked by URL (and the tab opened for the run by
 id, in case the page navigated away), only that tab is closed (its window only when it was the window's only
 tab), and a count afterwards confirms none is left.
@@ -24,6 +26,7 @@ OPEN_WINDOW = f"""on run argv
 tell application id "{BUNDLE_ID}"
 set w to make new window
 set URL of active tab of w to item 1 of argv
+activate
 return (id of w as text) & " " & (id of active tab of w as text)
 end tell
 end run"""
