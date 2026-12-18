@@ -61,7 +61,7 @@ path unless a line says otherwise.
     cursor/keyboard anyway"). For 3 s after, his input pauses the task. This needs the watcher (above). It is the
     owner's rule to change.
 - **The task's window is the working window.** Which window a task works in is decided once, by the rules in
-  `docs/working-window.md` (R1-R7: the window he points at or names, else a place of its own, a window the task's own
+  `docs/working-window.md` (D1-D8: the window he points at or names, else a place of its own, a window the task's own
   action opened while it is open, and back). The window every real click, key and wheel step must reach is that
   window's number, never the window found at the point nor the app's focused window: `Engine._sync_task_window` sets
   it on the driver whenever the working window is pinned or moves, and clears it at the end of the task. While no
@@ -140,13 +140,13 @@ path unless a line says otherwise.
   counted against the run it answered (its record names that run), never against the run or request now going.
 - **Reactive keys go only to the watched window and the page it showed.** The focused window must have the watched
   window's number (the working window's, pinned for the run, so a same-titled window brought forward never becomes
-  it), one of his tabs must not be selected there (by identity, as in `docs/working-window.md` R5, a same-titled tab
+  it), one of his tabs must not be selected there (by identity, as in `docs/working-window.md` D5, a same-titled tab
   too), and its title must be the title pinned for the run, less the app's name at its end and an unread counter in
   parentheses or brackets ("(3) Inbox", "[12]", "(99+)"). Anything else that differs is another page ("Game 1" and
   "Game 2", "Score 12" and "Score 13", a mark like "●"), in any script: the keys stop, with one line, and the run
   pauses; "resume" re-establishes and announces the target, and the next run pins its title. A title that cannot be
   read, or is empty, gets no key and pauses too. Without a window number, the title alone decides, said once per run.
-  An unknown window gets no key. This title rule is stricter than R5 on purpose: the task's own tab navigating to
+  An unknown window gets no key. This title rule is stricter than D5 on purpose: the task's own tab navigating to
   another page pauses the Reactive keys (a key at reaction rate into a page the model was not shown), where the text
   brain may carry on there.
 - **Only the task's key is pressed.** That is the configured key (`reactive_key`); with none configured, the key
