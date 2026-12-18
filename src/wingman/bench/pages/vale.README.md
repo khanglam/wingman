@@ -75,6 +75,7 @@ Only kills made while a quest is active count toward it.
 | `speed` | Simulation speed multiplier, 0.1 to 20 (default 1). Game time (`t` in events) is independent of it. |
 | `start` | Preset state (the `start` event carries the preset, its map and level): `village` (default), `meadow`, `ledges` (level 3), `boss` (Cinder Hollow, level 5, 6 red and 3 blue tonics), `lowhp` (meadow, 12/50 HP, a Snapbeetle walking toward you), `quest2` (level 3 at the Ledges, quest 1 done, quest 2 active). |
 | `hud` | `min`: bars and numbers only (no map name, quest tracker or key hints). |
+| `keys` | `0` hides the key display (on by default, top left: keys held now, lit, and the last 8 presses with hold time). Every keydown/keyup is also reported as a `key` event `{key, action, t, wall_ms, held_ms}`; `score_vale` keeps `keys_total`, `keys_by_key` and `key_log` (last 2,000 events). |
 | `run`, `task` | Set by the harness for reports. |
 
 The simulation runs at a fixed 60 steps per game second. The page advances it from both requestAnimationFrame and

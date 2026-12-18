@@ -213,6 +213,7 @@ def score_vale(reports: Reports) -> Score:
     maps reached, quest 2. A reload starts a new game (game time restarts at 0): the run is judged on the first
     game that handed in quest 1, else the last one started; "games" counts them."""
     games = split_games(reports)
+    all_reports = reports
     reports = next((g for g in games if _quest_done(g, 1)), games[-1] if games else [])
     starts = of_type(reports, "start")
     first = starts[0] if starts else {}
@@ -238,8 +239,22 @@ def score_vale(reports: Reports) -> Score:
         "hits_taken": len(of_type(reports, "hit")), "potions_red": len(reds), "potion_hp_fractions": fractions,
         "drank_below_30_share": round(sum(1 for f in fractions if f < 0.3) / len(fractions), 3) if fractions else None,
         "level": max(levels, default=1), "maps_reached": [m for m in VALE_MAPS if m in reached],
-        "reached_boss": "hollow" in reached, "games": len(games),
+        "reached_boss": "hollow" in reached, "games": len(games), **key_metrics(all_reports),
     }}
+
+
+KEY_LOG_CAP = 2000
+
+
+def key_metrics(reports: Reports) -> dict:
+    """The keys the page received ("key" reports, across every game of the run): presses per key and the last
+    KEY_LOG_CAP down/up events, each {key, action, t (game ms), wall_ms, held_ms on "up"}."""
+    log = [{k: p.get(k) for k in ("key", "action", "t", "wall_ms", "held_ms") if k in p} for p in payloads(reports, "key")]
+    by_key: dict[str, int] = {}
+    for e in log:
+        if e.get("action") == "down":
+            by_key[str(e.get("key"))] = by_key.get(str(e.get("key")), 0) + 1
+    return {"keys_total": sum(by_key.values()), "keys_by_key": by_key, "key_log": log[-KEY_LOG_CAP:]}
 
 
 @dataclass(frozen=True)

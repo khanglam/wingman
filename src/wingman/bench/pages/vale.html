@@ -9,7 +9,10 @@ Keys: arrows move / climb, Space jump (Down+Space drops through a platform), A a
 Q red tonic, W blue tonic, E talk / use portal, 1-2 choose in a dialog. Any key leaves the title screen.
 
 Params: seed (default 1), speed (simulation speed, default 1), start (village | meadow | ledges | boss | lowhp |
-quest2), hud (min: bars and numbers only), run, task.
+quest2), hud (min: bars and numbers only), keys (0: hide the key display), run, task.
+Key display (top left, under the map name): the keys held now, lit, and the last 8 presses with how long each was
+held. Every keydown / keyup is also reported as a "key" event {key, action, t, wall_ms, held_ms on "up"}; the
+display and the key log never touch the simulation.
 Ground truth, never drawn: window.__truth() (state), window.__events(since) (event log). Every event is also
 reported to the task server: ready, start, map, talk, quest_accept, quest_ready, quest_complete, kill, hit,
 potion, level, death, respawn, buy, telegraph, and tick every 10 s.
@@ -33,6 +36,7 @@ html, body { margin: 0; height: 100%; background: #0b0d12; overflow: hidden; }
   const V = Vale, LW = V.W, LH = V.H, G = V.GROUND;
   const speed = Math.min(20, Math.max(0.1, Bench.num("speed", 1)));
   const hudMin = Bench.str("hud", "") === "min";
+  const showKeys = Bench.str("keys", "1") !== "0";
   const state = V.create(Bench.makeRng(Bench.str("seed", "1")), { start: Bench.str("start", "village") });
   const canvas = document.getElementById("game"), ctx = canvas.getContext("2d");
   const FONT = '"Trebuchet MS", Verdana, sans-serif';
@@ -68,6 +72,46 @@ html, body { margin: 0; height: 100%; background: #0b0d12; overflow: hidden; }
   });
   window.addEventListener("keyup", (e) => { const k = CODES[e.code]; if (k) { e.preventDefault(); held[k] = false; } });
   window.addEventListener("blur", () => { for (const k in held) held[k] = false; });
+
+  // --- key log and display (observation only: reads state.frame for the time, never changes the game) ---
+  const KEY_LABELS = { ArrowLeft: "←", ArrowRight: "→", ArrowUp: "↑", ArrowDown: "↓", Space: "Space" };
+  const keyLabel = (e) => KEY_LABELS[e.code] || (/^(Key|Digit|Numpad)./.test(e.code) ? e.code.replace(/^(Key|Digit|Numpad)/, "") : e.code || e.key);
+  const keyDown = {}, recentKeys = [];  // code -> {label, t, wall}; last presses {label, held_ms}
+  const simMs = () => Math.round(state.frame * 1000 / V.FPS);
+  window.__keys = () => recentKeys.map((k) => Object.assign({}, k));
+  window.addEventListener("keydown", (e) => {
+    if (e.repeat || keyDown[e.code]) return;
+    const k = { label: keyLabel(e), t: simMs(), wall: Date.now(), held_ms: null };
+    keyDown[e.code] = k; recentKeys.push(k); if (recentKeys.length > 8) recentKeys.shift();
+    Bench.report("key", { key: k.label, code: e.code, action: "down", t: k.t, wall_ms: k.wall });
+  });
+  window.addEventListener("keyup", (e) => {
+    const k = keyDown[e.code], wall = Date.now();
+    delete keyDown[e.code];
+    if (k) k.held_ms = wall - k.wall;
+    Bench.report("key", { key: k ? k.label : keyLabel(e), code: e.code, action: "up", t: simMs(), wall_ms: wall,
+                          held_ms: k ? k.held_ms : null });
+  });
+  window.addEventListener("blur", () => { for (const c in keyDown) { keyDown[c].held_ms = Date.now() - keyDown[c].wall; delete keyDown[c]; } });
+
+  function drawKeys() {
+    if (!showKeys) return;
+    const x = 10, y = 34, w = 150, h = 52 + recentKeys.length * 16;
+    rr(x, y, w, h, 6); ctx.fillStyle = "rgba(10,12,20,0.55)"; ctx.fill();
+    const cells = [["←", "ArrowLeft"], ["→", "ArrowRight"], ["↑", "ArrowUp"], ["↓", "ArrowDown"], ["Spc", "Space"],
+                   ["A", "KeyA"], ["S", "KeyS"], ["Q", "KeyQ"], ["W", "KeyW"], ["E", "KeyE"]];
+    cells.forEach(([label, code], i) => {
+      const cx = x + 6 + (i % 5) * 28, cy = y + 6 + Math.floor(i / 5) * 20;
+      rr(cx, cy, 25, 17, 3); ctx.fillStyle = keyDown[code] ? "#ffd84a" : "rgba(255,255,255,0.12)"; ctx.fill();
+      text(label, cx + 12.5, cy + 9, 11, keyDown[code] ? "#151822" : "#8f98ad", "center");
+    });
+    const now = Date.now();
+    recentKeys.slice().reverse().forEach((k, i) => {
+      const ms = k.held_ms == null ? now - k.wall : k.held_ms;
+      const dur = ms >= 150 ? ` ${(ms / 1000).toFixed(2)}s` : "";
+      text(k.label + dur + (k.held_ms == null ? " …" : ""), x + 8, y + 56 + i * 16, 13, i === 0 ? "#ffffff" : "#b8c0d4", "left", false);
+    });
+  }
   canvas.addEventListener("mousedown", () => canvas.focus());
 
   function report(events) {
@@ -410,6 +454,7 @@ html, body { margin: 0; height: 100%; background: #0b0d12; overflow: hidden; }
     if (!state.dead) drawPlayer();
     drawFx();
     drawTop();
+    drawKeys();
     drawToast();
     drawDialog();
     drawHud();

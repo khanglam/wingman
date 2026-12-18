@@ -370,6 +370,32 @@ def test_score_vale_from_synthetic_reports():
     assert empty["success"] is False and empty["metrics"]["drank_below_30_share"] is None
 
 
+def test_score_vale_keeps_the_key_log_with_hold_times_and_counts_per_key():
+    def key(t, k, action, **extra):
+        return {"type": "key", "wall": 1.7e12 + t, "seq": 0,
+                "payload": {"key": k, "action": action, "t": t, "wall_ms": 1.7e12 + t, **extra}}
+
+    reports = [key(0, "Space", "down"), key(40, "Space", "up", held_ms=40),
+               {"type": "start", "wall": 1.7e12, "seq": 0, "payload": {"t": 0}},
+               key(100, "→", "down"), key(850, "→", "up", held_ms=750), key(900, "A", "down"),
+               key(950, "A", "up", held_ms=50), key(1000, "A", "down"), key(1100, "A", "up", held_ms=100)]
+    m = score_vale(reports)["metrics"]
+    assert m["keys_total"] == 4 and m["keys_by_key"] == {"Space": 1, "→": 1, "A": 2}
+    assert [e["held_ms"] for e in m["key_log"] if e["action"] == "up"] == [40, 750, 50, 100]
+    assert m["key_log"][3] == {"key": "→", "action": "up", "t": 850, "wall_ms": 1.7e12 + 850, "held_ms": 750}
+    assert m["sim_seconds_to_accept"] is None  # the other fields are unchanged
+    many = [key(i, "A", "down") for i in range(2500)]
+    m2 = score_vale(many)["metrics"]
+    assert m2["keys_total"] == 2500 and len(m2["key_log"]) == 2000 and m2["key_log"][0]["t"] == 500
+    assert score_vale([])["metrics"]["key_log"] == []
+
+
+def test_the_page_reports_every_key_and_can_hide_the_key_display():
+    page = (PAGES_DIR / "vale.html").read_text()
+    assert 'Bench.report("key"' in page and 'action: "down"' in page and 'action: "up"' in page
+    assert "held_ms" in page and 'Bench.str("keys", "1") !== "0"' in page and "drawKeys();" in page
+
+
 def post(server, report):
     req = urllib.request.Request(f"{server.base_url}/report", json.dumps(report).encode(),
                                  {"Content-Type": "application/json"}, method="POST")
