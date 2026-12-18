@@ -1,16 +1,189 @@
-"""The live brain: any step-mode profile (Ollama, OpenAI-compatible, Anthropic) streaming through its client, token by
-token, cancellable mid-sentence. Your speech reaches it as text, transcribed locally by Whisper (live/ears.py).
+"""The brains the engine (engine.py) drives, behind one interface: observations in, events out.
+
+- Brain: the protocol. A Reactive model (fast, reactive.py) answers frames on worker threads; the text brain
+  (text_brain.py) reads the element list and is answered synchronously: each action of its reply runs through the
+  engine while it streams the next.
+- RequestBrain: a request/response brain, one fresh request per observation, on worker threads.
+- ClientBrain: a step-mode model client streaming token by token, cancellable mid-sentence (the text brain's model).
 """
 
 from __future__ import annotations
 
+import queue
 import threading
-from dataclasses import replace
-from typing import Iterator
+import time
+from dataclasses import dataclass, field, replace
+from typing import Callable, Iterator, Protocol
 
 from PIL import Image
 
+from wingman.actions import Action
 from wingman.config import ModelProfile
+from wingman.perception import Element, Geometry
+
+
+@dataclass
+class Frame:
+    """What a brain is shown of the window: cropped, password fields masked, scaled."""
+
+    id: int
+    image: Image.Image
+    geometry: Geometry      # image pixels -> screen points
+    ts: float               # when it was captured (time.monotonic)
+    wall: float             # ... (time.time), to compare with a page's own clock
+    changed: bool           # it differs from the last frame a brain was shown
+    region: bool            # a crop of what changed (else the whole window)
+
+
+@dataclass
+class Observation:
+    goal: str
+    guidance: str = ""
+    guidance_version: int = 0
+    results: list[str] = field(default_factory=list)   # last k action results, oldest first
+    frame: Frame | None = None
+    elements: list[Element] | None = None                # numbered elements, when the brain wants them
+    said: str = ""                                       # what you said since the last observation
+    sent: float = 0.0                                    # when it was handed to the brain (monotonic)
+    run: int = 0                                         # the engine run it belongs to: replies to others are dropped
+    fp: object = field(default=None, repr=False)         # the frame's print (change.py): never sent to the brain
+    # The text brain's look (engine.Engine._look): the app's elements read now, whether the last actions changed
+    # anything (None: no action since the last look), and whether the request is a question.
+    read: object = field(default=None, repr=False)       # perception.Observation
+    changed: bool | None = None
+    question: bool = False
+
+
+@dataclass
+class BrainEvent:
+    """kind: "action" (action.kind is key / click / click_at / wait), "say" or "propose_done". Every observation a
+    request/response brain answers ends in exactly one event; a "wait" action is an answer with nothing to do. The
+    text brain also sends "thought" (its check line), "usage" and, last, "answered" (with `reply`)."""
+
+    kind: str
+    obs: Observation
+    action: Action | None = None
+    text: str = ""
+    raw: str = ""
+    first_token: float | None = None    # monotonic
+    decided: float = 0.0                # monotonic
+    usage: object = None                # models.Usage, for the spend meter
+    error: str = ""
+    invalid: str = ""                   # the answer named something its prompt did not offer: not acted on
+    request_tokens: int = 0             # about how many tokens the request was (to meter a call with no usage)
+    # A synchronous brain (the text brain) is answered at once on the event itself: what the engine did with it.
+    outcome: str = ""                   # the action's result, or the engine's verdict on a claim or a thought
+    halt: str = ""                      # the reply must stop here, and why ("repeat", "circles", "paused", ...)
+    reply: object = None                # kind "answered": text_brain.Reply, how the reply ended
+
+
+class Brain(Protocol):
+    name: str            # "gpt-4.1-mini", "Holo-3.1-4B"
+    provider: str        # "OpenAI", "local"
+    cloud: bool          # what it is sent leaves the Mac
+    profile: object      # a config.ModelProfile with list prices (cloud), for the spend meter
+    max_inflight: int    # observations it can work on at once
+    view: str            # "region": the changed region, else "window"
+    px: int              # the long edge of the image it is sent
+
+    def open(self, emit: Callable[[BrainEvent], None]) -> None: ...   # load or connect (warm), events go to emit
+    def observe(self, obs: Observation) -> None: ...                  # never blocks
+    def inflight(self) -> int: ...
+    def close(self) -> None: ...
+
+    # Optional: watch(shot, changed) is called on the engine's thread for every new frame, before any request. A
+    # brain that keeps its own session, or a later controller brain (docs/todos.md E6: reflexes it arms, checked at
+    # frame rate, yielding to the fast or careful brain on anything it does not recognise), checks frames there and
+    # emits actions on its own clock through `emit`. Every action still goes through the runner's guards.
+
+
+class RequestBrain:
+    """A request/response brain: each observation is one fresh request, on a worker thread (up to max_inflight).
+    Subclasses implement decide(obs) -> BrainEvent. single_thread: every call on one thread (mlx)."""
+
+    max_inflight = 1
+    single_thread = False
+
+    def __init__(self) -> None:
+        self._emit: Callable[[BrainEvent], None] = lambda e: None
+        self._busy = 0
+        self._lock = threading.Lock()
+        self._jobs: queue.Queue | None = None
+
+    def open(self, emit: Callable[[BrainEvent], None]) -> None:
+        self._emit = emit
+        if self.single_thread and self._jobs is None:
+            self._jobs = queue.Queue()
+            ready = threading.Event()
+            box: dict = {}
+
+            def work() -> None:
+                try:
+                    self.warm()
+                except Exception as e:  # noqa: BLE001 - handed to the caller of open()
+                    box["error"] = e
+                ready.set()
+                while True:
+                    job = self._jobs.get()
+                    if job is None:
+                        return
+                    self._run(job)
+
+            threading.Thread(target=work, name=f"brain-{self.name}", daemon=True).start()
+            ready.wait()
+            if "error" in box:
+                self._jobs = None
+                raise box["error"]
+        elif not self.single_thread:
+            self.warm()
+
+    def warm(self) -> None:
+        """Load the model, or open and warm the connection, before the first timed observation."""
+
+    def observe(self, obs: Observation) -> None:
+        with self._lock:
+            self._busy += 1
+        if self._jobs is not None:
+            self._jobs.put(obs)
+        else:
+            threading.Thread(target=self._run, args=(obs,), name=f"brain-{self.name}", daemon=True).start()
+
+    def _run(self, obs: Observation) -> None:
+        try:
+            event = self.decide(obs)
+        except Exception as e:  # noqa: BLE001 - reported as an event, the engine decides what to do
+            event = BrainEvent("say", obs, error=f"{type(e).__name__}: {e}", decided=time.monotonic())
+        finally:
+            with self._lock:
+                self._busy -= 1
+        self._emit(event)
+
+    def inflight(self) -> int:
+        with self._lock:
+            return self._busy
+
+    def cancel_pending(self) -> None:
+        """Observations queued for the worker and not started yet are dropped (the run they belong to is over)."""
+        if self._jobs is None:
+            return
+        while True:
+            try:
+                job = self._jobs.get_nowait()
+            except queue.Empty:
+                return
+            if job is None:
+                self._jobs.put(None)
+                return
+            with self._lock:
+                self._busy -= 1
+
+    def decide(self, obs: Observation) -> BrainEvent:
+        raise NotImplementedError
+
+    def close(self) -> None:
+        if self._jobs is not None:
+            self._jobs.put(None)
+            self._jobs = None
 
 
 class ClientBrain:

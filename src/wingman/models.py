@@ -545,6 +545,9 @@ class OpenAICompatClient(_HttpClient):
             details = u.get("completion_tokens_details")
             if isinstance(details, dict) and details.get("reasoning_tokens") is not None:
                 usage.thinking_tokens = details["reasoning_tokens"]
+            cached = u.get("prompt_tokens_details")
+            if isinstance(cached, dict) and cached.get("cached_tokens") is not None:
+                usage.cache_read_tokens = cached["cached_tokens"]  # part of prompt_tokens, at the cached price
 
 
 class OpenRouterClient(OpenAICompatClient):
