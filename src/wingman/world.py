@@ -656,6 +656,9 @@ class World:
         except Exception as e:  # noqa: BLE001 - reported to the routine like any action that failed
             self.trace.append(f"{kind} {keys} -> error: {e}")
             return False
+        if getattr(outcome, "refused", ""):  # not sent (e.g. another window has the keyboard): said, not counted
+            self.trace.append(f"{kind} {keys} -> not done: {outcome.detail}")
+            return False
         self.actions += 1
         self._unchanged_actions += 1
         if kind == "key_down" and getattr(outcome, "ok", True):

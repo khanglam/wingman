@@ -1512,3 +1512,30 @@ def test_a_browser_read_without_its_tab_strip_is_withheld_while_he_has_tabs(tmp_
     assert sess.working.his_tabs
     app.tab_elements = lambda number: []  # the strip is not in this read
     assert sess.observer.observe(False, app.pid).elements == [] and sess.working.his_tab_in_front
+
+
+def test_a_key_with_no_element_goes_only_to_the_working_window_and_none_while_nothing_is_settled(tmp_path):
+    from types import SimpleNamespace
+
+    from wingman.actions import Action
+
+    app = Windows()
+    app.window(1, "Reaction", page=[("AXButton", "Start", "")])
+    app.window(2, "Mail", x=900, page=[("AXButton", "Archive", "")])
+    sess, brain, logs = session(tmp_path, [], app)
+    sess.skills.task = SimpleNamespace(requests=[])
+    sess.task_active, sess.target_pid = True, 42
+    obs = Observation("Google Chrome", [], pid=42)
+    sess._withhold_window(42)  # nothing settled yet: his window 1 is in front
+    why = sess._guard_pages(Action("key", keys="space"), None, obs)
+    assert "not settled which window" in why
+    assert "not settled" in sess._guard_pages(Action("key", keys="cmd+w"), None, obs)  # an app menu's key too
+    assert sess._guard_pages(Action("key", keys="cmd+t"), None, obs) == ""  # its own place: a new tab
+    sess.working.withheld, sess.working.number, sess.working.title = False, 1, "Reaction"
+    app.focus = 1
+    assert sess._guard_pages(Action("key", keys="space"), None, obs) == ""
+    app.focus = 2
+    why = sess._guard_pages(Action("type", text="hello"), None, obs)
+    assert "another of your windows has the keyboard" in why and "aim them at an element" in why
+    app.focus = None  # which window has the keyboard cannot be told
+    assert "cannot tell which" in sess._guard_pages(Action("key", keys="space"), None, obs)

@@ -493,6 +493,25 @@ class MacBackend:
         except Exception:  # noqa: BLE001 - cannot tell: no keys
             return "I cannot tell which window has the keyboard, so I did not press keys", ""
 
+    def pid_key_landing(self, t: Target, window: int) -> str:
+        """Why keys posted to app t.pid with no element made main first would not reach the task's window `window`,
+        "" if they would: they land in the app's main window (docs/experiments.md), and the focused one must agree.
+        Anything unreadable refuses."""
+        from wingman.perception import window_number
+
+        try:
+            app = AXApp(t.pid)
+            numbers = {window_number(_ax(app, "AXMainWindow")), window_number(_ax(app, "AXFocusedWindow"))}
+        except Exception:  # noqa: BLE001 - cannot tell: no keys
+            numbers = {None}
+        if None in numbers:
+            return ("I cannot tell which of the app's windows would get the keys, so I sent none; aim them at an "
+                    "element of the window I am working in")
+        if numbers != {int(window)}:
+            return ("another window of the app has the keyboard, not the window I am working in, so I sent no keys; "
+                    "aim them at an element of my window, or wait until it is in front again")
+        return ""
+
     def hid_wheel(self, point: tuple[float, float] | None, dy: int) -> None:
         """A real scroll wheel event of dy lines (negative = down). Sent in pixels (WHEEL_PX_PER_LINE per line):
         line events are flipped by the "natural scrolling" setting, pixel events are not (measured: with it on,

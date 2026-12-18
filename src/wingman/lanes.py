@@ -90,6 +90,8 @@ ELEMENT_KINDS = {"click", "double_click", "right_click", "type", "select", "adju
 # The task has no working window settled yet (docs/working-window.md R1: withheld): no real input at all.
 NO_WINDOW = ("I have not settled which window I am working in yet, so I do not use your cursor or keyboard; wait for "
              "it, or say which window to work in")
+NO_WINDOW_KEYS = ("I have not settled which window I am working in yet, so I send no keys; wait for it, or say which "
+                  "window to work in")
 NEEDS_CURSOR = ("that needs your real cursor or keyboard ({how}), and Background mode never uses them; do it another "
                 "way, or say what you could not do (Drive mode can)")
 
@@ -196,6 +198,7 @@ class Backend(Protocol):
     def landing(self, point: tuple[float, float], t: Target, window: int | None = None) -> tuple[str, str]: ...
     def landing_before(self, point: tuple[float, float], t: Target, window: int | None = None) -> str: ...
     def key_landing(self, t: Target, window: int | None = None) -> tuple[str, str]: ...
+    def pid_key_landing(self, t: Target, window: int) -> str: ...
     def hid_wheel(self, point: tuple[float, float] | None, dy: int) -> None: ...
     def foreground(self, t: Target): ...  # context manager: activate, then restore cursor and front app
     def popup_items(self, ref, wait: float = 1.0) -> list[tuple[str, object]]: ...
@@ -433,6 +436,16 @@ class Driver:
         keyboard, wherever it would land."""
         if self.window_withheld:
             raise Yielded(NO_WINDOW, "window")
+
+    def _pid_keys_check(self, t: Target) -> None:
+        """Before keys are posted to the app's process with no element to make main first: they land in whichever of
+        its windows has the keyboard, so that must be the task's window (Backend.pid_key_landing); none settled
+        (withheld): no keys. Yielded ("window"). With the task's window not known (no window numbers), unchecked.
+        Releases are never checked: a key pressed must be let go where it went."""
+        if self.window_withheld:
+            raise Yielded(NO_WINDOW_KEYS, "window")
+        if self.task_window is not None and (why := self.b.pid_key_landing(t, self.task_window)):
+            raise Yielded(why, "window")
 
     def _watch(self, since: float | None = None) -> None:
         """Yielded ("watcher") when his input cannot be seen now, or was not seen at some moment since `since`."""
@@ -809,6 +822,8 @@ class Driver:
             arrow = arrows[0] if dy > 0 else arrows[1]
             return all(b.perform(arrow, "AXPress") for _ in range(min(abs(dy), MAX_SCROLL_STEPS)))
         if m == "pid_scroll_keys":
+            if t.ref is None:  # the page of the app's main window: it must be the task's window
+                self._pid_keys_check(t)
             el = b.scroll_focus(t)
             if el is None:
                 return False
@@ -863,6 +878,8 @@ class Driver:
                         return False  # the keys would land in whatever window is main instead
                     self._type_chars(pid, text)
                 return True
+            if m == "pid_keys" and (kind == "key_down" or t.ref is None and kind in ("type", "key")):
+                self._pid_keys_check(t)  # no element made main first: they go to whichever window has the keyboard
             if kind == "type":
                 if m == "hid_keys" and t.point is not None:
                     b.hid_click(t.point, "left", 1, check=self._click_check(t))

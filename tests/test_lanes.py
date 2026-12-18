@@ -132,6 +132,12 @@ class FakeBackend:
         self.calls.append(("key_landing", t.pid, window))
         return self.keyed
 
+    pid_keyed = ""  # why keys posted to the app with no element would not reach the task's window
+
+    def pid_key_landing(self, t, window):
+        self.calls.append(("pid_key_landing", t.pid, window))
+        return self.pid_keyed
+
     def hid_wheel(self, point, dy):
         self.calls.append(("hid_wheel", point, dy, self.in_foreground))
         if not self.at_end:
@@ -822,3 +828,57 @@ def test_key_target_puts_your_main_window_back_unless_you_chose_another(monkeypa
             app.main = user_picks
         app.raised.clear()
     assert app.main == main_after and app.raised == raised
+
+
+# --- keys posted to the app's process reach only the task's window
+
+
+def _keys_driver(target=None, window=10, withheld=False):
+    from wingman.lanes import Driver
+
+    fb = FakeBackend(target or Target(pid=7, bundle="com.example"))
+    d = Driver(fb)
+    d.watcher = SEEN
+    d.background_only = True
+    d.set_task_window(None if withheld else window, withheld=withheld)
+    return d, fb
+
+
+def _posted(fb):
+    return [c for c in fb.calls if c[0] in ("key", "type") and c[1] is not None]
+
+
+def test_keys_posted_with_no_element_go_only_while_the_task_window_has_the_keyboard():
+    d, fb = _keys_driver()
+    assert d.run("key", d.b.target, keys="down").ok and len(_posted(fb)) == 2
+    assert ("pid_key_landing", 7, 10) in fb.calls
+    fb.calls.clear()
+    fb.pid_keyed = "another window of the app has the keyboard, not the window I am working in, so I sent no keys"
+    for kind, kw in (("key", {"keys": "down"}), ("type", {"text": "hi"}), ("key_down", {"keys": "left"})):
+        out = d.run(kind, Target(pid=7, bundle="com.example"), **kw)
+        assert not out.ok and out.refused == "window" and "another window" in out.detail, kind
+    assert _posted(fb) == []
+    assert d.run("key_up", Target(pid=7), keys="left").ok and len(_posted(fb)) == 1  # a release always goes
+
+
+def test_keys_aimed_at_an_element_are_made_main_first_and_not_checked_but_a_held_key_is():
+    d, fb = _keys_driver(button(role="AXTextField", actions=()))
+    fb.pid_keyed = "another window has the keyboard"
+    assert d.run("key", button(role="AXTextField", actions=()), keys="return").ok  # key_target: its window main
+    out = d.key_down(button(role="AXTextField", actions=()), "left")  # posted with no window made main
+    assert out.refused == "window"
+
+
+def test_with_no_working_window_settled_no_key_is_posted_and_a_scroll_with_no_element_neither():
+    from wingman.lanes import NO_WINDOW_KEYS
+
+    d, fb = _keys_driver(withheld=True)
+    out = d.run("key", Target(pid=7, bundle="com.example"), keys="space")
+    assert out.refused == "window" and out.detail == NO_WINDOW_KEYS and _posted(fb) == []
+    out = d.scroll(Target(pid=7, web=True), -5)
+    assert out.refused == "window" and _posted(fb) == []
+    d2, fb2 = _keys_driver()
+    fb2.pid_keyed = "another window has the keyboard"
+    assert d2.scroll(Target(pid=7, web=True), -5).refused == "window" and _posted(fb2) == []
+    fb2.pid_keyed = ""
+    assert d2.scroll(Target(pid=7, web=True), -5).ok

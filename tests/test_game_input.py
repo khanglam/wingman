@@ -125,3 +125,21 @@ def test_an_empty_capture_is_retried_once_then_explained():
 def test_api_doc_covers_click_at_and_loop_rate():
     assert "w.click_at(x, y)" in API_DOC and "uses your real cursor briefly; only for things with" in API_DOC
     assert "20-30 rounds a second: w.wait(0.03) to w.wait(0.05)" in API_DOC
+
+
+def test_a_scripts_held_key_is_not_sent_while_another_window_of_the_app_has_the_keyboard():
+    from test_lanes import SEEN, FakeBackend
+
+    from wingman.executor import MacExecutor
+    from wingman.lanes import Target
+
+    fb = FakeBackend(Target(pid=42, bundle="com.google.Chrome"))
+    ex = MacExecutor(backend=fb, watcher=SEEN)
+    ex.driver.background_only = True
+    ex.driver.set_task_window(10)
+    fb.pid_keyed = "another window of the app has the keyboard, not the window I am working in, so I sent no keys"
+    w, _, app = world(ex=ex)
+    assert w.key_down("left") is False
+    assert not any(c[0] == "key" for c in fb.calls) and "another window" in w.trace[-1]
+    fb.pid_keyed = ""
+    assert w.key_down("left") is True and any(c[0] == "key" and c[3] for c in fb.calls)
