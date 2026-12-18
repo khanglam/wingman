@@ -249,8 +249,18 @@ class Spend:
         got_in = getattr(usage, "input_tokens", None) if usage is not None else None
         got_out = getattr(usage, "output_tokens", None) if usage is not None else None
         estimated = got_in is None or got_out is None
+        out = got_out if got_out is not None else self._out_cap(profile)
+        if getattr(usage, "final", None) is False:
+            # It did not end with the provider's final usage (cancelled, or an error mid-stream): what it reported
+            # so far is provisional, and the provider bills what was generated, thinking included. Charged the
+            # larger of that and the text received (plus a little still on its way); for a model that may think
+            # unseen, its whole output cap.
+            estimated = True
+            seen = math.ceil(int(getattr(usage, "received_chars", 0) or 0) / 3.5) + START_OUTPUT_TOKENS
+            guess = max(seen, self._out_cap(profile)) if getattr(usage, "may_think", True) else seen
+            out = max(got_out or 0, guess)
         filled = Usage(input_tokens=got_in if got_in is not None else input_estimate,
-                       output_tokens=got_out if got_out is not None else self._out_cap(profile),
+                       output_tokens=out,
                        cache_read_tokens=getattr(usage, "cache_read_tokens", None),
                        cache_write_tokens=getattr(usage, "cache_write_tokens", None))
         cost = cost_usd(filled, self._prices(profile))

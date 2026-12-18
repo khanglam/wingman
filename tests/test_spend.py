@@ -604,3 +604,143 @@ def test_the_task_line_says_the_cost_by_role_and_model_and_the_day():
         {"role": "advisor", "model": "claude", "cost": 0.0023, "calls": 1, "estimated": 1}]})
     assert line == ("hosted spend: $0.012 (text brain gpt-x $0.010 ×3, advisor claude $0.0023 (estimated)) · "
                     "today $2.50")
+
+
+# ---------------------------------------------------------------------------------------------- calls cut short
+
+
+class _Body(httpx.SyncByteStream):
+    """A streamed body: the chunks, then (endless) the same delta again and again until the reader hangs up."""
+
+    def __init__(self, chunks, endless=None):
+        self.chunks, self.endless, self.closed = chunks, endless, threading.Event()
+
+    def __iter__(self):
+        yield from self.chunks
+        while self.endless is not None and not self.closed.is_set():
+            time.sleep(0.01)
+            yield self.endless
+
+    def close(self):
+        self.closed.set()
+
+
+def _anthropic_event(e) -> bytes:
+    return f"event: {e['type']}\ndata: {json.dumps(e)}\n\n".encode()
+
+
+# per provider: (profile, content type, opening chunks, one delta, a mid-stream error, closing chunks)
+CUT = {
+    "anthropic": (
+        ModelProfile(name="claude", provider="anthropic", model="c", max_tokens=1000, json_mode=False,
+                     api_key_env="ANTHROPIC_API_KEY", input_usd_per_mtok=1.0, output_usd_per_mtok=4.0),
+        "text/event-stream",
+        [_anthropic_event({"type": "message_start", "message": {"usage": {"input_tokens": 100, "output_tokens": 1}}})],
+        lambda t: _anthropic_event({"type": "content_block_delta", "index": 0,
+                                    "delta": {"type": "text_delta", "text": t}}),
+        _anthropic_event({"type": "error", "error": {"type": "overloaded_error", "message": "Overloaded"}}),
+        [_anthropic_event({"type": "message_delta", "delta": {"stop_reason": "end_turn"},
+                           "usage": {"output_tokens": 7}})]),
+    "openai": (
+        ModelProfile(name="gpt", provider="openai", model="g", base_url="http://api.example/v1", max_tokens=1000,
+                     json_mode=False, input_usd_per_mtok=1.0, output_usd_per_mtok=4.0),
+        "text/event-stream", [],
+        lambda t: f"data: {json.dumps({'choices': [{'index': 0, 'delta': {'content': t}}]})}\n\n".encode(),
+        f"data: {json.dumps({'error': {'message': 'server error'}})}\n\n".encode(),
+        [f"data: {json.dumps({'choices': [{'index': 0, 'delta': {}, 'finish_reason': 'stop'}]})}\n\n".encode(),
+         f"data: {json.dumps({'choices': [], 'usage': {'prompt_tokens': 100, 'completion_tokens': 7}})}\n\n".encode(),
+         b"data: [DONE]\n\n"]),
+    "ollama relay": (
+        ModelProfile(name="relayed", provider="ollama", model="kimi:cloud", max_tokens=1000, json_mode=False,
+                     input_usd_per_mtok=1.0, output_usd_per_mtok=4.0),
+        "application/x-ndjson", [],
+        lambda t: (json.dumps({"message": {"content": t}, "done": False}) + "\n").encode(),
+        (json.dumps({"error": "model runner stopped"}) + "\n").encode(),
+        [(json.dumps({"message": {"content": ""}, "done": True, "prompt_eval_count": 100, "eval_count": 7})
+          + "\n").encode()]),
+}
+CAP_OUT = 1000 * 4.0 / 1e6   # the whole output cap at $4 per million
+
+
+@pytest.fixture
+def _keys(monkeypatch):
+    monkeypatch.setenv("ANTHROPIC_API_KEY", fake_key(9))
+
+
+@pytest.mark.parametrize("provider", CUT)
+def test_a_call_that_ends_normally_is_charged_its_final_usage(provider, _keys):
+    profile, ctype, opening, delta, _, closing = CUT[provider]
+    body = _Body([*opening, delta("hello"), *closing])
+    client = make_client(profile, mock(httpx.Response(200, headers={"content-type": ctype}, stream=body))[1])
+    assert "".join(client.stream("s", "u")) == "hello"
+    ledger = spend.ledger()
+    assert ledger.estimated == 0 and client.last_usage.final is True
+    assert ledger.total == pytest.approx((100 * 1.0 + 7 * 4.0) / 1e6)
+
+
+@pytest.mark.parametrize("provider", CUT)
+def test_a_call_cancelled_before_its_headers_is_charged_its_whole_output_cap(provider, _keys):
+    profile = CUT[provider][0]
+    release = threading.Event()
+
+    def slow(request):
+        release.wait(5)  # the provider is reading the prompt: no headers yet
+        return answer()
+
+    cancel = threading.Event()
+    threading.Timer(0.1, cancel.set).start()
+    try:
+        assert list(make_client(profile, httpx.MockTransport(slow)).stream("s", "u", cancel=cancel)) == []
+    finally:
+        release.set()
+    ledger = spend.ledger()
+    assert ledger.calls == 1 and ledger.estimated == 1 and ledger.reserved() == 0
+    assert ledger.total == pytest.approx((spend.request_tokens("s", "u") * 1.0) / 1e6 + CAP_OUT)
+
+
+@pytest.mark.parametrize("provider", CUT)
+def test_a_call_cancelled_mid_stream_is_charged_its_whole_output_cap_not_its_first_count(provider, _keys):
+    profile, ctype, opening, delta, _, _ = CUT[provider]
+    body = _Body([*opening, delta("x"), delta("y")], endless=delta("more"))
+    client = make_client(profile, mock(httpx.Response(200, headers={"content-type": ctype}, stream=body))[1])
+    cancel = threading.Event()
+    it = client.stream("s", "u", cancel=cancel)
+    assert [next(it), next(it)] == ["x", "y"]
+    cancel.set()
+    list(it)
+    ledger = spend.ledger()
+    assert ledger.calls == 1 and ledger.estimated == 1 and client.last_usage.final is False
+    # Anthropic's message_start said 1 output token: provisional, not what the provider bills
+    assert ledger.total >= CAP_OUT
+    assert client.last_usage.charged == pytest.approx(ledger.total)
+
+
+@pytest.mark.parametrize("provider", CUT)
+def test_a_call_ended_by_an_error_mid_stream_is_charged_its_whole_output_cap(provider, _keys):
+    profile, ctype, opening, delta, error, _ = CUT[provider]
+    body = _Body([*opening, delta("x"), error])
+    client = make_client(profile, mock(httpx.Response(200, headers={"content-type": ctype}, stream=body))[1])
+    with pytest.raises(ModelError):
+        list(client.stream("s", "u"))
+    ledger = spend.ledger()
+    assert ledger.calls == 1 and ledger.estimated == 1 and ledger.reserved() == 0
+    assert ledger.total >= CAP_OUT
+
+
+def test_a_call_cut_short_with_thinking_off_is_charged_the_text_it_sent_and_a_little_more():
+    from dataclasses import replace
+
+    profile, ctype, opening, delta, _, _ = CUT["ollama relay"]
+    profile = replace(profile, think=False)
+    body = _Body([delta("x" * 350)], endless=delta("more"))
+    client = make_client(profile, mock(httpx.Response(200, headers={"content-type": ctype}, stream=body))[1])
+    cancel = threading.Event()
+    it = client.stream("s", "u", cancel=cancel)
+    next(it)
+    cancel.set()
+    list(it)
+    out = spend.ledger().tokens_out
+    assert 100 + spend.START_OUTPUT_TOKENS <= out < 1000  # 350 characters received, not the output cap
+    # and what was reported so far wins when it is larger
+    usage = Usage(input_tokens=10, output_tokens=600, final=False, received_chars=35, may_think=False)
+    assert Spend(profile).charge(usage) == pytest.approx((10 * 1.0 + 600 * 4.0) / 1e6)

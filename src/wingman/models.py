@@ -123,6 +123,12 @@ class Usage:
     first_text_s: float | None = None  # seconds from sending the request to the first text
     total_s: float = 0.0
     charged: float | None = None       # what the spend ledger charged for the call (live/spend.py); None: not metered
+    # Whether the counts above are the provider's final ones (its closing usage arrived): False while a stream is
+    # still going and for one cut short (a cancel, an error mid-stream), whose counts are provisional (Anthropic's
+    # message_start already says 1 output token); None: the caller built this usage itself and did not say.
+    final: bool | None = None
+    received_chars: int = 0            # the reply text (and streamed thinking) received so far
+    may_think: bool = True             # the model may spend output tokens thinking that are never streamed here
 
 
 def cost_usd(usage: Usage, profile: ModelProfile) -> float:
@@ -221,7 +227,7 @@ class _HttpClient:
             out = max_tokens or self.profile.max_tokens
             profile = self.profile if out == self.profile.max_tokens else _with_max_tokens(self.profile, out)
             ticket = ledger.admit(profile, size, spend.role() or self.role)
-        usage = self.last_usage = Usage()
+        usage = self.last_usage = Usage(final=False, may_think=self._may_think())
         state: dict = {}
         seen: dict = {}  # "answered": the server took the request (an HTTP status below 400)
         started = time.monotonic()
@@ -233,7 +239,10 @@ class _HttpClient:
         try:
             self._prime(system, stable, cancel)
             for kind, data in self._pump(url, payload, cancel, seen):
+                thought = len(usage.thinking)
                 for delta in self._parse(kind, data, usage, state):
+                    usage.received_chars += len(usage.thinking) - thought + len(delta or "")
+                    thought = len(usage.thinking)
                     if delta:
                         if usage.first_text_s is None:
                             usage.first_text_s = time.monotonic() - started
@@ -299,6 +308,11 @@ class _HttpClient:
     def _prefill(self, payload: dict, prefill: str) -> bool:
         """Start the reply in `payload` with `prefill`; True if this server continues it."""
         return False
+
+    def _may_think(self) -> bool:
+        """Whether this call may spend output tokens thinking that are not streamed back (so a call cut short is
+        charged its whole output cap). True unless the request turns thinking off."""
+        return True
 
     def _headers(self, payload: dict) -> dict:
         return {}
@@ -532,6 +546,11 @@ class OllamaClient(_HttpClient):
             usage.input_tokens = obj.get("prompt_eval_count")
             usage.output_tokens = obj.get("eval_count")  # thinking included; Ollama does not count it apart
             usage.finish = obj.get("done_reason") or "stop"
+            usage.final = True
+
+    def _may_think(self):
+        # thinking streams in message.thinking (counted as received), and "think": false turns it off
+        return self.profile.think is not False
 
 
 class OpenAICompatClient(_HttpClient):
@@ -600,6 +619,7 @@ class OpenAICompatClient(_HttpClient):
                 raise ModelError(f"{self.profile.name}: unexpected response shape: {data[:300]}") from e
             self._usage(obj, usage)
             state["finish"] = usage.finish = choice.get("finish_reason")
+            usage.final = usage.output_tokens is not None
             state["refusal"] = message.get("refusal")
             yield message.get("content") or ""
             return
@@ -621,6 +641,16 @@ class OpenAICompatClient(_HttpClient):
             if choice.get("finish_reason"):
                 state["finish"] = usage.finish = choice["finish_reason"]
             yield delta.get("content") or ""
+        # With stream_options.include_usage the usage comes in its own chunk with no choices, after the one that
+        # finished; a server that reports running counts beside its deltas is not final until the reply finished.
+        if isinstance(obj.get("usage"), dict) and usage.output_tokens is not None and \
+                (state.get("finish") or not obj.get("choices")):
+            usage.final = True
+
+    def _may_think(self):
+        # A reasoning model thinks without streaming it; which models do cannot be told from the profile, except
+        # when the request turns it off.
+        return self.profile.effort != "none"
 
     def _finish(self, state, got_text):
         if got_text:
@@ -702,6 +732,7 @@ class AnthropicClient(_HttpClient):
         if kind == "body":
             obj = self._json(data)
             self._message_usage(obj.get("usage"), usage)
+            usage.final = isinstance(obj.get("usage"), dict)
             state["stop_reason"] = obj.get("stop_reason")
             usage.finish = self.STOP_WORDS.get(state["stop_reason"], state["stop_reason"])
             state["stop_details"] = obj.get("stop_details")
@@ -726,6 +757,9 @@ class AnthropicClient(_HttpClient):
             usage.finish = self.STOP_WORDS.get(state["stop_reason"], state["stop_reason"])
             state["stop_details"] = delta.get("stop_details") or obj.get("stop_details")
             self._message_usage(obj.get("usage"), usage)
+            # message_start's usage is provisional (output_tokens: 1); the closing message_delta carries the
+            # cumulative final counts
+            usage.final = isinstance(obj.get("usage"), dict)
         elif event == "error":
             err = obj.get("error", {})
             raise ModelError(f"{self.profile.name}: {err.get('type', 'error')}: {err.get('message', '')}"[:500])
