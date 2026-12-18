@@ -323,6 +323,7 @@ class Engine(Inputs, FramesLoop, LooksLoop, TaskSession, WorkingWindowParts, Pla
             runner.check_typing_with(lambda pid: self.observer.observe(vision=False, pid=pid))
         if hasattr(runner, "guard"):
             runner.guard = self._guard
+            runner.write_gate = self._write_gate  # D4: a change to a window of his he did not point at asks first
         if hasattr(runner, "detail"):
             runner.detail = self.detail  # how an action was done (method, lane) goes to agent.log, not the transcript
         if hasattr(runner, "stop"):

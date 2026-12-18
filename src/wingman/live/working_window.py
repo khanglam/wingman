@@ -387,6 +387,8 @@ class WorkingWindowParts:
             ww.title = (info.title if info is not None else "") or (title or "")
             if number is not None and (opened or settled or consented):
                 ww.mine.add(number)
+            if number is not None and consented:
+                ww.pointed.add(number)  # he said to work in the window in front, or a harness pinned it (D4, D8)
         else:
             ww.title = title or ww.title
         if changed:

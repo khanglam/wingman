@@ -147,7 +147,7 @@ class Inputs:
             # (a resumed long task continues in the place it had: resume_saved finds it, or asks)
             place = (self._settle_start(text) if self.desktop is not None and self.pin_target is None
                      and self._resume_saved is None else None)
-            self._announce_target()
+            self._announce_target(consented=self.pin_target is not None)  # a harness's pin is pointing (D8)
             self.events(ev.TaskStart(request=text, app=self._app_name(), window=self.target_title))
             self._announce_model("--brain fast" if self.picked is self.reactive else "default")
             if place is not None:  # its own place: launched, a new window or tab, or it says why not and waits

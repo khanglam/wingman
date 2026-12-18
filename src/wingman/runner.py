@@ -75,6 +75,9 @@ class ActionRunner:
         # A last say before an action runs: (action, its target, the read it was planned on) -> why it must not run,
         # or "". The live session uses it to keep a task that had to set itself up off the user's own page.
         self.guard: Callable[[Action, Element | None, Observation], str] | None = None
+        # After the guard, for an action that is carried out: why it must not go ("" when it may). The live session
+        # asks him once before the first change to a window of his his request did not point at (live/yours.py).
+        self.write_gate: Callable[[Action, Element | None, Observation], str] | None = None
         self._mode = "drive"
         self.detail: Callable[[str], None] = log  # how an action was done (the session sends it to agent.log only)
         self._typed: tuple[int | None, Element] | None = None  # (pid, field) when the last action typed into a field
@@ -149,6 +152,9 @@ class ActionRunner:
             self.log(f"    🧪 dry run: would {action.describe()}" + (f" on {target.line()}" if target else "") + ask)
             self.last = None
             return DRY_RUN[:-1] + ask + ")"
+        if self.write_gate is not None and (problem := self.write_gate(action, target, obs)):
+            self.log(f"    🛡  {problem}")
+            return f"not done: {problem}"
         if reason:
             self.log(f"    ✋ asking you to confirm ({reason})")
             if not self.confirm(action.describe() + (f" on {target.line()}" if target else ""), reason):

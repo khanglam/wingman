@@ -14,6 +14,7 @@ from __future__ import annotations
 import os
 
 from wingman.live.where import Meant, app_in, app_named, meant, names  # noqa: F401
+from wingman.live.yours import YoursParts
 from wingman.perception import BROWSER_BUNDLES
 
 
@@ -70,7 +71,7 @@ LAUNCH_WAIT_S = 15.0  # an app launched shows its first window within this
 SETTLE_WINDOWS_S = 1.0  # windows it restores at launch keep appearing for about this long
 
 
-class PlaceParts:
+class PlaceParts(YoursParts):
     """Engine methods: where a task works, settled before anything of a window that was there before it is read
     (docs/working-window.md, R1-R4)."""
 
@@ -729,6 +730,7 @@ class PlaceParts:
                                        "which tab")
                 return
         self._adopt(number)
+        self.working.pointed.add(number)
         self._announce_target("the tab you named")
         self.working.task_tab = (i, tab.ref)
         self.working.his_tabs = [(j, t.ref) for j, t in enumerate(tabs) if j != i]
@@ -746,6 +748,7 @@ class PlaceParts:
             return
         if number is not None:
             self._adopt(number)
+            self.working.pointed.add(number)  # he showed it there: pointing (D4)
         self._announce_target(why)
 
     def _read_front(self, pid: int):
