@@ -76,6 +76,7 @@ class LiveContext:
     requests: list[str] = field(default_factory=list)  # what the user asked, oldest first (text)
     recent: list[str] = field(default_factory=list)    # what Wingman did recently, with outcomes
     app: str = ""
+    window: str = ""  # the title of the window the task works in now, when it is the task's own
     elements: list[str] = field(default_factory=list)
     new_speech_text: str | None = None  # what the user just typed or said (transcribed)
     screen_size: tuple[int, int] | None = None
@@ -121,6 +122,9 @@ class LiveContext:
         if self.new_speech_text:
             new.append(f"NEW FROM THE USER: {self.new_speech_text}")
         screen = [f"FRONTMOST APP: {self.app or 'unknown'}"]
+        if self.app and self.window:
+            screen.append(f"YOU ARE WORKING IN: {self.app}, window “{_short(self.window, 80)}” (every action goes "
+                          "there; to work in another app, open_app it)")
         if self.screen_size:
             screen.append(f"SCREENSHOT: {self.screen_size[0]}x{self.screen_size[1]} px")
         if self.canvas and self.screen_size:

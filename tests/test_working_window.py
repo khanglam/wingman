@@ -1763,3 +1763,36 @@ def test_a_page_is_never_followed_while_nothing_is_pinned(tmp_path):
     sess._withhold_window(42)
     assert sess._follow_page(Opened(True, "open_url", "sent", receiver=42), {}, "ok") is False
     assert sess.working.withheld and sess.working.number is None
+
+
+def test_two_apps_in_one_task_get_their_own_windows_and_going_back_finds_its_page_still_readable(tmp_path):
+    """A real run went to TextEdit after reading a page, came back with open_app Chrome, got a second, never-loaded
+    window of its own instead of the one with its page, and could read nothing for the rest of the task."""
+    from wingman.perception import Element as El
+
+    chrome = _his_chrome()
+    chrome.opens_tab = True
+    base = chrome.execute
+
+    def execute(action, point, pid=None, ref=None):
+        out = base(action, point, pid, ref)
+        if action.kind == "open_url":  # the page loads in the tab it opened
+            chrome.wins[chrome.focus]["els"] = [El(0, "AXHeading", "Example Domain heading", "", 20, 40, 200, 20)]
+        return out
+
+    chrome.execute = execute
+    textedit = Windows(name="TextEdit", pid=9, browser=False)
+    textedit.window(1, "Untitled 4", page=[("AXTextArea", "", "his draft")], kind="document")
+    passes = [[{"action": "open_url", "url": "https://example.com"}],
+              [{"action": "open_app", "app": "TextEdit"}],
+              [{"action": "open_app", "app": "Google Chrome"}],
+              [{"action": "look"}]]
+    sess, brain, logs = multi_session(tmp_path, passes, chrome, textedit)
+    run(sess, "go to example.com and put its heading in a new TextEdit note")
+    chrome_keys = [(k, v) for k, _, v in chrome.log]
+    assert chrome_keys.count(("key", "cmd+n")) == 1  # its one window: never a second, blank one
+    assert ("key", None, "cmd+n") in textedit.log and 1 not in textedit.reads  # its own document, never his
+    assert "YOU ARE WORKING IN: TextEdit" in brain.calls[2]["prompt"]
+    assert "Example Domain heading" in brain.calls[3]["prompt"]  # its own window, its page still loaded
+    assert "YOU ARE WORKING IN: Google Chrome" in brain.calls[3]["prompt"]
+    assert sess.working.pid == chrome.pid and sess.working.number == 2
