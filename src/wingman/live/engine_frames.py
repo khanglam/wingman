@@ -19,7 +19,7 @@ from wingman.live.brains import BrainEvent, Frame, Observation
 from wingman.live.engine_parts import (AUTH_FAILURE, CURSOR_QUIET_S, DROP_WORDS, ERRORS_BACKOFF, ERRORS_STOP,
                                        GATING_HEARTBEAT_S, IDLE_AFTER_S, POINT_AREA_PT, SETTLE_S, STALL_DROPS,
                                        STALL_S, TIMED_WINDOW_S, TYPED_QUIET_S, _cause, _pct, _said, _split,
-                                       _TaskState, _window_name)
+                                       _page_words, _TaskState, _window_name)
 from wingman.live.frames import Shot, pad, view_of
 from wingman.perception import Observation as Read
 from wingman.runner import succeeded
@@ -485,12 +485,17 @@ class FramesLoop:
         st.new_result = True
 
     def _not_key_window(self, st, pid: int) -> str:
-        """A posted key goes to the app's focused window, which may not be the one being watched (two Chrome
-        windows, even two with the same title): why not to press it now, or "". The windows are matched by
-        identity, the focused window's number against the captured window's (both of app `pid`); only when either
-        number is unknown, by title. An unknown target never gets keys. Said once per run."""
+        """A posted key goes to the app's focused window, and in a browser to its selected tab, which may not be the
+        one being watched (two Chrome windows, even two with the same title; a new tab, or another tab selected,
+        in the watched window): why not to press it now, or "". The window is matched by identity, the focused
+        window's number against the captured window's (both of app `pid`), and its page by title: the words of its
+        title (_page_words: a counter or a number changing is the same page) must be those of the title pinned for
+        the run. Another page there stops the keys and pauses the run with one line; resume re-establishes the
+        target (announced), and the next run pins its title. Only when either number is unknown are windows
+        matched by title alone (said once). An unknown target never gets keys. Said once per run."""
         want = _window_name(st.title)
         watched = getattr(st.frames, "window_id", None)
+        pause = False
         if not want and watched is None:
             why = "I do not know which window I am working in, so no key is sent"
         else:
@@ -498,23 +503,38 @@ class FramesLoop:
                 have_id = self.focused_window_id(pid) if watched is not None else None
             except Exception:  # noqa: BLE001 - cannot read it: fall back to the title
                 have_id = None
+            try:
+                have = self.key_window(pid)
+            except Exception:  # noqa: BLE001 - cannot read it: cannot tell where the key would go
+                have = None
             if have_id is not None:
-                if have_id == watched:
+                pinned = st.key_title or st.title or have or ""
+                if have_id != watched:
+                    why = f'keys would go to another window of the app, not the window I am watching ("{want}")'
+                elif have is None:
+                    why = "cannot tell which page the window I am watching shows now, so no key is sent"
+                elif _page_words(have) != _page_words(pinned):
+                    why = (f'the window I am watching shows another page now ("{_window_name(have)}", it showed '
+                           f'"{_window_name(pinned)}"), so no key is sent; paused: say resume to carry on there')
+                    pause = True
+                else:
+                    st.key_title = pinned
                     st.key_refused = ""
                     return ""
-                why = f'keys would go to another window of the app, not the window I am watching ("{want}")'
             elif not want:
                 why = "I do not know which window I am working in, so no key is sent"
             else:
-                try:
-                    have = self.key_window(pid)
-                except Exception:  # noqa: BLE001 - cannot read it: cannot tell where the key would go
-                    have = None
+                if not st.title_only_said:
+                    st.title_only_said = True
+                    self.log(f'⌨️  matching the window I am watching by its title only ("{want}"): its window number '
+                             "is not known")
                 if have is not None and _window_name(have) == want:
                     st.key_refused = ""
                     return ""
                 why = (f'keys would go to "{_window_name(have)}", not the window I am watching ("{want}")' if have
                        else f'cannot tell which window of the app would get the key; I am watching "{want}"')
+        if pause:
+            st.window_moved = why
         if st.key_refused != why:
             st.key_refused = why
             self.log(f"⌨️  not pressing: {why}")

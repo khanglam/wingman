@@ -13,9 +13,10 @@ the operator has to make sure of.
 4. **One request in flight:** `reactive_overlap = 1`.
 5. **For a cloud model, a low hourly budget:** `reactive_budget_per_hour` well under the $5 default (for example 0.50).
 6. **For a local model, downloaded first,** so the first decision is not slowed by loading it.
-7. **Exactly one browser window, with one tab.** Keys are matched to the watched window by window number. If
-   Accessibility gives no number, the title decides, and two windows with the same title still look alike then.
-   At the start, frames take the frontmost window whose title matches.
+7. **Exactly one browser window, with one tab.** Keys are matched to the watched window by window number and its
+   page by title (see below). If Accessibility gives no number, the title alone decides (said once in the log), and
+   two windows with the same title still look alike then; so do two tabs with the same title. At the start, frames
+   take the frontmost window whose title matches.
 8. **Nothing of another app floating over the target window,** and **notifications silenced.** A click whose point
    is under a banner, a chat window or the terminal is now refused (see below), so it no longer lands there, but
    the task stalls at that point instead.
@@ -70,9 +71,13 @@ the operator has to make sure of.
 - **Dropped presses are visible.** Each one is written as it happens: a `reactive_drop` record with the reason in
   run.jsonl, plus a line in agent.log. The end record has `dropped_presses` and `dropped_actions`, and the benches
   report `dropped_presses` (the reaction task shows it next to `false_starts`).
-- **Keys go only to the watched window,** matched by window number (title only as the fallback). The watched window
-  is the first one captured, pinned for the run, so a same-titled window brought forward never becomes it. An
-  unknown window gets no key.
+- **Keys go only to the watched window and the page it showed.** The focused window must have the watched window's
+  number (the first one captured, pinned for the run, so a same-titled window brought forward never becomes it),
+  and the words of its title (numbers, counters and marks left out) must be those of the title pinned for the run.
+  A new tab or another tab selected in that window stops the keys, with one line, and pauses the run; "resume"
+  re-establishes and announces the target, and the next run pins its title. A counter or number changing in the
+  title is the same page. A title that cannot be read gets no key. Without a window number, the title alone
+  decides, said once per run. An unknown window gets no key.
 - **Only the configured key is pressed.** Any other key from a model is dropped ("not the set key"), logged once
   per run and counted.
 

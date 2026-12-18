@@ -108,6 +108,9 @@ class _TaskState:
     key_refused: str = ""
     wrong_key_said: bool = False     # a key other than the task's was dropped (said once)
     watcher_off: bool = False        # a click with your cursor refused: the input watcher is off (the run pauses)
+    window_moved: str = ""           # the watched window shows another page (a tab): keys stop, the run pauses
+    key_title: str = ""              # the watched window's title that keys are held to (pinned at the first key)
+    title_only_said: bool = False    # keys matched by title only (no window number): said once
     kept_at: float | None = None     # when a decision last passed the age and change checks (None: none yet)
     dropped_row: dict = field(default_factory=dict)  # decisions dropped since then, by reason
     stalled: bool = False            # a stall was published for this stretch
@@ -214,6 +217,13 @@ class _Elements:
 def _window_name(title: str | None) -> str:
     """A window's own name: "Page - Google Chrome" (Accessibility) and "Page" (Quartz) are the same window."""
     return (title or "").rsplit(" - ", 1)[0].strip()
+
+
+def _page_words(title: str | None) -> tuple[str, ...]:
+    """The words of a window's title that name its page: letters only, so a counter, a number or a mark that changes
+    ("(3) Inbox", "Score 12", "● notes") is not a different page, and another tab ("New Tab", another page's title)
+    is."""
+    return tuple(re.findall(r"[^\W\d_]{2,}", _window_name(title).lower()))
 
 
 def _focused_title(pid: int) -> str | None:

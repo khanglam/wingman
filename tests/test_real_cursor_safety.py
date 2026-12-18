@@ -351,11 +351,45 @@ def test_a_key_is_refused_for_another_window_with_the_same_title():
     assert e._not_key_window(st, 42) == ""
 
 
-def test_the_same_window_gets_the_key_even_when_its_title_changed():
+def test_a_tab_change_in_the_watched_window_stops_the_keys_and_pauses_the_run():
     e, app, logs, records = engine(ColourBrain())
-    e.key_window = lambda pid: "Results - Google Chrome"
+    e.focused_window_id = lambda pid: 10  # the same window
+    e.key_window = lambda pid: "My mail (3) - Google Chrome"  # he selected another tab in it
+    st = _key_state(e, 10)
+    why = e._not_key_window(st, 42)
+    assert "another page" in why and "My mail" in why
+    assert e._stop_reason(st, lambda: "") == "window"
+    e._after_run("window")
+    assert e.control.paused.is_set()  # resume re-establishes the target, and the next run pins its title
+
+
+def test_a_new_tab_in_the_watched_window_gets_no_key():
+    e, app, logs, records = engine(ColourBrain())
     e.focused_window_id = lambda pid: 10
-    assert e._not_key_window(_key_state(e, 10), 42) == ""
+    e.key_window = lambda pid: "New Tab - Google Chrome"
+    st = _key_state(e, 10)
+    assert "another page" in e._not_key_window(st, 42) and st.window_moved
+
+
+def test_a_harmless_retitle_of_the_same_page_still_gets_the_key():
+    e, app, logs, records = engine(ColourBrain())
+    e.focused_window_id = lambda pid: 10
+    st = _key_state(e, 10)
+    for title in ("Reaction - Google Chrome", "(1) Reaction - Google Chrome", "Reaction 2 - Google Chrome",
+                  "● Reaction! - Google Chrome"):
+        e.key_window = lambda pid, title=title: title
+        assert e._not_key_window(st, 42) == "" and not st.window_moved
+    e.key_window = lambda pid: None  # the title cannot be read: which tab is shown cannot be told
+    assert "cannot tell which page" in e._not_key_window(st, 42) and not st.window_moved
+
+
+def test_matching_by_title_alone_is_said_once():
+    e, app, logs, records = engine(ColourBrain())
+    e.key_window = lambda pid: "Reaction - Google Chrome"
+    e.focused_window_id = lambda pid: None  # Accessibility gave no number
+    st = _key_state(e, 10)
+    assert e._not_key_window(st, 42) == "" and e._not_key_window(st, 42) == ""
+    assert sum("by its title only" in line for line in logs) == 1
 
 
 def test_with_either_number_unknown_the_title_decides_as_before():
