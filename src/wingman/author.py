@@ -16,6 +16,7 @@ import time
 from dataclasses import dataclass, field, replace
 from typing import Callable, NamedTuple
 
+from wingman import decide
 from wingman.actions import ActionParseError, _extract_json
 from wingman.routines import API_DOC, extract_code
 from wingman.skills import slugify, snake
@@ -230,10 +231,8 @@ TRIAGE_HINTS = (
         r"\b(?:arrives?|finish(?:es|ed)?|completes?|done|changes?|appears?|turns?|goes|comes?|replies|"
         r"is (?:green|red|ready|back))\b", re.IGNORECASE)),
 )
-WH = r"(?:what|which|who|whom|whose|where|when|why|how)"
-# Asks to be told something: a question, or finding something out ("check what time my flight is", "see if it passed").
-ASKS = re.compile(rf"^(?:{WH}|is|are|was|were|does|do|did|tell me|find out|"
-                  rf"(?:check|see|find|look up|figure out|work out)\s+(?:{WH}|whether|if))\b", re.IGNORECASE)
+# Asks to be told something: one definition, the decision point's ("Do my taxes" is an order, not a question).
+ASKS = decide.ASKS
 POLITE_START = re.compile(r"^(?:(?:please|hey|ok|okay|so|now)[,\s]+|(?:can|could|would|will) you\s+)+", re.IGNORECASE)
 REFERS_BACK = re.compile(r"\b(again|retry|redo|same|that|it|this|those|them|previous|last time|earlier|continue|"
                          r"keep going|one more|another|instead)\b", re.IGNORECASE)

@@ -809,6 +809,9 @@ checks them):
   window, resume after a real crash, hours of uptime, and whether play actually improves are tested with fakes and
   model calls on synthetic screens only. The tracking proposal from the local model gave no screen region for a
   canvas number (so Vision finds it), and the time it adds before a long task's first action has not been measured.
+- **The decision point (`decide.py`) is English only and not yet wired into the loop.** Its word lists (control
+  words, the instant table, acknowledgements, the gate) are English; another language finds none of them, so with
+  no task running it is taken as a request with no model call.
 - Main display only. It runs as you, on your desktop: close password managers and anything private first.
 
 ## Develop

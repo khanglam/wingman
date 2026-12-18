@@ -43,5 +43,8 @@ packages = ["src/wingman"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
-markers = ["fuzz: many-seed attacks on watching a demonstration (not in the default run: uv run pytest -m fuzz)"]
-addopts = "-m 'not fuzz'"
+markers = [
+    "fuzz: many-seed attacks on watching a demonstration (not in the default run: uv run pytest -m fuzz)",
+    "realmodel: the decision point against local qwen4 in Ollama (not in the default run: uv run pytest -m realmodel)",
+]
+addopts = "-m 'not fuzz and not realmodel'"

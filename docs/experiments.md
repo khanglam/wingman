@@ -49,6 +49,29 @@ Speech-to-text (`live/ears.py`, Whisper large-v3-turbo on MLX): 5.2 s of speech 
   A batch now ends after every click, open_app and open_url.
 - "Reset" on the risky-word list blocked resetting a game; narrowed to "factory reset" / "reset password".
 
+### The decision point, standalone (`decide.py`, qwen4, 2026-12-17)
+
+One decision per message (act, answer, about_agent, teach, control; act may be timed, ongoing or wait), as table,
+then gate, then one call to `qwen4:35b-a3b-q4_K_M` in local Ollama with the research prompt (2,328 chars). Set:
+`tests/data/decide_cases.json`, 106 cases; `uv run pytest -m realmodel`, one run, text only, not wired into the loop.
+
+| | Result | Bar |
+|---|---|---|
+| kinds | 106/106 | 106/106 |
+| triage set (kind, timed, wait) | 15/15 | 15/15 |
+| long tasks (ongoing) | 24/24 | 23/24 |
+| corrections (teach or not) | 16/16 | 16/16 |
+| the owner's three sentences | 3/3 | 3/3 |
+| calls / latency | 69 of 106; median 0.65 s, max 0.79 s | median ~0.72 s |
+
+37 messages took no call (13 the table, 24 no gate with no task). 69 calls, not the research run's 71: "watch me"
+left the mid-sentence teaching words (the recommended gate), so "watch me play and tell me who wins" and "watch me
+type ... count my mistakes" are act with no call, as they should be. Long tasks 24/24 beats the research run's
+23/24 by model variance, not by design: the miss there ("keep playing solitaire until you win", ongoing) matches the
+"goes on" pattern, so the code guard on ongoing does not stop it. `asks_question` no longer reads "Do my taxes in
+TurboTax" as a question ("do" counts only before a subject: "do you ...", "do any of these ..."); none of the 106
+cases changed with it.
+
 ## Task: "In Google Chrome I already have the game opened, play tic tac toe against the bot until you can beat it"
 
 Page: data.bangtech.com/algorithm/tic-tac-toe.htm. Bot = minimax with Easy (random) / Medium (75 % best move) /
