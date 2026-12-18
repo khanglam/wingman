@@ -16,18 +16,23 @@ Khang's files or windows; short docs.
 
 ## Broken (found by real runs, in priority order)
 
-1. No stuck detection for look/find loops: the two-app task (fact from Wikipedia into a TextEdit note) found the
-   number, moved to TextEdit, lost its place and looped 67 passes for 41 minutes until the hourly cap.
-   Run: `~/.wingman/runs/20261218-112345-find-the-population-of-iceland-on-wikipe`.
-2. Moving between two apps in one task loses the working window (same run).
-3. "Done" is accepted too easily by the local model (one line passed as "two lines"), and a skill is then saved
-   from that wrong run and replayed. A skill must only be saved after a check by a model that can be trusted.
-4. Local Planner (qwen3-vl 30B) is weak: cannot pick between two elements with the same label, fumbles
-   Calculator's percent key. gpt-5.4-mini also failed the percent task.
+1. Reaction tasks do nothing: on humanbenchmark's reaction test the fast model (Holo, 123 ms a frame) answered
+   "wait" 1,407 times in 4 minutes and never clicked to start. Nothing supervises the fast model: no instruction
+   check, no "no progress" stop. This is the S3 work and it blocks the RPG test.
+   Run: `~/.wingman/runs/20261218-122159-do-the-reaction-time-test-on-humanbenchm`.
+2. Wickvale through `wingman bench vale` ends after 10 s with nothing recorded.
+3. Local Planner (qwen3-vl 30B) is weak: cannot pick between two elements with the same label, fumbles
+   Calculator's percent key, cannot find a fact down a long page. gpt-6.3-astra did the reading task in 19 s.
+4. In Background mode a web page cannot be scrolled by wheel; only page keys work.
 5. The spend ledger prices an unlisted model (gpt-6.3-astra) at a high default, so the cap trips early; add real
    prices for the models in use.
-6. Shortcut and menu allowlist (merged) and the working window have only been tested with fakes.
+6. Fixed today but only checked with fakes: two apps in one task; skills saved only from clean runs; the
+   shortcut and menu allowlist.
 7. A bad model name in a config file crashes with a traceback.
+
+Fixed today and confirmed by a real run: browser tasks while he uses the Mac; typing into an empty document;
+a line typed twice; junk lessons; page text cut too short for the result check; a task that loops without
+acting now ends (130 s, was 41 min).
 
 ## Not built or not tested
 
@@ -40,9 +45,9 @@ Khang's files or windows; short docs.
 
 ## Next three
 
-1. Fix 1 and 2, then re-run the two-app task.
-2. Fix 3 (save a skill only from a trusted check), then the repeat-task learning test.
-3. First Wingman run on the Wickvale game.
+1. Planner supervises the fast model (broken 1): writes its instruction, checks progress, stops it when stuck.
+2. Fix the Wickvale bench run (broken 2), then the first game run.
+3. Repeat-task learning test and "told once" recall, with a hosted Planner doing the result check.
 
 ## Khang decides
 
