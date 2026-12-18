@@ -264,6 +264,7 @@ class Engine(Inputs, FramesLoop, LooksLoop, TaskSession):
         self.task_no = 0
         self._working = False  # the loop's work for a task is under way (tick -> _work)
         self._ending: str | None = None  # a task ended during it: its end is published when the work unwinds
+        self._then: list = []  # what waits for that end to be settled (a skill's repair, after its run is counted)
         if foreground is not None:  # "using your cursor": a suffix on the action's own line; the detail to agent.log
             foreground.attach(self.detail, self._status)
         if uncover is not None:

@@ -566,6 +566,16 @@ class TaskSession:
         self.skills.finish(message.startswith("✅"), message)
         if self.run_dir is not None and not self.pinned_log:
             write_attempts(self.run_dir)
+        then, self._then = self._then, []
+        for fn in then:
+            fn()
+
+    def after_task_end(self, fn) -> None:
+        """Run `fn` once the ended task's end has been settled (its run counted by skills.finish): at once if it has."""
+        if self._ending is None:
+            fn()
+        else:
+            self._then.append(fn)
 
     def _interrupt_reason(self) -> str:
         if self.control.killed.is_set():

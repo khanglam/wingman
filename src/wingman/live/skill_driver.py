@@ -1231,9 +1231,10 @@ class SkillDriver:
                 except Halt:
                     return 0
                 sess._end_task(f"✅ {verdict['evidence'] or 'done'}")  # first: this failed run is counted, then
-                if task.realtime:  # the repair resets the streak
-                    self.learner.submit(f"repairing skill {skill.name}",
-                                        lambda: self._repair_offline(skill, goal, evidence, screen, app))
+                if task.realtime:  # the repair resets the streak: queued once the end has counted the run
+                    sess.after_task_end(lambda: self.learner.submit(
+                        f"repairing skill {skill.name}", lambda: self._repair_offline(skill, goal, evidence, screen,
+                                                                                      app)))
                 return 0
         if not task.realtime:
             sess.log(f"   (not repairing {skill.name}: {STEPPED})")
