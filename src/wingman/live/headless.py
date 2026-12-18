@@ -64,11 +64,11 @@ class HeadlessAgent:
             brain = make_brain(reactive_profile(settings.profile(settings.live_model), settings.live_max_tokens))
         self._owns_desktop = control is None
         if control is None:
-            from wingman.control import Control
+            from wingman.control import INPUT_MONITORING_OFF, Control
 
             control = Control(moves_pause=False, takeover_pauses=False)
             if not control.start():
-                log("⚠️  Input Monitoring is off: Esc Esc won't stop a run.")
+                log("⚠️  " + INPUT_MONITORING_OFF.format(also=""))
         host_pid = None
         foreground = ForegroundPolicy(control)
         confirm = confirm or (lambda description, reason: False)

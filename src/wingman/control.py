@@ -44,6 +44,10 @@ WATCHER_OFF = ("the input watcher is off (Input Monitoring is not allowed for th
                "and it did not come back), so I would not see you take over and Esc Esc would not stop me: I do not use "
                "your cursor or keyboard. Allow Input Monitoring for this app in System Settings, Privacy & Security, "
                "then restart Wingman")
+# Said once at start when the input watcher cannot start (no Input Monitoring for the app running Wingman).
+INPUT_MONITORING_OFF = ("Input Monitoring is off: Esc Esc{also} won't work, and your real cursor and keys are not used at "
+                        "all (only clicks and keys that need no cursor). Allow it for this app in System Settings, "
+                        "Privacy & Security, then restart Wingman.")
 WATCHER_LOST = ("macOS switched the input watcher off for a moment, so I could not see whether you used the mouse or "
                 "keyboard, and I did not go on")
 NON_PRINTING = {KEYCODES[k] for k in ("return", "tab", "delete", "escape", "forwarddelete", "home", "end", "pageup",

@@ -10,7 +10,7 @@ import threading
 
 from wingman.author import checker_clients, deep_coder_client, role_clients
 from wingman.config import Settings
-from wingman.control import Control
+from wingman.control import INPUT_MONITORING_OFF, Control
 from wingman.etiquette import ForegroundPolicy, UncoverPolicy, mac_executor
 from wingman.executor import DryRunExecutor
 from wingman.live.brains import make_brain
@@ -91,7 +91,7 @@ def run_panel_app(s: Settings, model: str | None, dry_run: bool, confirm_flag: s
     control = Control(moves_pause=False, takeover_pauses=False)
     control.set_talk_key(talk_key)
     if not control.start():
-        log("⚠️  Input Monitoring is off: Esc Esc, takeover-pause and the talk key won't work.")
+        log("⚠️  " + INPUT_MONITORING_OFF.format(also=", takeover-pause and the talk key"))
     control.ui_owns = panel.ui_owns
 
     foreground = ForegroundPolicy(control)

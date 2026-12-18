@@ -1707,3 +1707,57 @@ def test_reactive_keys_agree_with_the_working_window_his_same_titled_tab_and_ano
     selected["tab"] = mine
     e.working.number = 11  # the working window moved (a window of the task's): the watched one gets no key
     assert "not the window I am working in" in e._not_key_window(_key_state(e, 10), 42)
+
+
+# --- refusals the model sees say what to do instead
+
+
+def test_the_watcher_off_line_is_said_once_per_task_and_says_what_to_do_instead():
+    from test_lanes import button
+
+    from wingman.perception import Element
+
+    canvas = button(role="AXGroup", actions=(), size=(800, 600))
+    runner, fb, logs, waited = _wired_runner(canvas, Control())  # no Input Monitoring
+    obs = Read("Game", [Element(1, "AXGroup", "board", "", 0, 0, 800, 600, ref="btn")], pid=7)
+    first = runner.run(Action("click_at", x=50, y=50), obs)
+    assert "restart Wingman" in first and "keys in the background" in first and "ask the user" in first
+    again = runner.run(Action("click_at", x=60, y=50), obs)
+    assert "said above" in again and "restart Wingman" not in again and "keys in the background" in again
+    assert sum("restart Wingman" in line for line in logs) == 1
+    runner.new_task()
+    assert "restart Wingman" in runner.run(Action("click_at", x=50, y=50), obs)
+
+
+def test_a_menu_of_the_target_app_over_the_point_refuses_with_what_to_do_instead():
+    me, chrome = 9, 42
+    menu = win(30, chrome, 0, 0, 300, 200, kCGWindowLayer=101)  # an open select's list, above the page
+    target = win(10, chrome, 0, 0, 800, 600)
+    for window in (10, None):
+        why, _ = own_windows.landing_in([menu, target], (10, 10), me, window=window, pid=chrome)
+        assert "menu, pop-up or suggestion list" in why and "keys in the background" in why, window
+    assert own_windows.landing_in([menu, target], (10, 300), me, window=10, pid=chrome) == ("", "")
+
+
+def test_several_windows_and_no_working_window_says_what_to_do_instead():
+    me, chrome = 9, 42
+    a, b = win(10, chrome, 0, 0, 800, 600), win(11, chrome, 0, 0, 800, 600)
+    why, _ = own_windows.landing_in([a, b], (10, 10), me, pid=chrome)
+    assert "more than one window" in why and "background" in why and "ask the user" in why
+
+
+def test_the_startup_line_without_input_monitoring_says_real_cursor_and_keys_are_off(tmp_path, monkeypatch):
+    from fakes import FakeApp, FakeScreen, ScriptedBrain
+
+    from wingman.config import Settings
+    from wingman.live.headless import HeadlessAgent
+
+    monkeypatch.setattr(Control, "start", lambda self: False)
+    app, logs = FakeApp(name="Google Chrome", pid=42), []
+    a = HeadlessAgent(Settings(home=tmp_path), log=logs.append, brain=ScriptedBrain([]), observer=app, executor=app,
+                      screen=FakeScreen(), clients=(None, None), frontmost=lambda: ("Google Chrome", 42))
+    try:
+        line = next(line for line in logs if "Input Monitoring is off" in line)
+    finally:
+        a.close()
+    assert "real cursor and keys are not used" in line and "restart Wingman" in line

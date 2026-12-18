@@ -487,7 +487,7 @@ class MacBackend:
                 return "", ""
             if own_windows.windows_of(t.pid) > 1:
                 return ("the app has more than one window and I do not know which one I am working in, so I did not "
-                        "press keys"), ""
+                        f"press keys; {own_windows.SEVERAL_WINDOWS_INSTEAD}"), ""
             return "", ("whether the keys go to the window the task works in was not checked (its number is not "
                         "known); the app has one window")
         except Exception:  # noqa: BLE001 - cannot tell: no keys

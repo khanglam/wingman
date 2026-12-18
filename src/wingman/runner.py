@@ -19,6 +19,7 @@ import time
 from typing import Callable
 
 from wingman.actions import POINTER_KINDS, Action
+from wingman.control import WATCHER_OFF
 from wingman.lanes import Outcome, Refused
 from wingman.perception import TEXT_INPUT_ROLES, Element, Observation
 from wingman.safety import human_check, needs_confirmation
@@ -42,6 +43,13 @@ UNLABELED = ("element [{id}] is a link with no label: I do not click unnamed lin
 # Actions that go somewhere on purpose. A click is not one: if the site changes after a click, that was not asked for.
 NAVIGATING_KINDS = {"open_url", "open_app"}
 BACK_KEYS = "cmd+["
+
+
+# After the watcher-off line (control.WATCHER_OFF) was said once in a task: what to do instead, and the short line.
+WATCHER_OFF_INSTEAD = ("Until then use elements (their ids) and keys in the background, which need no cursor, or ask "
+                       "the user to do this step")
+WATCHER_OFF_AGAIN = ("the input watcher is off (said above), so not with the real cursor or keys; use an element (its "
+                     "id) or keys in the background, or ask the user")
 
 
 def succeeded(outcome: str) -> bool:
@@ -77,6 +85,7 @@ class ActionRunner:
         self._clicked: tuple[int | None, str, str] | None = None
         self._said: str = ""  # the last refusal logged: the same line again is not repeated
         self._noted: str = ""  # the last note on what a real click's check could not check (said when it changes)
+        self._watcher_said = False  # the input watcher being off was said in this task (new_task)
         if capabilities is not None and hasattr(executor, "load_capabilities"):
             executor.load_capabilities(capabilities.load())
             self._saved = self._snapshot()
@@ -152,6 +161,12 @@ class ActionRunner:
             result = self._execute(action, target, point, obs.pid)
         except Refused as e:  # nothing was tried: wait or do something else, not an input method that failed
             self.last = (obs.pid, obs.app, e.outcome)
+            if e.outcome.refused == "watcher" and str(e) == WATCHER_OFF:  # the long line once per task
+                if self._watcher_said:
+                    return f"not done: {WATCHER_OFF_AGAIN}"
+                self._watcher_said = True
+                self.log(f"    ⏸  not done: {e}")
+                return f"not done: {e}. {WATCHER_OFF_INSTEAD}"
             self._say_once(f"    ⏸  not done: {e}")  # a Reactive model may be refused like this many times a second
             return f"not done: {e}"
         except Exception as e:  # noqa: BLE001 - report to the model, keep going
@@ -196,6 +211,10 @@ class ActionRunner:
         line += "; I went Back" if undone else "; going Back did not work"
         self.log(f"↩️  {line}")
         return line + ". Pick an element with a clear label on the page you meant"
+
+    def new_task(self) -> None:
+        """A task begins: what is said once per task is said again."""
+        self._watcher_said = False
 
     def forget_click(self) -> None:
         """The last click is not checked against later reads (notice): the task ended, or you took over and may
