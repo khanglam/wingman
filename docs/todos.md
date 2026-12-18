@@ -118,7 +118,7 @@ gating were on. Real cursor only after section 1 stage 3 is reviewed.
 
 ## Khang's decisions
 
-- [!] Which RPG the final test uses
+- [x] Which RPG the final test uses: Wingman's lead picks one (2026-12-17). A single-player 2D browser game with real-time combat (hit monsters, drink a potion when HP is low); a lighter 2D world is fine
 - [!] Whether engine-drawn marks and frame gating are allowed on acceptance runs
 - [!] Whether to run `make app` (it creates a keychain on the machine)
 - [!] Whether to keep the live-mode cursor rule once he has seen it
