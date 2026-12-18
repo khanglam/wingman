@@ -301,6 +301,43 @@ def _home_checks(home: Path) -> list[Check]:
     return out
 
 
+HF_HOST = "huggingface.co"
+
+
+def get_reactive_model(name: str, log=print, inspect=None, download=None) -> str:
+    """`wingman doctor --get-reactive-model NAME`: download one of the known local reactive models (live/reactive.py's
+    table: holo, lfm, or their repo ids) into the Hugging Face cache. Any other name is refused. The inspected-connection
+    check of huggingface.co runs first and is said; no Hugging Face token is sent (the models are public). Returns the
+    cached folder; raises ValueError for an unknown name."""
+    from wingman.live.reactive import LOCAL_MODELS
+
+    wanted = name.strip()
+    repo = LOCAL_MODELS.get(wanted.lower()) or next(
+        (r for r in LOCAL_MODELS.values() if wanted in (r, r.split("/")[-1])), None)
+    if repo is None:
+        known = ", ".join(f"{k} ({r})" for k, r in LOCAL_MODELS.items())
+        raise ValueError(f"{name!r} is not a known reactive model; known: {known}")
+    found = (inspect or Probes().inspection)(HF_HOST)
+    if found.inspected:
+        log(f"🔍 {found.line()} (no token is sent; the download itself is public)")
+    elif found.inspected is False:
+        log(f"{HF_HOST}: not inspected (its certificate verifies with the public roots)")
+    else:
+        log(f"{HF_HOST}: could not check whether it is inspected ({found.problem})")
+    if download is None:
+        try:
+            from huggingface_hub import snapshot_download
+        except ImportError:
+            raise RuntimeError("the local reactive model needs mlx-vlm: uv sync --extra fast-local") from None
+
+        def download(r):
+            return snapshot_download(r, token=False)  # never a saved HF token
+    log(f"downloading {repo} into the Hugging Face cache ...")
+    path = str(download(repo))
+    log(f"{repo}: ready ({path})")
+    return path
+
+
 def verdict(checks: list[Check]) -> str:
     bad = sum(1 for c in checks if c.ok is False)
     return "ready" if not bad else f"{bad} thing{'s' if bad != 1 else ''} to fix"

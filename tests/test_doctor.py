@@ -223,3 +223,45 @@ def test_doctor_says_where_the_voice_model_comes_from(tmp_path):
            "Hugging Face offline" in text
     text = report(run_checks(settings(tmp_path), tmp_path / "x.toml", FakeProbes()))
     assert "• Voice model: mlx-community/whisper-large-v3-turbo: not cached" in text
+
+
+def test_get_reactive_model_checks_the_connection_first_sends_no_token_and_knows_only_its_models():
+    import pytest
+
+    from wingman.doctor import get_reactive_model
+    from wingman.net import Inspection
+
+    order, said = [], []
+
+    def inspect(host):
+        order.append(("check", host))
+        return Inspection(host, True)
+
+    def download(repo):
+        order.append(("download", repo))
+        return "/cache/holo"
+    assert get_reactive_model("holo", said.append, inspect, download) == "/cache/holo"
+    assert order == [("check", "huggingface.co"), ("download", "mlx-community/Holo-3.1-4B-4bit")]
+    assert said[0].startswith("🔍 Connections to huggingface.co are inspected on this network")
+    assert "no token" in said[0]
+    get_reactive_model("LFM2.5-VL-450M-8bit", said.append, inspect, download)
+    assert order[-1] == ("download", "mlx-community/LFM2.5-VL-450M-8bit")
+    for bad in ("someone/evil-model", "mlx-community/Other-7B", ""):
+        with pytest.raises(ValueError, match="not a known reactive model"):
+            get_reactive_model(bad, said.append, inspect, download)
+    assert len([o for o in order if o[0] == "download"]) == 2
+
+
+def test_the_real_download_passes_no_token(monkeypatch):
+    import sys
+    import types
+
+    from wingman.doctor import get_reactive_model
+    from wingman.net import Inspection
+
+    seen = {}
+    hub = types.ModuleType("huggingface_hub")
+    hub.snapshot_download = lambda repo, **kw: seen.update(repo=repo, **kw) or "/cache/x"
+    monkeypatch.setitem(sys.modules, "huggingface_hub", hub)
+    get_reactive_model("lfm", lambda line: None, lambda h: Inspection(h, False))
+    assert seen == {"repo": "mlx-community/LFM2.5-VL-450M-8bit", "token": False}

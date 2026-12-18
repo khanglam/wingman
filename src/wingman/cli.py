@@ -35,8 +35,8 @@ def build_parser() -> argparse.ArgumentParser:
     doc = sub.add_parser("doctor", help="is Wingman ready? permissions, models per role, memory, home, config")
     doc.add_argument("--config", type=Path)
     doc.add_argument("--json", action="store_true", help="print the checks as JSON")
-    doc.add_argument("--get-reactive-model", metavar="NAME", help="download a local reactive model's model (holo, lfm, or an "
-                                                              "mlx-community repo) into the Hugging Face cache")
+    doc.add_argument("--get-reactive-model", metavar="NAME", help="download a local reactive model (holo or lfm) into the "
+                                                              "Hugging Face cache, no token sent")
     doc.add_argument("--models", action="store_true", help="also list every model profile and whether it is "
                                                          "reachable (reads each provider's model list, no tokens)")
     bench = sub.add_parser("bench", help="run benchmark tasks through the live engine and record the scores")
@@ -166,10 +166,10 @@ def cmd_doctor(args, probes=None) -> int:
     from wingman.doctor import as_json, report, run_checks
 
     if getattr(args, "get_reactive_model", None):
-        from wingman.live.reactive import download
+        from wingman.doctor import get_reactive_model
 
         try:
-            download(args.get_reactive_model)
+            get_reactive_model(args.get_reactive_model)
         except Exception as e:  # noqa: BLE001 - said plainly
             print(f"wingman: could not download {args.get_reactive_model}: {e}", file=sys.stderr)
             return 1
