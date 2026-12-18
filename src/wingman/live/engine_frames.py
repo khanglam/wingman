@@ -643,7 +643,7 @@ class FramesLoop:
             return "not done: waiting for you to stop using the mouse and keyboard"
         st.cursor_waiting = False
         if st.cursor_at is None:
-            self.log(f"🖱 Using your cursor for clicks in {read.app or 'this window'}: move the mouse or press a key "
+            self.notice("cursor", f"🖱 Using your cursor for clicks in {read.app or 'this window'}: move the mouse or press a key "
                      "to take it back")
             self.record({"event": "cursor", "stage": "take", "app": read.app})
         obs = event.obs if event is not None else None
@@ -686,7 +686,7 @@ class FramesLoop:
         self.cursor_revoked = True
         st.cursor_gone = True
         st.cursor_at = None
-        self.log(f"🖱 Gave your cursor back ({why}). {then}")
+        self.notice("cursor", f"🖱 Gave your cursor back ({why}). {then}")
         self.record({"event": "cursor", "stage": "give_back", "why": why})
 
     # --- reporting

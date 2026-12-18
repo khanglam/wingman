@@ -484,3 +484,54 @@ def test_an_ending_that_carries_no_spend_keeps_the_running_cost():
     f.apply(budget(day=1.6, task_cost=0.02, ts=2))  # a hosted read-back
     f.apply(e.TaskEnd(outcome="done", result="ok", ts=3))  # an older engine's ending, with no spend in it
     assert f.cost_line() == "$0.02 this task · $1.60 of $10.00 today"
+
+
+# ---------------------------------------------------------------- the engine's own lines (events.Notice)
+
+
+def test_notices_from_a_recorded_stream_reach_the_card_the_idle_panel_and_the_log_once(tmp_path):
+    import json
+
+    path = tmp_path / "run.jsonl"
+    stream = e.Stream(write=lambda r: path.open("a").write(json.dumps(r) + "\n"))
+    stream(e.Notice(what="input_monitoring", line="Input Monitoring is off: Esc Esc, takeover-pause and the talk "
+                                                  "key won't work.", ts=0.5))
+    stream.task = 1
+    for ev in (e.Model(role="reactive model", name="holo", where="local", ts=1),
+               e.TaskStart(request="play the reaction test", app="Google Chrome", ts=1),
+               e.RunDir(path=str(tmp_path), ts=1),
+               e.Notice(what="cursor", line="Using your cursor for clicks in Google Chrome: move the mouse or press "
+                                            "a key to take it back", ts=2),
+               e.Notice(what="model_error", line="the model failed (1× in a row): connection refused", ts=3),
+               e.Notice(what="took_over", line="You took over for 12 s", ts=4),
+               e.Notice(what="no_finish", line="This task has no finish: working until you stop it.", ts=5),
+               e.TaskEnd(outcome="stopped", result="stopped: you said stop", ts=6)):
+        stream(ev)
+    stream.task = 0
+    stream(e.Notice(what="unfinished_task", line="An unfinished long task: farm gold. Type “resume” to carry on "
+                                                 "with it.", ts=7))
+    replay = e.read_jsonl(path)
+    assert [x.task for x in replay if x.kind == "notice"] == [0, 1, 1, 1, 1, 0]
+
+    f = Face(clock=lambda: 100.0)
+    f.apply(replay[0])
+    assert f.idle_notice.startswith("Input Monitoring is off")  # no task yet: in place of the hint
+    for ev in replay[1:-1]:
+        f.apply(ev)
+    assert f.idle_notice == ""
+    notes = [r.text for r in f.rows if r.kind == "note"]
+    assert notes == ["Using your cursor for clicks in Google Chrome: move the mouse or press a key to take it back",
+                     "the model failed (1× in a row): connection refused", "You took over for 12 s",
+                     "This task has no finish: working until you stop it."]
+    f.apply(replay[-1])
+    assert f.idle_notice.startswith("An unfinished long task: farm gold") and len(f.rows) == len(notes)
+
+    log = LogFile()
+    for ev in replay:
+        log(ev)
+    log.note("🖱 Using your cursor for clicks in Google Chrome: move the mouse or press a key to take it back")
+    text = (tmp_path / "agent.log").read_text()
+    assert text.count("Using your cursor for clicks") == 1  # the engine's own line after the notice: once
+    assert "🖱 Using your cursor" in text and "⚠️  the model failed (1× in a row)" in text
+    assert "▶️  You took over for 12 s" in text and "🔁 This task has no finish" in text
+    assert lines_of(replay[-1]) == ["⏯  An unfinished long task: farm gold. Type “resume” to carry on with it."]

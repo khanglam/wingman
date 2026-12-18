@@ -621,6 +621,11 @@ class Popover(NSObject):
         if card is not None or self.face.confirm is not None:
             y += self._build_card(p, now, card, y)
         elif not y:
+            if self.face.idle_notice:  # the engine's line with no task running (Input Monitoring off, ...)
+                parts = [(self.face.idle_notice, self.f(12), p.ink2)]
+                h = d.text_height(parts, w - 2 * PAD, 0)
+                self.dynamic.addSubview_(label(NSMakeRect(PAD + 2, y, w - 2 * PAD, h), parts, lines=0))
+                y += h + 6
             self.dynamic.addSubview_(label(NSMakeRect(PAD + 2, y, w - 2 * PAD, 18), [
                 (f"Type above, or hold {self._talk_label} and say what to do.", self.f(12), p.ink3)]))
             y += 20

@@ -250,3 +250,32 @@ def test_a_run_whose_call_the_ledger_refused_stops_at_the_cap_even_when_the_esti
     e._handle(st, BrainEvent("say", Observation("g", run=7), error=f"CapReached: {line}", halt="spend cap"))
     assert st.errors_row == 0  # not the model failing
     assert e._stop_reason(st, lambda: "") == "budget" and e._budget_line == line
+
+
+# ---------------------------------------------------------------------------------------------- notices
+
+
+def test_the_engines_own_lines_are_published_as_notices_and_still_said():
+    e, app, logs, _ = engine(ColourBrain())
+    got = with_task(e)
+    st = _TaskState("g", 42, "Google Chrome", time.monotonic(), run=1)
+    e._give_back(st, "you moved the mouse")
+    e.s.failure_retries = 3
+    e._sleep_unless_stopped = lambda seconds: None
+    e.brain = SimpleNamespace(profile=None)  # a hosted model: no local server to wait for
+    e._failure("the model", RuntimeError("connection refused"))
+    e._paused_at, e._pause_why = e.clock() - 12, "you"
+    e._took_over_note()
+    e.brain = SimpleNamespace(profile=ModelProfile(name="q", provider="ollama", model="q"))
+    e.s.model_wait_seconds = 5
+    e.model_server_up = lambda base: True
+    assert e._wait_for_model_server()
+    notices = [(n.what, n.line, n.task) for n in got if isinstance(n, ev.Notice)]
+    assert [w for w, _, _ in notices] == ["cursor", "model_error", "took_over", "model_server", "model_server"]
+    assert all(task == e.task_no for _, _, task in notices)
+    assert notices[0][1].startswith("Gave your cursor back (you moved the mouse)")  # the mark stays in the log
+    assert notices[1][1] == "the model failed (1× in a row): connection refused"
+    assert notices[2][1] == "You took over for 12 s"
+    assert notices[3][1].startswith("The local model server is not answering")
+    assert any(line.startswith("🖱 Gave your cursor back") for line in logs)  # said as before
+    assert any(line.startswith("⏳ The local model server is not answering") for line in logs)

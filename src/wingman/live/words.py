@@ -245,6 +245,16 @@ _STOPPED = {"the last action changed what it acted on": "that changed what it ac
             "the next target is gone": "what it meant to act on next is gone"}
 
 
+def unmarked(line: str) -> str:
+    """A transcript line without its leading mark and indent ("🖱 Using your cursor …" -> "Using your cursor …"; a
+    line wholly in parentheses loses them), one line."""
+    text = " ".join(str(line or "").split())
+    text = re.sub(r"^[^\w“\"(]+", "", text)
+    if text.startswith("(") and text.endswith(")"):
+        text = text[1:-1].strip()
+    return text
+
+
 def plain(text: str, limit: int = 160) -> str:
     """Model or engine text for the transcript: element ids and their parentheses removed, one line, cut at the end
     of a sentence (else a word) within `limit`."""

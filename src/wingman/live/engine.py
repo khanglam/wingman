@@ -440,6 +440,14 @@ class Engine(Inputs, FramesLoop, LooksLoop, TaskSession):
         self._budget_at, self._budget_state = self.clock() if now is None else now, state["state"]
         self.events(ev.Budget(**state))
 
+    def notice(self, what: str, line: str) -> None:
+        """One of the engine's own lines that no other event carries: published as an events.Notice (the panel, the
+        log) and said as before."""
+        from wingman.live.words import unmarked
+
+        self.events(ev.Notice(what=what, line=unmarked(line)))
+        self.log(line)
+
     def _say_spend(self, line: str) -> None:
         key = ledgers.cap_of(line)  # a cap is said once, however its amounts move
         with self._said_lock:

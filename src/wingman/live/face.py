@@ -241,6 +241,8 @@ class Face:
         self._claim = ""                     # the working model's last check line that said the task is done
         self._folders: dict[int, str] = {}   # run folders announced for a task that has not started yet
         self.budget = None                   # the last events.Budget: spend against the caps (not per task)
+        self.idle_notice = ""                # the engine's last notice with no task on the card (shown instead of
+                                             # the hint until a task starts)
 
     # ------------------------------------------------------------------ input
 
@@ -274,6 +276,7 @@ class Face:
         self.rows, self.summaries, self._open = [], [], {}
         self.point, self.confirm = None, None
         self._result_at, self._result, self._claim = None, "", ""
+        self.idle_notice = ""
         self.dictation.clear()
 
     def _on_target(self, ev, at):
@@ -354,6 +357,15 @@ class Face:
     def _on_say(self, ev, at):
         if self._live(ev):
             self._said(" ".join(ev.text.split()), WAITING if ev.asking else NOTE, at)
+
+    def _on_notice(self, ev, at):
+        text = plain(ev.line, WHOLE)
+        if not text:
+            return
+        if self._live(ev):
+            self._add(Row("note", text, NOTE, at))
+        else:  # between tasks (Input Monitoring off, an unfinished long task at startup)
+            self.idle_notice = text
 
     def _said(self, text: str, state: str, at: float) -> None:
         """Wingman's words to you. When they are what the model call just before concluded (a read-back), they are
