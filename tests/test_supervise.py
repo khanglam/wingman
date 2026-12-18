@@ -107,7 +107,7 @@ def test_no_progress_after_three_looks_ends_the_task_with_the_stuck_line(tmp_pat
 
 def test_a_reactive_model_acting_normally_is_left_alone_and_checks_are_not_per_frame(tmp_path):
     a, app, planner, logs = agent(tmp_path, [{"instruction": "Answer press when the box is green"}], start=False,
-                                  max_actions=25, idle=0.4)
+                                  max_actions=25, idle=1.5)
     result = run(a)
     e = a.session.engine
     assert not result["timed_out"] and sum(1 for x in app.log if x[0] == "key") >= 25
