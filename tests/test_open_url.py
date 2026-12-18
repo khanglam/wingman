@@ -7,7 +7,7 @@ import pytest
 
 from test_lanes import FakeBackend
 from wingman.actions import Action
-from wingman.browsers import open_in, same_page, with_scheme
+from wingman.browsers import Win, open_in, same_page, with_scheme
 from wingman.executor import MacExecutor, Opened
 from wingman.perception import Element, Observation
 from wingman.runner import ActionRunner
@@ -16,12 +16,17 @@ HIS, TEST = 63663, 3177  # his Chrome (macOS hands `open <url>` to it) and the t
 
 
 class FakeBrowsers:
-    """Browser processes and their windows: {pid: [[title, address], ...]}, front window first. `open` lands where
-    LaunchServices would: the first handler process."""
+    """Browser processes and their windows: {pid: [[title, address], ...]}, front window first. Each window has a
+    number and a front tab (an id), as Accessibility shows them. `open` lands where LaunchServices would: the first
+    handler process. A page arrives as a new tab in front of the front window, unless a test changes _new_tab."""
 
     def __init__(self, windows, browsers=(HIS, TEST), lag=0):
-        self.windows = {pid: [list(w) for w in ws] for pid, ws in windows.items()}
+        self.ids = iter(range(1000, 100000))
+        self.windows = {pid: [self._win(*w) for w in ws] for pid, ws in windows.items()}
         self.browsers, self.lag, self.sent, self.opened, self.reads = set(browsers), lag, [], [], 0
+
+    def _win(self, title, address, tabs=1):
+        return {"number": next(self.ids), "title": title, "address": address, "tabs": tabs, "tab": next(self.ids)}
 
     def is_browser(self, pid):
         return pid in self.browsers
@@ -29,8 +34,15 @@ class FakeBrowsers:
     def handlers(self, url):
         return [p for p in self.windows if p in self.browsers]
 
-    def _new_tab(self, pid, url):
-        self.windows[pid][0] = [f"page at {url}", url]  # a new tab in front of its window: the window shows it
+    def _new_tab(self, pid, url):  # a new tab in front of its front window
+        w = self.windows[pid][0]
+        w.update(title=f"page at {url}", address=url, tabs=w["tabs"] + 1, tab=next(self.ids))
+
+    def navigate(self, pid, url):  # the front tab itself goes to the page: no new tab
+        self.windows[pid][0].update(title=f"page at {url}", address=url)
+
+    def new_window(self, pid, url):
+        self.windows[pid].insert(0, self._win(f"page at {url}", url))
 
     def send(self, pid, url):
         self.sent.append((pid, url))
@@ -46,7 +58,7 @@ class FakeBrowsers:
         if pending is not None and self.reads > self.lag:
             self._new_tab(*pending)  # in the process it went to, whichever is read now
             self._pending = None
-        return [tuple(w) for w in self.windows.get(pid, [])]
+        return [Win(w["number"], w["title"], w["address"], w["tabs"], w["tab"]) for w in self.windows.get(pid, [])]
 
 
 def clock():
@@ -75,28 +87,55 @@ def test_the_page_goes_to_the_tasks_browser_process_not_the_one_macos_would_pick
     browsers = FakeBrowsers({HIS: [["his thread - Google Chrome", "https://reddit.com/r/x"]],
                              TEST: [["Example Domain", "https://example.com/"]]}, lag=3)
     tick, sleep = clock()
-    pid, window, how = open_in(browsers, "humanbenchmark.com", TEST, background=True, clock=tick, sleep=sleep)
+    pid, win, how = open_in(browsers, "humanbenchmark.com", TEST, background=True, clock=tick, sleep=sleep)
     assert browsers.sent == [(TEST, "https://humanbenchmark.com")] and browsers.opened == []
-    assert (pid, window) == (TEST, "page at https://humanbenchmark.com") and how == "sent to that browser process"
-    assert browsers.windows[HIS] == [["his thread - Google Chrome", "https://reddit.com/r/x"]]  # his: untouched
+    assert (pid, win.title, win.tabs) == (TEST, "page at https://humanbenchmark.com", 2)
+    assert how == "sent to that browser process"
+    assert browsers.windows[HIS][0]["title"] == "his thread - Google Chrome"  # his: untouched
 
 
 def test_with_no_browser_yet_it_opens_as_before_and_finds_the_window_that_shows_it():
     browsers = FakeBrowsers({HIS: [["his thread", "https://reddit.com/"], ["Example Domain", "https://example.com/"]],
                              TEST: [["Example Domain", "https://example.com/"]]})
     tick, sleep = clock()
-    browsers._new_tab = lambda pid, url: browsers.windows[pid].insert(0, ["New page", url])
-    pid, window, how = open_in(browsers, "https://example.com", 42, background=False, clock=tick, sleep=sleep)
+    browsers._new_tab = browsers.new_window
+    pid, win, how = open_in(browsers, "https://example.com", 42, background=False, clock=tick, sleep=sleep)
     assert browsers.opened == [("https://example.com", False)] and browsers.sent == []
-    # his window that already showed example.com is not taken for the new one; the window that changed is
-    assert (pid, window, how) == (HIS, "New page", "opened")
+    # his window that already showed example.com is not taken for the new one; the new window is
+    assert (pid, win.title, how) == (HIS, "page at https://example.com", "opened")
+
+
+def test_a_window_of_his_that_already_showed_the_page_is_never_the_one_opened():
+    """At the deadline, with the event ignored (or the browser navigating its current tab), an existing window that
+    showed the site was returned as the receiver, and the engine acted in a tab that was already open: newness is the
+    window's number or a new front tab with one more tab, never the address alone (UAT review, item 1)."""
+    def switched(b, pid, url):  # he picks another of his tabs, one that shows the site: same count, another tab
+        b.windows[pid][0].update(title="Gmail - another inbox", address="https://mail.google.com/mail/u/1", tab=5)
+
+    def behind(b, pid, url):  # a tab opens behind the front one: one more tab, the same front tab
+        b.windows[pid][0]["tabs"] += 1
+
+    for arrives in (lambda b, pid, url: None, FakeBrowsers.navigate, switched, behind):
+        browsers = FakeBrowsers({HIS: [["Inbox - Gmail", "https://mail.google.com/mail/u/0"],
+                                       ["Example Domain", "https://example.com/"]]})
+        browsers._new_tab = lambda pid, url, arrives=arrives: arrives(browsers, pid, url)
+        tick, sleep = clock()
+        with pytest.raises(RuntimeError, match="no new tab or window showed it within 8s"):
+            open_in(browsers, "mail.google.com", HIS, background=True, clock=tick, sleep=sleep)
+    browsers = FakeBrowsers({HIS: [["Inbox - Gmail", "https://mail.google.com/mail/u/0"],
+                                   ["Example Domain", "https://example.com/"]]})
+    browsers._new_tab = lambda pid, url: browsers.windows[pid][1].update(  # a new tab in his other window
+        title="Gmail", address="https://mail.google.com/", tabs=2, tab=7)
+    tick, sleep = clock()
+    pid, win, _ = open_in(browsers, "mail.google.com", HIS, background=True, clock=tick, sleep=sleep)
+    assert (win.title, win.number) == ("Gmail", browsers.windows[HIS][1]["number"])  # not his Inbox, first in line
 
 
 def test_nothing_is_guessed_when_no_window_shows_the_page():
     browsers = FakeBrowsers({HIS: [["his thread", "https://reddit.com/"]], TEST: [["Example Domain", "https://example.com/"]]})
     browsers._new_tab = lambda pid, url: None  # it never shows up anywhere
     tick, sleep = clock()
-    with pytest.raises(RuntimeError, match="no browser window showed it within 8s"):
+    with pytest.raises(RuntimeError, match="no new tab or window showed it within 8s"):
         open_in(browsers, "https://humanbenchmark.com", None, background=True, clock=tick, sleep=sleep)
 
 
@@ -135,3 +174,20 @@ def test_the_engine_works_where_the_page_was_seen_and_stays_put_when_it_was_not(
             assert any("no window could be seen showing example.com: still working in" in l for l in logs)
         else:
             assert sum(l.startswith("🎯 working in") for l in logs) == 2  # at the start, and where the page went
+
+
+def test_a_browser_that_starts_with_its_windows_restored_is_not_taken_on_its_address():
+    """No browser was running: `open` starts one, and it restores his last session, one window of which shows the
+    site. None of those windows was made by the action."""
+    browsers = FakeBrowsers({}, browsers=(HIS,))
+    browsers.handlers = lambda url: [HIS] if HIS in browsers.windows else []
+
+    def launch(url, background):
+        browsers.opened.append((url, background))
+        browsers.windows[HIS] = [browsers._win("his thread", "https://reddit.com/"),
+                                 browsers._win("Example Domain", "https://example.com/", tabs=3)]
+
+    browsers.open = launch
+    tick, sleep = clock()
+    with pytest.raises(RuntimeError, match="no new tab or window showed it"):
+        open_in(browsers, "https://example.com", None, background=True, clock=tick, sleep=sleep)

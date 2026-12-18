@@ -8,6 +8,10 @@ kAEGetURL ("GURL") Apple Event addressed by process id. That is the event Launch
 is navigated), and because it is addressed by process id it reaches that process and no other, whichever profile
 or user-data-dir it runs. macOS asks him once per browser whether Wingman may send it Apple Events (Privacy &
 Security ▸ Automation). Afterwards the windows are read through Accessibility to see which one shows the page.
+
+The engine works only in a tab or window that the action itself made: one whose window number was not there before
+(a new window), or a window whose tab count went up and whose front tab is another element than before (a new tab
+in front). A window that already showed the same site, his own, is never taken for the new one.
 """
 
 from __future__ import annotations
@@ -15,7 +19,7 @@ from __future__ import annotations
 import re
 import struct
 import time
-from typing import Callable
+from typing import Callable, NamedTuple
 from urllib.parse import urlsplit
 
 SCHEME = re.compile(r"^[a-zA-Z][a-zA-Z0-9+.\-]*:(//|(?=[^0-9]))")  # "https://", "mailto:x"; not "localhost:8080"
@@ -45,6 +49,32 @@ def same_page(shown: str, wanted: str) -> bool:
     that sends you on to m. or login. still counts), any scheme, path and query (a redirect may change those)."""
     a, b = _host(shown), _host(wanted)
     return bool(a and b) and (a == b or a.endswith("." + b) or b.endswith("." + a))
+
+
+class Win(NamedTuple):
+    """One window of a browser process as Accessibility shows it."""
+
+    number: int | None  # its window number (CGWindowID); None when it cannot be read
+    title: str
+    address: str        # the address its front tab shows ("" if none was read)
+    tabs: int           # its tabs (1 when it has no tab strip)
+    tab: object = None  # the front tab's element (compared with ==), None when it cannot be read
+
+
+def new_windows(before: list[Win] | None, now: list[Win]) -> list[Win]:
+    """The windows in `now` that are new, or that show a new tab in front, since `before` (None: the process was not
+    running before, so nothing of it can be told apart from a restored session)."""
+    if before is None:
+        return []
+    old = {w.number: w for w in before if w.number is not None}
+    out = []
+    for w in now:
+        if w.number is None:
+            continue  # cannot tell whether it is new
+        b = old.get(w.number)
+        if b is None or (w.tabs > b.tabs and w.tab is not None and w.tab != b.tab):
+            out.append(w)
+    return out
 
 
 def _code(s: str) -> int:
@@ -100,36 +130,45 @@ class MacBrowsers:
 
         subprocess.run(["open", *(["-g"] if background else []), url], check=True, capture_output=True)
 
-    def shown(self, pid: int, budget_s: float = 0.6) -> list[tuple[str, str]]:
-        """(window title, page address) of each of the process's windows: the address its front tab shows."""
-        from wingman.perception import _app_element, _ax, _timed, _url_of
+    def shown(self, pid: int, budget_s: float = 0.6) -> list[Win]:
+        """Each of the process's windows: its number, title, the address its front tab shows, its tabs and its front
+        tab (the tab strip's selected tab; without a strip, the window's one page)."""
+        from wingman.perception import _app_element, _ax, _timed, _url_of, window_number
 
         deadline = time.monotonic() + budget_s
         out = []
         for window in list(_ax(_app_element(pid), "AXWindows") or []):
             title = str(_ax(_timed(window), "AXTitle") or "")
-            queue, seen, area = [(window, 0)], 0, None
-            while area is None and queue and seen < 150 and time.monotonic() < deadline:
-                el, depth = queue.pop(0)  # the web area sits a few levels below the window
+            queue, seen, area, strip = [(window, 0)], 0, None, None
+            while (area is None or strip is None) and queue and seen < 300 and time.monotonic() < deadline:
+                el, depth = queue.pop(0)  # the tab strip and the web area sit a few levels below the window
                 seen += 1
-                if _ax(_timed(el), "AXRole") == "AXWebArea":
+                role = _ax(_timed(el), "AXRole")
+                if role == "AXWebArea" and area is None:
                     area = el
+                elif role == "AXTabGroup" and strip is None:
+                    strip = el
                 elif depth < 8:
                     queue.extend((c, depth + 1) for c in _ax(el, "AXChildren") or [])
-            out.append((title, _url_of(area) if area is not None else ""))
+            tabs, front = 1, area
+            if strip is not None:
+                kids = [c for c in _ax(strip, "AXChildren") or [] if _ax(c, "AXRole") == "AXRadioButton"]
+                tabs = max(len(kids), 1)
+                front = next((c for c in kids if _ax(c, "AXValue") in (1, True)), None)
+            out.append(Win(window_number(window), title, _url_of(area) if area is not None else "", tabs, front))
         return out
 
 
 def open_in(browsers, url: str, pid: int | None, background: bool, clock: Callable[[], float] = time.monotonic,
-            sleep: Callable[[float], None] = time.sleep, timeout: float = SHOWN_TIMEOUT) -> tuple[int, str, str]:
-    """Open `url` and find where it went: (process, window title, how it was opened). With `pid` a browser (the task's
-    working browser), it goes to that process only, in a new tab. Otherwise it opens as `open` does, and the process
-    whose window now shows it (one that did not before, or one just launched) is the one found. Raises when no
-    window shows it in time: nothing is guessed."""
+            sleep: Callable[[float], None] = time.sleep, timeout: float = SHOWN_TIMEOUT) -> tuple[int, Win, str]:
+    """Open `url` and find where it went: (process, the new window or the window with the new tab, how it was
+    opened). With `pid` a browser (the task's working browser), it goes to that process only, in a new tab.
+    Otherwise it opens as `open` does, and the process with a new window or tab showing it is the one found. Raises
+    when no new tab or window shows it in time: nothing is guessed, and a tab that was there before is never used."""
     url = with_scheme(url)
     sent = pid is not None and is_web(url) and browsers.is_browser(pid)
     candidates = (lambda: [pid]) if sent else (lambda: browsers.handlers(url))
-    before = {p: {t for t, u in browsers.shown(p) if same_page(u, url)} for p in candidates()}
+    before = {p: browsers.shown(p) for p in candidates()}
     if sent:
         how = "sent to that browser process"
         browsers.send(pid, url)
@@ -140,10 +179,9 @@ def open_in(browsers, url: str, pid: int | None, background: bool, clock: Callab
     while True:
         late = clock() >= deadline
         for p in candidates():
-            for title, shown in browsers.shown(p):
-                # a window that showed the page before counts only when it is the process the page was sent to
-                if same_page(shown, url) and (p not in before or title not in before[p] or (late and sent)):
-                    return p, title, how
+            for w in new_windows(before.get(p), browsers.shown(p)):
+                if same_page(w.address, url):
+                    return p, w, how
         if late:
-            raise RuntimeError(f"{how} {url}, but no browser window showed it within {timeout:.0f}s")
+            raise RuntimeError(f"{how} {url}, but no new tab or window showed it within {timeout:.0f}s")
         sleep(0.2)

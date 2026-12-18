@@ -563,10 +563,13 @@ NO_WATCHER = ("no input watcher is connected, so I would not see you take over: 
 
 @dataclass
 class Opened(Outcome):
-    """open_url's outcome: the process and window that were seen showing the page (browsers.open_in)."""
+    """open_url's outcome: the process, and the new window or the window with the new tab, that the page appeared in
+    (browsers.open_in): its title, its window number and the address it shows."""
 
     receiver: int | None = None
     window: str = ""
+    number: int | None = None
+    address: str = ""
 
 
 class MacExecutor:
@@ -613,8 +616,9 @@ class MacExecutor:
         elif k == "open_url":  # in the task's browser process when it has one, and only where a window shows it
             from wingman.browsers import open_in
 
-            receiver, window, how = open_in(self.browsers, action.url or "", pid, self.driver.background_only)
-            self.last_outcome = Opened(True, k, how, BACKGROUND, receiver=receiver, window=window)
+            receiver, win, how = open_in(self.browsers, action.url or "", pid, self.driver.background_only)
+            self.last_outcome = Opened(True, k, how, BACKGROUND, receiver=receiver, window=win.title,
+                                       number=win.number, address=win.address)
             return self.last_outcome
         elif k == "wait":
             time.sleep(action.seconds or 1)
