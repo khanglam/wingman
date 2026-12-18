@@ -227,6 +227,7 @@ class WorkingWindow:
     title: str = ""
     start_windows: dict = field(default_factory=dict)  # pid -> the app's window numbers when the task first met it
     mine: set = field(default_factory=set)  # window numbers the task may use: adopted, opened, appeared after its action
+    made: set = field(default_factory=set)  # window numbers of the windows the task made itself (a new window)
     came_from: list = field(default_factory=list)  # (number, title) of the windows a dialog of the task's covers
     his_tabs: list | None = None   # (position, element) of the tabs at its first read that are his; None: unread
     task_tab: tuple | None = None  # (position, element) of the tab the task works in
@@ -694,6 +695,9 @@ class WorkingWindowParts:
         from wingman.advisor import mask_secure
 
         masked = mask_secure(img, read.elements, geo)
+        why = self._mask_his_tabs(img, read, geo, box)
+        if why:
+            return self._withhold(name, why)
         said = self._pictures_said
         said.pop(name, None)
         if not read.elements and ("empty", name) not in said:
@@ -701,6 +705,27 @@ class WorkingWindowParts:
             self.log(f"🔒 this window shows no accessibility information, so no password field can be blacked out in "
                      f"what is sent to {name}")
         return Picture(img, geo, f"the {app} window", masked, read)
+
+    def _mask_his_tabs(self, img, read: Read, geo: Geometry, box: tuple) -> str:
+        """A window of his the task works in (he pointed at it) that holds tabs of his: the tab strip (the band from
+        the top of its highest tab to the bottom of its lowest, the window's whole width) is blacked out on `img`, so
+        no title of his reaches a model that leaves the Mac. Why not to send it at all ("" when it may go): one of
+        his tabs is in front, or the strip cannot be located in the read."""
+        ww = self.working
+        if not ww.his_tabs:
+            return ""
+        if ww.his_tab_in_front:
+            return "one of your own tabs is in front in that window"
+        tabs = tabs_of(read)
+        if not tabs:
+            return "the window shows tabs of yours and their strip cannot be located to black it out"
+        from PIL import ImageDraw
+
+        top, bottom = min(e.y for e in tabs), max(e.y + e.h for e in tabs)
+        x0, y0 = geo.to_image(box[0], top)
+        x1, y1 = geo.to_image(box[0] + box[2], bottom)
+        ImageDraw.Draw(img).rectangle([x0, y0 - 2, x1, y1 + 2], fill=(0, 0, 0))
+        return ""
 
     def _read_is_of(self, read: Read, box: tuple) -> bool:
         """The read is of the window captured: the pinned window's number at the read and at the capture (with a

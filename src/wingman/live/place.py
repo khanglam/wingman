@@ -2,11 +2,11 @@
 
 - meant(): the request names no app and no site, or points at what he is looking at ("this document", "the front
   window", "here"): the window in front ("front"). It names a window, tab or file of his (a quote, "my YouTube tab",
-  "notes.txt"): that one ("named"). It gives a web address or names a site: a new tab ("url"). It names an app:
+  "notes.txt"): that one ("named"). It gives a web address or names a site: a tab of the task's ("url"). It names an app:
   a place of the task's own in that app ("own"). Pointing words count only with a window noun, never inside quoted
   text or the text to type after a colon or "saying".
-- OWN_PLACE: per app (bundle id), how the task gets a place of its own: "cmd+n" (a new document or window), "tab"
-  (a browser: a new tab), "main" (one main window over a library or a tool: it is adopted and said), or
+- OWN_PLACE: per app (bundle id), how the task gets a place of its own: "cmd+n" (a new document or window; for a
+  browser a new window, never a tab in one of his windows), "main" (one main window over a library or a tool: it is adopted and said), or
   "ask:<why>" (it withholds and asks). An app not listed: the shortcut of its File menu's New item, if it has one
   (read through Accessibility), else it asks; a window of it that holds no document is adopted as a tool.
 """
@@ -165,12 +165,13 @@ OWN_PLACE = {
     "com.apple.Home": MAIN, "com.apple.shortcuts": MAIN, "com.tinyspeck.slackmacgap": MAIN, "com.hnc.Discord": MAIN,
     "ru.keepcoder.Telegram": MAIN, "net.whatsapp.WhatsApp": MAIN, "com.microsoft.teams2": MAIN,
     "us.zoom.xos": MAIN, "com.spotify.client": MAIN,
-    **{b: "tab" for b in BROWSER_BUNDLES},
+    # browsers: a new window of the task's own; its pages then open as tabs there (his windows are other windows)
+    **{b: "cmd+n" for b in BROWSER_BUNDLES},
 }
 
 
 def own_place(bundle: str, new_item_keys: str | None = None) -> str | None:
-    """How app `bundle` gives the task a place of its own: "cmd+n", "tab", "main", "ask:<why>"; for an app not in
+    """How app `bundle` gives the task a place of its own: "cmd+n", "main", "ask:<why>"; for an app not in
     the table, the shortcut of its File menu's New item (new_item_keys, "cmd+n") if it has one, else None (it
     cannot be told: the caller adopts a window that holds no document, and asks for one that does)."""
     if bundle in OWN_PLACE:
@@ -431,38 +432,128 @@ class PlaceParts:
                                    f"new one of my own here: {how[4:]}. Open a new one and say resume, or say which "
                                    "window to use.", "waiting for a window of its own")
             return
-        browser_tab = how == "tab" and focused is not None
-        keys = "cmd+t" if browser_tab else "cmd+n"
-        said = f"Opening a new {'tab' if browser_tab else 'window'} in {app} (yours stay as they are)"
+        said = f"Opening a new window in {app} (yours stay as they are)"
         before = self._place_snapshot(pid)
-        outcome = self._run_own(Action("key", keys=keys), said, pid, app)
+        outcome = self._run_own(Action("key", keys="cmd+n"), said, pid, app)
         self._find_new_place(pid, before, outcome, launched)
 
     def _open_url_place(self, url: str, pid: int | None) -> None:
-        """A web address: opened in a new tab of the task's browser (never by navigating a tab that was there), which
-        is waited for (R2c)."""
+        """A web address: in a running browser, a new window of the task's own first (cmd+n, R3), then the page in a
+        tab there (open_url goes to the browser's most recent window: that one; it must be seen there). No browser
+        running: open_url launches one, and only a lone new tab in a lone window can be told for the task's (R2)."""
         from wingman.actions import Action
 
         if pid is not None and not self._is_browser(pid):
             pid = None
-        if not url:  # a site named with no address: a new tab of the browser in front, or a new window
-            if pid is not None:
-                self._own_place_in(pid)
+        if pid is not None:
+            self._own_place_in(pid)
+            if self.working.withheld or self.working.pid != pid or not self.task_active:
+                return  # no window of its own appeared: it said so and waits
+            if not url:  # a site named with no address: its own new window is the place
                 return
-            self._ask_for_a_window("Which address should I open? Say it and I will open it in a new tab.", "address")
+            self._open_in_working(url, f"Opening {url} in my window")
+            return
+        if not url:
+            self._ask_for_a_window("Which address should I open? Say it and I will open it in a window of my own.",
+                                   "address")
             return
         before = self._browsers_snapshot()
         # the one thing that opens it: open_url (browsers.open_in), in a new tab of the task's browser; here the tab
         # is only found
-        outcome = self._run_own(Action("open_url", url=url), f"Opening {url} in a new tab", pid, "")
+        outcome = self._run_own(Action("open_url", url=url), f"Opening {url}", pid, "")
         opened = self._url_opened()
         pid = opened.receiver if opened is not None else None  # the process seen showing the page, never a guess
+        ww = self.working
+        if pid is not None and ww.pid == pid and ww.number is not None and not ww.withheld:
+            self._follow_page(opened, before.get(pid) or {}, outcome)  # a running browser: its own window was made
+            return
         if pid in (self.runner.host_pid, os.getpid()) or not self._is_browser(pid):
             pid = None
         if pid is not None:
             self.target_pid = pid
             self._withhold_window(pid)
         self._find_new_place(pid, before.get(pid) or {}, outcome, launched=pid not in before, opened=opened)
+
+    def _url_browser(self, action, obs) -> int | None:
+        """The running browser an open_url will go to, as the executor decides (the target app when it is a browser,
+        else the task's browser, else the one that handles the address); None when none is running or it cannot be
+        told."""
+        ex = getattr(self.runner, "executor", None)
+        if obs.pid is not None and self._is_browser(obs.pid):
+            return obs.pid
+        task_browser = getattr(ex, "task_browser", None)
+        if task_browser is not None:
+            return task_browser
+        browsers = getattr(ex, "browsers", None)
+        try:
+            handlers = browsers.handlers(action.url or "") if browsers is not None else []
+        except Exception:  # noqa: BLE001 - cannot tell
+            handlers = []
+        running = {p for _, p in (self.windows.running() if self.windows is not None else [])}
+        return next((p for p in handlers if p in running and self._is_browser(p)), None)
+
+    def _window_for_url(self, action, obs) -> str:
+        """Before an open_url (any brain, mid-task): its page must land in a window of the task's. In a running
+        browser where the task has no window yet, a new window of its own is made first (R3), so the page opens there
+        (the browser's most recent window), never as a tab in one of his windows. "" when it may go; else why not."""
+        if self.desktop is None or self._settling_url:
+            return ""
+        pid = self._url_browser(action, obs)
+        ww = self.working
+        if pid is None or (ww.pid == pid and ww.number is not None and not ww.withheld):
+            return ""
+        self._settling_url = True
+        try:
+            self.target_pid = pid
+            self._withhold_window(pid)
+            self._own_place_in(pid)
+        finally:
+            self._settling_url = False
+        if ww.withheld or ww.pid != pid:
+            return "wait until I have a window of my own in the browser: the page was not opened in one of yours"
+        return ""
+
+    def _open_in_working(self, url: str, said: str) -> None:
+        """Open `url` with the task's own window pinned in its browser: the page must show in that window (a new tab
+        there, found by identity, or the window open_url names); anywhere else it is not followed (_follow_page)."""
+        from wingman.actions import Action
+
+        ww = self.working
+        before = self._place_snapshot(ww.pid)
+        outcome = self._run_own(Action("open_url", url=url), said, ww.pid, "")
+        self._follow_page(self._url_opened(), before, outcome)
+
+    def _follow_page(self, opened, before: dict, outcome: str) -> bool:
+        """After open_url with a working window in a browser: the page counts only where the working window is (the
+        process and window open_url saw it in, else a new tab of the working window seen by identity); a page that
+        appeared in another window (one of his) is not followed, and that is said. True if it is in the working
+        window."""
+        from wingman.runner import succeeded
+
+        ww = self.working
+        if not succeeded(outcome):
+            return False
+        pid, number = (opened.receiver, opened.number) if opened is not None else (ww.pid, None)
+        if pid == ww.pid and number in (None, ww.number):
+            found = None
+            for _ in range(int(OWN_WAIT_S / 0.1)):
+                found = self._new_tab_or_window(ww.pid, before, only=ww.number)
+                if found is not None or self._input_waiting():
+                    break
+                self.sleep(0.1)
+            if found is not None or number == ww.number:
+                if found is not None and found[1] is not None:
+                    ww.task_tab = found[1]  # a tab of the task's (in its own window none is his)
+                    self._tabs_opened[ww.pid] = self._tabs_opened.get(ww.pid, 0) + 1
+                self._resolved_number = ww.number  # the same window: never re-pinned from the focused one
+                self._announce_target("the page it opened")
+                return True
+        where = "in another window, not the one I am working in" if pid == ww.pid else "in another app"
+        line = (f"Say resume to carry on in my window: the page opened {where}, so I did not follow it there "
+                "(your windows stay as they are).")
+        self.log(f"🪟 {line}")
+        self.recent.append(f"the page opened {where}: not followed")
+        return False
 
     def _place_snapshot(self, pid: int | None, only: int | None = None) -> dict:
         """The app's window numbers and each window's tabs (by element; only window `only`'s when given), before
@@ -482,9 +573,10 @@ class PlaceParts:
                     tabs[w.number] = []
         return {"windows": {w.number for w in windows}, "tabs": tabs}
 
-    def _new_tab_or_window(self, pid: int, before: dict) -> tuple | None:
+    def _new_tab_or_window(self, pid: int, before: dict, only: int | None = None) -> tuple | None:
         """(window number, its new selected tab or None): a window not there before, or a selected tab that was not
-        in that window before (by element, never by title); None when none shows (yet)."""
+        in that window before (by element, never by title); None when none shows (yet). only: a new tab in that
+        window only."""
         try:
             windows = [w for w in self.desktop.windows(pid) if w.on_screen]
         except Exception:  # noqa: BLE001
@@ -500,6 +592,8 @@ class PlaceParts:
                 return windows[0].number, (0, tabs[0].ref), []
             return None
         new = [w.number for w in windows if w.number not in before.get("windows", set())]
+        if only is not None:
+            new, windows = [], [w for w in windows if w.number == only]
         if len(new) > 1:
             focused = self._focused(pid)
             new = [focused] if focused in new else []
@@ -554,11 +648,15 @@ class PlaceParts:
         self._tabs_opened[pid] = self._tabs_opened.get(pid, 0) + 1
         self._resolved_number = number
         self._announce_target("its own new tab" if tab is not None else "its own new window", opened=tab is None)
+        new_window = tab is None or "windows" not in before or number not in before["windows"]
+        if new_window:
+            ww.made.add(number)  # a window the task made: none of its tabs is ever his
         if tab is not None:
-            ww.task_tab, ww.his_tabs = tab, found[2]  # every other tab there is his, restored ones too
-            self.log(f"   (your {app} tabs stay as they are: working in a new tab)")
-        else:
+            ww.task_tab, ww.his_tabs = tab, [] if number in ww.made else found[2]  # else every other tab is his
+        if new_window:
             self.log(f"   (your {app} windows stay as they are: working in a new one)")
+        else:
+            self.log(f"   (your {app} tabs stay as they are: working in a new tab)")
 
     def _to_named_tab(self, pid: int, number: int, said) -> None:  # pinned only once switched
         """His request names one of his tabs ("my YouTube tab"): it is selected (by the tab strip alone, nothing of

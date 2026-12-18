@@ -124,6 +124,7 @@ class Windows(FakeApp):
         self.wins: dict[int, dict] = {}
         self.focus = None
         self.reads: list[int] = []
+        self.opens_tab = False  # open_url adds an "Example Domain" tab to the focused window, as browsers.open_in does
 
     def window(self, number, title, x=0, page=(), tabs=(), selected=None, kind=None, on=True):
         els = [Element(0, role, label, value, x + 20, 40 + 30 * i, 120, 20) for i, (role, label, value) in
@@ -177,6 +178,12 @@ class Windows(FakeApp):
         if action.kind == "open_url" and self.browser and self.running:  # executor.Opened: the process it went to
             from wingman.executor import Opened
 
+            if self.opens_tab and self.focus in self.wins:  # a new tab in the most recent (focused) window
+                w = self.wins[self.focus]
+                w["tabs"].append(TabRef("Example Domain"))
+                w["selected"] = w["tabs"][-1]
+                return Opened(True, "open_url", "sent to that browser process", receiver=self.pid,
+                              window="Example Domain", number=self.focus)
             return Opened(True, "open_url", "sent to that browser process", receiver=self.pid)
 
 
@@ -1026,37 +1033,51 @@ def test_an_app_that_is_not_running_is_launched_and_nothing_of_the_window_in_fro
     assert "Gmail" not in disk and "bank" not in disk and "notes.txt" not in disk
 
 
-def test_a_web_address_opens_in_a_new_tab_that_is_seen_and_his_tabs_are_never_read(tmp_path):
-    """R2c / F3: the address opens in a new tab (open_url), which is waited for and identified by element; nothing
-    of his tab in front is read, and his other tabs stay his."""
+def test_a_web_address_opens_in_a_window_of_the_tasks_own_and_his_window_is_never_read(tmp_path):
+    """R2c / R3: with his browser running, a new window of the task's own is made first (cmd+n), then the page opens
+    as a tab there (the browser's most recent window); his window, its tabs and their titles are never read, and his
+    tabs stay as they were."""
     chrome = _his_chrome()
-
-    def open_url(action, point, pid=None, ref=None):
-        out = Windows.execute(chrome, action, point, pid, ref)
-        if action.kind == "open_url":
-            w = chrome.wins[1]
-            w["tabs"].append(TabRef("Example Domain"))
-            w["selected"] = w["tabs"][-1]
-            w["els"] = [Element(0, "AXStaticText", "Example Domain: price 9", "", 20, 40, 200, 20)]
-        return out
-
-    chrome.execute = open_url
-    passes = [[{"action": "click", "element": 3}]]  # his "Bank - Statement" tab
+    chrome.opens_tab = True
+    passes = [[{"action": "look"}]]
     sess, brain, logs = multi_session(tmp_path, passes, chrome)
     run(sess, "go to example.com and find the price")
-    assert ("open_url", None, "https://example.com") in chrome.log
-    assert sess.working.number == 1 and sess.working.task_tab[1] is chrome.wins[1]["tabs"][2]
-    assert brain.calls and all("bank" not in c["prompt"].lower() for c in brain.calls)  # nor his tabs' titles
-    assert not any(kind == "click" for kind, _, _ in chrome.log) and refused(logs)
+    keys = [(k, v) for k, _, v in chrome.log]
+    assert keys.index(("key", "cmd+n")) < keys.index(("open_url", "https://example.com"))
+    assert keys.count(("open_url", "https://example.com")) == 1
+    assert sess.working.number == 2 and 2 in sess.working.made and sess.working.his_tabs == []
+    assert [t.title for t in chrome.wins[1]["tabs"]] == ["Inbox - Gmail", "Bank - Statement"]  # his: untouched
+    assert set(chrome.reads) <= {2}
+    assert all("bank" not in c["prompt"].lower() and "inbox" not in c["prompt"].lower() for c in brain.calls)
 
+
+def test_a_page_that_lands_in_another_window_is_not_followed(tmp_path):
+    """With the task's own window pinned, open_url's page must show there; one that appeared in his window instead is
+    not followed, and that is said."""
+    from wingman.actions import Action
+
+    chrome = _his_chrome()
+    chrome.opens_tab = True
+    sess, brain, logs = multi_session(tmp_path, [], chrome)
+    run(sess, "open Chrome and search for cats")
+    assert sess.working.number == 2
+    sess.task_active = True
+    sess.skills._task()
+    chrome.focus = 1  # he clicked his window: the browser's most recent window is his now
+    obs = chrome.observe(False, chrome.pid, window=2)
+    assert sess.runner.run(Action("open_url", url="https://example.com"), obs).startswith("ok")
+    sess._retarget(Action("open_url", url="https://example.com"))
+    assert sess.working.number == 2
+    assert any("the page opened in another window, not the one I am working in, so I did not follow it" in line
+               for line in logs)
 
 def test_a_new_tab_that_never_shows_is_not_assumed(tmp_path):
-    """F3: cmd+t asked for, nothing new seen: it says so and waits; it never works in his tab."""
+    """F3: a new window asked for (cmd+n), nothing new seen: it says so and waits; it never works in his window."""
     chrome = _his_chrome()
     chrome.execute = lambda action, point, pid=None, ref=None: chrome.log.append((action.kind, None, action.keys))
     sess, brain, logs = multi_session(tmp_path, [[{"action": "click", "label": "Bank - Statement"}]], chrome)
     run(sess, "open Chrome and search for cats")
-    assert ("key", None, "cmd+t") in chrome.log and chrome.reads == [] and brain.calls == []
+    assert ("key", None, "cmd+n") in chrome.log and chrome.reads == [] and brain.calls == []  # a window of its own
     assert sess.control.paused.is_set() and sess.working.withheld
     assert any("none appeared, so I did not work in yours" in line for line in logs)
 
@@ -1166,7 +1187,7 @@ def test_a_name_must_be_whole_words_of_a_title(tmp_path):
     sess.skills._task()
     app.focus = 2
     assert "another of your windows" in sess._guard_pages(Action("key", keys="e"), None,
-                                                          app.observe(False, app.pid, window=1))
+                                                          app.observe(False, app.pid, window=sess.working.number))
 
 
 def test_pinning_another_window_takes_its_own_title_not_the_last_ones(tmp_path):
@@ -1232,8 +1253,8 @@ def _opens_url_late(chrome, polls=3):
 
 
 def test_open_an_address_is_opened_once_and_the_tab_waited_for(tmp_path):
-    """The instant table's "open <address>" opens it (once: the start does not open it too), and the new tab is
-    waited for before it is worked in; his tab is never read."""
+    """The instant table's "open <address>" opens it once (the start does not open it too), after a window of the
+    task's own is made, and the new tab there is waited for before it is worked in; his window is never read."""
     chrome = _his_chrome()
     pending = _opens_url_late(chrome)
     sess, brain, logs = multi_session(tmp_path, [], chrome)
@@ -1245,17 +1266,17 @@ def test_open_an_address_is_opened_once_and_the_tab_waited_for(tmp_path):
             pending["n"] -= 1
             if pending["n"] <= 0:
                 pending["n"] = None
-                w = chrome.wins[1]
+                w = chrome.wins[chrome.focus]
                 w["tabs"].append(TabRef("Example Domain"))
                 w["selected"] = w["tabs"][-1]
         return real(desk, pid)
 
     desk.windows = windows
     run(sess, "open example.com")
-    assert [k for k, _, _ in chrome.log].count("open_url") == 1
-    assert sess.working.task_tab is not None and sess.working.task_tab[1] is chrome.wins[1]["tabs"][2]
-    assert chrome.reads == [] or all(chrome.wins[1]["selected"].title == "Example Domain" for _ in chrome.reads)
-
+    assert [k for k, _, _ in chrome.log].count("open_url") == 1 and ("key", None, "cmd+n") in chrome.log
+    own = sess.working.number
+    assert own == 2 and sess.working.task_tab[1] is chrome.wins[2]["tabs"][-1]
+    assert len(chrome.wins[1]["tabs"]) == 2 and set(chrome.reads) <= {2}
 
 def test_a_new_window_asked_for_is_waited_for_until_it_shows(tmp_path):
     """R3: after cmd+n the new window may take a moment: it is waited for, not given up on at once."""
@@ -1628,3 +1649,25 @@ def test_a_resumed_long_task_whose_window_cannot_be_found_asks_and_reads_nothing
     assert sess.working.withheld and sess.control.paused.is_set()
     assert any("I could not find the Google Chrome window “Game”" in line for line in logs)
     assert app.reads == []
+
+
+def test_a_cloud_picture_of_his_window_with_his_tabs_has_the_tab_strip_blacked_out_or_is_withheld(tmp_path):
+    """He points at his browser window ("this page"): it is the working window and holds tabs of his. A picture for a
+    cloud model blacks out its tab strip; with the strip not in the read, or his tab in front, nothing is sent."""
+    app = Windows()
+    app.window(1, "Lo-fi beats", page=[("AXButton", "Play", "")], tabs=["Lo-fi beats", "Bank - Statement"],
+               selected="Lo-fi beats")
+    sess, brain, logs = session(tmp_path, [], app)
+    sess.target_pid = app.pid
+    sess._adopt(1)
+    sess._announce_target()
+    sess.observer.observe(False, app.pid)  # its first read: the tab not in front is his
+    assert sess.working.his_tabs
+    picture = sess.picture_for(CLOUD)
+    assert picture is not None and _black_at(picture, 150, 15) and _black_at(picture, 5, 15)  # the whole strip
+    assert not _black_at(picture, 80, 50)  # the page is not
+    sess.working.his_tabs = [(1, None)]
+    app.tab_elements = lambda number: []  # a read without its tab strip
+    logs.clear()
+    assert sess.picture_for(CLOUD) is None
+    assert any("not sending" in line for line in logs)

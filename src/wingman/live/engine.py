@@ -258,6 +258,7 @@ class Engine(Inputs, FramesLoop, LooksLoop, TaskSession, WorkingWindowParts, Pla
         self._empty_passes = 0  # looks in a row that needed an action and got none
         self._instant_text: str | None = None  # a new request, tried against the instant table before anything else
         self.apps: Callable[[], list[str]] = instant.installed_apps  # app names for "open <app>" (a seam for tests)
+        self._settling_url = False  # a window of the task's own is being made for an open_url (_window_for_url)
         self._tabs_opened: dict[int, int] = {}  # browser pid -> tabs Wingman opened there (cmd+t, cmd+n, open_url)
         self._own_titles: dict[int, set[str]] = {}  # ... the user's window titles before it opened the first
         self._tab_titles: dict[int, set[str]] = {}  # ... and the titles its own tab showed (it opened or acted there)

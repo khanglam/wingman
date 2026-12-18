@@ -195,10 +195,16 @@ class TaskSession:
                     self._withhold_window(self.target_pid)  # no tab can be told for the task's
                     self._find_new_place(None, {}, "not known")
                     return
-                self.target_pid = pid
+                ww = self.working
+                if ww.pid == pid and ww.number is not None and not ww.withheld:  # a window of the task's there
+                    self._follow_page(opened, browsers.get(pid) or {}, "ok")
+                    return
+                if pid in browsers:  # running, and no window of the task's in it: the page is in one of his
+                    self._follow_page(opened, {}, "ok")
+                    return
+                self.target_pid = pid  # launched by the address: a lone new tab in a lone window is the task's
                 self._withhold_window(pid)
-                self._find_new_place(pid, browsers.get(pid) or {}, "ok", launched=pid not in browsers,
-                                     opened=opened)
+                self._find_new_place(pid, {}, "ok", launched=True, opened=opened)
                 return
             pid = opened.receiver if opened is not None else None
             if pid is None or pid in (self.runner.host_pid, os.getpid()):
@@ -349,6 +355,9 @@ class TaskSession:
         if why:
             self.log(f"🛡  not done: {why}")
             self.record_event({"event": "refused", "action": action.describe(), "why": why})
+            return why
+        if action.kind == "open_url" and (why := self._window_for_url(action, obs)):
+            self.log(f"🛡  not done: {why}")
             return why
         if action.kind in ("open_app", "open_url"):  # what was there before it, for _retarget
             self._before_open = self._before_action(action)

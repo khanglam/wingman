@@ -17,7 +17,7 @@ While it waits, the window is *withheld*: reads come back empty and nothing is c
 | names no app and no site ("scroll down", "click Submit") | the window in front when you asked |
 | points at it: "this document", "the current page", "the front window", "here" | the window in front when you asked |
 | names a window, tab or file: a quote, "my YouTube tab", "notes.txt" | that one (a tab: switched to by the tab strip alone) |
-| gives a web address or names a site ("example.com", "on YouTube") | a new tab in the browser |
+| gives a web address or names a site ("example.com", "on YouTube") | a window of its own in the browser, the page a tab there |
 | names an app ("Open TextEdit and write...", "In Calculator...") | a place of its own in that app (R3) |
 
 - Pointing words count only with a window noun (document, page, tab, file, note, email...). They never count
@@ -29,10 +29,15 @@ While it waits, the window is *withheld*: reads come back empty and nothing is c
   "check the weather" is not the Weather app).
 - Pointing wins over a named app: "copy this page into TextEdit" works in the page in front; TextEdit gets a
   place of its own when it is opened.
-- A web address opens in a new tab, never by navigating one of your tabs, unless you say "in this tab". The tab is
-  looked for in the browser that opens the address, never in whatever app is in front. A browser that was not
-  running and reopens your windows at launch: no tab can be told for Wingman's, so it asks (one window with one
-  tab is taken as the address's).
+- A web address opens in a tab of the task's own window, never by navigating one of your tabs, unless you say "in
+  this tab". With the browser running and no window of the task's in it, that window is made first (cmd+n), so the
+  page opens there (it is the browser's most recent window); open_url (browsers.open_in) is the one thing that
+  opens a page, and the page counts only if it shows in the working window (the window open_url saw it in, or a new
+  tab there told by its element). A page that lands in another window is not followed, and that is said. A browser
+  that was not running is launched by open_url: if it reopens your windows at launch, no tab can be told for
+  Wingman's, so it asks (one window with one tab is taken as the address's). When the working window is one of
+  yours that you pointed at ("this page", "my YouTube tab"), further pages open as tabs in it, and R5 guards your
+  tabs there.
 
 **R3. A place of its own, by the app's own means** (table below). After the command Wingman waits until the new
 window (a new window number) or new tab (a selected tab that was not there, told by its Accessibility element,
@@ -47,11 +52,14 @@ Wingman goes back to the window it came from without stopping. No automatic step
 yours on its own: if the working window disappears, Wingman says so and waits. "Resume" after it asked means the
 window in front. Showing it how ("watch me") is pointing: the window you showed it in becomes the working window.
 
-**R5. Your tabs.** Your tabs are the tabs in the working window at its first read (by Accessibility element, by
-position where there is none). On every read, if one of your tabs is in front and your request did not name it,
-nothing of it is read or written; Wingman says so in one line and selects its own tab again. Your tabs' titles
-are shown to the model as "(one of your tabs)". Clicking one of your tabs, and tab-switching keys (ctrl+tab,
-cmd+1–9, cmd+opt+arrows, cmd+shift+[ ]), are refused unless your request names the tab.
+**R5. Your tabs.** Only a window of yours that your request points at has tabs of yours in the working window (a
+window the task made has none: your windows are simply other windows, never read, captured or acted in). Your tabs
+are the tabs in the working window at its first read (by Accessibility element, by position where there is none). On
+every read, if one of your tabs is in front and your request did not name it, nothing of it is read or written;
+Wingman says so in one line and selects its own tab again. Your tabs' titles are shown to the model as "(one of your
+tabs)", and a picture of that window for a model that leaves the Mac has its tab strip blacked out (nothing is sent
+while one of your tabs is in front or the strip cannot be located). Clicking one of your tabs, and tab-switching
+keys (ctrl+tab, cmd+1–9, cmd+opt+arrows, cmd+shift+[ ]), are refused unless your request names the tab.
 
 **R6. When it cannot tell, it is yours.** A window that cannot be matched to its window number, or whose content
 cannot be told, is treated as yours. A browser read that came back without its tab strip is not passed on while
@@ -72,7 +80,7 @@ asks; it never makes a new place.
 | App | What it does |
 |---|---|
 | TextEdit, Script Editor, Word, Excel, PowerPoint, Terminal, iTerm, Finder, Stickies | cmd+n: a new document or window |
-| Chrome, Safari, Firefox, Edge, Brave, Arc, Vivaldi, Opera | cmd+t: a new tab in the window in front (your tabs there stay yours); cmd+n when it has no window |
+| Chrome, Safari, Firefox, Edge, Brave, Arc, Vivaldi, Opera | cmd+n: a new window of its own; its pages then open as tabs there |
 | Calculator, System Settings, Notes, Mail, Messages, Calendar, Reminders, Music, Photos, Podcasts, App Store, Maps, Weather, Clock, Activity Monitor, Contacts, FaceTime, TV, Books, Home, Shortcuts, Slack, Discord, Telegram, WhatsApp, Teams, Zoom, Spotify | its main window is adopted, and said: it has no other |
 | Preview | asks: it has no empty document to open |
 | Pages, Numbers, Keynote | asks: a new document starts with a template to choose |
