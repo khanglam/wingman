@@ -362,7 +362,7 @@ class Spend:
 
     def state(self) -> dict:
         """For the panel: spent this hour and today, the rate, the caps, and "ok" / "throttled" / "paused" (cap: which
-        one, line: what was said)."""
+        one, line: what was said), and task_cost: the current task's spend so far."""
         with self._lock:
             self._roll()
             line, cap = self._blocked(0.0)
@@ -370,7 +370,8 @@ class Spend:
             slow = self.throttled() or (self.soft > 0 and per >= self.soft)
             return {"hour": round(self.last_hour(), 4), "day": round(self.day_total, 4), "per_hour": round(per, 3),
                     "hourly_cap": self.hourly, "soft_target": self.soft, "daily_cap": self.daily,
-                    "state": "paused" if line else "throttled" if slow else "ok", "cap": cap, "line": line}
+                    "state": "paused" if line else "throttled" if slow else "ok", "cap": cap, "line": line,
+                    "task_cost": round(self.task_total, 4)}
 
     # ------------------------------------------------------------------ per task
 
@@ -561,6 +562,14 @@ def cap_of(line: str) -> str:
         if line.startswith("⏸  Paused: ") and words in line:
             return key
     return line
+
+
+def soft_line(hour: float, per_hour: float, soft: float) -> str:
+    """The plain line for the soft target (state "throttled"): which limit, how much, and what he can do."""
+    spent = f"${hour:.2f} spent in the last hour" if hour >= soft else f"spending ${per_hour:.2f} an hour"
+    return (f"Slowing down: hosted models are at the spend target (${soft:.2f} an hour: {spent}), so fewer requests "
+            "go out and the advisor waits. Wait for the hour's spend to fall, raise “Slow down above” in Settings ▸ "
+            "Behaviour, or carry on with a local model.")
 
 
 def task_line(spent: dict) -> str:

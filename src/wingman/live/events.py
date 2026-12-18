@@ -161,7 +161,7 @@ class Budget(Event):
     """Spend on every hosted call and where it stands against the caps (USD, list prices): spent in the last hour and
     today, the rate (the last minute as dollars an hour), the caps, and state: ok · throttled (at the soft target:
     fewer requests, the local models preferred) · paused (cap: hourly · daily · ledger, the record unreadable; line:
-    the one plain line said)."""
+    the one plain line said), and task_cost: the current task's hosted spend so far."""
     kind: ClassVar[str] = "budget"
     hour: float
     day: float
@@ -172,6 +172,7 @@ class Budget(Event):
     state: str
     cap: str = ""
     line: str = ""
+    task_cost: float = 0.0
 
 
 # --------------------------------------------------------------------------------------------- acting

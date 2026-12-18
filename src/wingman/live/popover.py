@@ -49,7 +49,7 @@ from wingman.live import drawing as d
 from wingman.live.drawing import BOLD, MEDIUM, SEMIBOLD, Canvas, Flipped, KeyablePanel, Tap, canvas, label
 from wingman.live.events import Status
 from wingman.live.face import FAILED, NOTE, OK, RUNNING, WAITING, Face, role_words
-from wingman.live.words import duration, money, where_words
+from wingman.live.words import duration, where_words
 
 W = 380                   # the attached panel's width (a detached one has its own)
 MIN_W, MIN_H = 320, 260   # the smallest a detached panel is resized to
@@ -655,11 +655,12 @@ class Popover(NSObject):
             if card.numbers:
                 nums = "  ·  ".join(f"{k} {v}" for k, v in card.numbers.items())
                 head.append(lambda v, y: self._labelled(p, v, ix, iw, y, "Numbers", nums))
-            if card.spend is not None:
-                model, cost, rate = card.spend
-                head.append(lambda v, y: self._labelled(p, v, ix, iw, y, "Cost",
-                                                        f"{model} · {where_words(True)} · {money(cost)} so far · "
-                                                        f"{money(rate)} an hour"))
+            cost = self.face.cost_line()
+            if cost:
+                head.append(lambda v, y: self._labelled(p, v, ix, iw, y, "Cost", cost))
+            capped = self.face.budget_line()
+            if capped is not None:
+                head.append(lambda v, y: self._build_budget(p, v, ix, iw, y, *capped))
             flow = bool(self.face.shown_rows() or self.face.summaries)
             if card.ending is not None:
                 tail.append(lambda v, y: self._build_ending(p, v, ix, iw, y, card.ending))
@@ -908,6 +909,19 @@ class Popover(NSObject):
             tap.setToolTip_("Show what the result check saw" if not opened else "Hide what the result check saw")
             panel.addSubview_(tap)
         return h + 8
+
+    @objc.python_method
+    def _build_budget(self, p, box, x, w, y, first, rest) -> float:
+        """At the soft target or a hard cap: its one plain line, tinted like a wait ("Paused: hosted models reached
+        today's cap … say resume.")."""
+        inner = w - 20
+        parts = [(first, self.f(12, SEMIBOLD), p.ink), (rest, self.f(12), p.ink2)]
+        h = d.text_height(parts, inner, 0) + 12
+        panel = canvas(NSMakeRect(x, y + 2, w, h),
+                       lambda v, b: d.fill_rounded(b, 9, d.with_alpha(p.hold, 0.13), d.with_alpha(p.hold, 0.5), 1))
+        box.addSubview_(panel)
+        panel.addSubview_(label(NSMakeRect(10, 6, inner, h - 12), parts, lines=0))
+        return h + 6
 
     @objc.python_method
     def _build_log_link(self, p, box, x, w, y, card) -> float:
