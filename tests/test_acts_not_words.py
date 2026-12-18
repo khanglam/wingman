@@ -293,3 +293,63 @@ def test_a_question_that_needs_no_window_reads_nothing(tmp_path):
                                                           "success": True}]])
     run(sess, "what time is it in Tokyo")
     assert app.reads == [] and asked == [] and not any(line.startswith("🪟 Where") for line in logs)
+
+
+# ---------------------------------------------------------------- mutants that survived the first check
+
+def test_with_no_window_list_at_all_the_apps_window_is_his_asked_once_and_a_no_holds(tmp_path):
+    """No desktop (no window list): the app's one window counts as his, asked about once per app; a no refuses it."""
+    from fakes import FakeApp, live_session
+    from wingman.actions import Action
+
+    app = FakeApp(name="Notes")
+    app.add("AXButton", "Delete")
+    sess, brain, logs = live_session(tmp_path, [], app)
+    asked = []
+    sess.runner.confirm = lambda d, r: asked.append(d) or False
+    sess.task_active = True
+    sess.skills._task()
+    out = sess.runner.run(Action("click", element=1), app.observe(False))
+    assert asked == ["I'm about to press “Delete” in your open window in Notes. OK?"] and out.startswith("not done")
+    assert sess.runner.run(Action("click", element=1), app.observe(False)).startswith("not done")
+    assert len(asked) == 1 and app.log == []
+
+
+def test_resuming_never_pins_a_window_he_said_no_to(tmp_path):
+    sess, brain, logs, app, asked = _his_doc(tmp_path, [], answer=False)
+    run(sess, "summarise this document")
+    sess.task_active = True
+    sess.skills._task()
+    from wingman.actions import Action
+
+    sess.runner.run(Action("type", element=1, text="x"), app.observe(False, app.pid, window=1))
+    assert 1 in sess.working.refused
+    sess._place_asked = None  # no where-question waiting: a resume that may pin the window in front
+    sess._reestablish_target("you said resume", consented=True)
+    assert sess.working.number != 1 and sess.working.withheld
+
+
+def test_a_tab_he_names_without_quotes_is_switched_to_but_not_pointed(tmp_path):
+    app = Windows()
+    app.window(1, "Bank statement", page=[("AXButton", "Pause", "")],
+               tabs=["Lo-fi beats - YouTube", "Bank statement"], selected="Bank statement")
+    sess, brain, logs = session(tmp_path, [], app)
+    run(sess, "switch to my YouTube tab and pause it")
+    assert sess.working.number == 1 and 1 not in sess.working.pointed
+
+
+def test_a_follow_up_needs_the_same_app_in_front(tmp_path):
+    from test_working_window import multi_session
+
+    textedit = Windows(name="TextEdit", pid=9, browser=False)
+    textedit.window(1, "Secret plan.txt", page=[("AXTextArea", "", PLAN)], kind="document")
+    safari = Windows(name="Safari", pid=31, bundle="com.apple.Safari")
+    safari.window(2, "News", page=[("AXStaticText", "headline", "")], tabs=["News"], selected="News")
+    sess, brain, logs = multi_session(tmp_path, [[{"action": "done", "summary": "ok", "success": True}]] * 4,
+                                      textedit, safari)
+    run(sess, "Open TextEdit and write hello")
+    mine = sess.working.number
+    assert sess.working.pid == 9 and mine is not None
+    sess._frontmost = lambda: ("Safari", 31)  # he went to Safari
+    run(sess, "now make it bold")
+    assert (sess.working.pid, sess.working.number) != (9, mine)

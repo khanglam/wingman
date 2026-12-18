@@ -159,3 +159,40 @@ def test_the_frames_and_the_pictures_share_one_rule():
 
     assert "_cloud_frame_why" in inspect.getsource(engine_frames.FramesLoop._cloud_shot)
     assert "_cloud_frame_why" in inspect.getsource(working_window.WorkingWindowParts.picture_for)
+
+
+def test_the_reactive_frames_path_applies_the_rule_before_a_frame_is_made(tmp_path):
+    """_next_frame itself (not only _cloud_shot) withholds a cloud frame the rule refuses."""
+    from types import SimpleNamespace
+
+    from PIL import Image
+
+    from wingman.live.frames import Shot
+
+    sess, app, logs, asked = _his_browser(tmp_path, allow=False)
+    read = sess.observer.observe(False, app.pid)
+    white = Image.new("RGB", (800, 600), (255, 255, 255))
+    frames = SimpleNamespace(next=lambda after, timeout: Shot(white, 0, 0, 800, 600, 1.0, 1.0, number=1))
+    st = SimpleNamespace(frames=frames, last_shot=0.0, frame_count=0, diff=SimpleNamespace(update=lambda s: True,
+                         shown=lambda: None), changed_since_ask=False, brain=SimpleNamespace(cloud=True,
+                         provider="openai", watch=None), acted_at=None, settling=False, pid=app.pid, private="",
+                         elements=SimpleNamespace(latest_read=lambda: read), title="Lo-fi beats")
+    sess._panel = lambda st, force=False: None
+    sess._may_ask = lambda st: True
+    sess._private_ok = lambda st, fresh: True
+    sess._read_with_capture = lambda *a: (True, [])
+    sess._observation = lambda st, shot, masked: "obs"
+    sess.k.gating = False
+    assert sess._next_frame(st) is None
+    assert any("you have not allowed pictures of your Google Chrome windows" in line for line in logs)
+
+
+def test_a_cloud_frame_with_no_window_settled_or_no_read_goes_nowhere(tmp_path):
+    sess, app, logs, asked = _his_browser(tmp_path)
+    st, shot = _frame_state(sess, app)
+    st.elements.latest_read = lambda: None  # no read to black the bookmarks bar out from
+    assert sess._cloud_shot(st, shot) is None
+    st, shot = _frame_state(sess, app)
+    sess._withhold_window(app.pid)  # nothing settled: which window it is cannot be told
+    assert sess._cloud_shot(st, shot) is None
+    assert any("which window it is cannot be told" in line for line in logs)
