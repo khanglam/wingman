@@ -118,7 +118,7 @@ class Inputs:
                 self.target_pid, self._resolved_number = pid, number
                 self._announce_target("you said use it")
             else:
-                self._ask_for_a_window("That window is closed now. Point me at a window and say resume.", "which window")
+                self._ask_for_a_window("That window is closed now. Click the window you mean, then say resume.", "which window")
             return
         if was_active and self._place_asked is not None:  # his answer to the where-question, never a task
             self._answer_where(text)

@@ -69,7 +69,7 @@ def test_the_window_in_front_as_an_answer_is_adopted_not_pointed(tmp_path, answe
     assert (sess.working.pid, sess.working.number) == (9, 1) and 1 not in sess.working.pointed
 
 
-@pytest.mark.parametrize("answer", ["never mind", "no", "cancel", "stop", "forget it", "nope"])
+@pytest.mark.parametrize("answer", ["never mind", "no", "cancel", "stop", "forget it", "nope", "neither"])
 def test_no_never_mind_cancel_or_stop_end_it_plainly(tmp_path, answer):
     sess, brain, logs, textedit, notes, chrome, asked = _three_apps(tmp_path)
     run(sess, "open Flurble and write a poem")
@@ -143,9 +143,24 @@ def _terminal_in_front(tmp_path, passes, behind=True):
 @pytest.mark.parametrize("request_", ["make the title bold", "click the blue button"])
 def test_with_its_own_terminal_in_front_it_works_in_the_window_behind(tmp_path, request_):
     sess, brain, logs, apps = _terminal_in_front(tmp_path, [[{"action": "type", "element": 1, "text": "x"}], DONE])
+    sess.target_pid = 77  # the app aimed at before: aim() never moves to its own terminal, so it may be anything
     run(sess, request_)
     term, textedit = apps
     assert (sess.working.pid, sess.working.number) == (9, 5) and term.reads == [] and textedit.reads
+
+
+def test_with_its_own_terminal_in_front_an_older_app_aimed_at_is_not_taken_for_the_one_behind(tmp_path):
+    term = Windows(name="Terminal", pid=77, browser=False, bundle="com.apple.Terminal")
+    term.window(1, "wingman — zsh", page=[("AXTextArea", "", "$ wingman run")], kind="document")
+    textedit = Windows(name="TextEdit", pid=9, browser=False)
+    textedit.window(5, "Secret plan.txt", page=[("AXTextArea", "", PLAN)], kind="document")
+    notes = Windows(name="Notes", pid=20, browser=False, bundle="com.apple.Notes")
+    notes.window(3, "Notes", page=[("AXTextArea", "", "his notes")], kind="document")
+    sess, brain, logs = multi_session(tmp_path, [DONE], term, textedit, notes)
+    sess.runner.host_pid = 77
+    sess.target_pid = 20  # Notes was aimed at by an earlier task; aim() keeps it while its terminal is in front
+    run(sess, "make the title bold")
+    assert (sess.working.pid, sess.working.number) == (9, 5) and notes.reads == []
 
 
 def test_with_only_its_own_terminal_it_says_so_plainly_and_never_runs_blind(tmp_path):
@@ -157,15 +172,18 @@ def test_with_only_its_own_terminal_it_says_so_plainly_and_never_runs_blind(tmp_
 
 
 def test_resume_never_runs_the_brain_without_a_window(tmp_path):
+    """The usability review's terminal case: a resume that leaves no app to work in (the terminal Wingman runs in
+    was in front) ends the task plainly instead of sending the model a prompt with no window."""
     textedit = Windows(name="TextEdit", pid=9, browser=False)
     textedit.window(5, "Secret plan.txt", page=[("AXTextArea", "", PLAN)], kind="document")
     sess, brain, logs = session(tmp_path, [[{"action": "type", "element": 1, "text": "x"}]], textedit)
     sess.desktop.focused = lambda pid: None  # which window is in front cannot be told
     run(sess, "make the title bold")
     assert sess.control.paused.is_set() and sess.working.withheld
-    sess.working.withheld = False  # as if a resume let it go on with nothing pinned
+    sess.target_pid = None  # he typed resume in the terminal: no app of his to aim at
     run(sess, "resume")
-    assert brain.calls == [] and textedit.reads == []
+    assert brain.calls == [] and textedit.reads == [] and not sess.task_active
+    assert _said(logs)[-1].startswith("I have no window to work in, so I stopped.")
 
 
 # ---------------------------------------------------------------- reading from one app, writing into another

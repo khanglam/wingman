@@ -181,7 +181,7 @@ class PlaceParts(YoursParts):
         it. None when settled; else what to do instead (say so plainly)."""
         pid, number = self._front
         own = (self.runner.host_pid, os.getpid())
-        if pid is None or pid in own:
+        if pid is None or pid in own or self._frontmost()[1] in own:  # aim() keeps an older app then
             try:
                 behind = [p for p in self.desktop.apps_in_front() if p not in own]
             except Exception:  # noqa: BLE001 - cannot tell
@@ -249,7 +249,7 @@ class PlaceParts(YoursParts):
         said = normalize(text).lower().strip(" .!?")
         self._take_answer(text)
         if re.fullmatch(r"(?:no(?:pe)?(?:\s+thanks)?|never\s*mind|forget\s+(?:it|about\s+it)|cancel(?:\s+(?:it|that))?|"
-                        r"don'?t(?:\s+bother)?|stop|nothing|none|neither)", said):
+                        r"don'?t(?:\s+bother)?|nothing|none|neither)", said):  # "stop": a control word (_control)
             self._end_task("💬 OK, I won't do that.")
             return
         running, installed = self._app_names()
@@ -483,9 +483,8 @@ class PlaceParts(YoursParts):
             self._announce_target("its main window")
             return
         if how.startswith("ask:"):
-            self._ask_for_a_window(f"I do not work in your {app} windows unless you point at one, and I cannot open a "
-                                   f"new one of my own here: {how[4:]}. Open a new one and say resume, or say which "
-                                   "window to use.", "waiting for a window of its own")
+            self._ask_for_a_window(f"I can't open a new {app} window of my own: {how[4:]}. Open one, click it, "
+                                   "then say resume.", "waiting for a window of its own")
             return
         said = f"Opening a new window in {app} (yours stay as they are)"
         before = self._place_snapshot(pid)
@@ -641,7 +640,7 @@ class PlaceParts(YoursParts):
                     tabs[w.number] = [t.ref for t in self.desktop.tabs(pid, w.number) or []]
                 except Exception:  # noqa: BLE001
                     tabs[w.number] = []
-        return {"windows": {w.number for w in windows}, "tabs": tabs, "t0": time.monotonic(), "c0": self.clock()}
+        return {"windows": {w.number for w in windows}, "tabs": tabs, "t0": time.monotonic()}
 
     def _his_input_since(self, before: dict) -> bool:
         """He typed, clicked or moved the mouse since the snapshot `before` was taken (D5)."""

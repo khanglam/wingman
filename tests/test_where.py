@@ -412,3 +412,9 @@ def test_addresses_are_taken_whole():
     assert meant("open 192.168.1.1", RUNNING).url == "http://192.168.1.1"
     assert meant("visit apple.com.au", RUNNING).url == "https://apple.com.au"
     assert meant("play lo-fi on YouTube", RUNNING).url == "https://www.youtube.com"
+
+
+def test_two_word_app_names_count_in_any_case_and_open_verbs_only_start_a_request():
+    assert app_in("quit system settings", RUNNING, INSTALLED) == "System Settings"
+    assert app_in("quit microsoft word", RUNNING, INSTALLED) == "Microsoft Word"
+    assert meant("press Start Over on the page", RUNNING, INSTALLED).kind == "front"  # "Start" is a button here

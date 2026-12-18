@@ -100,3 +100,38 @@ def test_a_reactive_runs_clicks_read_the_front_tab_at_most_every_quarter_second(
         sess.runner.run(Action("click", element=1), read)
         sess.clock.now += 0.005
     assert len(asked) == 1 and sess.desktop.calls.get("tabs", 0) <= 2000 * 0.005 / FOCUS_TTL_S + 3
+
+
+def test_a_window_he_clicks_into_gets_no_held_keys_once_the_quarter_second_is_over(tmp_path):
+    """The cache is brief: past FOCUS_TTL_S the window with the keyboard is read again, so his window that took the
+    keyboard gets no more held keys."""
+    sess, app, asked = _reaction(tmp_path)
+    app.window(2, "Bank", x=900, page=[("AXStaticText", "balance", "")], tabs=["Bank"], selected="Bank")
+    assert not _keys(sess, 2, step=0)[-1].startswith("not done")
+    app.focus = 2  # he clicked into his bank window
+    sess.clock.now += 0.26  # a quarter second and a bit
+    assert _keys(sess, 1)[0].startswith("not done")
+
+
+def test_a_held_key_with_no_readable_focus_never_falls_back_to_a_window_not_yet_confirmed(tmp_path):
+    sess, app, asked = _reaction(tmp_path)
+    assert sess._key_window(42) == 1  # read once: window 1 has the keyboard, not confirmed yet
+    sess.desktop.inner.focused = lambda pid: None
+    sess.clock.now += FOCUS_TTL_S + 0.01
+    out = _keys(sess, 1, step=0)[0]
+    assert out.startswith("not done: I can't tell which window has the keyboard") and asked == []
+
+
+def test_a_yes_reads_the_keyboard_window_again_at_once(tmp_path):
+    sess, app, asked = _reaction(tmp_path)
+    _keys(sess, 1, step=0)  # asked: a decision
+    before = sess.desktop.calls.get("focused", 0)
+    _keys(sess, 1, step=0)
+    assert sess.desktop.calls.get("focused", 0) == before + 1
+
+
+def test_only_the_engines_own_command_itself_passes_unasked(tmp_path):
+    sess, app, asked = _reaction(tmp_path)
+    sess._own_cmd = Action("key", keys="cmd+n")  # its own new-window step is under way: another action still asks
+    sess.runner.run(Action("key", keys="cmd+w"), Observation("Google Chrome", [], pid=42))
+    assert asked

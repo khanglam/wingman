@@ -1131,7 +1131,7 @@ def test_its_own_place_is_made_by_the_apps_own_means(tmp_path, name, bundle, sai
         assert any(f"OK, I won't work in {name}'s window; nothing was changed." in line for line in logs)
     else:
         assert keys == [] and sess.working.withheld and app.reads == [] and sess.control.paused.is_set()
-        assert any("I cannot open a new one of my own here" in line for line in logs)
+        assert any(f"I can't open a new {name} window of my own:" in line for line in logs)
 
 
 def test_what_he_said_about_an_app_is_remembered_shown_and_forgotten(tmp_path):
