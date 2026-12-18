@@ -5,8 +5,8 @@
   evidence. A follow-up keeps the previous task's window ("again").
 - OWN_PLACE: per app (bundle id), how the task gets a place of its own: "cmd+n" (a new document or window; for a
   browser a new window, never a tab in one of his windows), "main" (one main window over a library or a tool: it is adopted and said), or
-  "ask:<why>" (it withholds and asks). An app not listed: the shortcut of its File menu's New item, if it has one
-  (read through Accessibility), else it asks; a window of it that holds no document is adopted as a tool.
+  "ask:<why>" (it withholds and asks). An app not listed: it asks once whether to use its window (remembered per
+  app), and never sends a New command there.
 """
 
 from __future__ import annotations
@@ -30,6 +30,7 @@ WINDOW_APPS = {"com.apple.Terminal", "com.googlecode.iterm2", "com.apple.finder"
 OWN_PLACE = {
     # documents in windows: a new one with cmd+n
     "com.apple.TextEdit": "cmd+n", "com.apple.ScriptEditor2": "cmd+n", "com.microsoft.Word": "cmd+n",
+    "com.apple.mail": "cmd+n",  # a new message window: its main viewer shows his mail
     "com.microsoft.Excel": "cmd+n", "com.microsoft.Powerpoint": "cmd+n", "com.apple.Terminal": "cmd+n",
     "com.googlecode.iterm2": "cmd+n", "com.apple.finder": "cmd+n", "com.apple.Stickies": "cmd+n",
     # cmd+n is not "a new window" here, or it opens in his window
@@ -43,7 +44,7 @@ OWN_PLACE = {
     "com.apple.iWork.Keynote": "ask:a new presentation there starts with a template to choose",
     # one main window over a library or a tool: adopted, and said
     "com.apple.calculator": MAIN, "com.apple.systempreferences": MAIN, "com.apple.Notes": MAIN,
-    "com.apple.mail": MAIN, "com.apple.MobileSMS": MAIN, "com.apple.iCal": MAIN, "com.apple.reminders": MAIN,
+    "com.apple.MobileSMS": MAIN, "com.apple.iCal": MAIN, "com.apple.reminders": MAIN,
     "com.apple.Music": MAIN, "com.apple.Photos": MAIN, "com.apple.podcasts": MAIN, "com.apple.AppStore": MAIN,
     "com.apple.Maps": MAIN, "com.apple.weather": MAIN, "com.apple.clock": MAIN, "com.apple.ActivityMonitor": MAIN,
     "com.apple.AddressBook": MAIN, "com.apple.FaceTime": MAIN, "com.apple.TV": MAIN, "com.apple.iBooksX": MAIN,
@@ -55,13 +56,21 @@ OWN_PLACE = {
 }
 
 
-def own_place(bundle: str, new_item_keys: str | None = None) -> str | None:
-    """How app `bundle` gives the task a place of its own: "cmd+n", "main", "ask:<why>"; for an app not in
-    the table, the shortcut of its File menu's New item (new_item_keys, "cmd+n") if it has one, else None (it
-    cannot be told: the caller adopts a window that holds no document, and asks for one that does)."""
-    if bundle in OWN_PLACE:
-        return OWN_PLACE[bundle]
-    return new_item_keys or None
+# what an adopted main window shows of his, said when it is adopted (D6); a tool's (Calculator) shows nothing of his
+SHOWS = {"com.apple.Notes": "your notes", "com.apple.MobileSMS": "your conversations", "com.apple.iCal": "your calendar",
+         "com.apple.reminders": "your reminders", "com.apple.Music": "your music library",
+         "com.apple.Photos": "your photos", "com.apple.podcasts": "your podcasts",
+         "com.apple.AddressBook": "your contacts", "com.apple.FaceTime": "your calls", "com.apple.TV": "your library",
+         "com.apple.iBooksX": "your books", "com.apple.Home": "your home", "com.apple.shortcuts": "your shortcuts",
+         "com.tinyspeck.slackmacgap": "your messages", "com.hnc.Discord": "your messages",
+         "ru.keepcoder.Telegram": "your messages", "net.whatsapp.WhatsApp": "your messages",
+         "com.microsoft.teams2": "your messages", "us.zoom.xos": "your meetings", "com.spotify.client": "your music"}
+
+
+def own_place(bundle: str) -> str | None:
+    """How app `bundle` gives the task a place of its own: "cmd+n", "main", "ask:<why>"; None for an app not in the
+    table (it never sends a New command there: it asks once whether to use its window, D6)."""
+    return OWN_PLACE.get(bundle)
 
 
 # --- the engine's part
@@ -441,21 +450,13 @@ class PlaceParts(YoursParts):
             bundle, windows = "", []
         how = own_place(bundle)
         focused = self._focused(pid)
-        if how is None:  # not in the table
-            kind = "document"
-            if focused is not None:
-                try:
-                    kind = self.desktop.content(pid, focused)
-                except Exception:  # noqa: BLE001 - cannot be told apart: taken as his (R6)
-                    kind = "document"
-            if focused is not None and kind == "":  # a tool's window: nothing of his in it
-                how = MAIN
-            else:
-                try:
-                    how = self.desktop.new_item_keys(pid) or ""
-                except Exception:  # noqa: BLE001
-                    how = ""
-                how = how or "ask:it has no New item in its File menu that I can use"
+        if how is None:  # not in the table (D6): no "New" command (it may make an item in his library); asked once
+            use = self._app_choice(bundle, app, "use_window", f"I haven't worked in {app} before. Use its window?")
+            if not use:
+                self._ask_for_a_window(f"You told me not to work in {app}'s window. Point me at a window and say "
+                                       "resume, or tell me another app.", "waiting for a window of its own")
+                return
+            how = MAIN
         if how == MAIN:
             number = focused if focused is not None else (windows[0].number if len(windows) == 1 else None)
             if number is None:
@@ -463,7 +464,14 @@ class PlaceParts(YoursParts):
                                        "no window")
                 return
             self._adopt(number)
-            self.log(f"   (working in {app}'s main window: it is the only one it has)")
+            shows = SHOWS.get(bundle) or ("" if bundle in OWN_PLACE else "whatever it shows of yours")
+            whose = f"{app}'" if app.endswith("s") else f"{app}'s"
+            line = (f"Working in {whose} main window; it shows {shows}." if shows else
+                    f"Working in {whose} main window: it is the only one it has.")
+            self.log(f"🪟 {line}")
+            from wingman.live import events as ev
+
+            self.events(ev.Say(text=line))
             self._announce_target("its main window")
             return
         if how.startswith("ask:"):
@@ -666,6 +674,22 @@ class PlaceParts(YoursParts):
             if number in new and not tabs:
                 return number, None, []
         return None
+
+    def _app_choice(self, bundle: str, app: str, key: str, question: str) -> bool:
+        """What he said for this app (memory.CapabilityStore, per app under the home folder), asked once through the
+        confirmation he answers and remembered; shown and forgotten with the app's input methods (`wingman memory`)."""
+        from wingman.memory import CapabilityStore
+
+        store = getattr(self.runner, "capabilities", None)
+        if store is None and getattr(self.s, "home", None) is not None:
+            store = CapabilityStore(self.s.home)
+        said = store.choice(bundle, key) if store is not None else None
+        if said is None:
+            self.log(f"✋ {question}")
+            said = bool(self.runner.confirm(question, "it decides what of yours I may see in this app"))
+            if store is not None:
+                store.set_choice(bundle, app, key, said)
+        return said
 
     def _find_new_place(self, pid: int | None, before: dict, outcome: str, launched: bool = False,
                         opened=None) -> None:

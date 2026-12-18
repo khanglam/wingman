@@ -1082,34 +1082,61 @@ def test_a_new_tab_that_never_shows_is_not_assumed(tmp_path):
     assert any("none appeared, so I did not work in yours" in line for line in logs)
 
 
-@pytest.mark.parametrize("name, bundle, new_item, kind, expect", [
+@pytest.mark.parametrize("name, bundle, said, kind, expect", [
     ("Preview", "com.apple.Preview", None, "document", "ask"),
     ("Pages", "com.apple.iWork.Pages", None, "document", "ask"),
     ("Calculator", "com.apple.calculator", None, "", "adopt"),
-    ("Notes", "com.apple.Notes", None, "document", "adopt"),           # one main window over his library: adopted
-    ("Scrivener", "com.example.scrivener", "cmd+n", "document", "cmd+n"),  # not in the table: its File ▸ New
-    ("Ledger", "com.example.ledger", None, "document", "ask"),         # not in the table, no New item: asks
-    ("Tuner", "com.example.tuner", None, "", "adopt"),                 # not in the table, a tool's window: adopted
-    ("Vault", "com.example.vault", None, LookupError, "ask"),          # cannot be told apart: his (R6)
+    ("Notes", "com.apple.Notes", None, "document", "adopt"),           # one main window over his library: adopted, said
+    ("Mail", "com.apple.mail", None, "document", "cmd+n"),             # D6: a new message, never his mail viewer
+    ("Scrivener", "com.example.scrivener", True, "document", "adopt"),  # D6: not in the table: asked once; never New
+    ("Ledger", "com.example.ledger", False, "document", "no"),          # ... and he said no
+    ("Tuner", "com.example.tuner", True, "", "adopt"),
+    ("Vault", "com.example.vault", False, LookupError, "no"),
 ])
-def test_its_own_place_is_made_by_the_apps_own_means(tmp_path, name, bundle, new_item, kind, expect):
-    """R3 / F6 / F5: the table per app, not a blanket cmd+n."""
+def test_its_own_place_is_made_by_the_apps_own_means(tmp_path, name, bundle, said, kind, expect):
+    """R3 / F6 / F5 / D6: the table per app, not a blanket cmd+n; an app not in it is asked about once."""
     app = Windows(name=name, pid=21, browser=False, bundle=bundle)
-    app.new_item = new_item
+    app.new_item = "cmd+n"  # a File menu with New on cmd+N: never used for an app not in the table
     app.window(1, "Mine", page=[("AXTextArea", "", "his words")], kind="document" if kind is LookupError else kind)
     sess, brain, logs = multi_session(tmp_path, [], app)
+    asked = []
+    sess.runner.confirm = lambda d, r: asked.append(d) or said
     if kind is LookupError:
         sess.desktop.desks[21].content = lambda pid, n: (_ for _ in ()).throw(LookupError("not matched"))
     run(sess, f"In {name}, write hello")
     keys = [k for kind_, _, k in app.log if kind_ == "key"]
+    assert asked == ([f"I haven't worked in {name} before. Use its window?"] if said is not None else [])
     if expect == "adopt":
         assert sess.working.number == 1 and keys == []
-        assert any("main window" in line for line in logs) or kind == ""
+        assert any("main window" in line for line in logs)
+        if name == "Notes":
+            assert any(line == "🪟 Working in Notes' main window; it shows your notes." for line in logs)
     elif expect == "cmd+n":
         assert keys == ["cmd+n"] and sess.working.number == 2 and 1 not in app.reads
+    elif expect == "no":
+        assert keys == [] and sess.working.withheld and app.reads == [] and sess.control.paused.is_set()
+        assert any(f"You told me not to work in {name}'s window" in line for line in logs)
     else:
         assert keys == [] and sess.working.withheld and app.reads == [] and sess.control.paused.is_set()
         assert any("I cannot open a new one of my own here" in line for line in logs)
+
+
+def test_what_he_said_about_an_app_is_remembered_shown_and_forgotten(tmp_path):
+    from wingman.cli import memory_report
+    from wingman.settings_model import reset_place
+
+    for i, expect_asked in enumerate((1, 0)):
+        app = Windows(name="Scrivener", pid=21, browser=False, bundle="com.example.scrivener")
+        app.window(1, "Mine", page=[("AXTextArea", "", "his words")], kind="document")
+        sess, brain, logs = multi_session(tmp_path, [], app)
+        sess.s.home = tmp_path
+        asked = []
+        sess.runner.confirm = lambda d, r: asked.append(d) or True
+        run(sess, "In Scrivener, write hello")
+        assert len(asked) == expect_asked and sess.working.number == 1  # asked the first time only
+    assert "Scrivener: works: -; you said: may use its window: yes" in memory_report(tmp_path)
+    assert reset_place(tmp_path, "Scrivener", "") >= 1
+    assert "may use its window" not in memory_report(tmp_path)
 
 
 def test_a_dialog_the_task_opens_is_its_working_window_until_it_closes_then_it_goes_back(tmp_path):

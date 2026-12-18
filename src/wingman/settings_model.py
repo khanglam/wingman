@@ -552,7 +552,11 @@ def reset_place(home: Path, app: str, site: str) -> int:
     from wingman import strategy  # noqa: PLC0415
     from wingman.lessons import LessonStore  # noqa: PLC0415
 
+    from wingman.memory import CapabilityStore  # noqa: PLC0415
+
     n = LessonStore(home).forget_scope(app, site)
+    if not site:  # what he said about the app (its window, pictures of it off this Mac) is forgotten with it
+        n += CapabilityStore(home).forget_choices(app)
     return n + strategy.StrategyBook(home).reset(" · ".join(p for p in (app, site) if p))
 
 

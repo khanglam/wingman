@@ -90,6 +90,7 @@ class CapabilityStore:
             if not c.bundle or c.lane == FOREGROUND:
                 continue
             entry = data.setdefault(c.bundle, {"name": "", "capabilities": []})
+            entry.setdefault("capabilities", [])
             name = (names or {}).get(c.bundle)
             if name and entry.get("name") != name:
                 entry["name"], changed = name, True
@@ -106,12 +107,45 @@ class CapabilityStore:
             if bundle and name and bundle in data and data[bundle].get("name") != name:
                 data[bundle]["name"], changed = name, True
         if changed:
-            self.home.mkdir(parents=True, exist_ok=True)
-            fd, tmp = tempfile.mkstemp(dir=self.home, prefix=".capabilities.", suffix=".tmp")
-            with os.fdopen(fd, "w") as f:
-                json.dump(data, f, indent=1, sort_keys=True)
-            os.replace(tmp, self.path)
+            self._write(data)
         return changed
+
+
+    # What he said once per app about where Wingman may work and what it may show (docs/working-window.md D6, D7):
+    # "use_window" (it may work in an app it has no table entry for), "cloud_view" (pictures of that app's windows may
+    # go to a model that leaves the Mac). Kept with the app's input methods; shown and forgotten with them.
+    CHOICES = ("use_window", "cloud_view")
+
+    def choice(self, bundle: str, key: str) -> bool | None:
+        entry = self.apps().get(bundle) if bundle else None
+        value = entry.get("choices", {}).get(key) if isinstance(entry, dict) else None
+        return value if isinstance(value, bool) else None
+
+    def set_choice(self, bundle: str, name: str, key: str, value: bool) -> None:
+        if not bundle or key not in self.CHOICES:
+            return
+        data = self.apps()
+        entry = data.setdefault(bundle, {"name": name, "capabilities": []})
+        entry["name"] = entry.get("name") or name
+        entry.setdefault("choices", {})[key] = bool(value)
+        self._write(data)
+
+    def forget_choices(self, app: str) -> int:
+        """Forget what he said for the app named `app` (its name or bundle id, any case): how many choices."""
+        data, n = self.apps(), 0
+        for bundle, entry in data.items():
+            if isinstance(entry, dict) and app.lower() in (bundle.lower(), str(entry.get("name", "")).lower()):
+                n += len(entry.pop("choices", {}) or {})
+        if n:
+            self._write(data)
+        return n
+
+    def _write(self, data: dict) -> None:
+        self.home.mkdir(parents=True, exist_ok=True)
+        fd, tmp = tempfile.mkstemp(dir=self.home, prefix=".capabilities.", suffix=".tmp")
+        with os.fdopen(fd, "w") as f:
+            json.dump(data, f, indent=1, sort_keys=True)
+        os.replace(tmp, self.path)
 
 
 class RunLog:

@@ -139,26 +139,6 @@ class MacDesktop:
                 queue.extend((c, depth + 1) for c in _ax(el, "AXChildren") or [])
         return out
 
-    def new_item_keys(self, pid: int) -> str | None:
-        """"cmd+n" when the app's File menu has a New item (New, New Document, New Window...) on cmd+N, read through
-        Accessibility; else None."""
-        from ApplicationServices import AXUIElementCreateApplication
-
-        from wingman.perception import _ax
-
-        bar = _ax(AXUIElementCreateApplication(pid), "AXMenuBar")
-        for top in _ax(bar, "AXChildren") or [] if bar is not None else []:
-            if _ax(top, "AXTitle") != "File":
-                continue
-            for menu in _ax(top, "AXChildren") or []:
-                for item in _ax(menu, "AXChildren") or []:
-                    title = str(_ax(item, "AXTitle") or "")
-                    if (re.match(r"New(?: (?:Document|Window|File|Note))?…?$", title)
-                            and str(_ax(item, "AXMenuItemCmdChar") or "").upper() == "N"
-                            and _ax(item, "AXMenuItemCmdModifiers") in (0, None)):
-                        return "cmd+n"
-        return None
-
     def off_screen(self, pid: int, number: int) -> str:
         """Why a window Quartz lists as not on screen is not: "minimised" (AXMinimized), "hidden" (its app is
         hidden), "space" (neither: on another Space), "" when it cannot be told."""
