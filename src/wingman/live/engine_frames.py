@@ -268,6 +268,8 @@ class FramesLoop:
             st.errors += 1
             st.errors_row += 1
             if AUTH_FAILURE.search(event.error):
+                if st.auth:  # a reply already on its way when the first said so: said once
+                    return
                 st.auth = True
                 self.log(f"❌ {brain.provider} did not accept the key for the reactive model: check it in Settings "
                          "▸ API keys")

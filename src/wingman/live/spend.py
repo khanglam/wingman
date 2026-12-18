@@ -44,6 +44,7 @@ START_OUTPUT_TOKENS = 16
 DEFAULT_PRICES = (15.0, 75.0)
 IMAGE_TOKENS = 1600         # an image whose size cannot be read: about a 1568 px screenshot
 FILE_NAME = "spend.json"
+BUCKET_S = 30.0             # the record keeps a run's last hour in buckets this long (a small file at 8 calls a second)
 HOURLY_CAP, SOFT_TARGET, DAILY_CAP = 5.00, 0.50, 10.00
 
 
@@ -119,9 +120,14 @@ class Spend:
         self.tokens_out = 0
         self.tokens_cached = 0
         self.worst = 0.0         # the most one call has cost
-        self._log: deque = deque()   # (when, cost) for the last hour, wall clock (it survives a restart)
+        self._log: deque = deque()   # (when, cost) of this process's calls in the last hour, wall clock
         self.day = _today(self.started)
-        self.day_total = 0.0
+        self.own_day = 0.0           # this process's spend today
+        # Other Wingman runs today (earlier ones, or one running beside this), from the record: their calls in the
+        # last hour and their spend today. Each run keeps its own entry there (_save), so none is counted twice.
+        self._others_hour: list[tuple[float, float]] = []
+        self._others_day = 0.0
+        self._run_id = f"{os.getpid()}-{os.urandom(4).hex()}"
         self.broken = ""         # the line, when the record cannot be read: every hosted call is refused
         self._broken_sig = None
         self._reserved: dict[int, Ticket] = {}
@@ -268,7 +274,7 @@ class Spend:
             b["calls"] += 1
             b["estimated"] += estimated
             self._log.append((now, cost))
-            self.day_total += cost
+            self.own_day += cost
             self._save(cost, now)
             line, _ = self._blocked(0.0)
         self._tell("spend")
@@ -278,10 +284,17 @@ class Spend:
 
     # ------------------------------------------------------------------ reading
 
+    @property
+    def day_total(self) -> float:
+        return self.own_day + self._others_day
+
+    def _hour_calls(self) -> list[tuple[float, float]]:
+        return [*self._log, *self._others_hour]
+
     def last_hour(self) -> float:
         with self._lock:
             now = self.clock()
-            return sum(c for t, c in self._log if now - t <= HOUR_S)
+            return sum(c for t, c in self._hour_calls() if now - t <= HOUR_S)
 
     def today(self) -> float:
         with self._lock:
@@ -336,7 +349,7 @@ class Spend:
     def _frees_in(self, pending: float) -> str:
         """How long until the last hour's spend leaves room again (the oldest calls leave the hour first)."""
         now, left = self.clock(), self.last_hour() + pending
-        for t, c in sorted(self._log):
+        for t, c in sorted(self._hour_calls()):
             left -= c
             if left < self.hourly:
                 return f"about {max(1, math.ceil(max(t + HOUR_S - now, 0.0) / 60))} min"
@@ -373,13 +386,14 @@ class Spend:
         self._heal()
         now = self.clock() if now is None else now
         today = _today(now)
-        if today != self.day:
-            self.day, self.day_total = today, 0.0
+        if today != self.day:  # a new day starts at $0 (the rolling hour goes on across midnight)
+            self.day, self.own_day, self._others_day = today, 0.0, 0.0
         while self._log and now - self._log[0][0] > HOUR_S:
             self._log.popleft()
 
     def _read(self) -> dict | None:
-        """The record as written; None when there is none yet; ValueError (why) when it cannot be read."""
+        """The record as written ({"runs": {run: {"day", "total", "hour": [[when, cost], ...]}}}); None when there is
+        none yet; ValueError (why) when it cannot be read."""
         assert self.path is not None
         try:
             raw = self.path.read_text(encoding="utf-8")
@@ -395,15 +409,29 @@ class Spend:
         def amount(v) -> bool:
             return isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v) and v >= 0
 
-        if not isinstance(data, dict) or not isinstance(data.get("day"), str):
-            raise ValueError("it does not say which day it is for")
-        if not amount(data.get("total")):
-            raise ValueError("its total is not an amount of money")
-        hour = data.get("hour", [])
-        if not isinstance(hour, list) or not all(isinstance(x, list) and len(x) == 2 and all(map(amount, x))
-                                                 for x in hour):
-            raise ValueError("its last hour is not a list of calls")
+        runs = data.get("runs") if isinstance(data, dict) else None
+        if not isinstance(runs, dict):
+            raise ValueError("it does not list Wingman's runs")
+        for run in runs.values():
+            if not isinstance(run, dict) or not isinstance(run.get("day"), str):
+                raise ValueError("a run in it does not say which day it is for")
+            if not amount(run.get("total")):
+                raise ValueError("a run's total in it is not an amount of money")
+            hour = run.get("hour", [])
+            if not isinstance(hour, list) or not all(isinstance(x, list) and len(x) == 2 and all(map(amount, x))
+                                                     for x in hour):
+                raise ValueError("a run's last hour in it is not a list of calls")
         return data
+
+    def _others(self, data: dict | None, now: float) -> dict:
+        """The other runs in the record, and what they add up to now (their calls in the last hour, today's total)."""
+        runs = {k: v for k, v in ((data or {}).get("runs") or {}).items() if k != self._run_id}
+        today = _today(now)
+        self._others_hour = [(float(t), float(c)) for r in runs.values() for t, c in r.get("hour", [])
+                             if now - t <= HOUR_S]
+        self._others_day = sum(float(r["total"]) for r in runs.values() if r["day"] == today)
+        # a run with nothing left in the last hour and from another day says nothing any more
+        return {k: v for k, v in runs.items() if v["day"] == today or any(now - t <= HOUR_S for t, _ in v["hour"])}
 
     def _sig(self):
         try:
@@ -428,6 +456,13 @@ class Spend:
         if self.path is None:
             return
         now = self.clock()
+        self.day = _today(now)
+        try:
+            self.path.stat()
+        except FileNotFoundError:  # no record yet: nothing to read (and no lock file made for it)
+            return
+        except OSError:
+            pass  # there, but not readable: _read says why, and it fails closed
         try:
             with self._locked():
                 data = self._read()
@@ -437,10 +472,7 @@ class Spend:
         except OSError as e:  # its lock cannot be taken: what it holds cannot be trusted either
             self._fail_closed(f"its lock cannot be taken: {e.strerror or e}")
             return
-        if data is not None:
-            self._log = deque(sorted((float(t), float(c)) for t, c in data.get("hour", []) if now - t <= HOUR_S))
-            self.day_total = float(data["total"]) if data["day"] == _today(now) else 0.0  # a new day starts at 0
-        self.day = _today(now)
+        self._others(data, now)
 
     def reload(self) -> None:
         """Read the record again (he moved a broken one away and said resume)."""
@@ -450,7 +482,9 @@ class Spend:
         self._tell("spend")
 
     def _save(self, cost: float, now: float) -> None:
-        """Add this call to the record, under a file lock, keeping what another Wingman process added meanwhile."""
+        """This run's entry in the record (its spend today, its calls in the last hour in BUCKET_S buckets, each
+        dated by its last call so it leaves the hour late, never early), written under a file lock beside the
+        other runs' entries, which are read again meanwhile."""
         if self.path is None or self.broken:
             return
         try:
@@ -460,14 +494,15 @@ class Spend:
                 except ValueError as e:
                     self._fail_closed(str(e))
                     return
-                if data is not None and data["day"] == _today(now):
-                    merged = {(float(t), float(c)) for t, c in data["hour"]} | set(self._log)
-                    self._log = deque(sorted(x for x in merged if now - x[0] <= HOUR_S))
-                    self.day_total = max(self.day_total, float(data["total"]) + cost)
-                out = {"day": _today(now), "total": round(self.day_total, 6),
-                       "hour": [[round(t, 3), round(c, 8)] for t, c in self._log]}
+                runs = self._others(data, now)
+                buckets: dict[int, list[float]] = {}
+                for t, c in self._log:
+                    b = buckets.setdefault(int(t // BUCKET_S), [t, 0.0])
+                    b[0], b[1] = max(b[0], t), b[1] + c
+                runs[self._run_id] = {"day": _today(now), "total": round(self.own_day, 8),
+                                      "hour": [[round(t, 3), round(c, 8)] for t, c in sorted(buckets.values())]}
                 tmp = self.path.with_name(self.path.name + ".tmp")
-                tmp.write_text(json.dumps(out), encoding="utf-8")
+                tmp.write_text(json.dumps({"runs": runs}), encoding="utf-8")
                 os.replace(tmp, self.path)
         except OSError as e:
             if not self._write_said:

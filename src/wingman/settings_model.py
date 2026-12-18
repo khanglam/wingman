@@ -629,8 +629,9 @@ def spend_note(s: Settings) -> str:
     from wingman.live import spend
 
     ledger = spend.ledger()
-    words = (f"Every model call that leaves this Mac counts, whatever makes it. Spent: {spend.money(ledger.last_hour())} "
-             f"in the last hour, {spend.money(ledger.today())} today. At a hard cap no hosted call starts and the task "
+    hour, day = spend.money(ledger.last_hour()), spend.money(ledger.today())
+    words = (f"Every model call that leaves this Mac counts, whatever makes it. Spent: {hour} in the last hour, "
+             f"{day} today. At a hard cap no hosted call starts and the task "
              "pauses with one line; local models carry on. Only you raise a cap.")
     odd = spend_cap_notes(s.spend_hourly_cap, s.spend_soft_target, s.spend_daily_cap)
     return words + ("" if not odd else " Note: " + "; ".join(odd) + ".")

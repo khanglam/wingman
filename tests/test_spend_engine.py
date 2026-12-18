@@ -1,0 +1,220 @@
+"""The engine's side of spend (live/engine.py, engine_frames.py, engine_task.py): cost per task in TaskEnd and the
+task_end record, the pause at a hard cap, a failing Reactive model backing off and stopping, and letting go of models
+after a task. Fakes only: no screen, no network, no model."""
+
+import time
+from types import SimpleNamespace
+
+import pytest
+
+from test_engine import ColourBrain, cloud_brain, engine, run_until
+from wingman.config import ModelProfile, Settings
+from wingman.live import events as ev
+from wingman.live import spend
+from wingman.live.engine import Knobs, _TaskState
+from wingman.live.engine_parts import ERRORS_BACKOFF, ERRORS_STOP
+from wingman.live.spend import CapReached
+from wingman.models import Usage
+
+HOSTED = ModelProfile(name="hosted", provider="openai", model="gpt-x", base_url="http://api.example/v1",
+                      input_usd_per_mtok=1.0, output_usd_per_mtok=4.0)
+
+
+def with_task(e, request="do it"):
+    """The engine with a task under way, as a new instruction starts one (TaskStart begins its spend)."""
+    got = []
+    e.events.sink = got.append
+    e.task_active, e.task_no = True, e.task_no + 1
+    e.events.task = e.task_no
+    e.events(ev.TaskStart(request=request))
+    return got
+
+
+def test_a_task_end_carries_the_tasks_hosted_spend_by_role_and_model_and_the_days_total():
+    e, app, logs, records = engine(ColourBrain())
+    ledger = spend.ledger()
+    ledger.charge(Usage(input_tokens=1000, output_tokens=0), profile=HOSTED, role="text brain")  # an earlier task
+    got = with_task(e)
+    ledger.charge(Usage(input_tokens=10_000, output_tokens=0), profile=HOSTED, role="text brain")
+    ledger.charge(Usage(input_tokens=5_000, output_tokens=0), profile=HOSTED, role="advisor")
+    ledger.charge(Usage(input_tokens=5_000, output_tokens=0), profile=HOSTED, role="advisor")
+    e._end_task("✅ done")
+    end = next(x for x in got if isinstance(x, ev.TaskEnd))
+    assert end.cost == pytest.approx(0.02) and end.day_cost == pytest.approx(0.021)
+    assert [(b["role"], b["model"], b["calls"]) for b in end.spend] == [("text brain", "gpt-x", 1),
+                                                                         ("advisor", "gpt-x", 2)]
+    record = next(r for r in records if r.get("event") == "task_end")
+    assert record["cost"] == pytest.approx(0.02) and record["day_cost"] == pytest.approx(0.021)
+    assert e.last_spend["cost"] == pytest.approx(0.02)
+    assert spend.task_line(e.last_spend).startswith("hosted spend: $0.020 (text brain gpt-x $0.010, advisor gpt-x")
+
+
+def test_a_local_only_task_ends_with_zero_hosted_spend():
+    e, app, logs, records = engine(ColourBrain())
+    spend.ledger().charge(Usage(input_tokens=1000, output_tokens=0), profile=HOSTED)  # before the task
+    got = with_task(e)
+    e._end_task("✅ done")
+    end = next(x for x in got if isinstance(x, ev.TaskEnd))
+    assert end.cost == 0 and end.spend == () and end.day_cost == pytest.approx(0.001)
+    assert spend.task_line(e.last_spend).startswith("hosted spend: $0 (local models only)")
+
+
+def test_at_a_hard_cap_the_acting_model_pauses_the_task_with_one_plain_line():
+    e, app, logs, records = engine(ColourBrain())
+    got = with_task(e)
+    ledger = spend.ledger()
+    ledger.set_caps(hourly=0.01, soft=0.005, daily=10)
+    ledger.charge(Usage(input_tokens=10_000, output_tokens=0), profile=HOSTED)  # $0.01: the cap
+    ledger.charge(Usage(input_tokens=1_000, output_tokens=0), profile=HOSTED)   # a call in flight ends past it
+    try:
+        ledger.admit(HOSTED, 100)
+    except CapReached as refused:
+        e._failure("the model", refused)  # the text brain's call, refused before it was sent
+        e._failure("the model", refused)
+    assert e.control.paused.is_set() and e.task_active  # paused, not ended
+    said = [line for line in logs if "Paused: hosted models reached the hourly cap" in line]
+    assert len(said) == 1 and "$0.01" in said[0]
+    budgets = [x for x in got if isinstance(x, ev.Budget)]
+    assert budgets and budgets[-1].state == "paused" and budgets[-1].cap == "hourly"
+    assert (ledger.hourly, ledger.soft, ledger.daily) == (0.01, 0.005, 10)  # never raised by itself
+    e.resume()
+    e.tick(0.01)
+    assert (ledger.hourly, ledger.soft, ledger.daily) == (0.01, 0.005, 10)
+
+
+def test_spend_lines_from_other_threads_are_said_once_and_the_panel_hears_the_state():
+    e, app, logs, records = engine(ColourBrain())
+    got = with_task(e)
+    unpriced = ModelProfile(name="nameless", provider="openai", model="n", base_url="http://api.example/v1")
+    ledger = spend.ledger()
+    ledger.charge(Usage(input_tokens=10, output_tokens=1), profile=unpriced)
+    ledger.charge(Usage(input_tokens=10, output_tokens=1), profile=unpriced)
+    assert sum("nameless has no prices set" in line for line in logs) == 1
+    assert any(isinstance(x, ev.Budget) for x in got)
+
+
+def test_the_reactive_loop_slows_at_the_soft_target_counting_every_hosted_call():
+    brain = cloud_brain()
+    e, app, logs, _ = engine(brain, knobs=Knobs(max_hz=8))
+    e.spend.set_caps(hourly=5, soft=0.01, daily=10)
+    st = _TaskState("g", 1, "a", time.monotonic())
+    from wingman.live.engine import FrameDiff
+
+    st.diff = FrameDiff()
+    assert e.max_hz(st) == 8
+    e.spend.charge(Usage(input_tokens=20_000, output_tokens=0), profile=HOSTED, role="advisor")  # not the fast model
+    assert e.max_hz(st) < 8
+
+
+# ---------------------------------------------------------------------------------------------- a failing Reactive model
+
+
+class FailingBrain(ColourBrain):
+    def __init__(self, error="HTTP 503: busy", **kw):
+        super().__init__(**kw)
+        self.error = error
+
+    def decide(self, obs):
+        self.seen.append(obs)
+        raise RuntimeError(self.error)
+
+
+def test_a_failing_reactive_model_is_asked_less_and_less_often():
+    e, app, logs, _ = engine(FailingBrain())
+    st = _TaskState("g", 42, "Chrome", time.monotonic(), brain=e.reactive)
+    st.diff = None
+    for errors, gap in ((1, 0.5), (2, 1.0), (3, 2.0), (4, 4.0), (7, 4.0)):
+        st.errors_row, st.last_ask = errors, time.monotonic() - gap + 0.1
+        assert not e._may_ask(st), errors  # inside its back-off gap
+        st.last_ask = time.monotonic() - gap - 0.05
+        assert e._may_ask(st), errors
+    assert ERRORS_BACKOFF == (0.5, 1.0, 2.0, 4.0)
+
+
+def test_a_reactive_model_failing_eight_times_in_a_row_pauses_with_one_line(monkeypatch):
+    monkeypatch.setattr("wingman.live.engine_frames.ERRORS_BACKOFF", (0.0,))
+    e, app, logs, _ = engine(FailingBrain(delay=0))
+    deadline = time.monotonic() + 5
+    why = e.run("press on green", 42, app="Google Chrome", title="Reaction - Google Chrome",
+                should_stop=lambda: "timeout" if time.monotonic() > deadline else "")
+    assert why == "errors"
+    assert sum(f"failed {ERRORS_STOP} times in a row" in line for line in logs) == 1
+    assert app.log == []  # nothing was pressed
+
+
+def test_a_refused_key_ends_the_reactive_models_task(monkeypatch):
+    monkeypatch.setattr("wingman.live.engine_frames.ERRORS_BACKOFF", (0.0,))
+    e, app, logs, _ = engine(FailingBrain(error="OpenAI rejected the API key (HTTP 401)", delay=0))
+    deadline = time.monotonic() + 5
+    why = e.run("press on green", 42, app="Google Chrome", title="Reaction - Google Chrome",
+                should_stop=lambda: "timeout" if time.monotonic() > deadline else "")
+    assert why == "auth"
+    assert sum("did not accept the key" in line for line in logs) == 1
+
+
+def test_a_call_the_ledger_refused_is_not_counted_as_the_model_failing():
+    brain = cloud_brain()
+    e, app, logs, _ = engine(brain, knobs=Knobs(fps=100, max_hz=100))
+    e.spend.set_caps(hourly=0, soft=0, daily=0)
+    why = run_until(e, 1, app=app)
+    assert why == "budget" and brain.seen == []  # never asked
+    assert sum("Paused: hosted models reached the hourly cap ($0" in line for line in logs) == 1
+
+
+# ---------------------------------------------------------------------------------------------- closing models
+
+
+def test_after_a_task_the_engine_keeps_the_models_the_next_task_needs(monkeypatch):
+    from wingman import models
+
+    e, app, logs, _ = engine(cloud_brain())
+    e.s = Settings(home=None, models={n: ModelProfile(name=n, provider="ollama", model=n + "-m")
+                                      for n in ("qwen4", "careful", "coder")},
+                   default_model="qwen4", live_model="qwen4", deliberate_model="careful", coder_model="coder")
+    e._brain = SimpleNamespace(profile=e.s.profile("qwen4"))
+    kept = []
+    monkeypatch.setattr(models, "release_after_task", lambda keep: kept.append(keep) or ["coder-m"])
+    e._opened.add(id(e.reactive))
+    e._release_models()
+    assert kept == [{"qwen4-m", "careful-m"}]  # the text brain, triage and checking (qwen4), careful; not the coder
+    assert id(e.reactive) not in e._opened  # a cloud Reactive model is warmed again before its next task
+
+
+def test_models_are_let_go_after_the_tasks_learning(monkeypatch):
+    e, app, logs, _ = engine(ColourBrain())
+    order = []
+    monkeypatch.setattr(e, "_release_models", lambda: order.append("release"))
+    e.skills.learner.submit("learning", lambda: order.append("learn"))
+    with_task(e)
+    e._end_task("✅ done")
+    assert e.wait_for_learning(5)
+    assert order == ["learn", "release"]
+
+
+# ---------------------------------------------------------------------------------------------- wingman run
+
+
+def test_wingman_run_prints_the_tasks_spend_in_one_line(tmp_path, monkeypatch, capsys):
+    from wingman import cli
+
+    class Agent:
+        session = SimpleNamespace(run_dir=None, stop_task=lambda: None, submit_text=lambda t: None)
+
+        def run(self, request, timeout):
+            return {"success": True, "spend": {"cost": 0.0123, "day": 1.5, "by": [
+                {"role": "text brain", "model": "gpt-x", "cost": 0.0123, "calls": 2, "estimated": 0}]}}
+
+        def close(self):
+            pass
+
+    monkeypatch.setattr(cli, "_settings", lambda args, notes=None: Settings(home=tmp_path))
+    monkeypatch.setattr(cli, "_engine", lambda s, args: Agent())
+    import queue
+
+    no_terminal: queue.Queue = queue.Queue()
+    no_terminal.put(None)
+    monkeypatch.setattr("wingman.live.console.read_lines", lambda read: no_terminal)
+    args = SimpleNamespace(goal=["do", "it"], dry_run=False, say=False, model=None, config=None)
+    assert cli.cmd_run(args) == 0
+    out = capsys.readouterr().out.splitlines()
+    assert "hosted spend: $0.012 (text brain gpt-x $0.012 ×2) · today $1.50" in out
