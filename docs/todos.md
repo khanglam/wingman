@@ -70,7 +70,7 @@ Stage 1, the engine replaces the old loop:
 
 Stage 2, the S1 review items. No hosted model sees a real screenshot until the working-window items are done and
 reviewed (spend, closing models and wording come after):
-- [~] One working window per task, pinned by window number: the Planner reads and captures that window, not
+- [~] (built, reviewed 2026-12-18: not mergeable; second round under way) One working window per task, pinned by window number: the Planner reads and captures that window, not
       whichever is focused (review: with a hosted Planner, clicking over to another window of the same app sent
       that window, e.g. mail, to the cloud)
 - [~] The guard rebuilt on identity: his other windows by number, his start-time tabs by title, except a tab he
@@ -218,7 +218,15 @@ Results in `eval/results/<date>-uat/`; each failure becomes a bug below with its
 
 ## Open bugs
 
-From UAT round 1 (most damaging first):
+From UAT round 1 (most damaging first). U2 to U5 are fixed on `wip/uat-fixes` and under review:
+- Working-window review (same night): the near-miss still happens in other wordings (an app that is not running,
+  "type this text: …", a new tab assumed to have opened); windows that appear during a task (alerts, open
+  panels, compose windows) were unreadable, which would break a large share of ordinary tasks; his tabs were
+  protected by title only. The rule being implemented is written up in `docs/working-window.md` (on the branch)
+- U5 measured on 30 real prompts, twice each: the prefill alone gave 18 of 60 usable replies; continuing a
+  check-only reply once from `{"action":` gives 60 of 60 (`eval/results/2026-12-18-uat-1-fixes/`)
+- Model limits, not bugs (local 30B): proposes a refused action again 24 of 24 times whatever the wording;
+  picks Calculator's Mode button
 - [~] U1 A request naming an app takes over that app's existing window, including his documents
       (`engine_task._resolve_target`); with the working-window work
 - [~] U2 `wingman run` and `bench` ignore Cursor use "Never" (only the panel applies it)
@@ -233,7 +241,12 @@ From UAT round 1 (most damaging first):
 - [ ] U8 "Done" messages are raw element dumps (`StaticText label="Input" value="1,813"`)
 - [ ] U9 Panel: "Next" rows cut off with "…"; "Said:" and "Answered:" repeat one line; the last task's context
       shows in the next task's first check line
-- [ ] U10 `wingman run` cannot take "try again" after a stop (the process exits)
+- [!] U10 `wingman run` cannot take "try again" after a stop (the process exits). Khang's call: it would change
+      the command from "one request, then exit" to staying open for follow-ups after a failure
+- [ ] The first URL opened in a browser will show a macOS Automation consent dialog once per browser
+- [ ] No output cap on the local Planner's live replies (a computed cap of 0 reaches Ollama as none); the second
+      opinion is forced into JSON though its prompt asks for plain text, so its advice is recorded empty; the
+      refusal explanation is cut at 140 characters before the part that says what to do instead
 - [ ] The tester created `~/.wingman/prefs.json` (cursor "never", advisor off); Khang to keep or remove
 
 - [ ] B1 Two monitors: displays left of or above the main one unverified
