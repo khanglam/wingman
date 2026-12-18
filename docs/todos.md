@@ -13,15 +13,23 @@ Reactive Model (fast, answers the current frame) · Planner Model (slow, goals, 
 
 - [x] Install `mlx-vlm`; download Holo-3.1-4B and LFM2.5-VL-450M
 - [x] Restore the `qwen3-vl-fast` profile so the roles resolve here; doctor says ready (merged to main)
-- [~] Measure Planner fit and choose from the numbers. So far (`eval/results/2026-12-17-m5/`, marks and gating off):
-      the 30B alone takes 3.2 s per one-word decision (a 64 px crop is about 1,060 prompt tokens); beside Holo swap
-      grows from 4 to 16 GB and Holo slows from 90 to 158 ms; an 8B q8 fits but is slower (4.5 s). Follow-up running:
-      switch cost, smaller context, a realistic Planner step, the decide set, hosted Planners on text only
-  - The design needs the Planner supervising the Reactive Model live (direction lines on stall, "done" during a
-    reactive phase, the RPG rung), so "never both loaded" only serves single-kind tasks. Before choosing: measure
-    the cold-load cost of a switch, and say per option which ladder rungs it cannot serve. No engine-side
-    switching is built until that is decided. Long-term candidates: a hosted Planner beside a local Reactive
-    Model, or a smaller Planner that coexists without swap.
+- [x] Planner on this machine, chosen from `eval/results/2026-12-17-m5/` and `2026-12-18-m5-planner/` (marks and
+      gating off; hosted calls were synthetic text only; spend $0.14 OpenAI, $0.04 OpenRouter):
+  - Desktop tasks and offline use: the local 30B (`qwen3-vl-fast`) alone, never loaded beside Holo. A step is 0.3 s
+    first token when only the tail of the prompt changed, 2.0 s cold; a look at a frame costs at least 2.7 s (every
+    image is about 1,030 tokens). Decide set 94 of 106.
+  - Live phases, where the Planner supervises the Reactive Model: a hosted Planner beside local Holo. Beside Holo
+    the local 30B writes 4.5 to 6 GB to swap at any context size and makes Holo's slow case 4.5 times slower.
+    Default hosted Planner: gpt-5.4-mini, reasoning off (106 of 106, about 1 s a step, $0.50 an hour at a step every
+    10 s, $1.67 at every 3 s). Waits for stage 2's screenshot masking before it sees a real screen.
+  - Reaction tasks: Holo alone.
+  - Cannot serve: the local arrangement cannot supervise a live phase; the hosted one cannot work offline.
+  - Switching: Holo to Planner about 4.3 s to its first useful step, Planner to Holo 1.1 s (warm disk).
+- [ ] The local 30B leaves out the required first check line in most Planner replies (3 to 6 of 20; the hosted copy
+      too); fix with per-model wording, measured on the real model
+- [ ] Khang's call: qwen4-35b through OpenRouter scores the same 106 at about a tenth of the price ($0.03 to $0.14
+      an hour), but requests go to third-party providers whose data handling was not examined
+- [ ] Not measured: free OpenRouter models (rate-limited), truly cold disk loads, hosted latency on another network
 - [x] Offline reaction and pointing re-run: Holo 90 ms and 25 of 25, LFM 31 ms and 22 of 25 (clicks on "Too
       soon!"); pointing accuracy as on the M3 Max, 1.2 to 1.7 times slower (Offstage 95%, 1.9 s)
 - [ ] Live reaction page per Reactive Model, background keys (Holo, LFM, hosted); cost recorded
