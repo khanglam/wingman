@@ -8,12 +8,18 @@ from __future__ import annotations
 
 import io
 import os
+import re
 import subprocess
 import time
 from dataclasses import dataclass, field
 
 from PIL import Image, ImageDraw, ImageFont
 
+# Containers whose items are offered rather than part of the page: what is in them may come from what you typed
+POPUP_CONTAINERS = {"AXMenu", "AXComboBox", "AXPopover"}
+# ... and a list or group named or described as one of these (a list box, a menu, suggestions, recent searches)
+SUGGESTIONS = re.compile(r"suggest|recent|history|saved|account|autofill|autocomplete|list ?box|combo ?box|menu",
+                         re.IGNORECASE)
 INTERACTIVE_ROLES = {
     "AXButton", "AXTextField", "AXTextArea", "AXSearchField", "AXSecureTextField", "AXLink", "AXCheckBox",
     "AXRadioButton", "AXPopUpButton", "AXMenuButton", "AXMenuItem", "AXMenuBarItem", "AXComboBox",
@@ -46,6 +52,7 @@ class Element:
     ref: object = field(default=None, repr=False, compare=False)
     enabled: bool = True  # AXEnabled; False for a greyed-out control
     secure: bool = False  # a password field (role or subrole AXSecureTextField): its value is never read out
+    popup: bool = False   # inside an open menu, list box, combo box or popover, or a container of suggestions
 
     @property
     def masked(self) -> bool:
@@ -258,10 +265,13 @@ class MacObserver:
         deadline = time.monotonic() + self.budget_s
         counts = {"interactive": 0, "text": 0}
 
-        def visit(el, depth: int, bucket: list, in_page: bool = False) -> None:
+        def visit(el, depth: int, bucket: list, in_page: bool = False, popup: bool = False) -> None:
             if depth > 40 or time.monotonic() > deadline:
                 return
             role = _ax(el, "AXRole") or ""
+            named = role in ("AXGroup", "AXList", "AXOutline") and " ".join(
+                str(_ax(el, a) or "") for a in ("AXTitle", "AXDescription", "AXRoleDescription"))
+            popup = popup or role in POPUP_CONTAINERS or bool(named and SUGGESTIONS.search(named))
             if role == "AXWebArea" and not in_page:  # an iframe's web area stays with its page
                 bucket, in_page = [], True
                 pages.append((_area(el), bucket))
@@ -270,12 +280,13 @@ class MacObserver:
             if (interactive and counts["interactive"] < self.max_elements) or (is_text and counts["text"] < self.max_text):
                 e = _make_element(el, role, 0, interactive)
                 if e is not None:
+                    e.popup = popup
                     bucket.append(e)
                     counts["interactive" if interactive else "text"] += 1
             if role in ("AXMenuBarItem",):
                 return  # don't expand closed menus
             for child in _ax(el, "AXChildren") or []:
-                visit(child, depth + 1, bucket, in_page)
+                visit(child, depth + 1, bucket, in_page, popup)
 
         window = _ax(app, "AXFocusedWindow") or next(iter(_ax(app, "AXWindows") or []), None)
         if window is not None:
@@ -401,27 +412,29 @@ def _make_element(el, role: str, eid: int, interactive: bool) -> Element | None:
 LIGHT_READ_TIMEOUT_S = 0.25  # an app that does not answer a light read within this is not waited for
 
 
-def _timed(el):
-    """`el` with LIGHT_READ_TIMEOUT_S as its own messaging timeout (not the process-wide default of 6 s)."""
+def _timed(el, deadline: float | None = None):
+    """`el` with its own messaging timeout: LIGHT_READ_TIMEOUT_S, or what is left until `deadline` when that is less
+    (not the process-wide default of 6 s)."""
     from ApplicationServices import AXUIElementSetMessagingTimeout
 
     if el is not None:
-        AXUIElementSetMessagingTimeout(el, LIGHT_READ_TIMEOUT_S)
+        left = LIGHT_READ_TIMEOUT_S if deadline is None else min(LIGHT_READ_TIMEOUT_S, deadline - time.monotonic())
+        AXUIElementSetMessagingTimeout(el, max(0.01, left))
     return el
 
 
-def _app_element(pid: int):
+def _app_element(pid: int, deadline: float | None = None):
     from ApplicationServices import AXUIElementCreateApplication
 
-    return _timed(AXUIElementCreateApplication(pid))
+    return _timed(AXUIElementCreateApplication(pid), deadline)
 
 
-def light_element(el) -> Element | None:
+def light_element(el, deadline: float | None = None) -> Element | None:
     """An element's role, name (title, description, placeholder, help), place and whether it is a password field, in a
     handful of reads: never its value (a field's text is what you typed), never its children."""
     from ApplicationServices import AXValueGetValue, kAXValueCGPointType, kAXValueCGSizeType
 
-    el = _timed(el)
+    el = _timed(el, deadline)
     role = str(_ax(el, "AXRole") or "") if el is not None else ""
     if not role:
         return None
@@ -453,36 +466,38 @@ def pid_at_point(x: float, y: float) -> int | None:
     return None
 
 
-def element_at_point(x: float, y: float) -> tuple[Element | None, int | None]:
-    """The control under a screen point and its app's pid, in a few light reads of that app only (bounded by
-    LIGHT_READ_TIMEOUT_S): the control the deepest element there belongs to (a button's text is the button), else that
-    element itself. Values are never read."""
+def element_at_point(x: float, y: float, deadline: float | None = None) -> tuple[Element | None, int | None]:
+    """The control under a screen point and its app's pid, in a few light reads of that app only, none past `deadline`:
+    the control the deepest element there belongs to (a button's text is the button), else that element itself (None
+    when it cannot be read in time). Values are never read."""
     from ApplicationServices import AXUIElementCopyElementAtPosition
 
     pid = pid_at_point(x, y)
     if pid is None:
         return None, None
-    err, hit = AXUIElementCopyElementAtPosition(_app_element(pid), x, y, None)
+    err, hit = AXUIElementCopyElementAtPosition(_app_element(pid, deadline), x, y, None)
     if err != 0 or hit is None:
         return None, pid
     el = hit
     for _ in range(5):
-        role = str(_ax(_timed(el), "AXRole") or "")
+        if deadline is not None and time.monotonic() >= deadline:
+            return None, pid
+        role = str(_ax(_timed(el, deadline), "AXRole") or "")
         if role in INTERACTIVE_ROLES:
-            return light_element(el), pid
+            return light_element(el, deadline), pid
         el = None if role in ("AXWebArea", "AXWindow", "AXApplication") else _ax(el, "AXParent")
         if el is None:
             break
-    return light_element(hit), pid
+    return light_element(hit, deadline), pid
 
 
-def focused_field() -> tuple[Element | None, int | None]:
+def focused_field(deadline: float | None = None) -> tuple[Element | None, int | None]:
     """The element with keyboard focus in the app in front, and that app's pid: its role, subrole (a password field),
-    name and place only, read with LIGHT_READ_TIMEOUT_S. Never its value."""
+    name and place only, none of it read past `deadline` (None when it cannot be read in time). Never its value."""
     _, pid = frontmost_app()
     if pid is None:
         return None, None
-    return light_element(_ax(_app_element(pid), "AXFocusedUIElement")), pid
+    return light_element(_ax(_app_element(pid, deadline), "AXFocusedUIElement"), deadline), pid
 
 
 def window_context(pid: int, near=None, budget_s: float = 0.3) -> tuple[str, str, str]:
@@ -520,14 +535,14 @@ def _web_area_above(el, deadline: float):
     return None
 
 
-def in_web_area(el) -> bool:
+def in_web_area(el, deadline: float | None = None) -> bool:
     """Whether an element lies inside a page (a web area), not in the browser's toolbar. Unknown counts as inside."""
-    deadline = time.monotonic() + LIGHT_READ_TIMEOUT_S
+    deadline = deadline if deadline is not None else time.monotonic() + LIGHT_READ_TIMEOUT_S
     node = el
     for _ in range(40):
         if node is None or time.monotonic() >= deadline:
             return True
-        role = _ax(_timed(node), "AXRole")
+        role = _ax(_timed(node, deadline), "AXRole")
         if role == "AXWebArea":
             return True
         if role in ("AXWindow", "AXApplication"):
@@ -536,9 +551,15 @@ def in_web_area(el) -> bool:
     return True
 
 
-def menu_command_char(el) -> str:
+def content_size(el, deadline: float | None = None) -> int | None:
+    """How many characters a text field holds (AXNumberOfCharacters), without reading them; None if it does not say."""
+    value = _ax(_timed(el, deadline), "AXNumberOfCharacters") if el is not None else None
+    return int(value) if isinstance(value, int) else None
+
+
+def menu_command_char(el, deadline: float | None = None) -> str:
     """A menu item's shortcut key ("V" for Paste and Paste and Match Style, in any language), or ""."""
-    return str(_ax(_timed(el), "AXMenuItemCmdChar") or "") if el is not None else ""
+    return str(_ax(_timed(el, deadline), "AXMenuItemCmdChar") or "") if el is not None else ""
 
 
 def _url_of(web_area) -> str:

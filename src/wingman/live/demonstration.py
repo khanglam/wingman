@@ -32,7 +32,7 @@ import re
 import threading
 import time
 from collections import Counter
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass, field, replace
 from typing import Callable
 from urllib.parse import urlsplit
 
@@ -103,7 +103,7 @@ EDITABLE = TEXT_INPUT_ROLES | {"AXSearchField"}
 # Roles named by their label after entry, when that label was seen before it
 CONTROLS = {"AXButton", "AXLink", "AXTab", "AXTabButton", "AXMenuItem", "AXCheckBox", "AXRadioButton",
             "AXPopUpButton", "AXMenuButton"}
-POPUP_ITEMS = {"AXMenuItem", "AXRow", "AXCell", "AXStaticText"}  # what an autofill or autocomplete list is made of
+POPUP_ITEMS = {"AXMenuItem", "AXRow", "AXCell", "AXStaticText", "AXOption"}  # what autofill lists are made of
 LISTS = {"AXRow", "AXCell"}
 FILL_SHORTCUTS = {"\\"}  # cmd+\: a password manager filling the form
 
@@ -235,8 +235,8 @@ def _entry_like(event: dict) -> bool:
     flags, chars = int(event.get("flags") or 0), str(event.get("chars") or "")
     name = KEY_NAMES.get(int(event.get("keycode", -1)), "")
     command = flags & (MODIFIER_FLAGS["Command"] | MODIFIER_FLAGS["Control"])
-    if command:
-        return name == "v" or chars in FILL_SHORTCUTS or name in FILL_SHORTCUTS
+    if command:  # a paste, a fill, an undo or redo (it may put back what was typed)
+        return name in ("v", "z") or chars in FILL_SHORTCUTS or name in FILL_SHORTCUTS
     return bool(event.get("secure_input")) or name == "tab" or (bool(chars) and chars.isprintable()
                                                                and name not in SPECIAL_KEYS)
 
@@ -356,8 +356,9 @@ class View:
     title: str
     url: str                    # the address as read, unreduced: only compared
     obs: Observation
-    started: int = 0            # the input events fed when the read began (Recorder._fed)
-    editing: bool = True        # the focus was in a text field during the read
+    ended: int = 0              # the input events fed when the read's last part was done (Recorder._fed)
+    editing: bool = True        # the focus was in a text field (or could not be read) during the read
+    prints: dict = field(default_factory=dict)  # each text field -> how many characters it holds (none of them)
     fresh: set | None = None    # the labels this read added to the clean set; None while it may not add any
 
     @property
@@ -390,8 +391,8 @@ def change(before: View, after: View, reached: str = "") -> str:
     if after.url != before.url and host:
         parts.append(f"now on {host}")
     elif after.title and after.title != before.title:
-        parts.append(f"window now '{page_title(after.title)[:60]}'" if not after.editing else
-                     "the window title changed")
+        named = after.title in after.fresh and not after.editing
+        parts.append(f"window now '{page_title(after.title)[:60]}'" if named else "the window title changed")
     old = set(before.labels)
     new = [t for t in after.labels if t not in old and t in after.fresh and 2 <= len(t) <= 60][:3]
     if new:
@@ -429,30 +430,38 @@ class MacProbe:
     def __init__(self, observer, windows=None):
         self.observer, self.windows = observer, windows
 
-    def element_at(self, x: float, y: float) -> tuple[Element | None, int | None]:
+    def element_at(self, x: float, y: float, deadline: float | None = None) -> tuple[Element | None, int | None]:
         from wingman.perception import element_at_point
 
-        return element_at_point(x, y)
+        return element_at_point(x, y, deadline)
 
-    def focused(self) -> tuple[Element | None, int | None]:
+    def focused(self, deadline: float | None = None) -> tuple[Element | None, int | None]:
         from wingman.perception import focused_field
 
-        return focused_field()
+        return focused_field(deadline)
 
     def where(self, pid: int, near: Element | None = None, budget: float = EVENT_BUDGET_S) -> tuple[str, str, str]:
         from wingman.perception import window_context
 
         return window_context(pid, near.ref if near is not None else None, budget)
 
-    def in_page(self, el: Element) -> bool:
+    def in_page(self, el: Element, deadline: float | None = None) -> bool:
         from wingman.perception import in_web_area
 
-        return in_web_area(el.ref)
+        return in_web_area(el.ref, deadline)
 
-    def pastes(self, el: Element) -> bool:
+    def content(self, el: Element, deadline: float | None = None) -> int:
+        """A fingerprint of a field's content that carries none of it: how many characters it holds (its value, when
+        the field does not say, is counted and dropped here)."""
+        from wingman.perception import _ax, content_size
+
+        size = content_size(el.ref, deadline)
+        return size if size is not None else len(str(_ax(el.ref, "AXValue") or ""))
+
+    def pastes(self, el: Element, deadline: float | None = None) -> bool:
         from wingman.perception import menu_command_char
 
-        return menu_command_char(el.ref).upper() == "V"
+        return menu_command_char(el.ref, deadline).upper() == "V"
 
     def read(self, pid: int) -> Observation:
         return self.observer.observe(vision=False, pid=pid)
@@ -472,9 +481,11 @@ class Recorder:
     while a later click or focus-moving key was already waiting, is unreadable: its element is not trusted, typing
     read that way is not told apart, and it ends CLEAN.
 
-    A read of the window adds to the clean set (or names what changed) only when every event fed before the read began
-    has been made a step and that left it CLEAN; until then it is held, and dropped once an entry came at or before
-    it. So whatever the threads' timing, nothing read after your first entry joins the clean set."""
+    Whether a read of the window may add to the clean set (or name what changed) is decided in one place, _verdict:
+    only when it ENDED before any entry was fed (the input watcher sees every event before it can reach the screen),
+    every event fed by then has been made a step, and that left it CLEAN. Until then it is held, and dropped once an
+    entry turns up at or before its end. A text field whose content changed between two reads of its page with no
+    key seen (dictation, undo, autofill, a password manager) is an entry at the earlier read."""
 
     def __init__(self, probe, clock: Callable[[], float], own_pids: set | frozenset = frozenset(),
                  log: Callable[[str], None] = lambda line: None, request: str = "", typed_before: bool = False):
@@ -497,8 +508,11 @@ class Recorder:
         self._entry = math.inf        # the number of your first entry (seen by the watcher, or found when made a step)
         self._held: list[tuple] = []  # (view, pid) reads waiting for the events before them to be made steps
         self._page_labels: dict[tuple, set] = {}  # (pid, address) -> labels seen on that page so far
-        self._distrusted: set[tuple] = set()      # pages that were on screen when you had just typed
+        self._page_prints: dict[tuple, tuple] = {}  # (pid, address) -> (ended, prints) of its last admitted read
+        self._clean_titles: set[str] = set()      # window titles read while clean, with the focus not in a field
+        self._start: tuple | None = None          # (pid, address) of the first read: what was on screen at the start
         self._typed_before = typed_before
+        self._field_prints: dict[tuple, object] = {}  # each text field -> its content's last fingerprint
         self._typing: Shown | None = None
         self._literal = ""            # what is being typed into the open field: held only to classify it on close
         self._field: tuple | None = None
@@ -556,7 +570,6 @@ class Recorder:
         to the clean set is decided once every event fed before it began has been made a step (_admit)."""
         if pid is None or pid in self.own:
             return None
-        started = self._fed
         try:
             obs, title = self.probe.read(pid), self.probe.title(pid)
             _, _, url = self.probe.where(pid, None, EVENT_BUDGET_S)
@@ -564,43 +577,72 @@ class Recorder:
         except Exception as e:  # noqa: BLE001 - an app that quit or does not answer: the steps still count
             self.log(f"(could not read the window while watching: {type(e).__name__})")
             return None
-        view = View(obs.app, title, url, obs, started, focus is not None and (focus.role in EDITABLE or focus.masked))
+        ended = self._fed  # after the read's last part: nothing fed later can be in it
+        prints, elements = {}, []
+        for e in obs.elements:  # a field's content is fingerprinted, then dropped from what is kept of the read
+            if e.role in EDITABLE or e.masked:
+                prints[self._field_key(e)] = len(e.value)
+                e = replace(e, value="")
+            elements.append(e)
+        obs = replace(obs, elements=elements)
+        editing = focus is None or focus.role in EDITABLE or focus.masked
+        view = View(obs.app, title, url, obs, ended, editing, prints)
+        if self._start is None:
+            self._start = (pid, url)
         self.views[pid] = view
         self._held.append((view, pid))
         self._admit()
         return view
+
+    def _verdict(self, view: View, pid: int) -> str:
+        """The one place that decides whether a read may add to the clean set: "add", "wait" (events fed before it
+        ended are not all steps yet) or "drop" (an entry came at or before its end, or it is AFTER-ENTRY). A field whose
+        content changed since the page's last admitted read, with no key seen, is an entry at that read."""
+        if not self.clean or self._entry <= view.ended:
+            return "drop"
+        if self._done < view.ended:
+            return "wait"
+        last = self._page_prints.get((pid, view.url))
+        if last is not None and any(last[1].get(k, v) != v for k, v in view.prints.items()):
+            self._entry = min(self._entry, last[0] + 1)
+            self.clean = False
+            return "drop"
+        return "add"
 
     def _admit(self) -> None:
         """Merge the held reads whose preceding events have all been made steps: into the clean set while CLEAN and
         no entry came at or before them; dropped otherwise."""
         waiting = []
         for view, pid in self._held:
-            if self._entry <= view.started or not self.clean:
-                continue
-            if self._done < view.started:
+            verdict = self._verdict(view, pid)
+            if verdict == "wait":
                 waiting.append((view, pid))
-                continue
-            view.fresh = self._clean_in(view, pid)
-            self.clean_labels |= view.fresh
+            elif verdict == "add":
+                view.fresh = self._clean_in(view, pid)
+                self.clean_labels |= view.fresh
+                self._page_prints[(pid, view.url)] = (view.ended, view.prints)
+                self._field_prints.update(view.prints)
         self._held = waiting
 
     def _clean_in(self, view: View, pid: int) -> set[str]:
-        """The labels of a read that join the clean set: all of the first read of a page (unless you had just typed
-        when it began and this is the page on screen then), and later only those that first appear while the focus
-        is not in a text field (what appears while it is, autofocus included, may come from what goes in it). A list
-        item, menu item or text shown while the focus is in a text field (its autofill or autocomplete) is never
-        clean."""
+        """The labels of an admitted read that join the clean set: all of the first read of a page, and later only
+        those that first appear while the focus is not in a text field (what appears while it is, autofocus included,
+        may come from what goes in it). While the focus is in a text field, nothing in an open menu, list box, combo
+        box or popover, nor in a container of suggestions, recent items or accounts (Element.popup), nor any list or
+        menu item, is clean. If you typed shortly before it began, nothing on screen then is: only pages of the app it
+        began in that are reached later. The window's title joins the clean titles under the same rule."""
         page = (pid, view.url)
         first = page not in self._page_labels
         seen = self._page_labels.setdefault(page, set())
         labels = {" ".join(e.label.split()) for e in view.obs.elements
-                  if e.label and not (view.editing and e.role in POPUP_ITEMS)}
-        if first and self._typed_before and not self._distrusted:
-            self._distrusted.add(page)
+                  if e.label and not (view.editing and (e.popup or e.role in POPUP_ITEMS))}
         new = labels - seen
         seen |= {" ".join(e.label.split()) for e in view.obs.elements if e.label}
-        if page in self._distrusted or (view.editing and not first):
+        on_screen_at_start = self._typed_before and (pid != self._start[0] or page == self._start)
+        if on_screen_at_start or (view.editing and not first):
             return set()
+        if not view.editing:
+            self._clean_titles.add(view.title)
         return labels if first else new
 
     def pump(self, final: bool = False, esc_end: bool = False) -> None:
@@ -679,37 +721,34 @@ class Recorder:
     def _read(self, at: float, event: dict) -> None:
         """Every read for one event shares one deadline, EVENT_BUDGET_S from the start of its first read."""
         kind = event.get("kind")
-        started = time.monotonic()
-
-        def left() -> float:
-            return EVENT_BUDGET_S - (time.monotonic() - started)
+        deadline = time.monotonic() + EVENT_BUDGET_S
         try:
             if kind in ("click", "drag") or (kind == "scroll" and (self._read_scroll_at is None
                                                          or at - self._read_scroll_at > SCROLL_GAP_S)):
-                hit = self.probe.element_at(float(event["x"]), float(event["y"]))
+                hit = self.probe.element_at(float(event["x"]), float(event["y"]), deadline)
                 event = {**event, "hit": hit}
-                if hit[0] is not None and hit[0].role == "AXMenuItem":
-                    event["paste"] = self.probe.pastes(hit[0])
                 if kind == "click":
-                    focus = self.probe.focused()[0]
-                    event["editing"] = focus is not None and (focus.role in EDITABLE or focus.masked)
-                event["where"] = self._where(hit[1], hit[0], left())
+                    focus = self.probe.focused(deadline)[0]
+                    if focus is not None and (focus.role in EDITABLE or focus.masked):
+                        event["field"] = (self._field_key(focus), self.probe.content(focus, deadline))
+                if hit[0] is not None and hit[0].role == "AXMenuItem":
+                    event["paste"] = self.probe.pastes(hit[0], deadline)
+                event["where"] = self._where(hit[1], hit[0], deadline)
                 self._read_focus = None
             elif kind == "key":
-                focus = self.probe.focused()
+                focus = self.probe.focused(deadline)
                 event = {**event, "focus": focus}
                 key = self._focus_key(focus)
                 if key != self._read_focus:
-                    self._read_in_page = focus[0] is None or self.probe.in_page(focus[0])
+                    self._read_in_page = focus[0] is None or self.probe.in_page(focus[0], deadline)
                 if key != self._read_focus or not _printable(event):
-                    event["where"] = self._where(focus[1], focus[0], left())
+                    event["where"] = self._where(focus[1], focus[0], deadline)
                 event["in_page"] = self._read_in_page
                 self._read_focus = key
-            if kind in ("click", "key"):
-                movers = self._waiting_movers()
-                late = self.clock() - at > LAG_S or left() < 0
-                event["stale"] = late or any(not _escape(m) for m in movers)
-                event["stale_esc"] = not event["stale"] and bool(movers)
+            movers = self._waiting_movers()
+            late = self.clock() - at > LAG_S or time.monotonic() > deadline
+            event["stale"] = late or any(not _escape(m) for m in movers)
+            event["stale_esc"] = not event["stale"] and bool(movers)
         except Exception as e:  # noqa: BLE001 - an app that does not answer: the event is still a step
             self.log(f"(could not read what you acted on: {type(e).__name__})")
             event = {**event, "stale": True}
@@ -720,11 +759,12 @@ class Recorder:
             else:
                 self.raw.append((at, event))
 
-    def _where(self, pid: int | None, near: Element | None, budget: float) -> tuple:
+    def _where(self, pid: int | None, near: Element | None, deadline: float) -> tuple:
         """The app, window title and address for an event, within what is left of its budget."""
-        if pid is None or pid in self.own or budget <= 0:
+        left = deadline - time.monotonic()
+        if pid is None or pid in self.own or left <= 0:
             return ("", "", "")
-        return self.probe.where(pid, near, budget)
+        return self.probe.where(pid, near, left)
 
     def _waiting_movers(self) -> list[dict]:
         """The clicks and focus-moving keys already waiting behind the event just read."""
@@ -735,11 +775,25 @@ class Recorder:
         return [item[1] for item in waiting if item is not None and _moves(item[1])]
 
     @staticmethod
+    def _field_key(el: Element) -> tuple:
+        return (el.role, el.label, round(el.x), round(el.y))
+
+    @staticmethod
     def _focus_key(focus: tuple) -> tuple:
         el, pid = focus
         return (pid, el.role, round(el.x), round(el.y)) if el is not None else (pid,)
 
     # ------------------------------------------------------------------ events
+
+    def _content_changed(self, field_print: tuple | None) -> bool:
+        """The focused field's content changed since it was last seen (a read, or an earlier click): it was filled
+        without a key the input watcher saw (dictation, autofill, a password manager, undo)."""
+        if field_print is None:
+            return False
+        key, now = field_print
+        before = self._field_prints.get(key)
+        self._field_prints[key] = now
+        return before is not None and before != now
 
     def _enter(self) -> None:
         """Your first entry, at the event being made a step now: AFTER-ENTRY from here to the end."""
@@ -766,17 +820,13 @@ class Recorder:
             return
         if el is not None and el.role in POPUP_ITEMS and self._entered_field and el.label not in self.clean_labels:
             self.filled = True  # a suggestion from the field's autofill or autocomplete
-        where = event.get("where") or ("", "", "")
-        if self.clean and el is not None and el.label and event.get("editing") is False \
-                and (pid, where[2]) not in self._distrusted:
-            self.clean_labels.add(" ".join(el.label.split()))  # on screen while the focus was not in a text field
-        if el is None or (bool(el.label) and " ".join(el.label.split()) not in self.clean_labels):
-            self._enter()  # on something unread or not known to be clean: entry, before anything it read is told
-        step = self._step("right_click" if event.get("right") else "click", at, pid, el, point, event.get("where"))
-        self._add(step)
         self._entered_field = el is not None and (el.role in EDITABLE or el.masked)
-        if self._entered_field:
-            self._enter()
+        if self._content_changed(event.get("field")):
+            self._enter()  # the focused field holds something else than at the last read, and no key was seen
+        known = el is not None and (not el.label or " ".join(el.label.split()) in self.clean_labels)
+        if not known or self._entered_field:
+            self._enter()  # unread, into a field, or not known to be clean: entry, before anything it read is told
+        self._add(self._step("right_click" if event.get("right") else "click", at, pid, el, point, event.get("where")))
 
     def _scroll(self, at: float, event: dict) -> None:
         dy = int(event.get("dy") or 0)
@@ -828,8 +878,10 @@ class Recorder:
             _, pid = event.get("focus") or (None, None)
             if pid in self.own:
                 return
-            if name == "tab":
-                self._enter()  # Tab may land in a text field
+            focus_el = (event.get("focus") or (None, None))[0]
+            in_field = focus_el is None or focus_el.role in EDITABLE or focus_el.masked
+            if name == "tab" or (command and key == "z") or (name in ("up", "down") and in_field):
+                self._enter()  # Tab may land in a field; undo may put text back; an arrow may pick a suggestion
             self._entered_field = False
             step = self._step("key", at, pid, None, None, event.get("where"))
             step.text = "+".join([*mods, key])
@@ -894,12 +946,12 @@ class Recorder:
             point = el.center
         label = " ".join(el.label.split())[:80] if el is not None else ""
         clean = bool(label) and label in self.clean_labels
-        named = clean and (self.clean or el.role in CONTROLS or (kind == "type" and el.role in EDITABLE))
+        named = clean and (self.clean or el.role in CONTROLS or el.role in EDITABLE)  # a field: its label, as in R4
         prev = self._since[-1] if self._since else None
         same_page = view is not None and view.url == url and (prev is None or not changes_page(prev))
         self._read_url = url
         return Shown(kind, at=round(at - self.began, 2), app=app, pid=pid,
-                     window=page_title(title) if self.clean else "",
+                     window=page_title(title) if self.clean and title in self._clean_titles else "",
                      site=(host_of(url) or site_of(None, title)) if self.clean else "",
                      role=el.role if el is not None else "", label=label if named else "",
                      place=position(view, el) if el is not None and not named else "", clean=named,
@@ -1200,9 +1252,9 @@ class Demonstration:
         typed_before = typed_at is not None and time.monotonic() - typed_at < TYPED_BEFORE_S
         self.recorder = Recorder(self.probe, sess.clock, sess.skills._own_pids(), log=sess.detail, request=request,
                                  typed_before=typed_before)
-        self.recorder.look(sess.target_pid)
         self.recorder.start()
-        sess.control.observe = self.recorder.feed
+        sess.control.observe = self.recorder.feed  # before the first read: nothing you do during it goes unseen
+        self.recorder.look(sess.target_pid)
         sess.record_event({"event": "demonstration", "stage": "start", "said": said})
         sess.log("👀 Watching you. Do it your way; say or type “done” when you're finished.")
         sess.say("OK, I'm watching.")
