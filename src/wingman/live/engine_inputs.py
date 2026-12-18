@@ -95,6 +95,9 @@ class Inputs:
 
     def _new_instruction(self, text: str) -> None:
         was_active = self.task_active
+        if was_active and self._place_asked is not None:  # his answer to "where should I do this?" (D1)
+            self._answer_where(text)
+            return
         self.taken += 1
         self._said_seen = self._said_count  # this and what queued with it; anything later stops its waits
         if not was_active or self.desktop is None:
@@ -109,6 +112,7 @@ class Inputs:
             self._goal = text
             self._cloud_of = {}  # where each model runs is read again: a tag renamed meanwhile counts from now
             self.working.__init__()  # pinned when the task's target is announced (below)
+            self.working.active = True
             self._pictures_said = {}
             self.task_no += 1
             self.events.task = self.task_no

@@ -1,10 +1,8 @@
-"""Which window a request means, and how an app makes a place of the task's own (docs/working-window.md).
+"""Where a task works, settled before anything of his is read, and how an app makes a place of the task's own
+(docs/working-window.md).
 
-- meant(): the request names no app and no site, or points at what he is looking at ("this document", "the front
-  window", "here"): the window in front ("front"). It names a window, tab or file of his (a quote, "my YouTube tab",
-  "notes.txt"): that one ("named"). It gives a web address or names a site: a tab of the task's ("url"). It names an app:
-  a place of the task's own in that app ("own"). Pointing words count only with a window noun, never inside quoted
-  text or the text to type after a colon or "saying".
+- meant() (where.py): which window the request means; it fails toward asking ("ask"), and "front" needs positive
+  evidence. A follow-up keeps the previous task's window ("again").
 - OWN_PLACE: per app (bundle id), how the task gets a place of its own: "cmd+n" (a new document or window; for a
   browser a new window, never a tab in one of his windows), "main" (one main window over a library or a tool: it is adopted and said), or
   "ask:<why>" (it withholds and asks). An app not listed: the shortcut of its File menu's New item, if it has one
@@ -14,134 +12,20 @@
 from __future__ import annotations
 
 import os
-import re
-from dataclasses import dataclass
 
+from wingman.live.where import Meant, app_in, app_named, meant, names  # noqa: F401
 from wingman.perception import BROWSER_BUNDLES
 
-# --- the decision
 
-
-@dataclass(frozen=True)
-class Meant:
-    kind: str               # "front" | "named" | "url" | "own"
-    app: str = ""           # the app the request names ("" for none)
-    names: tuple = ()       # the windows, tabs and files it names (never refused to the task)
-    url: str = ""           # kind "url": the address ("" for a site named without one: a new empty tab)
-    this_tab: bool = False  # "in this tab": a web address may be opened in the tab in front
-
-
-WINDOW_NOUNS = (r"(?:window|document|doc|page|webpage|site|website|tab|file|note|draft|sheet|spreadsheet|"
-                r"presentation|slide|email|message|chat|conversation|thread|folder|pdf|dialog|form|list)s?")
-POINTING = re.compile(rf"\b(?:this|the\s+current|the\s+front|the\s+frontmost|the\s+open|my\s+current|the\s+same)"
-                      rf"\s+(?:[\w-]+\s+)?{WINDOW_NOUNS}\b(?!\s*:)", re.IGNORECASE)
-HERE = re.compile(r"\b(?:right\s+)?here\b(?!\s*(?:is|are|'s)\b)", re.IGNORECASE)
-THIS_TAB = re.compile(r"\b(?:in|on|use)\s+(?:this|the\s+current|the\s+same)\s+tab\b", re.IGNORECASE)
-QUOTE = re.compile(r"[\"“”]([^\"“”]{1,200})[\"“”]|(?<!\w)'([^']{1,200})'(?!\w)")
-# the text to type: after a colon, "saying", "that says", "the words"
-PAYLOAD = re.compile(r":\s|\b(?:saying|that\s+says|which\s+says|the\s+words)\b", re.IGNORECASE)
-TYPING_VERB = re.compile(r"\b(?:type|write|enter|paste|say|search(?:\s+for)?|find|look\s+up|call\s+it|name\s+it|"
-                         r"titled|rename\s+it\s+to)\s*$", re.IGNORECASE)
-
-NAMED = re.compile(rf"\b(?:my|the|our|your|his|her)\s+((?:[\w.'&-]+\s+){{0,3}}?[\w.'&-]+)\s+{WINDOW_NOUNS}\b",
-                   re.IGNORECASE)
-NOT_A_NAME = {"new", "next", "previous", "prev", "last", "first", "second", "third", "other", "another", "same",
-              "current", "front", "frontmost", "open", "opened", "blank", "empty", "this", "that", "a", "an", "the",
-              "my", "our", "your", "active", "main", "old", "own", "whole", "entire", "top", "bottom", "left", "right",
-              "one", "only", "start", "home", "web", "untitled", "browser", "app", "settings", "following"}
-FILE_EXT = (r"txt|md|rtf|rtfd|doc|docx|pdf|pages|numbers|key|xls|xlsx|csv|ppt|pptx|py|js|ts|json|html|css|swift|"
-            r"png|jpe?g|gif|heic|mov|mp4|zip|log|xml|yaml|yml|toml|sh")
-FILE_NAME = re.compile(rf"(?<![\w/.])([\w-]+(?:\s[\w-]+){{0,4}}\.(?:{FILE_EXT}))(?![\w.])", re.IGNORECASE)
-CUT_WORDS = {"in", "on", "at", "of", "to", "from", "for", "with", "into", "onto", "open", "edit", "save", "close",
-             "my", "the", "this", "that", "his", "her", "our", "your", "a", "an", "and", "or", "called", "named"}
-URL = re.compile(r"\bhttps?://[^\s\"'<>]+|\b(?:www\.)?[a-z0-9-]+(?:\.[a-z0-9-]+)*\.(?:com|org|net|io|gov|edu|co|uk|"
-                 r"dev|app|ai|me|tv|info|biz|us|ca|de|fr|jp|vn|au|in|ly|gg|so|xyz)\b(?:/[^\s\"'<>]*)?", re.IGNORECASE)
-SITES = ("youtube", "gmail", "google", "wikipedia", "reddit", "github", "amazon", "facebook", "instagram", "twitter",
-         "netflix", "linkedin", "ebay", "bing", "yahoo", "humanbenchmark")
-SITE = re.compile(rf"\b(?:{'|'.join(SITES)})\b", re.IGNORECASE)
-
-
-def _pointing_text(request: str) -> str:
-    """The request without what it quotes and without the text to type."""
-    text = QUOTE.sub(" ", request or "")
-    m = PAYLOAD.search(text)
-    return (text[:m.start()] + (":" if text[m.start()] == ":" else "")) if m else text  # the colon kept: "this X:"
-
-
-def _after_cut(words: list[str]) -> list[str]:
-    """The words after the last preposition, article or verb among them ("the form on the current" -> "current")."""
-    cut = max((i for i, w in enumerate(words) if w.lower() in CUT_WORDS), default=-1)
-    return words[cut + 1:]
-
-
-def names(request: str) -> list[str]:
-    """What the request names as a window, tab or file of his: a quote (not the text to type or search for), a
-    possessive or determiner with title words before a window noun ("my YouTube tab" -> "YouTube"; never "the next
-    page" or "a new tab"), a file name ("notes.txt")."""
-    text = request or ""
-    out = []
-    for m in QUOTE.finditer(text):
-        if not TYPING_VERB.search(text[:m.start()]) and not PAYLOAD.search(text[:m.start()]):
-            out.append((m.group(1) or m.group(2)).strip())
-    head = _pointing_text(text)
-    for m in NAMED.finditer(head):
-        words = _after_cut(m.group(1).split())
-        words = [w for w in words if w.lower().strip(".'") not in NOT_A_NAME]
-        if words:
-            out.append(" ".join(words))
-    for f in FILE_NAME.findall(head):
-        words = _after_cut(f.split())
-        if words and not URL.fullmatch(" ".join(words)):
-            out.append(" ".join(words))
-    return [n for n in dict.fromkeys(out) if n]
-
-
-def named_app(request: str, running: list[str], installed: list[str] = ()) -> str:
-    """The app the request names: a running one in any case ("in calculator"), an installed one only as its name is
-    written ("open Weather", not "check the weather"); the longest name first."""
-    from wingman.live.engine_parts import APP_ALIASES
-
-    text = _pointing_text(request)
-    for name in sorted(set(running), key=len, reverse=True):
-        if name and re.search(rf"\b{re.escape(name)}\b", text, re.IGNORECASE):
-            return name
-    for alias, name in APP_ALIASES.items():
-        if name in running and re.search(rf"\b{alias}\b", text, re.IGNORECASE):
-            return name
-    for name in sorted(set(installed), key=len, reverse=True):
-        if name and re.search(rf"\b{re.escape(name)}\b", text):
-            return name
-    for alias, name in APP_ALIASES.items():
-        if name in installed and re.search(rf"\b{alias.capitalize()}\b", text):
-            return name
-    return ""
-
-
-def meant(request: str, running: list[str], installed: list[str] = ()) -> Meant:
-    """Which window the request means (docs/working-window.md, R2)."""
-    head = _pointing_text(request)
-    app = named_app(request, running, installed)
-    said = tuple(names(request))
-    this_tab = bool(THIS_TAB.search(head))
-    if POINTING.search(head) or HERE.search(head):
-        return Meant("front", app, said, this_tab=this_tab)
-    if said:
-        return Meant("named", app, said)
-    rest = re.sub(re.escape(app), " ", head, flags=re.IGNORECASE) if app else head
-    url = URL.search(rest)
-    if url is not None and not FILE_NAME.fullmatch(url.group(0)):
-        address = url.group(0).rstrip(".,;:!?)")
-        return Meant("url", app, said, url=address if "://" in address else f"https://{address}")
-    if SITE.search(rest):
-        return Meant("url", app, said)
-    if app:
-        return Meant("own", app, said)
-    return Meant("front", "", said)
+def named_app(request: str, running, installed=()) -> str:
+    """The app the request names (where.app_in: the one function for every caller)."""
+    return app_in(request, running, installed)
 
 
 # --- how an app makes a place of the task's own
 
 MAIN = "main"
+WINDOW_APPS = {"com.apple.Terminal", "com.googlecode.iterm2", "com.apple.finder"}  # cmd+n: a window, not a document
 OWN_PLACE = {
     # documents in windows: a new one with cmd+n
     "com.apple.TextEdit": "cmd+n", "com.apple.ScriptEditor2": "cmd+n", "com.microsoft.Word": "cmd+n",
@@ -209,13 +93,37 @@ class PlaceParts:
             installed = []
         return running, installed
 
+    _place_asked: dict | None = None     # D1: the choices of the "where should I do this?" question it waits on
+    _previous_place: tuple | None = None  # D2: (request, pid, window number, his to change) of the last task
+    _place_request = ""                    # the request whose decision the task's place is (a follow-up's: the one
+    #                                        it follows)
+
     def _settle_start(self, text: str):
-        """Decide where the task works before anything is read (R1, R2). A window he points at or names is adopted
-        (_resolved_number); else nothing is settled yet (withheld) and the returned function, run once TaskStart is
-        out, makes the task's own place: it launches the app, opens a new document or window, or a new tab."""
+        """Decide where the task works before anything is read (D1, D2). A window he points at or names is adopted
+        (_resolved_number); a follow-up keeps the previous task's window; else nothing is settled yet (withheld) and
+        the returned function, run once TaskStart is out, makes the task's own place (it launches the app, opens a
+        new document or window, or a new tab), or asks where."""
         running, installed = self._app_names()
-        m = self._meant = meant(text, running, installed)
+        previous = self._previous_place
+        self._place_asked = None
+        m = meant(text, running, installed, previous=previous[0] if previous else "")
         ww = self.working
+        self._place_request = previous[0] if m.kind == "again" else text  # whose decision this task's place is
+        if m.kind == "again":  # D2: the previous task's window, if it is still open; else its decision again
+            _, prev_pid, prev_no, his_ok = previous
+            if prev_no is not None and self._still_open(prev_pid, prev_no):
+                self.target_pid = prev_pid
+                self._meant = m
+                try:
+                    ww.start_windows.setdefault(prev_pid, {w.number for w in self.desktop.windows(prev_pid)})
+                except Exception:  # noqa: BLE001
+                    pass
+                self._adopt(prev_no)
+                if his_ok:
+                    ww.pointed.add(prev_no)
+                return None
+            m = meant(previous[0], running, installed)
+        self._meant = m
         ww.names = m.names
         pid = self.target_pid
         front_pid, front_no = self._front
@@ -227,6 +135,9 @@ class PlaceParts:
         if self._refusal:  # the window his request quotes is not open: it ends without reading anything
             self._withhold_window(pid)
             return None
+        if m.kind == "ask":
+            self._withhold_window(pid)
+            return lambda: self._ask_where(m)
         app_running = bool(m.app) and any(n.lower() == m.app.lower() for n in running)
         if m.kind in ("url", "own") and self._instant_opens(text):
             self._withhold_window(pid)  # "open <app or address>": the instant table opens it, then _retarget
@@ -241,14 +152,19 @@ class PlaceParts:
             if number is None and (m.kind == "front" or not m.app):
                 if pid != front_pid and front_pid is not None:  # "this" is what he looks at, not the app named:
                     pid = self.target_pid = front_pid           # that app gets its own place when it is opened
+                if m.kind == "named":  # a name no window of the app has: his tab it names, or it asks (never front)
+                    if front_no is not None and self._is_browser(pid):
+                        self._withhold_window(pid)  # switched to (and pinned) before anything is read
+                        return lambda: self._to_named_tab(pid, front_no, m.names)
+                    self._withhold_window(pid)
+                    return lambda: self._ask_where(m)
                 number = front_no
-                if m.kind == "named" and number is not None and self._is_browser(pid):
-                    self._withhold_window(pid)  # his tab it names: switched to (and pinned) before anything is read
-                    return lambda: self._to_named_tab(pid, number, m.names)
             if number is not None:
                 self._adopt(number)
+                if m.pointed:
+                    ww.pointed.add(number)
                 return None
-            if m.kind == "front" or not m.app:  # it cannot be told which window is in front (R6)
+            if m.kind == "front":  # it cannot be told which window is in front (R6)
                 self._withhold_window(pid)
                 return lambda: self._ask_for_a_window(
                     f"I could not tell which {self._app_name() or 'app'} window is in front. Click the one you mean "
@@ -258,6 +174,126 @@ class PlaceParts:
             return lambda: self._open_url_place(m.url or "", pid if self._is_browser(pid) else None)
         self._withhold_window(pid)
         return lambda: self._own_place_in(pid)
+
+    def _still_open(self, pid: int | None, number: int) -> bool:
+        if pid is None or self.desktop is None:
+            return False
+        try:
+            return any(w.number == number for w in self.desktop.windows(pid))
+        except Exception:  # noqa: BLE001
+            return False
+
+    # --- asking where (D1)
+
+    def _ask_where(self, m) -> None:
+        """Nothing says which window he means: one plain question with the concrete choices, and it waits; nothing
+        is read meanwhile. The window in front is named by its app and kind only ("your open document"), never its
+        title. His answer (_answer_where) settles the place and the request goes on."""
+        front_pid, front_no = self._front
+        lead = f"I don't know an app called “{m.wanted}” on this Mac. " if m.wanted else ""
+        try:
+            in_front = self._frontmost()[1]
+        except Exception:  # noqa: BLE001
+            in_front = None
+        own = (self.runner.host_pid, os.getpid())
+        if (front_pid is not None and front_pid in own) or (front_pid is None and in_front in own):
+            self._place_asked = {}
+            self._ask_for_a_window(f"{lead}The window in front is the terminal I'm running in — tell me the app.",
+                                   "where")
+            return
+        app = next((n for n, p in (self.windows.running() if self.windows is not None else []) if p == front_pid),
+                   "") or "the app"
+        try:
+            bundle = self.desktop.bundle(front_pid) if front_pid is not None else ""
+        except Exception:  # noqa: BLE001
+            bundle = ""
+        parts, choices = [], {}
+        if front_pid is not None and own_place(bundle) == "cmd+n":
+            noun = "window" if bundle in BROWSER_BUNDLES or bundle in WINDOW_APPS else "document"
+            parts.append(f"in a new {app} {noun}")
+            choices[str(len(parts))] = ("own", front_pid, None)
+        if front_pid is not None and front_no is not None:
+            parts.append(f"in the window in front ({app}: your open {self._what_it_holds(front_pid, front_no)})")
+            choices[str(len(parts))] = ("front", front_pid, front_no)
+        self._place_asked = choices
+        if not parts:
+            self._ask_for_a_window(f"{lead}Which app should I do this in? Tell me the app.", "where")
+            return
+        numbered = ", ".join(f"{i} – {p}" for i, p in enumerate(parts, 1))
+        self._ask_for_a_window(f"{lead}Where should I do this? {numbered}, or tell me the app.", "where")
+
+    def _what_it_holds(self, pid: int, number: int) -> str:
+        """"page", "document" or "window": told from what the window has, never by reading what it holds."""
+        if self._is_browser(pid):
+            return "page"
+        try:
+            kind = self.desktop.content(pid, number)
+        except Exception:  # noqa: BLE001
+            kind = "document"
+        return "document" if kind == "document" else "window"
+
+    def _answer_where(self, text: str) -> None:
+        """His answer to "where should I do this?": a number, "the window in front" / "here" / "new", an app or an
+        address. It settles the place and the request carries on, not retyped; anything else is asked again."""
+        import re
+
+        from wingman.live.where import normalize
+
+        choices, self._place_asked = self._place_asked or {}, None
+        self._said_seen = self._said_count  # this answer is not new input that would cut its own waits short
+        if self.typed and self.typed[-1] == text:
+            self.typed.pop()  # an answer about where, not a correction for the model
+        self.control.reset()
+        self._paused_announced, self._window_asked, self._want_full = False, False, True
+        said = normalize(text).lower().strip(" .!?")
+        pick = {"1": "1", "one": "1", "first": "1", "the first": "1", "the first one": "1", "2": "2", "two": "2",
+                "second": "2", "the second": "2", "the second one": "2"}.get(said)
+        by_kind = {c[0]: k for k, c in choices.items()}
+        if pick is None and re.fullmatch(r"(?:in\s+)?(?:the\s+)?(?:window\s+in\s+front|front(?:\s+window)?|"
+                                         r"this(?:\s+one|\s+window)?|here|that\s+one|in\s+front|current(?:\s+one)?)"
+                                         r"(?:\s+please)?", said):
+            pick = by_kind.get("front")
+        if pick is None and re.fullmatch(r"(?:in\s+)?(?:a\s+)?new(?:\s+(?:one|window|document))?", said):
+            pick = by_kind.get("own")
+        choice = choices.get(pick or "")
+        if choice is not None and choice[0] == "front":
+            _, pid, number = choice
+            if not self._still_open(pid, number):
+                self._place_asked = {k: c for k, c in choices.items() if c[0] != "front"}
+                self._ask_for_a_window("That window is closed now. Tell me the app.", "where")
+                return
+            self.target_pid = pid
+            self.working.start_windows.setdefault(pid, {w.number for w in self.desktop.windows(pid)})
+            self._adopt(number)
+            self.working.pointed.add(number)  # he chose it: pointing (D4)
+            self._announce_target("you chose the window in front")
+            return
+        if choice is not None and choice[0] == "own":
+            self.target_pid = choice[1]
+            self._withhold_window(choice[1])
+            self._announce_target()
+            self._own_place_in(choice[1])
+            return
+        running, installed = self._app_names()
+        m = meant(text, running, installed)
+        if m.kind == "url":
+            self._open_url_place(m.url, self.target_pid if self._is_browser(self.target_pid) else None)
+            return
+        app = m.app or app_named(normalize(text), running, installed)
+        if not app:
+            self._place_asked = choices
+            self._ask_for_a_window(f"I don't know an app called “{normalize(text)}”. Say "
+                                   + ("a number, or " if choices else "") + "the app's name.", "where")
+            return
+        if not any(n.lower() == app.lower() for n in running):
+            self._withhold_window(self.target_pid)
+            self._launch_then_place(app)
+            return
+        pid = self._pid_for_app(app)
+        self.target_pid = pid
+        self._withhold_window(pid)
+        self._announce_target()
+        self._own_place_in(pid)
 
     def _instant_opens(self, text: str) -> bool:
         from wingman.live import instant

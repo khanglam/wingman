@@ -718,6 +718,14 @@ class TaskSession:
                 self.runner.release_keys()
             return
         self.task_active = False  # first: whatever this calls back into sees an ended task
+        ww = self.working
+        if self._goal and ww.active:  # D2: a follow-up next keeps this window (or this decision, when it had none)
+            mine = ww.number is not None and (ww.number in ww.pointed | ww.confirmed | ww.made
+                                              or ww.number not in ww.start_windows.get(ww.pid, set()))
+            self._previous_place = (self._place_request or self._goal, ww.pid, None if ww.withheld else ww.number,
+                                    mine)
+        ww.active = False
+        self._place_asked = None
         if not announced:
             head = next((m for m in ("✅ ", "🛑 ", "💬 ", "🧪 ") if message.startswith(m)), "")
             shown = head + plain(message[len(head):], 200)

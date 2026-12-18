@@ -723,7 +723,7 @@ def test_a_window_the_brain_opens_with_cmd_n_in_any_app_becomes_the_working_wind
     app.window(1, "Scratch", page=[("AXButton", "Format", "")], kind="")
     passes = [[{"action": "key", "keys": "cmd+n"}], [{"action": "type", "element": 1, "text": "hi"}]]
     sess, brain, logs = session(tmp_path, passes, app)
-    run(sess, "make a new note saying hi")
+    run(sess, "in this window, make a new note saying hi")
     assert sess.working.number == 2 and app.wins[2]["els"][0].value == "hi"
 
 
@@ -893,16 +893,16 @@ MEANT = [
     ("what does it say here?", "front", "", ()),
     ("fill in the form on the current page", "front", "", ()),
     ("In TextEdit, add a line to this document", "front", "TextEdit", ()),
-    ("type this text: hello", "front", "", ()),                 # "this text" before a colon: what to type
-    ("write this note: buy milk", "front", "", ()),
-    ("put this one at the top", "front", "", ()),
+    ("type this text: hello", "ask", "", ()),                   # "this text" before a colon: what to type; no place
+    ("write this note: buy milk", "ask", "", ()),
+    ("put this one at the top", "ask", "", ()),                 # D1: no window noun, no UI verb
     ("type 'this page is great' in the box", "front", "", ()),  # quoted: what to type
     ("reply to this email saying I agree with this page", "front", "", ()),
     ("open a new tab", "front", "", ()),                        # "new" is never a name
     ("go to the next page of the article", "front", "", ()),    # nor "next"
-    ("look up the weather", "front", "", ()),                   # an installed app only as its name is written
-    ("check the weather", "front", "", ()),
-    ("make a new note saying hi", "front", "", ()),
+    ("look up the weather", "ask", "", ()),                     # an installed app only as its name is written
+    ("check the weather", "ask", "", ()),
+    ("make a new note saying hi", "ask", "", ()),               # D1: making, no app: asked
     ("Open TextEdit and write a two-line note saying hello from Wingman.", "own", "TextEdit", ()),
     ("Open TextEdit and write a note about this weekend", "own", "TextEdit", ()),  # "this weekend": no window noun
     ("Open TextEdit and write this note: buy milk", "own", "TextEdit", ()),   # "this note:" is what to write
@@ -919,7 +919,7 @@ MEANT = [
     ('press Start in the "Reaction" window', "named", "", ("Reaction",)),
     ("In TextEdit, in my notes.txt, add a line saying hi", "named", "TextEdit", ("notes.txt",)),
     ("open the budget.xlsx file", "named", "", ("budget.xlsx",)),
-    ("search for 'my YouTube tab'", "front", "", ()),           # a quote searched for is not a name
+    ("search for 'my YouTube tab'", "ask", "", ()),             # a quote searched for is not a name
 ]
 
 

@@ -471,7 +471,6 @@ def _going_in_circles(recent: list[str], n: int = 3, futile: int = 4, lenient: b
 
 TITLED = re.compile(r"(?:window|page|tab)\s+(?:titled|called|named)\s+[\"“']([^\"”']+)[\"”']"
                     r"|[\"“]([^\"”]+)[\"”]\s+(?:window|page|tab)\b", re.IGNORECASE)
-APP_ALIASES = {"chrome": "Google Chrome"}
 
 
 def _quoted_title(request: str) -> str:
@@ -481,11 +480,7 @@ def _quoted_title(request: str) -> str:
 
 
 def _named_app(request: str, names: list[str]) -> str:
-    """The running app a request names ("In Calculator, ...", "the Chrome window"), longest name first, or ""."""
-    for name in sorted(set(names), key=len, reverse=True):
-        if name and re.search(rf"\b{re.escape(name)}\b", request, re.IGNORECASE):
-            return name
-    for alias, name in APP_ALIASES.items():
-        if name in names and re.search(rf"\b{alias}\b", request, re.IGNORECASE):
-            return name
-    return ""
+    """The running app a request names (where.app_in: the one function for every caller), or ""."""
+    from wingman.live.where import app_in
+
+    return app_in(request, names)

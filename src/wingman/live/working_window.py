@@ -234,6 +234,12 @@ class WorkingWindow:
     names: tuple = ()              # what his request names (place.names): never refused, read when in front
     withheld: bool = False  # no window is settled (it is his and none of its own could be made): nothing is read
     his_tab_in_front: bool = False  # the last read of the working window found one of his tabs in front: withheld
+    pointed: set = field(default_factory=set)    # numbers of windows of his he pointed at or named (D4: may be changed)
+    confirmed: set = field(default_factory=set)  # numbers of windows of his he said yes to changing (D4)
+    loaded: set = field(default_factory=set)     # numbers of windows it made where its own page has loaded (D7)
+    task_tabs: list = field(default_factory=list)  # elements of the tabs that are the task's (D5)
+    strip_seen: set = field(default_factory=set)   # numbers of windows whose tab strip was located (D7)
+    active: bool = False  # a task is running: a read with no process named is refused (D8)
 
     def number_for(self, pid: int | None) -> int | None:
         return self.number if pid is not None and pid == self.pid else None
@@ -258,17 +264,25 @@ class PinnedObserver:
         object.__setattr__(self, "working", working)
 
     def observe(self, vision: bool, pid: int | None = None) -> Read:
-        if self.working.withheld and pid is not None and pid == self.working.pid:
+        if self._refused(pid):
             return Read("", [], pid=pid)  # his window: not read while it waits for a window of its own
         n = self.working.number_for(pid)
         read = self._inner.observe(vision, pid) if n is None else self._inner.observe(vision, pid, window=n)
         return self._screen(read, n)
 
     def read_all(self, pid: int | None, **kwargs) -> Read:
-        if self.working.withheld and pid is not None and pid == self.working.pid:
+        if self._refused(pid):
             return Read("", [], pid=pid)
         n = self.working.number_for(pid)
         return self._screen(self._inner.read_all(pid, **kwargs, **({"window": n} if n is not None else {})), n)
+
+    def _refused(self, pid: int | None) -> bool:
+        """Nothing is read of the app whose window is withheld; and with no process named (the reader would read
+        whichever app is in front) nothing at all while anything is withheld or a task is active (D8)."""
+        ww = self.working
+        if pid is None:
+            return ww.withheld or ww.active
+        return ww.withheld and pid == ww.pid
 
     def _screen(self, read: Read, n: int | None) -> Read:
         ww = self.working
