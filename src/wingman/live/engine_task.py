@@ -200,6 +200,12 @@ class TaskSession:
             if pid is not None:
                 self.target_pid = pid
             if self.desktop is not None and pid is not None and pid != was:
+                back = self._made_window_in(pid)
+                if back is not None:  # back to the window it made there (its page still loaded), never a new one
+                    self._resolved_number = back
+                    self._announce_target("back to its own window", opened=True)
+                    self.log(f"   (back in my own {action.app} window)")
+                    return
                 launched = (before or {}).get("running") is not None and action.app.lower() not in before["running"]
                 if launched:  # the windows it shows at launch, not after an action of the task's: his
                     self.working.start_windows[pid] = self._windows_appearing(pid, self.clock() + 10.0)
@@ -238,6 +244,15 @@ class TaskSession:
             self._announce_target("opened")
         if action.kind == "open_url":
             self.work_in_opened(opened.number, opened.window)
+
+    def _made_window_in(self, pid: int) -> int | None:
+        """A window the task made in app `pid` that is still open (one where its page loaded first), else None."""
+        ww = self.working
+        try:
+            open_now = [w.number for w in self.desktop.windows(pid) if w.on_screen and w.number in ww.made]
+        except Exception:  # noqa: BLE001 - not known: a new place, as before
+            return None
+        return next((n for n in open_now if n in ww.loaded), open_now[0] if open_now else None)
 
     def _url_opened(self):
         """open_url's outcome just now (executor.Opened: the process and window that showed the page), or None."""

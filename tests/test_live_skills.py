@@ -228,6 +228,47 @@ def test_a_steps_task_going_in_circles_gets_advice_not_a_routine_then_stops_sayi
     assert not sess.task_active and scores(tmp_path)[0]["success"] is False
 
 
+def test_finds_and_looks_that_change_nothing_get_one_second_opinion_then_stop(tmp_path):
+    """A run once looped for 41 minutes on thoughts, finds (same text, case changing) and looks, never acting."""
+    from wingman import author
+    from wingman.live.engine_looks import IDLE_PASSES
+
+    app, count = counter_app()
+    asked = []
+
+    def judge(system, text):
+        if system == author.RETHINK_SYSTEM:
+            asked.append(1)
+            return "Click Add."
+        return '{"lessons": []}'
+
+    idle = [[NOT_YET, {"action": "find", "text": "Count" if i % 4 else "count"}] if i % 2 else
+            [NOT_YET, {"action": "look"}] for i in range(40)]
+    sess, brain, logs = live_session(tmp_path, idle, app, deliberate=FakeModel(judge), rethinks=1)
+    sess.submit_text("count to five")
+    run_until_idle(sess, limit=100)
+    assert not sess.task_active and count["n"] == 0 and len(asked) == 1
+    assert len(brain.calls) <= 2 * IDLE_PASSES + 1
+    end = [l for l in logs if l.startswith("🛑")][-1]
+    assert "I'm stuck:" in end and "without an action that changed anything" in end
+
+
+def test_three_minutes_without_a_successful_action_ends_the_task_but_acting_does_not(tmp_path):
+    from wingman.live.engine_looks import IDLE_SECONDS
+
+    app, count = counter_app()
+    passes = [[NOT_YET, {"action": "click", "element": 1}], [NOT_YET, {"action": "wait", "seconds": 1}],
+              [NOT_YET, {"action": "look"}]]
+    sess, brain, logs = live_session(tmp_path, passes, app)
+    ticks = iter([0, IDLE_SECONDS - 1, IDLE_SECONDS + 1])
+    brain.on_pass = lambda n: sess.clock.sleep(next(ticks, 0))
+    sess.submit_text("count to five")
+    run_until_idle(sess)
+    assert count["n"] == 1 and not sess.task_active
+    end = [l for l in logs if l.startswith("🛑")][-1]
+    assert "I'm stuck:" in end and len(brain.calls) == 3
+
+
 def test_without_a_coder_going_in_circles_still_stops(tmp_path):
     app, count = counter_app()
     sess, brain, logs = live_session(tmp_path, [[{"action": "click", "element": 1}]] * 5, app)
@@ -272,6 +313,50 @@ def test_a_run_that_worked_is_saved_as_a_macro_and_replayed_next_time(tmp_path):
     assert app.log == [("click", "New Note", None), ("key", None, "left"), ("type", "Title", "todo")]
     assert any(l.startswith('✅ the editor shows "Untitled draft"') for l in logs)
     assert SkillStore(tmp_path).get("make_note").successes == 1
+
+
+def test_a_run_with_an_action_that_failed_along_the_way_is_not_saved_as_a_skill(tmp_path):
+    app = note_app()
+
+    def broken(a, action):
+        raise RuntimeError("the button is broken")
+
+    app.add("AXButton", "Help", handler=broken)
+
+    def deliberate_reply(system, text):
+        if "really finished" in system:
+            return '{"complete": true, "evidence": "the editor shows the title", "missing": ""}'
+        if "reusable skill" in system:
+            return '{"reusable": true, "name": "make_note", "description": "Create a note", "params": {"title": "x"}}'
+        return '{"lessons": []}'
+
+    sess, brain, logs = live_session(tmp_path, [
+        [{"action": "click", "label": "Help"}],
+        [{"action": "click", "label": "New Note"}],
+        [{"action": "type", "text": "x", "label": "Title"}],
+        [COMPLETE]], app, deliberate=FakeModel(deliberate_reply, name="deliberate"))
+    sess.submit_text("make a note called x")
+    run_until_idle(sess)
+    assert app.log[0][:2] == ("click", "Help") and scores(tmp_path)[0]["success"] is True
+    assert SkillStore(tmp_path).all() == [] and not any("saved skill" in l for l in logs)
+
+
+def test_a_replayed_skill_the_result_check_finds_not_done_is_not_offered_again(tmp_path):
+    app = note_app()
+    SkillStore(tmp_path).save(NOTE_MACRO)
+
+    def deliberate_reply(system, text):
+        if "really finished" in system:
+            return '{"complete": false, "evidence": "", "missing": "the note has one line, not two"}'
+        return '{"lessons": []}'
+
+    sess, brain, logs = live_session(tmp_path, [], app, deliberate=FakeModel(deliberate_reply, name="deliberate"))
+    sess.submit_text("make a note titled groceries")
+    run_until_idle(sess)
+    assert app.log[:2] == [("click", "New Note", None), ("type", "Title", "groceries")]  # replayed once
+    store = SkillStore(tmp_path)
+    assert not store.get("make_note").enabled and store.exact("make a note titled groceries") is None
+    assert any("make_note did not do it" in l for l in logs)
 
 
 def test_steps_that_changed_nothing_are_not_recorded(tmp_path):

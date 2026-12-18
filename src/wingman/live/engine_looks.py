@@ -23,6 +23,10 @@ from wingman.perception import WindowGone, Observation as Read
 from wingman.perception import to_jpeg
 from wingman.runner import resolve, succeeded
 
+IDLE_KINDS = {"wait", "done", "ask_user"}  # actions that change nothing on the screen (_stuck_guard)
+IDLE_PASSES = 6     # replies in a row without a successful action that changes anything: a second opinion; twice: stop
+IDLE_SECONDS = 180.0  # ... or this long without one: stop
+
 
 class LooksLoop:
     """Engine methods for the text brain (source "look")."""
@@ -154,6 +158,7 @@ class LooksLoop:
         elif kind == "answered":
             try:
                 self._after_reply(event.obs, event.reply)
+                self._stuck_guard()
             finally:
                 self._write_timing(self._timing)
 
@@ -269,6 +274,8 @@ class LooksLoop:
                                  real_cursor=bool(took), model=self.text.name, seconds=round(done_at - acting_at, 3),
                                  point=point))
         event.outcome = outcome
+        if succeeded(outcome) and item.kind not in IDLE_KINDS:
+            self._progressed = True
         self.recent.append(f"[{read.app}] {said} -> {outcome}{event.text if event.halt != 'gave up' else ''}")
         self.skills.record(item, read, outcome)
         refused = getattr(self.runner, "refused", "") if not succeeded(outcome) else ""
@@ -313,6 +320,7 @@ class LooksLoop:
                    "working"
             self.log(f"   ({note})")
             self.recent.append(f"(not run) {note}")
+            self.skills.not_clean("later actions were dropped")
         self._consume_inputs()
         executed = r.executed
         if r.done or self._interrupted():
@@ -321,7 +329,9 @@ class LooksLoop:
             self.end_dry_run(f"the next {'step' if executed == 1 else f'{executed} steps'} shown above")
             return
         if r.pending is not None:
-            executed += self._run_pending(r.pending)
+            ran = self._run_pending(r.pending)
+            self._progressed = self._progressed or ran > 0  # a skill or routine's own steps
+            executed += ran
             if self._interrupted() or not self.task_active:
                 return
         self.steps += 1
@@ -472,6 +482,32 @@ class LooksLoop:
             return True
         self._rejected_missing = verdict["missing"]
         return False
+
+    def _stuck_guard(self) -> None:
+        """After every reply: a task that keeps passing without a successful action that changes anything (only
+        thoughts, finds, looks, or actions refused or not done) asks for a second opinion after IDLE_PASSES such
+        replies in a row and ends after IDLE_PASSES more, or after IDLE_SECONDS with none, with one "I'm stuck" line.
+        A long task with no finish waits by design and is left alone."""
+        if not self.task_active or self._interrupted():
+            return
+        if self._progressed:
+            self._progressed, self._idle_passes, self._progress_at = False, 0, self.clock()
+            return
+        if self._is_ongoing():
+            return
+        self._idle_passes += 1
+        if self._progress_at is None:
+            self._progress_at = self.clock()
+        idle_for = self.clock() - self._progress_at
+        if self._idle_passes >= 2 * IDLE_PASSES or idle_for >= IDLE_SECONDS:
+            self._give_up(f"I went {self._idle_passes} passes ({idle_for / 60:.0f} min) without an action that "
+                          "changed anything.")
+            return
+        if self._idle_passes == IDLE_PASSES:
+            rung = self.skills.next_rung()
+            if rung != "stop":
+                self._task_actions += self.skills.escalate() if rung == "automate" else self.skills.rethink()
+                self._want_full = self.task_active and not self._interrupted()
 
     def _nothing_done(self) -> None:
         """A pass with no action does not end a task: the screen may still change (an opponent's move, a page

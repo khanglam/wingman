@@ -178,7 +178,7 @@ class TextBrain:
         return LiveContext(
             # the request is in the stable part from the first look on, so the second look does not re-read it
             requests=e.skills.shown_requests(list(e.requests) + list(e.typed)),
-            recent=list(e.recent), app=read.app,
+            recent=list(e.recent), app=read.app, window=_own_title(e, read),
             # a question is answered from the page's text: more of it, within about 2,000 tokens
             elements=step_elements(read, image is not None, s.step_max_controls,
                                    s.answer_max_text if obs.question else s.step_max_text,
@@ -327,12 +327,14 @@ class TextBrain:
                             continue
                     repeat = e.refuse_repeat(item, read)  # the same action changed nothing twice: not a third time
                     if repeat:
+                        e.skills.not_clean("a repeated action was refused")
                         r.refused_repeat = True
                         break  # the rest of this reply was written by the same plan
                     same = (item.kind, item.element, item.x, item.y, item.text, item.keys, item.app, item.url, item.dy)
                     replaces = item.kind in IDEMPOTENT_KINDS and item.element is not None and not item.append
                     if same in done_here and (replaces or done_here[same] == state(view)):
                         e.log(f"   (dropped a repeat in the same reply: {item.describe()})")
+                        e.skills.not_clean("a repeat in the same reply was dropped")
                         e.recent.append(f"{item.describe()} -> not done: a repeat in the same reply")  # the check sees it
                         continue
                     ev = self._send("action", obs, action=item, raw=line, text=relabelled,
@@ -742,3 +744,11 @@ def where(el, obs: Read) -> str:
 
 
 FIND_LIMIT = 12  # matches a find shows
+
+
+def _own_title(e, read) -> str:
+    """The title of the window the task works in, when it is one of its own (never a title of his windows)."""
+    ww = getattr(e, "working", None)
+    if ww is None or ww.number is None or ww.pid != read.pid or ww.number not in ww.mine:
+        return ""
+    return ww.title or ""
