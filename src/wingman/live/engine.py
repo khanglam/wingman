@@ -69,6 +69,7 @@ class Observation:
     said: str = ""                                       # what you said since the last observation
     sent: float = 0.0                                    # when it was handed to the brain (monotonic)
     run: int = 0                                         # the engine run it belongs to: replies to others are dropped
+    fp: object = field(default=None, repr=False)         # the frame's print (change.py): never sent to the brain
 
 
 @dataclass
@@ -461,6 +462,7 @@ class Engine:
         self._watch = getattr(brain, "watch", None)  # a brain's own check of every frame (see Brain)
         self.key_window = key_window or _focused_title
         self._run_no = 0
+        self.decisions: deque = deque(maxlen=50)  # the brain's decision times (s), across runs: its max age
 
     # --- inputs from elsewhere (any thread)
 
@@ -504,7 +506,7 @@ class Engine:
         if driver is not None:
             driver.background_only = True  # ordinary actions stay on the background lane; the cursor is one switch
         st = _TaskState(goal=goal, pid=pid, app=app, started=self.clock(), run=self._run_no, title=title,
-                        tools=getattr(self.brain, "tools", None))
+                        tools=getattr(self.brain, "tools", None), diff=diff)
         self.record({"event": "reactive", "stage": "start", "brain": self.brain.name, "provider": self.brain.provider,
                      "cloud": self.brain.cloud, "goal": goal, "view": self.brain.view, "px": self.brain.px,
                      "overlap": self.k.overlap, "gating": self.k.gating, "max_hz": self.k.max_hz})
@@ -673,7 +675,7 @@ class Engine:
         st.new_result = False
         els = elements.latest() if elements is not None and getattr(self.brain, "wants_elements", False) else None
         return Observation(st.goal, guidance, version, list(st.results[-self.k.results:]) if self.k.results else [],
-                           frame, els, sent=self.clock(), run=st.run)
+                           frame, els, sent=self.clock(), run=st.run, fp=diff._prev)
 
     def _drain(self, st, pid, app, elements, on_propose_done, final: bool = False) -> None:
         deadline = self.clock() + (2.0 if final else 0.0)
@@ -701,6 +703,7 @@ class Engine:
         frame = event.obs.frame
         if event.obs.run != st.run:  # a reply to an earlier (stopped, paused or replaced) run: never acted on
             st.dropped_run += 1
+            st.drops["other run"] = st.drops.get("other run", 0) + 1
             return
         if event.kind == "usage":  # the metered end of a call whose answer came earlier
             mine = next((e for e in reversed(self.trace[-20:]) if e.get("sent") == event.obs.sent), None)
@@ -716,20 +719,19 @@ class Engine:
         st.answered += 1
         if event.first_token is not None:
             st.latencies.append(event.decided - event.obs.sent)
+            del st.latencies[:-200]
         if event.error:
             st.errors += 1
             if st.errors in (1, 10) or st.errors % 100 == 0:
                 self.log(f"❌ {self.brain.provider} reactive model failed: {event.error[:160]}")
             return
-        stale = frame is not None and st.acted_at is not None and frame.ts <= st.acted_at
-        old = (frame is not None and not stale and self._timed(st)
-               and event.decided - frame.ts > self.k.max_age)       # too late to act on in a timed phase
-        behind = frame is not None and not stale and not old and frame.ts < st.handled_ts  # out of order
-        if final or stale or old or behind:
-            entry["dropped"] = "stale" if stale else "old" if old else "out of order" if behind else "stopping"
-            st.dropped += stale
-            st.dropped_old += old
-            st.dropped_order += behind
+        why = self._too_late(st, event) if not final else "stopping"
+        if event.first_token is not None:  # measured after the check: a reply never stretches its own limit
+            self.decisions.append(event.decided - event.obs.sent)
+        if why:
+            entry["dropped"] = why
+            st.drops[why] = st.drops.get(why, 0) + 1
+            st.dropped += why == "stale"
             return
         if frame is not None:
             st.handled_ts = max(st.handled_ts, frame.ts)
@@ -756,6 +758,36 @@ class Engine:
             entry["dropped"] = "cursor"
             return
         self._act(st, a, event, entry, pid, app, elements)
+
+    def max_age(self) -> float:
+        """The backstop on a reply's age in a timed phase: the setting, or twice this brain's median decision time
+        (measured as it runs) when that is longer."""
+        recent = sorted(self.decisions)
+        p50 = recent[len(recent) // 2] if recent else 0.0
+        return max(self.k.max_age, 2 * p50)
+
+    def _too_late(self, st, event: BrainEvent) -> str:
+        """Why a reply must not be acted on ("" if it may): its frame is from before the last action ("stale"), its
+        frame is older than one whose reply was already handled ("out of order"), or, in a timed phase, the window
+        has visibly changed since the frame it decided on ("changed": a GO that went back to Wait) or it is older
+        than max_age() ("old"). Frame differences are used only to reject a decision, never to make one."""
+        frame = event.obs.frame
+        if frame is None:
+            return ""
+        if st.acted_at is not None and frame.ts <= st.acted_at:
+            return "stale"
+        if frame.ts < st.handled_ts:
+            return "out of order"
+        if not self._timed(st):
+            return ""
+        diff = st.diff
+        if diff is not None and event.obs.fp is not None and diff._prev is not None:
+            moved = change.moving(event.obs.fp, diff._prev)
+            if moved is not None and (moved & ~diff.always()).any():
+                return "changed"
+        if event.decided - frame.ts > self.max_age():
+            return "old"
+        return ""
 
     def _timed(self, st) -> bool:
         return st.last_action is not None and self.clock() - st.last_action <= TIMED_WINDOW_S
@@ -813,8 +845,12 @@ class Engine:
         """A posted key goes to the app's focused window, which may not be the one being watched (two Chrome
         windows): why not to press it now, or "". Said once per run."""
         want = _window_name(st.title)
-        if not want:
-            return ""
+        if not want:  # an unknown target never gets keys
+            why = "I do not know which window I am working in, so no key is sent"
+            if st.key_refused != why:
+                st.key_refused = why
+                self.log(f"⌨️  not pressing: {why}")
+            return why
         try:
             have = self.key_window(pid)
         except Exception:  # noqa: BLE001 - cannot read it: cannot tell where the key would go
@@ -896,8 +932,8 @@ class Engine:
         lat = sorted(st.latencies)
         rec = {"event": "reactive", "stage": "end", "reason": reason, "seconds": round(elapsed, 2),
                "frames": st.frames, "frames_changed": diff.changes, "asked": st.asked, "answered": st.answered,
-               "actions": st.actions, "dropped_stale": st.dropped, "dropped_old": st.dropped_old,
-               "dropped_out_of_order": st.dropped_order, "dropped_other_run": st.dropped_run,
+               "actions": st.actions, "dropped_stale": st.dropped, "dropped": dict(st.drops),
+               "dropped_other_run": st.dropped_run, "max_age": round(self.max_age(), 3),
                "invalid": st.invalid, "errors": st.errors,
                "frames_per_s": round(st.frames / elapsed, 2), "answered_per_s": round(st.answered / elapsed, 2),
                "latency_p50": _pct(lat, 0.5), "latency_p90": _pct(lat, 0.9), **self.badge()}
@@ -945,9 +981,9 @@ class _TaskState:
     title: str = ""
     tools: frozenset | None = None   # the action kinds its prompt offered (None: not limited)
     handled_ts: float = -1e9         # capture time of the newest frame whose reply was handled
-    dropped_old: int = 0
-    dropped_order: int = 0
+    drops: dict = field(default_factory=dict)   # replies not acted on, by reason
     dropped_run: int = 0
+    diff: object = None
     invalid: int = 0
     key_refused: str = ""
 

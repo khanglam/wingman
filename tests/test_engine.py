@@ -89,13 +89,15 @@ def engine(brain, app=None, knobs=None, control=None, read="ok", logs=None, reco
     logs = logs if logs is not None else []
     records = records if records is not None else []
     e = Engine(brain, runner, control or Control(), knobs or Knobs(fps=100, max_hz=100), log=logs.append,
-               record=records.append, read=reader, frames_for=lambda pid, title, fps: Frames(app=app))
+               record=records.append, read=reader, frames_for=lambda pid, title, fps: Frames(app=app),
+               key_window=lambda pid: "Reaction - Google Chrome")
     return e, app, logs, records
 
 
 def run_until(e, n_actions, timeout=5.0, **kw):
     deadline = time.monotonic() + timeout
     app = kw.pop("app")
+    kw.setdefault("title", "Reaction - Google Chrome")
     return e.run("Reaction test: press when it is green", 42, app="Google Chrome",
                  should_stop=lambda: "enough" if len(app.log) >= n_actions else
                  ("timeout" if time.monotonic() > deadline else ""), **kw)
@@ -390,6 +392,19 @@ def test_settings_and_flags_pick_the_reactive_model():
     assert fb.make_reactive_model(s).repo == "mlx-community/LFM2.5-VL-450M-8bit"
 
 
+class OneWindow:
+    """perception.MacWindows for one Chrome window."""
+
+    def running(self):
+        return [("Google Chrome", 42)]
+
+    def titles(self, pid):
+        return ["Reaction - Google Chrome"] if pid == 42 else []
+
+    def raise_window(self, pid, title):
+        return True
+
+
 def test_brain_fast_runs_a_task_end_to_end_in_the_live_session(tmp_path):
     """`--brain fast`: the session keeps the run folder, the target and stop handling; the engine does the work."""
     import json
@@ -402,8 +417,9 @@ def test_brain_fast_runs_a_task_end_to_end_in_the_live_session(tmp_path):
     brain = cloud_brain()
     a = HeadlessAgent(s, log=lambda line: None, brain=ScriptedBrain([]), observer=app, executor=app,
                       screen=FakeScreen(), control=Control(), clients=(None, None),
-                      frontmost=lambda: ("Google Chrome", 42), poll=0.005, reactive=brain)
+                      frontmost=lambda: ("Google Chrome", 42), poll=0.005, reactive=brain, windows=OneWindow())
     a.session.engine.frames_for = lambda pid, title, fps: Frames(app=app)
+    a.session.engine.key_window = lambda pid: "Reaction - Google Chrome"
     a.session.engine.k.fps = a.session.engine.k.max_hz = 100
     try:
         result = a.run("Reaction test: press when it is green", timeout=10)
@@ -500,37 +516,64 @@ def test_a_reply_from_an_earlier_run_never_acts_in_the_next_one():
     """Review item 3: a slow answer of a stopped run arrives during the next run: dropped, not pressed."""
     brain = ColourBrain(delay=0.4)
     e, app, logs, records = engine(brain)
-    e.run("g", 42, should_stop=lambda: "stop" if brain.seen else "")  # stops while the call is in flight
+    e.run("g", 42, title="Reaction", should_stop=lambda: "stop" if brain.seen else "")  # call still in flight
     assert app.log == []
     started = time.monotonic()
-    e.run("g", 42, should_stop=lambda: "t" if time.monotonic() - started > 0.2 else "")
+    e.run("g", 42, title="Reaction", should_stop=lambda: "t" if time.monotonic() - started > 0.2 else "")
     assert app.log == []  # the first run's press came during the second run and was dropped
     end = [r for r in records if r.get("event") == "reactive" and r.get("stage") == "end"][-1]
     assert end["actions"] == 0
 
 
-def test_old_and_out_of_order_replies_are_dropped_in_a_timed_phase():
-    """Review item 4: in a timed phase a reply about a frame older than max_age is dropped, and so is one about a
-    frame older than a frame whose reply was already handled."""
-    from wingman.live.engine import BrainEvent, Frame, _TaskState
+def _timed_state(e, frames):
+    """A task state in a timed phase whose frame diff has seen `frames` (the last is the window now)."""
+    from wingman.live.engine import _TaskState
 
+    st = _TaskState("g", 42, "Google Chrome", time.monotonic(), run=1, diff=FrameDiff())
+    for shot in frames:
+        st.diff.update(shot)
+    st.last_action = time.monotonic() - 1.0  # a timed phase
+    return st
+
+
+def _reply(st, shot, decided_after):
+    from wingman.live import change
+    from wingman.live.engine import BrainEvent, Frame
+
+    frame = Frame(1, shot.image, None, shot.ts, 0, True, False)
+    return BrainEvent("action", Observation("g", frame=frame, run=1, fp=change.fingerprint(shot.image), sent=shot.ts),
+                      Action("key", keys="space"), decided=shot.ts + decided_after, first_token=shot.ts)
+
+
+def test_a_go_that_went_back_to_wait_before_the_reply_is_not_acted_on():
+    """Review item 4: in a timed phase, a decision about a GO frame that arrives after the page went back to Wait
+    is dropped (the frame diff only rejects); with GO still showing, an OpenAI-speed reply (450 ms) is acted on."""
     e, app, logs, records = engine(ColourBrain(), knobs=Knobs(max_age=0.3))
-    st = _TaskState("g", 42, "Google Chrome", time.monotonic(), run=1)
+    e.decisions.extend([0.45] * 10)  # what gpt-4.1-mini measured: the backstop becomes 0.9 s
     now = time.monotonic()
-    st.last_action = now  # a timed phase
+    go = Shot(page(GREEN, 200, 120), 0, 0, 200, 120, now - 0.45, 0)
+    wait = Shot(page(RED, 200, 120), 0, 0, 200, 120, now - 0.1, 0)
+    st = _timed_state(e, [go, wait])
+    e._handle(st, _reply(st, go, 0.45), 42, "Google Chrome", None, lambda w: False, False)
+    assert app.log == [] and st.drops == {"changed": 1}
+    st = _timed_state(e, [go, Shot(page(GREEN, 200, 120), 0, 0, 200, 120, now - 0.1, 0)])
+    st.title = "Reaction - Google Chrome"
+    e._handle(st, _reply(st, go, 0.45), 42, "Google Chrome", None, lambda w: False, False)
+    assert app.log == [("key", None, "space")] and st.drops == {}
+    assert e.max_age() == pytest.approx(0.9)
 
-    def answer(captured, decided):
-        frame = Frame(1, page(GREEN, 10, 10), None, captured, 0, True, False)
-        return BrainEvent("action", Observation("g", frame=frame, run=1), Action("key", keys="space"),
-                          decided=decided)
 
-    e._handle(st, answer(now - 1.0, now), 42, "Google Chrome", None, lambda w: False, False)
-    assert st.dropped_old == 1 and app.log == []
+def test_out_of_order_and_too_old_replies_are_dropped():
+    e, app, logs, records = engine(ColourBrain(), knobs=Knobs(max_age=0.3))
+    now = time.monotonic()
+    go = Shot(page(GREEN, 200, 120), 0, 0, 200, 120, now - 2.0, 0)
+    st = _timed_state(e, [go])
+    st.title = "Reaction - Google Chrome"
+    e._handle(st, _reply(st, go, 1.5), 42, "Google Chrome", None, lambda w: False, False)  # 1.5 s > 0.3 s
+    assert st.drops == {"old": 1}
     st.handled_ts = now
-    e._handle(st, answer(now - 0.1, now), 42, "Google Chrome", None, lambda w: False, False)
-    assert st.dropped_order == 1 and app.log == []
-    e._handle(st, answer(now + 0.01, now + 0.05), 42, "Google Chrome", None, lambda w: False, False)
-    assert app.log == [("key", None, "space")]
+    e._handle(st, _reply(st, go, 0.05), 42, "Google Chrome", None, lambda w: False, False)
+    assert st.drops == {"old": 1, "out of order": 1} and app.log == []
 
 
 def test_a_key_is_pressed_only_while_the_watched_window_has_the_keyboard():
@@ -551,6 +594,10 @@ def test_a_key_is_pressed_only_while_the_watched_window_has_the_keyboard():
     deadline = time.monotonic() + 0.4
     e.run("g", 42, title="Wingman bench: Reaction", should_stop=lambda: "t" if time.monotonic() > deadline else "")
     assert app.log == []
+    logs.clear()
+    deadline = time.monotonic() + 0.4  # the run does not know its window: fail closed, said once
+    e.run("g", 42, title="", should_stop=lambda: "t" if time.monotonic() > deadline else "")
+    assert app.log == [] and sum("do not know which window" in line for line in logs) == 1
 
 
 def test_real_cursor_never_wins_waits_for_quiet_and_gives_back_on_any_input():

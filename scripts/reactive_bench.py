@@ -306,7 +306,7 @@ def main() -> int:
                           "page_rt": tr["payload"]["rt_ms"]})
         result["split_p50"] = {k: pct([d[k] for d in split], 0.5) for k in (split[0] if split else {})}
         end = next((r for r in reversed(engine_records(agent)) if r.get("stage") == "end"), {})
-        for k in ("frames", "frames_changed", "asked", "answered", "frames_per_s", "answered_per_s", "dropped_stale",
+        for k in ("frames", "frames_changed", "asked", "answered", "frames_per_s", "answered_per_s", "dropped_stale", "dropped", "max_age",
                   "errors", "latency_p50", "latency_p90", "cost", "calls", "tokens_in", "tokens_out"):
             if k in end:
                 result[k] = end[k]

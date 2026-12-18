@@ -308,6 +308,16 @@ the running cost and rate per hour, `run.jsonl` the cost per task. Near `reactiv
 one request in flight, then asks less often; at `reactive_budget_per_hour` ($5.00 in any hour) it pauses with one
 plain line until you say resume.
 
+What it acts on is held to what its prompt offered, in code: "press" always presses the set key, "click X Y" (a
+point on a 0-1000 grid of the frame) only with the real-cursor switch on, nothing else. A key is pressed only while
+the app's focused window is the one being watched (two Chrome windows: the key would go to the other one), and never
+when the task does not know its window; it says so once. A reply is never acted on when it belongs to a run that was
+stopped, paused or replaced, when its frame is from before the last action or older than a frame whose reply was
+already handled, or, in the seconds after an action, when the window has visibly changed since the frame it decided
+on (a GO that went back to Wait) or it is older than `reactive_max_age` (0.3 s) or twice the model's median decision
+time, whichever is longer. Frame differences are used only to reject a decision, never to make one. The end record
+in `run.jsonl` counts the replies dropped, by reason.
+
 Settings: `reactive_overlap` (1-3 requests in flight, default 1; above 1 only in the seconds after an action),
 `reactive_gating` (ask only when the frame changed; off by default, with the request rate capped by
 `reactive_max_hz`), `reactive_key` (what "press" presses, default space), `reactive_results` (last action

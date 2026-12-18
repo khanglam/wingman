@@ -2268,3 +2268,26 @@ grid print of each frame, the window read once a second). Request -> first actio
 / 1.67 s, Wikipedia 1.93 / 1.96 s, instant 0 / 0 s (all about 0.35 s slower than the earlier 1.6/1.4/1.55 for both:
 the 35B was loaded with a 262,144-token context). mlx-vlm 0.8.5 is an optional extra (`fast-local`): 36 more packages
 (transformers, datasets, pandas, pyarrow, opencv, fastapi, ...), +0.4 GB in the venv.
+
+## 2026-12-17 (night, later still): S1 review fixes, the local model offline for real, and which replies are dropped
+
+The S1 review's first items, fixed and tested with fakes (`tests/test_engine.py`): the local Reactive model loads its
+folder from the Hugging Face cache with `HF_HUB_OFFLINE` set before any Hugging Face import; a key is pressed only
+while the app's focused window is the watched one, and never when the task does not know its window; replies of
+another run are dropped; only what the prompt offered is acted on; the real cursor waits while you use it and is
+given back on any input.
+
+**Offline, for real.** One warm load of `LocalReactive("holo")` (Holo-3.1-4B-4bit, mlx-vlm 0.8.5) in a process whose
+`socket.socket.connect`, `socket.create_connection` and `getaddrinfo` refuse and list every non-loopback address,
+then one decision on a saved 256 px frame of the bench page. This code: warm 5.7 s, decision 153 ms, loaded fully
+offline: yes, blocked connection attempts: none. The same script on the S1 code (`ec7c75f`): blocked attempt
+`('huggingface.co', 443)` (its `load(repo)` asked about the repo; the load then fell back to the cache).
+
+**Which replies are dropped.** In the seconds after an action (a timed phase) a reply is dropped when the window has
+visibly changed since the frame it decided on (the same grid print as the frame diff; a GO that went back to Wait),
+or when it is older than `reactive_max_age` (0.3 s) or twice the model's median decision time, whichever is longer
+(gpt-4.1-mini's ~450 ms decisions give 0.9 s). At any time a reply about a frame older than one whose reply was
+already handled, or from before the last action, is dropped. Frame differences are only used to reject a decision,
+never to make one. The end record has `dropped` by reason (`stale`, `changed`, `old`, `out of order`, `other run`,
+`stopping`), and `scripts/reactive_bench.py` reports it next to each row's reaction numbers. The S1 bench rows above
+were measured before these rules; not rerun.
