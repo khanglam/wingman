@@ -152,7 +152,7 @@ class ActionRunner:
             result = self._execute(action, target, point, obs.pid)
         except Refused as e:  # nothing was tried: wait or do something else, not an input method that failed
             self.last = (obs.pid, obs.app, e.outcome)
-            self._say_once(f"    ⏸  not done: {e}")  # a Reactive model may be refused the same way many times a second
+            self._say_once(f"    ⏸  not done: {e}")  # a Reactive model may be refused like this many times a second
             return f"not done: {e}"
         except Exception as e:  # noqa: BLE001 - report to the model, keep going
             self.last = None  # nothing to judge: the previous action's method must not take the blame

@@ -212,6 +212,7 @@ class MarkerOverlay(NSObject):
         self.mark_win.setFrameOrigin_((x, main_h - y - MARK_BOX))
         if not self.mark_win.isVisible():
             self.mark_win.orderFrontRegardless()
+            own_windows.set_passive(self.mark_win.windowNumber(), True)  # kept passive if it was pruned meanwhile
         self.mark_view.setNeedsDisplay_(True)
         if m.label:
             w = pill_width(m.label, m.stop)

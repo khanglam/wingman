@@ -541,8 +541,8 @@ class FramesLoop:
             else:
                 if not st.title_only_said:
                     st.title_only_said = True
-                    self.log(f'⌨️  matching the window I am watching by its title only ("{want}"): its window number '
-                             "is not known")
+                    self.log(f'⌨️  matching the window I am watching by its title only ("{want}"): its window '
+                             "number is not known")
                 if have is not None and _window_name(have) == want:
                     st.key_refused = ""
                     return ""

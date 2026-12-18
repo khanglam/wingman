@@ -40,8 +40,8 @@ def cursor_engine(**kw):
 
 def win(n, pid, x=0, y=0, w=100, h=100, **kw):
     """One entry of CGWindowListCopyWindowInfo."""
-    return {"kCGWindowOwnerPID": pid, "kCGWindowNumber": n, "kCGWindowBounds": {"X": x, "Y": y, "Width": w, "Height": h},
-            **kw}
+    bounds = {"X": x, "Y": y, "Width": w, "Height": h}
+    return {"kCGWindowOwnerPID": pid, "kCGWindowNumber": n, "kCGWindowBounds": bounds, **kw}
 
 
 # --- gap 1: a click with his cursor lands only in the target window
