@@ -9,7 +9,8 @@ Phases per num_ctx:
   +active  Holo decides crop64 frames in a tight loop the whole phase (started before the 30B loads)
 In each phase: 25 one-word decisions (crop64, byte-unique), 10 Planner steps (planner_prompt "newpage", 256 out),
 5 decode-speed runs. A sampler thread reads swap used, free %, swapouts every 2 s; reported: before/after/peak and
-pages swapped out during the phase (vm_stat Swapouts delta x 16 KB). Frame gating OFF, marks OFF.
+pages swapped out during the phase (vm_stat Swapouts delta x 16 KB). macOS does not give swap back after an unload,
+so absolute swap used carries over between phases; the per-phase deltas are the comparable number. Gating OFF, marks OFF.
 usage: ctx_fit.py OUT.jsonl [--ctx 16384,8192,4096] [--phases alone,+idle,+active]
 """
 import argparse, json, os, subprocess, sys, tempfile, threading, time
