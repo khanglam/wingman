@@ -381,6 +381,14 @@ class SettingsWindow(NSObject):
             b.setFont_(NSFont.systemFontOfSize_(11))
             b.setFrame_(NSMakeRect(width - 80, inner.y - 3, 72, 24))
             doc.addSubview_(b)
+            if kind == "skill":  # what is in it: its steps or its program
+                show = NSButton.buttonWithTitle_target_action_("Show", self, "showSkill:")
+                show.setIdentifier_(f"skill:{key}")
+                show.setControlSize_(1)
+                show.setFont_(NSFont.systemFontOfSize_(11))
+                show.setFrame_(NSMakeRect(width - 80, inner.y + 21, 72, 24))
+                doc.addSubview_(show)
+                th = max(th, 44.0)
             inner.y += th + 10
         doc.setFrame_(NSMakeRect(0, 0, width, max(inner.y, h - 4)))
         scroll.setDocumentView_(doc)
@@ -599,6 +607,29 @@ class SettingsWindow(NSObject):
         elif kind == "skill":
             sm.forget_skill(home, key)
         self.build()
+
+    def showSkill_(self, sender):
+        """A saved skill's steps or program, readable, in a sheet (scrolls when it is long)."""
+        from AppKit import NSAlert, NSTextView
+
+        _, _, name = str(sender.identifier()).partition(":")
+        words = sm.skill_words(Path(self.actions.settings.home), name)
+        alert = NSAlert.alloc().init()
+        alert.setMessageText_(f"Skill “{name}”")
+        scroll = NSScrollView.alloc().initWithFrame_(NSMakeRect(0, 0, 520, 320))
+        scroll.setHasVerticalScroller_(True)
+        view = NSTextView.alloc().initWithFrame_(NSMakeRect(0, 0, 500, 320))
+        view.setEditable_(False)
+        view.setFont_(NSFont.monospacedSystemFontOfSize_weight_(11, 0))
+        view.setString_(words)
+        scroll.setDocumentView_(view)
+        alert.setAccessoryView_(scroll)
+        alert.addButtonWithTitle_("OK")
+        self.alert = alert
+
+        def answered(code):
+            self.alert = None
+        alert.beginSheetModalForWindow_completionHandler_(self.window, answered)
 
     def resetPlace_(self, sender):
         _, _, key = str(sender.identifier()).partition(":")

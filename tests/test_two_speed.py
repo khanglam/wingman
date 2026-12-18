@@ -11,7 +11,6 @@ from wingman.develop import develop
 from wingman.models import Usage
 from wingman.runs import write_attempts
 from sims import SimClock
-from wingman.skills import Skill, SkillStore
 
 
 def failing(tag, n):

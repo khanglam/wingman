@@ -68,7 +68,7 @@ def test_a_saved_routine_that_gives_up_is_repaired_verified_and_saved_as_a_new_v
     assert "PROBLEM: your program gave up at line 3 with: our clicks stopped registering" in repair
     skill = SkillStore(tmp_path).get("count_three")
     assert skill.code == COUNT_TO_3 and skill.version == 2 and skill.fail_streak == 0
-    assert skill.history[0]["code"] == GIVES_UP and (skill.runs, skill.successes) == (1, 1)
+    assert (skill.runs, skill.successes) == (1, 1)
 
 
 def test_if_the_task_is_done_anyway_it_ends_now_and_the_repair_happens_in_the_background(tmp_path):
@@ -127,15 +127,6 @@ def test_without_a_deliberate_model_the_repair_is_saved_once_the_brain_confirms(
     assert count["n"] == 3 and "repaired skill count_three -> finished: Count 3" in brain.calls[0]["prompt"]
     skill = SkillStore(tmp_path).get("count_three")
     assert skill.version == 2 and skill.code == COUNT_TO_3 and any("repaired skill count_three (v2" in l for l in logs)
-
-
-def test_a_repair_keeps_only_the_last_few_versions(tmp_path):
-    save_counter_skill(tmp_path)
-    store = SkillStore(tmp_path)
-    for i in range(5):
-        store.rewrite("count_three", f"def run(w):\n    w.done('{i}')\n", "repaired")
-    skill = store.get("count_three")
-    assert skill.version == 6 and len(skill.history) == 3  # only the last few are kept
 
 
 # ---------------------------------------------------------------- keeping the brain on the page

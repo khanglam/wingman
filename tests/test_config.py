@@ -1,3 +1,5 @@
+from pathlib import Path
+
 import pytest
 
 from wingman.config import load_settings
@@ -37,7 +39,6 @@ model = "qwen4:35b-a3b-q8_0"
 
 
 @pytest.mark.parametrize("body, msg", [
-    ('default_model = "nope"', "unknown model"),
     ('vision = "x"', "vision must be"),
     ('colour = "red"', "unknown settings"),
     ('[models.x]\nprovider = "acme"\nmodel = "m"', "provider must be"),
@@ -45,6 +46,11 @@ model = "qwen4:35b-a3b-q8_0"
 def test_bad_config_is_rejected(tmp_path, body, msg):
     with pytest.raises((KeyError, ValueError), match=msg):
         load_settings_from(tmp_path, body)
+
+
+def test_a_role_naming_a_model_that_is_gone_falls_back_with_a_note(tmp_path):
+    s = load_settings_from(tmp_path, 'default_model = "nope"\n')
+    assert s.default_model == "qwen4" and "default_model = 'nope'" in s.load_notes[0]
 
 
 def test_api_key_from_env(tmp_path, monkeypatch):
@@ -60,3 +66,31 @@ def load_settings_from(tmp_path, body):
     p = tmp_path / "config.toml"
     p.write_text(body)
     return load_settings(p)
+
+
+def test_config_example_shows_the_settings_defaults():
+    """Every setting in config.example.toml, set or commented out, shows the value Settings() really has."""
+    import dataclasses
+    import re
+    import tomllib
+
+    from wingman.config import BUILTIN_MODELS, Settings
+
+    path = Path(__file__).resolve().parents[1] / "config.example.toml"
+    defaults, names, seen = Settings(), {f.name for f in dataclasses.fields(Settings)}, []
+    for line in path.read_text().splitlines():
+        if re.match(r"^#?\s*\[", line):
+            break  # the model profiles follow
+        m = re.match(r"^#?\s*([a-z_]+)\s*=\s*(.+)$", line)
+        if not m:
+            continue
+        key, rest = m.groups()
+        assert key in names, f"config.example.toml names {key!r}, which is not a setting"
+        value = tomllib.loads(f"v = {rest.split(' #')[0]}")["v"]
+        assert value == getattr(defaults, key), (key, value, getattr(defaults, key))
+        seen.append(key)
+    assert len(seen) > 30
+    example = tomllib.loads(path.read_text())
+    for name, spec in example.get("models", {}).items():  # overrides of a built-in say what the built-in has
+        if name in BUILTIN_MODELS:
+            assert all(BUILTIN_MODELS[name].get(k) == v for k, v in spec.items()), name

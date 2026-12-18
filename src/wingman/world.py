@@ -970,9 +970,6 @@ class World:
                 values.setdefault(e.value)
         return obs
 
-    def seen_texts(self) -> list[str]:
-        return list(dict.fromkeys([*self.seen_labels, *self.seen_values]))
-
     def _current(self) -> list[El]:
         # Every query reads the screen anew. A cached answer looked cheaper, but a routine polling
         # `while not w.has_text(...)` then never saw the screen change and spun forever.

@@ -154,6 +154,16 @@ def test_memory_lists_and_removes_skills(tmp_path, capsys):
     assert main(["memory", "--config", str(config)]) == 0
     out = capsys.readouterr().out
     assert "saved skills\n" in out and "  make_note " in out and "macro" in out and "count" in out and "routine" in out
+    assert main(["memory", "show", "make_note", "--config", str(config)]) == 0
+    out = capsys.readouterr().out
+    assert out.startswith("make_note(title): macro, Notes, v1, new\n") and "steps:\n  1. " in out
+    assert "  2. Type “{title}” into textfield “Title”" in out
+    assert main(["memory", "show", "count", "--config", str(config)]) == 0
+    assert "program:\n  def run(w):\n      w.done()" in capsys.readouterr().out
+    assert main(["memory", "show", "nope", "--config", str(config)]) == 1
+    from wingman import settings_model as sm
+
+    assert "Type “{title}”" in sm.skill_words(tmp_path, "make_note") and "no skill" in sm.skill_words(tmp_path, "x")
     assert main(["memory", "remove", "count", "--config", str(config)]) == 0
     assert store.get("count") is None
     assert main(["memory", "remove", "count", "--config", str(config)]) == 1

@@ -218,6 +218,9 @@ class Settings:
     home: Path = DEFAULT_HOME
     voice_model: str = "mlx-community/whisper-large-v3-turbo"
     models: dict[str, ModelProfile] = field(default_factory=dict)
+    # What loading the config file left out or changed (retired settings and profiles, a role naming a model that is
+    # gone): said by `wingman doctor` and at start. Not a setting.
+    load_notes: list[str] = field(default_factory=list, repr=False, compare=False)
 
     def profile(self, name: str | None = None) -> ModelProfile:
         name = name or self.default_model
@@ -261,6 +264,8 @@ class Settings:
 # Settings of features that were removed, ignored when an older config file still has them.
 RETIRED = {"practice_confirm_runs", "practice_margin", "score_from_screen", "ui", "scout", "scout_actions",
            "scout_seconds", "screenshot_width", "max_steps", "speed", "history_steps"}
+MODEL_SETTINGS = ("default_model", "live_model", "deliberate_model", "coder_model", "coder_deep_model", "triage_model",
+                  "verify_model")
 RETIRED_PROVIDERS = {"mlx-omni"}  # the local audio-hearing brain (Qwen3-Omni through mlx-vlm)
 
 
@@ -274,21 +279,35 @@ def load_settings(path: Path | None = None) -> Settings:
     elif explicit:
         raise FileNotFoundError(path)
 
+    notes: list[str] = []
     raw_models = {name: dict(spec) for name, spec in BUILTIN_MODELS.items()}
     for name, spec in data.pop("models", {}).items():
-        if spec.get("provider") in RETIRED_PROVIDERS:
-            continue  # a provider Wingman no longer has: the profile is left out, the rest still loads
+        if spec.get("provider") in RETIRED_PROVIDERS:  # the profile is left out, the rest still loads
+            notes.append(f"model profile {name!r} in {path} uses provider {spec.get('provider')!r}, which was "
+                         "removed: it is left out")
+            continue
         raw_models[name] = {**raw_models.get(name, {}), **spec}
 
-    known = {f.name for f in fields(Settings)} - {"models"}
-    for key in RETIRED & set(data):  # settings of removed features: an older config file still loads
+    known = {f.name for f in fields(Settings)} - {"models", "load_notes"}
+    retired = sorted(RETIRED & set(data))
+    for key in retired:  # settings of removed features: an older config file still loads
         data.pop(key)
+    if retired:
+        notes.append(f"{', '.join(retired)} in {path} no longer do anything (their features were removed): ignored")
     unknown = set(data) - known
     if unknown:
         raise ValueError(f"unknown settings in {path}: {', '.join(sorted(unknown))}")
 
+    defaults = Settings()
+    for attr in MODEL_SETTINGS:  # a role naming a model that is gone (a retired profile): the default instead
+        name = data.get(attr)
+        if name and name not in raw_models:
+            notes.append(f"{attr} = {name!r} in {path} names a model that no longer exists: using "
+                         f"{getattr(defaults, attr)!r}")
+            data.pop(attr)
     settings = Settings(**{k: v for k, v in data.items()})
     settings.home = Path(settings.home).expanduser()
     settings.models = {name: ModelProfile(name=name, **spec) for name, spec in raw_models.items()}
+    settings.load_notes = notes
     settings.validate()
     return settings

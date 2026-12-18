@@ -31,7 +31,7 @@ Wingman's own tab showed, never one of the pages that were open before it opened
 "stop", "pause" and "resume" act on the running task.
 
 **Triage only when hinted.** Stepping is the default, so the triage call (1.2-3.3 s on Qwen4) is made only when the
-request hints at something else: a timed task or a script, a question, or a follow-up to the
+request hints at something else: a timed task or a script, something to wait for, a question, or a follow-up to the
 previous request (which triage restates). Otherwise the task is stepped with no call first. If the brain then asks
 for a routine (`automate`), triage is called at that point and decides as it would have at the start (a
 routine whose subject is not on screen still gets its setup first); if it says "steps", no routine is written and the
@@ -145,7 +145,7 @@ tried (pressing a disabled button through Accessibility reports success and does
 | coder (`coder_model`) | repairs routines, fast | `qwen4-code` (thinking off, temperature 0.7, top_p 0.8, presence_penalty 1.5) |
 | deliberate (`deliberate_model`) | lessons, skill names, advice when stuck | `qwen4-think` |
 | verify (`verify_model`) | checks "it is done" from the screen | the deliberate model |
-| triage (`triage_model`) | steps, routine or answer: one short call, only when the request hints at one of the last two or follows up the previous one | the reactive model |
+| triage (`triage_model`) | steps, routine, answer or wait: one short call, only when the request hints at one of the last three or follows up the previous one | the reactive model |
 
 All Qwen4 profiles are the same weights (`qwen4:35b-a3b-q4_K_M` in Ollama), so only one model is loaded. The other
 built-in profile is `claude` (`wingman doctor` lists every profile and whether each is reachable).
@@ -285,12 +285,22 @@ retried once. If the advisor fails, the local second opinion is asked instead.
 ```bash
 uv run wingman live                       # the menu-bar panel
 uv run wingman run "make a note titled groceries"   # one request; exit code 0 if it was done
+uv run wingman run resume                 # carry on with an unfinished long task here (12 hours at most)
 uv run wingman doctor                     # what is missing, and how to fix it (--json; --models lists every profile)
 uv run wingman memory                     # what it remembers: lessons and notes, skills, input methods, strategy pages
+uv run wingman memory show SKILL          # a saved skill's steps (a macro) or program (a routine), readable
 uv run wingman memory forget ID           # forget one lesson or note (--place APP [SITE]: a whole place)
 uv run wingman memory remove SKILL        # remove a saved skill
 uv run wingman bench [TASK ...]           # the benchmark (below)
+uv run wingman bench --passes [RUN]       # where each pass of a run went: read, first token, first action, model,
+                                          # actions, settle; tokens in and out (default: the newest run)
 ```
+
+`wingman doctor` also names what an older config or prefs file still holds of removed features (a retired setting,
+a removed model profile or provider, a role naming a model that is gone): each is reported and ignored, and a role
+falls back to its default, so old files never stop Wingman from starting. Latency can be reproduced with
+`scripts/e2e_first_action.py` (request to first action) and `scripts/speech_first_action.py` (speech end to first
+action, with the voice extra); both drive a fake app, never the desktop.
 
 While it works, a line you type (or something you say) is a correction, and `--dry-run` decides without acting.
 
@@ -383,7 +393,7 @@ A normal window (the panel's gear, or right-click the menu-bar diamond ▸ Setti
   site) how many lessons and notes it holds and its current strategy page, with **Reset** (forgets that place's
   lessons, notes and strategy pages); the numbers an unfinished long task tracks, with their last value and rate;
   each lesson ("you said this" for the ones you told it, "you showed this" for the ones you showed it) and each
-  skill, with Forget.
+  skill, with Forget; a skill's **Show** opens its steps or its program, readable.
 - **History:** the last 25 tasks, how they ended and how long they took, each with "Log" for its `agent.log`.
 
 Choices are kept in `~/.wingman/prefs.json`. Prefs written before cursor use was a setting had a `"mode"`; a saved
@@ -424,8 +434,11 @@ used to be, which made the panel look see-through in them).
 `--say` (or "Speak replies" in Settings, or `speak = true`) reads short replies aloud: its questions, "done", "I'm
 stuck". Logs are never read aloud.
 
-**"Tell me when ..." is not supported yet.** A request that starts by asking to be told (or to react) later ("tell
-me when the download finishes", "keep an eye on the price") gets one plain line saying so, with no model call.
+**"Tell me when ..." is not supported yet.** Wording that may ask to wait for something later ("tell me when", "let
+me know", "notify me", "keep an eye on") only brings in the triage call; when the model says the request waits for
+an event that has not happened yet ("tell me when the download finishes"), it gets one plain line saying so and
+nothing is done. "Tell me when my next meeting is", "remind me to buy milk" or "notify me in Slack settings" are
+ordinary requests.
 
 More than one Wingman process can run at once (a benchmark while you use the panel): macOS lets only one
 process of a program capture the screen, so later processes capture through a small helper (+1 ms per window
@@ -443,7 +456,7 @@ region, +10 ms per full display, about 0.7 s once at start).
 
 **Which window it works in.** Every task starts with a line naming its target, "🎯 working in Google Chrome:
 <window title>" (also in the run log and the score), and says so again when the target changes. When the request
-quotes a window or page title ("the Chrome window titled \"Wingman bench: Catch\"") the task works only in a
+quotes a window or page title ("the Chrome window titled \"Wingman bench: Reaction\"") the task works only in a
 window whose title contains it: it looks in every process of that app (a second Chrome, for example), brings that
 window forward if needed, and if there is no such window it does nothing and says which window is in front. A
 request that names an app ("In Calculator, ...") works in that app even when another is in front. Otherwise it
@@ -558,7 +571,7 @@ Everything is under `~/.wingman/`:
 
 | | What | Inspect |
 |---|---|---|
-| `skills/` | saved macros and routines, with their track record and the last 3 versions of a changed routine; a recorded run whose values cannot be changed (51 × 17) replays only for that exact request | `wingman memory`, `memory remove NAME` |
+| `skills/` | saved macros and routines, with their track record; a recorded run whose values cannot be changed (51 × 17) replays only for that exact request | `wingman memory`, `memory show NAME`, `memory remove NAME`, Settings ▸ Memory (Show, Forget) |
 | `lessons.json` | the notebook: short lessons and many more notes per app and site, each with the run and events it came from (see below and "Long tasks") | `wingman memory` (`--all`, `forget ID`, `forget --place APP [SITE]`) |
 | `strategies.json` | one strategy page per place and kind of goal, every version with the rate it achieved | `wingman memory` |
 | `ongoing.json` | the state of a long task while it runs (removed when it ends normally) | offered when `wingman live` starts |
@@ -643,7 +656,8 @@ is retried with backoff (1, 2, 4 s); a local Ollama that stopped answering is wa
 The state (goal, place, strategy version, trackers and their numbers, last checkpoint, notes pending) is written
 atomically to `~/.wingman/ongoing.json`; after a crash, `wingman live` offers it when it
 starts, and "resume" said or typed in the panel (or its Resume with nothing running) continues it; it never starts
-by itself. Logs rotate at checkpoints (the first and the newest `keep_segments`
+by itself. `wingman run` mentions it once, and `wingman run resume` carries it on in the terminal for at most 12
+hours (with nothing saved it says so and asks no model). Logs rotate at checkpoints (the first and the newest `keep_segments`
 segments are kept), screenshots are kept only for checkpoints and failures, and everything the session keeps
 between passes is capped (a simulated 5,000-pass session is a test). When you take over, it pauses as before and
 says how long you did ("resuming (you took over for 40 s)"); paused time is not counted in any rate.
@@ -734,7 +748,7 @@ checks them):
 - **Not yet acted in a real run** (`docs/experiments.md` has no run where they did): the no-stepping
   rule for real-time tasks, the blind-run check, the setup before a routine or a saved skill and the guard on your
   own page, exact-request-only macros, the "already done" and "answered" outcomes, the settle wait before a
-  saved skill, trying before writing, the bounds on a deep write, follow-ups restated by triage, refusing a
+  saved skill, the bounds on a deep write, follow-ups restated by triage, refusing a
   repair that repeats an empty search, instant requests, triage only when hinted, the target re-check before
   acting, the pixel print for "nothing changed", the same-actions refusal, the per-pass timings, dry run and cursor
   use "Never", watching how you do it (recording from the real input watcher and Accessibility), and the panel, marker and Settings window (shown on screen and captured, but not yet used for a real

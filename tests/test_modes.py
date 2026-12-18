@@ -268,4 +268,4 @@ def test_settings_of_removed_features_still_load_and_are_ignored(tmp_path):
     from wingman.prefs import user_settings
 
     s, _, notes = user_settings(tmp_path / "c.toml")  # removed profiles: left out, said, the rest loads
-    assert s.live_model == "qwen4" and "omni" not in s.models and len(notes) == 2
+    assert s.live_model == "qwen4" and "omni" not in s.models and len(notes) == 3

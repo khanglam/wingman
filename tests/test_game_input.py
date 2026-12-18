@@ -2,7 +2,6 @@
 and a pixel read retries once when a capture comes back empty. Fakes only."""
 
 import numpy as np
-import pytest
 
 from fakes import FakeApp
 from wingman.lanes import BACKGROUND, FOREGROUND, Outcome

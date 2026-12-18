@@ -12,6 +12,8 @@ import json
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
+# Choices of removed features, still in older prefs.json files: ignored (kept in the file), and named by the doctor.
+RETIRED_PREFS = {"ui": "the slim pill interface", "show_transcript": "the pill's transcript"}
 CURSOR_CHOICES = ("fallback", "never")         # use my cursor and keyboard: when nothing else works / never
 ADVISOR_WHEN = ("auto", "ask", "never")
 ADVISOR_VIEW = ("screen", "window")
@@ -39,6 +41,7 @@ class Prefs:
     advisor_view: str = "screen"         # "screen" (whole screen) | "window" (only the window being worked in)
     notes: list[str] = field(default_factory=list, repr=False)  # what load() changed, for the log (never saved)
     bases: dict = field(default_factory=dict, repr=False)  # edited models as they were before (never saved)
+    retired: list[str] = field(default_factory=list, repr=False)  # keys of removed features in the file (never saved)
 
     @property
     def mode(self) -> str:
@@ -58,8 +61,10 @@ class Prefs:
             return cls()
         if not isinstance(data, dict):
             return cls()
-        known = set(cls.__dataclass_fields__) - {"notes", "bases"}
+        known = set(cls.__dataclass_fields__) - {"notes", "bases", "retired"}
         prefs = cls(**{k: v for k, v in data.items() if k in known})
+        prefs.retired = [f"prefs.json: {k!r} was for {RETIRED_PREFS[k]}, which was removed; ignored"
+                         for k in sorted(RETIRED_PREFS) if k in data]
         old_mode = data.get("mode")
         if old_mode is not None and "cursor" not in data:  # written before cursor use became a setting
             if old_mode == "dry_run":
@@ -107,7 +112,7 @@ class Prefs:
 
     def save(self, home: Path) -> None:
         home.mkdir(parents=True, exist_ok=True)
-        data = {k: v for k, v in asdict(self).items() if k not in ("notes", "bases")}
+        data = {k: v for k, v in asdict(self).items() if k not in ("notes", "bases", "retired")}
         path = home / "prefs.json"
         try:  # keep keys another part of Wingman wrote that this version does not know
             old = json.loads(path.read_text()) if path.exists() else {}
@@ -127,8 +132,8 @@ def user_settings(config_path: Path | None = None):
 
     s = load_settings(config_path)
     prefs = Prefs.load(s.home)
-    notes = list(prefs.notes)
-    if notes:
+    notes = list(s.load_notes) + list(prefs.notes)
+    if prefs.notes:
         prefs.save(s.home)
     notes += apply_role_prefs(s, prefs)
     s.validate()

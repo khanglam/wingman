@@ -371,7 +371,7 @@ def chrome_rows(page: ChromePage, ex: MacExecutor, trials: int, foreground: bool
                                "; keyboard scrolling of a fully covered window waits until it is visible again"))))
     y0 = frame(page.el("deep"))[1]
     with Watch() as watch:
-        ok = ex.scroll_into_view(page.el("deep"))
+        ok = ex.backend.perform(page.el("deep"), "AXScrollToVisible")
         moved = wait_until(lambda: frame(page.el("deep"))[1] != y0 or None, 1.0)
     rows.append(watch.fill(Row("Chrome: AXScrollToVisible (element inside a scrolled div)",
                                "yes" if moved else "no" if not ok else "partly", notes=f"element y {y0} -> "

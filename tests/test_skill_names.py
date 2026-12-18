@@ -1,5 +1,5 @@
 """Saved routines get a short provisional name at once, then a proper name and description from the deliberate
-model, renamed in place without losing the request match, stats or history. Fakes only."""
+model, renamed in place without losing the request match or stats. Fakes only."""
 
 import json
 
@@ -78,10 +78,10 @@ def test_rename_keeps_everything_and_is_safe(tmp_path):
     store.save(Skill(name="old_name", kind="routine", request="count to three", code="def run(w):\n    w.done()\n",
                      memory={"best": 3}))
     store.record_run("old_name", True, 2.0)
-    store.rewrite("old_name", "def run(w):\n    w.done('v2')\n", "repaired")
+    store.rewrite("old_name", "def run(w):\n    w.done('v2')\n")
     renamed = store.rename("old_name", "count_to_three", "Counts to three")
     assert renamed.name == "count_to_three" and store.get("old_name") is None
-    assert (renamed.runs, renamed.memory, renamed.version, len(renamed.history)) == (1, {"best": 3}, 2, 1)
+    assert (renamed.runs, renamed.memory, renamed.version) == (1, {"best": 3}, 2)
     assert [p.name for p in (tmp_path / "skills").iterdir()] == ["count_to_three.json"]
     assert store.exact("count to three")[0].name == "count_to_three"
     store.save(Skill(name="taken", kind="macro", request="something else"))

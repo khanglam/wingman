@@ -32,7 +32,6 @@ NOTHING_DONE = ("the screen already showed a finished state before your program 
                 "Start a new round first (use the restart/reset/new game control on screen), then do the task.")
 DISABLE_AFTER = 3
 BACKFILL_CACHE = "skills-site-backfill.json"  # in the home: the run logs last read for sites, and what stayed unknown
-HISTORY_KEEP = 3
 _PARAM = re.compile(r"\{(\w+)\}")
 _WORD = re.compile(r"[a-z0-9]+")
 _STOPWORDS = {"a", "an", "the", "to", "in", "on", "of", "for", "and", "with", "my", "me", "it", "please", "then",
@@ -50,7 +49,6 @@ class Skill:
     code: str = ""                                # routine
     steps: list = field(default_factory=list)    # macro: {"action": {...}, "target": Locator dict or None}
     memory: dict = field(default_factory=dict)   # kept between runs (World.memory)
-    history: list = field(default_factory=list)  # routine: the last few replaced versions
     exact_only: bool = False  # a macro with specific values baked in: replayed only for the very request it came from
     # What must be on screen before it replays, recorded when it was learned (files from before have none):
     needs: list | None = None  # [{"text", "role"}] it looks for and that were on screen then; None = not recorded
@@ -335,10 +333,6 @@ class SkillStore:
                 skill.created = old.created
                 skill.runs, skill.successes, skill.total_seconds = old.runs, old.successes, old.total_seconds
                 skill.memory = skill.memory or old.memory
-                skill.history = list(old.history)
-                if old.kind == "routine" and old.code and old.code != skill.code:
-                    skill.history = (skill.history + [{"version": old.version, "code": old.code,
-                                                       "replaced": now, "why": "learned again"}])[-HISTORY_KEEP:]
                 break
             n += 1
             skill.name = f"{base}_{n}"
@@ -377,15 +371,12 @@ class SkillStore:
         return skill
 
     @_locked
-    def rewrite(self, name: str, code: str, note: str = "", needs: list | None = None) -> Skill | None:
-        """A repaired routine replaces the skill's code as a new version; the old code goes into its history (the
-        last HISTORY_KEEP versions). needs: what the new code looks for and was seen on screen (else it is read off
-        the code when it replays)."""
+    def rewrite(self, name: str, code: str, needs: list | None = None) -> Skill | None:
+        """A repaired routine replaces the skill's code as a new version. needs: what the new code looks for and was
+        seen on screen (else it is read off the code when it replays)."""
         skill = self.get(name)
         if skill is None:
             return None
-        skill.history = (skill.history + [{"version": skill.version, "code": skill.code, "replaced": time.time(),
-                                           "why": note}])[-HISTORY_KEEP:]
         skill.code = code
         skill.needs = needs
         skill.version += 1
@@ -525,6 +516,58 @@ class SkillStore:
     def for_prompt(self, request: str, app: str = "", limit: int = 6, here: tuple[str, bool] | None = None) -> list[str]:
         return [f"{s.signature()}: {s.description or s.request} [{s.kind}, {s.record()}]"
                 for s in self.candidates(request, app, limit, here)]
+
+
+def readable_step(step: dict) -> str:
+    """One macro step in plain words: 'Click button “Save”', 'Type “{title}” into text field “Title”'."""
+    a = step.get("action") or {}
+    t = step.get("target") or {}
+    on = f"{t.get('role', '').removeprefix('AX').lower() or 'element'} “{t.get('label', '')}”" if t else ""
+    kind = a.get("kind", "")
+    if kind in ("click", "double_click", "right_click"):
+        verb = {"click": "Click", "double_click": "Double-click", "right_click": "Right-click"}[kind]
+        return f"{verb} {on}" if on else f"{verb} at {a.get('x')}, {a.get('y')}"
+    if kind == "type":
+        return f"Type “{a.get('text', '')}”" + (f" into {on}" if on else "") + (" (added)" if a.get("append") else "")
+    if kind == "select":
+        return f"Choose “{a.get('text', '')}”" + (f" in {on}" if on else "")
+    if kind == "key":
+        return f"Press {a.get('keys', '')}"
+    if kind == "open_app":
+        return f"Open {a.get('app', '')}"
+    if kind == "open_url":
+        return f"Go to {a.get('url', '')}"
+    if kind == "scroll":
+        dy = int(a.get("dy") or 0)
+        return f"Scroll {'down' if dy < 0 else 'up'} {abs(dy)}"
+    if kind == "wait":
+        return f"Wait {a.get('seconds', 1)} s"
+    what = {k: v for k, v in a.items() if k not in ("kind", "risky")}
+    return f"{kind} {what}" + (f" on {on}" if on else "")
+
+
+def skill_text(skill: Skill) -> str:
+    """A saved skill as you can read it (`wingman memory show`, Settings ▸ Memory ▸ Show): what it does, where, how
+    it has gone, then its steps (a macro) or its program (a routine)."""
+    where = skill.site or skill.app or "any app"
+    lines = [f"{skill.signature()}: {skill.kind}, {where}, v{skill.version}, {skill.record()}"
+             + ("" if skill.enabled else ", disabled after failing")]
+    lines.append(f"learned from: {skill.request}")
+    if skill.description and skill.description != skill.request:
+        lines.append(f"does: {skill.description}")
+    if skill.exact_only:
+        lines.append("replays only for that exact request (its values are fixed)")
+    if skill.setup:
+        lines.append(f"first: {skill.setup}")
+    if skill.kind == "macro":
+        lines.append("steps:")
+        lines += [f"  {i}. {readable_step(step)}" for i, step in enumerate(skill.steps, start=1)]
+    else:
+        lines.append("program:")
+        lines += [f"  {line}" for line in skill.code.rstrip().splitlines()]
+    if skill.memory:
+        lines.append(f"remembers between runs: {skill.memory}")
+    return "\n".join(lines)
 
 
 def _original_case(request: str, args: dict) -> dict:

@@ -285,13 +285,13 @@ def test_tictactoe_opponents():
         };
         const tally = (d) => { const c = {X: 0, O: 0, draw: 0}; for (let s = 0; s < 200; s++) c[play(d, s)]++; return c; };
         console.log(JSON.stringify({
-          perfect: tally("perfect"), random: tally("random"),
+          perfect: tally("perfect"), medium: tally("medium"),
           win: T.chooseMove(["O","O","","X","X","","","",""], "medium", Bench.makeRng(1)),
           block: T.chooseMove(["X","X","","O","","","","",""], "medium", Bench.makeRng(1)),
           outcomes: [T.outcome(["X","X","X","","","","","",""]), T.outcome(["X","O","X","X","O","O","O","X","X"]),
                      T.outcome(Array(9).fill(""))],
         }));""")
-    assert r["perfect"]["X"] == 0 and r["random"]["X"] > 0
+    assert r["perfect"]["X"] == 0 and r["medium"]["X"] > 0
     assert (r["win"], r["block"]) == (2, 2)
     assert r["outcomes"] == ["X", "draw", None]
 

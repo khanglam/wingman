@@ -21,7 +21,7 @@ from typing import Callable
 
 from wingman import author, grounding
 from wingman.actions import Action
-from wingman.develop import blind, develop, loop_rate
+from wingman.develop import develop, loop_rate
 from wingman.lessons import TOLD, RunFacts, Step, explicit_lesson, scope_site, site_of
 from wingman.live.protocol import step_elements
 from wingman.live.timeline import plain
@@ -126,7 +126,6 @@ class Task:
     verdict: dict | None = None           # its latest verdict: complete, evidence, missing
     already_done: bool = False            # confirmed complete with nothing done in the task: not work, nothing learned
     answered: bool = False                # the request was a question, and it ended with the answer
-    repair_reason: str = ""               # why the saved routine being repaired failed (kept with the new version)
     target: str = ""                      # the app and window it worked in, as announced
     foreground_actions: int = 0           # actions that used your cursor or keyboard
     rejected: int = 0                     # completion claims rejected since the last escalation
@@ -135,7 +134,7 @@ class Task:
     unclean: str = ""                     # why its steps are not a clean demonstration to save as a macro
     triaged: bool = False
     triage_by: str = ""                   # "model" (the triage call) or "hints" (stepped with no call: no hint)
-    kinds: dict = field(default_factory=dict)  # request text -> its triage: steps, routine or answer
+    kinds: dict = field(default_factory=dict)  # request text -> its triage: steps, routine, answer or wait
     realtime: bool = False                # needs a routine: triaged "routine" (timed, or a program asked for), or
                                           # a saved routine replayed for its own request. Only these get routines
     extra_attempts: int = 0               # routine attempts granted after advice (real-time tasks)
@@ -440,10 +439,9 @@ class SkillDriver:
         name = to_name = None
         if task.candidate_for and task.candidate is not None and self._trusted(task, success) and self.skills:
             code, world, goal, routine_seconds = task.candidate
-            why = " ".join((task.repair_reason or "a failed run").split())[:160]
-            fixed = self.skills.rewrite(task.candidate_for, code, f"repaired: {why}", needs=seen_targets(code, world))
+            fixed = self.skills.rewrite(task.candidate_for, code, needs=seen_targets(code, world))
             if fixed is not None:
-                self.session.log(f"💾 repaired skill {fixed.name} (v{fixed.version}; the previous version is kept)")
+                self.session.log(f"💾 repaired skill {fixed.name} (v{fixed.version})")
                 task.skill_runs[fixed.name] = [True, routine_seconds]
             task.candidate = None
         if task.candidate is not None and self._trusted(task, success) and self.skills is not None and self._learning:
@@ -1051,6 +1049,10 @@ class SkillDriver:
             task.restated[task.requests[0]] = verdict.goal
             self.session.log(f"💭 taken as: {plain(verdict.goal, 140)}")
         task.kinds[task.goal] = kind = verdict.kind
+        if kind == "wait":  # until Wingman can wait for an event: one plain line, nothing done
+            task.method, task.learnable = "wait", False
+            self.session._end_task(f"💬 {author.WAIT_UNSUPPORTED}")
+            return kind
         task.realtime = kind == "routine"
         task.ready, task.setup = verdict.ready, verdict.setup
         if verdict.ongoing:
@@ -1083,7 +1085,8 @@ class SkillDriver:
             verdict = author.Triage("unknown", f"no triage: {e}")  # stepped as usual, with no verdict to go by
         else:
             self.session.detail(f"🧭 {verdict.kind}" + (f": {verdict.reason}" if verdict.reason else ""))
-            words = {"steps": "step by step", "routine": "a routine (timed)", "answer": "a question"}.get(verdict.kind, verdict.kind)
+            words = {"steps": "step by step", "routine": "a routine (timed)", "answer": "a question",
+                     "wait": "something to wait for"}.get(verdict.kind, verdict.kind)
             self.session.log(f"💭 {words}" + (f": {plain(verdict.reason, 120)}" if verdict.reason else ""))
         self.session.record_event({"event": "triage", "request": request, "kind": verdict.kind,
                                    "thinking": thinking_of(self.triager),
@@ -1212,7 +1215,6 @@ class SkillDriver:
         facts = "\n\n".join(f for f in (grounding.check(skill.code, world.seen_labels, world.seen_values).report(),
                                          world.pixel_report()) if f)
         evidence = {"problem": result.reason, "trace": list(world.trace), "notes": list(world.notes), "facts": facts}
-        task.repair_reason = result.reason
         goal = skill.description or skill.request or task.goal
         if self.verifier is not None and result.ended != "did nothing":  # a stale screen would only confirm it
             verdict = self.verify(f"the skill {skill.name} ran, though it reported: {result.reason}")
@@ -1277,10 +1279,9 @@ class SkillDriver:
             return
         if same_program(code, skill.code):
             return
-        fixed = self.skills.rewrite(skill.name, code, f"repaired in the background after: {evidence['problem']}")
+        fixed = self.skills.rewrite(skill.name, code)
         if fixed is not None:
-            self.session.log(f"💾 repaired skill {fixed.name} in the background (v{fixed.version}, not yet run; "
-                             "the previous version is kept)")
+            self.session.log(f"💾 repaired skill {fixed.name} in the background (v{fixed.version}, not yet run)")
 
     # ------------------------------------------------------------------ routines
 

@@ -14,7 +14,7 @@ from wingman.lessons import LESSON, NOTE, Lesson, LessonStore, scope_site, windo
 from wingman.live import ongoing as og
 from wingman.live.keepawake import KeepAwake
 from wingman.live.protocol import CANVAS_HINT, LiveContext
-from wingman.notebook import BM25Ranker, Notebook, notebook_for, sticky, terms
+from wingman.notebook import BM25Ranker, Notebook, sticky, terms
 from wingman.perception import Element, Observation
 from wingman.tracking import TrackerSpec, Tracking, parse_number, read_elements
 

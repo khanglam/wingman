@@ -563,6 +563,14 @@ def forget_lesson(home: Path, lesson_id: str) -> bool:
     return LessonStore(home).forget(lesson_id) is not None
 
 
+def skill_words(home: Path, name: str) -> str:
+    """Settings ▸ Memory ▸ Show: the skill's steps or program in plain words (skills.skill_text)."""
+    from wingman.skills import SkillStore, skill_text  # noqa: PLC0415
+
+    skill = SkillStore(home).get(name)
+    return skill_text(skill) if skill is not None else f"There is no skill named “{name}” any more."
+
+
 def forget_skill(home: Path, name: str) -> bool:
     from wingman.skills import SkillStore  # noqa: PLC0415
 

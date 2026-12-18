@@ -46,16 +46,21 @@ def build_parser() -> argparse.ArgumentParser:
     bench.add_argument("--timeout-scale", type=float, default=1.0, help="multiply each task's time limit")
     bench.add_argument("--table", action="store_true", help="print the results table and exit")
     bench.add_argument("--compare", nargs=2, metavar=("LABEL_A", "LABEL_B"), help="compare two labels and exit")
+    bench.add_argument("--passes", nargs="?", const="", metavar="RUN", type=str,
+                       help="print where each pass of a run went (read, first token, first action, model, actions, "
+                            "settle; tokens in and out) and exit; RUN: a run folder or its run.jsonl (default: the "
+                            "newest under ~/.wingman/runs)")
     bench.add_argument("--results", type=Path, help="results file (default ~/.wingman/bench/results.jsonl)")
     bench.add_argument("--keep", type=Path, help="folder for each run's log, run log and routine attempts "
                                                  "(default: ~/.wingman/bench/runs/<date-time>/, kept with --fresh too)")
     bench.add_argument("--config", type=Path)
     mem = sub.add_parser("memory", help="what it remembers, per app and site: lessons and notes (with ids), saved "
                                         "skills, input methods, strategy pages, an unfinished long task. "
-                                        "`memory forget ID`, `memory forget --place APP [SITE]`, `memory remove SKILL`")
+                                        "`memory show SKILL`, `memory forget ID`, `memory forget --place APP [SITE]`, "
+                                        "`memory remove SKILL`")
     mem.add_argument("op", nargs="?", choices=["show", "forget", "remove"], default="show")
-    mem.add_argument("what", nargs="*", help="forget: a lesson or note id (or its start), or with --place an app and "
-                                             "optionally its site; remove: a skill name")
+    mem.add_argument("what", nargs="*", help="show / remove: a skill name; forget: a lesson or note id (or its "
+                                             "start), or with --place an app and optionally its site")
     mem.add_argument("--place", action="store_true", help="forget everything about one app (and site)")
     mem.add_argument("--all", action="store_true", help="also show retired lessons and unverified ones it is not shown")
     mem.add_argument("--config", type=Path)
@@ -101,14 +106,30 @@ def _engine(s: Settings, args):
                          executor=DryRunExecutor(print) if args.dry_run else None, speak=args.say)
 
 
+RESUME_HOURS = 12.0  # `wingman run resume`: a long task carried on in a terminal stops after this long at most
+
+
 def cmd_run(args) -> int:
-    """One request; the exit code says whether it was done (confirmed from the screen when a verifier is set)."""
+    """One request; the exit code says whether it was done (confirmed from the screen when a verifier is set).
+    `wingman run resume` carries on with an unfinished long task (at most RESUME_HOURS)."""
+    from wingman.live import instant
     from wingman.live.console import Console, read_lines
+    from wingman.live.ongoing import load_state
 
     s = _settings(args)
+    request = " ".join(args.goal)
+    resuming = instant.normalize(request).lower() == "resume"
+    saved = load_state(s.home)
+    if resuming and saved is None:
+        print("wingman: no unfinished long task to resume", file=sys.stderr)
+        return 1
+    if saved is not None and not resuming:
+        print(f"wingman: an unfinished long task is saved ({saved.get('goal')}); `wingman run resume` carries on "
+              "with it")
     agent = _engine(s, args)
     try:
-        result = Console(agent, read_lines(lambda: input())).run_one(" ".join(args.goal))
+        console = Console(agent, read_lines(lambda: input()), **({"timeout": RESUME_HOURS * 3600} if resuming else {}))
+        result = console.run_one(request)
     except KeyboardInterrupt:
         agent.session.stop_task()
         return 130
@@ -156,10 +177,20 @@ def models_report(s: Settings, reachable=None) -> str:
 
 
 def cmd_memory(args) -> int:
-    """One view of what it remembers; `forget` a lesson or note, or a whole place; `remove` a saved skill."""
+    """One view of what it remembers; `show` a saved skill's steps or program; `forget` a lesson or note, or a whole
+    place; `remove` a saved skill."""
     from wingman.lessons import LessonStore
 
     home = load_settings(args.config).home
+    if args.op == "show" and args.what:
+        from wingman.skills import SkillStore, skill_text
+
+        skill = SkillStore(home).get(" ".join(args.what))
+        if skill is None:
+            print(f"wingman: no skill named {' '.join(args.what)!r} (see: wingman memory)", file=sys.stderr)
+            return 1
+        print(skill_text(skill))
+        return 0
     if args.op == "remove":
         from wingman.skills import SkillStore
 
@@ -210,6 +241,8 @@ def memory_report(home: Path, include_all: bool = False) -> str:
     lines = ["saved skills"] + [f"  {k.name:<28} {k.kind:<8} {k.app or 'any app':<16} {k.record()}"
                                 + ("" if k.enabled else "  DISABLED")
                                 + ("  (this exact request only)" if k.exact_only else "") for k in skills]
+    if skills:
+        lines.append("  (`wingman memory show NAME` prints a skill's steps or program)")
     parts.append("\n".join(lines) if skills else
                  "saved skills: none yet (learned in `wingman live` from tasks that worked)")
     caps = CapabilityStore(home).apps()
@@ -238,6 +271,9 @@ def cmd_bench(args, make_agent=None, suite=None, log=print) -> int:
     # The config file alone, on purpose: a benchmark measures the configured models (and --model / --deliberate /
     # --coder), not whatever is chosen in Settings at the time, so results stay comparable between runs.
     s = load_settings(args.config)
+    if getattr(args, "passes", None) is not None:
+        print(pass_report(Path(args.passes) if args.passes else newest_run(s.home / "runs")))
+        return 0
     results_path = args.results or s.home / "bench" / "results.jsonl"
     if args.table or args.compare:
         results = load_results(results_path)
@@ -288,6 +324,53 @@ def cmd_bench(args, make_agent=None, suite=None, log=print) -> int:
     print(render_table(results))
     print(f"runs kept in {keep_root}")
     return 0
+
+
+def newest_run(runs: Path) -> Path:
+    folders = sorted((p for p in runs.iterdir() if (p / "run.jsonl").is_file()), key=lambda p: p.name) \
+        if runs.is_dir() else []
+    if not folders:
+        raise FileNotFoundError(f"no run logs in {runs}")
+    return folders[-1]
+
+
+PASS_COLUMNS = (("read", "read_s"), ("1st token", "first_token_s"), ("1st action", "first_action_s"),
+                ("model", "model_s"), ("actions", "actions_s"), ("settle", "settle_s"), ("total", "total_s"))
+
+
+def pass_report(run: Path) -> str:
+    """Per pass of a run (its run.jsonl): where the seconds went and the tokens in and out, then the medians."""
+    import json
+    import statistics
+
+    path = run / "run.jsonl" if run.is_dir() else run
+    rows = []
+    for line in path.read_text(encoding="utf-8").splitlines():
+        if '"event": "pass"' not in line:
+            continue
+        try:
+            record = json.loads(line)
+        except ValueError:
+            continue
+        if record.get("event") == "pass":
+            rows.append(record)
+    head = "pass  " + "  ".join(f"{name:>10}" for name, _ in PASS_COLUMNS) + "   tokens in/out  actions"
+    out = [str(path), head]
+    for r in rows:
+        t = r.get("timing") or {}
+        cells = "  ".join(f"{t[key]:>10.2f}" if isinstance(t.get(key), (int, float)) else f"{'-':>10}"
+                          for _, key in PASS_COLUMNS)
+        tokens = f"{r.get('input_tokens') or '-':>6}/{r.get('output_tokens') or '-':<6}"
+        out.append(f"{t.get('pass', '?'):>4}  {cells}   {tokens}  {r.get('executed', 0)}")
+    if not rows:
+        out.append("(no passes in this run)")
+    else:
+        med = []
+        for _, key in PASS_COLUMNS:
+            vals = [r["timing"][key] for r in rows if isinstance((r.get("timing") or {}).get(key), (int, float))]
+            med.append(f"{statistics.median(vals):>10.2f}" if vals else f"{'-':>10}")
+        out.append(f"{'med':>4}  " + "  ".join(med))
+    return "\n".join(out)
 
 
 def _bench_runs(task_ids: list[str], repeats: int, first_seed: int = 1) -> dict[str, tuple[str, int]]:

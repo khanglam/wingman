@@ -1,5 +1,5 @@
 """Lessons: grounded in the run (A), scoped to app and site (B), merged, confirmed and retired (C), shown by
-`wingman lessons` (D), and taken from what you say while it works (told by you)."""
+`wingman memory` (D), and taken from what you say while it works (told by you)."""
 
 from __future__ import annotations
 

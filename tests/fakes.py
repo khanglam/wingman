@@ -3,7 +3,6 @@ to them, and a reference tic-tac-toe routine. The clock and the tic-tac-toe game
 
 from __future__ import annotations
 
-import re
 
 from dataclasses import dataclass, field
 

@@ -1,7 +1,7 @@
 <!doctype html>
 <!--
 Tic-tac-toe benchmark page. You are X and move first; O replies after `delay` ms.
-Params: run, task, seed, difficulty = random | medium | perfect (default medium), delay (ms, default 300).
+Params: run, task, seed, difficulty = medium | perfect (default medium), delay (ms, default 300).
 Reports: ready {difficulty, delay_ms}, move {game, by, cell}, invalid {game, cell, reason}, game_over {game, result,
 moves}, new_game {game}. Squares are buttons whose text is "", "X" or "O"; cells are numbered 0-8 row by row.
 -->
@@ -22,7 +22,7 @@ moves}, new_game {game}. Squares are buttons whose text is "", "X" or "O"; cells
 <script>
 (function () {
   "use strict";
-  const difficulty = ["random", "medium", "perfect"].includes(Bench.str("difficulty")) ? Bench.str("difficulty") : "medium";
+  const difficulty = ["medium", "perfect"].includes(Bench.str("difficulty")) ? Bench.str("difficulty") : "medium";
   const delay = Bench.num("delay", 300);
   const rng = Bench.rng;
   const boardEl = document.getElementById("board");

@@ -1,7 +1,7 @@
 """Fixes from a real `wingman run` of the catch request: no stepping through a real-time task, repairs that see a game still running, misuse of the routine API explained, a run log for
 every run, and the step prompt's line about keys and canvases. Fakes only."""
 
-from fakes import FakeApp, FakeModel, FakeScreen, ScriptedBrain, live_session, run_until_idle
+from fakes import FakeApp, FakeModel, live_session, run_until_idle
 from wingman import author
 
 FAIL = [{"action": "done", "summary": "could not", "success": False}]

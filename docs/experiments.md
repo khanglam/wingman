@@ -2077,8 +2077,9 @@ tasks and the coder probes; the audio-hearing brain (`mlx-omni`, Qwen3-Omni) wit
 and short-utterance Whisper split; the `qwen3-vl-fast` profile; dead settings (kept loadable through
 `config.RETIRED`); unused code. The CLI is `live`, `run`, `doctor` (`--models`), `bench` and `memory` (one view, plus
 `forget` and `remove`); a long task is offered when `live` starts and never resumes by itself. `sims.py` is now a test
-fixture (`tests/sims.py`). Source: 29,761 -> 25,966 lines (`find src -name '*.py' | xargs cat | wc -l`, from Phase
-0b). Tests: 1,302 in 77 s -> 1,193 in 68 s.
+fixture (`tests/sims.py`). Source: 29,834 -> 26,038 lines (`find src -name '*.py' | xargs cat | wc -l`, counted on
+the branch rebased onto Phase 0c). Tests: 1,393 -> 1,284. The two latency scripts are `scripts/e2e_first_action.py`
+and `scripts/speech_first_action.py`.
 
 **Speech before deleting the audio path** (real Whisper large-v3-turbo through `live/ears.py`, real Qwen4, the real
 `LiveSession`, a fake app, speech synthesised with `say`): transcribing 1.0-3.8 s of speech takes 0.23-0.24 s warm
@@ -2090,3 +2091,26 @@ profile used the audio path, so for every shipped brain the speech path is the s
 **Request -> first action** (`e2e_first_action.py`, second runs, Phase 0b / after): Calculator 1.60 / 1.61 s, form
 1.39 / 1.40 s, Wikipedia 1.56 / 1.55 s, instant requests 0 / 0 s. The step prompt is byte-for-byte the same as before
 for every brain (checked against the old `live_system_prompt` and `LiveContext.render`).
+
+## 2026-12-17 (night, later still): Phase 1 follow-up: "wait" is the triage model's call, not the wording's
+
+The no-model "tell me when ..." check refused ordinary requests ("tell me when my next meeting is", "remind me to
+buy milk tomorrow", "notify me in Slack settings"). It is gone. Such wording now only brings in the triage call
+(a new hint, "something to wait for"), and the reply's new kind "wait" (a request to be told, or to act, once
+something that has not happened yet happens) is answered with the one plain line. The triage reply example now
+shows only "kind" and "reason"; "ready", "setup", "ongoing" and "minutes" are given only when they apply. The
+routine line names whack-a-mole: with the shorter example the model called it turn-based.
+
+Triage on Qwen4 (local Ollama, no screen, `TASK:` only), the same code path as a session, before (Phase 1) / after:
+the 15 standing cases 14/15 / 15/15 (the miss before was "Tell me when the download finishes", which had no kind to
+go to); the 8 swallowed wordings as negatives (must not be "wait") 8/8 / 8/8; 4 real wait requests ("tell me when
+the download finishes", "let me know when Sam replies", "notify me when the build turns green", "when a new email
+from my boss arrives, open it") 0/4 / 4/4. Two earlier wordings of the prompt were 14/15 and 7/8 (whack-a-mole as
+steps; "let me know when the store opens" as wait) until scheduled and usual times were named as "answer".
+
+Latency, back to back under the shared model lock, Phase 1 / after. Request -> first action
+(`scripts/e2e_first_action.py`, second runs): Calculator 1.97 / 2.11 s, form 2.06 / 2.07 s, Wikipedia 2.26 / 2.25 s,
+instant 0 / 0 s (all about 0.4 s slower than the earlier Phase 1 numbers for both, the Mac being busier). Speech end
+-> first action (`scripts/speech_first_action.py`, alternating): one round 1.96 / 2.09 s, 1.91 / 1.90 s and 0.25 /
+0.25 s; the next round, with the GPU busy (Whisper 0.31 s instead of 0.23 s), 3.63 / 3.53 s, 3.45 / 3.31 s and
+0.31 / 0.33 s. No change from this follow-up on either path: none of these requests hints at triage.

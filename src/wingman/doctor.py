@@ -13,8 +13,6 @@ import tomllib
 from dataclasses import asdict, dataclass
 from pathlib import Path
 
-from wingman.config import RETIRED
-
 PRIVACY = "System Settings → Privacy & Security → {} → enable your terminal app, then restart it"
 OLLAMA_REPORTED_MIN = "0.40.21"  # the version qwen4 was run on here; reported as needed, not established
 
@@ -178,19 +176,20 @@ def run_checks(settings, config_path: Path, probes: Probes | None = None) -> lis
     # --- config
     if config_path.exists():
         try:
-            keys = set(tomllib.loads(config_path.read_text()))
+            tomllib.loads(config_path.read_text())
         except (OSError, tomllib.TOMLDecodeError) as e:
             add(Check("Config", False, f"{config_path} does not parse: {e}", "fix the file, or move it away", "config"))
-            keys = set()
         else:
             add(Check("Config", True, f"{config_path}", "", "config"))
-        stale = sorted(keys & RETIRED)
-        if stale:
-            add(Check("Config", None, f"{', '.join(stale)} no longer do anything (their features were removed)",
-                      "remove them from the file", "config"))
     else:
         add(Check("Config", None, f"{config_path} does not exist: built-in defaults are used",
                   "copy config.example.toml there to change a setting", "config"))
+    for note in getattr(settings, "load_notes", []):  # retired settings and profiles, a role naming a gone model
+        add(Check("Config", None, note, "remove it from the file (the default is used meanwhile)", "config"))
+    from wingman.prefs import Prefs  # noqa: PLC0415
+
+    for note in Prefs.load(Path(settings.home)).retired:
+        add(Check("Prefs", None, note, "nothing to do: the key is left in the file and does nothing", "config"))
     return checks
 
 

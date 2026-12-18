@@ -243,3 +243,24 @@ def test_no_screen_frames_says_why_and_blames_the_permission_only_when_it_is_off
     assert s.waits == [10, 10]
     msg = first_frame_problem(Screen([]), timeout=10, permitted=lambda: False)
     assert msg.startswith("no screen frames after 20s: the capture call returned nothing in time (Screen Recording is off")
+
+
+def test_bench_passes_prints_where_each_pass_went(tmp_path, capsys):
+    import json
+
+    from wingman.cli import main
+
+    run = tmp_path / "runs" / "20261217-120000-open-notes"
+    run.mkdir(parents=True)
+    timing = {"pass": 1, "read_s": 0.07, "first_token_s": 0.9, "first_action_s": 1.4, "model_s": 1.3,
+              "actions_s": 0.05, "settle_s": 0.4, "total_s": 1.9}
+    lines = [{"event": "task_start", "request": "open notes"},
+             {"event": "pass", "input_tokens": 1500, "output_tokens": 60, "executed": 1, "timing": timing},
+             {"event": "pass", "executed": 0, "timing": {**timing, "pass": 2, "first_action_s": None}}]
+    (run / "run.jsonl").write_text("\n".join(json.dumps(r) for r in lines))
+    (tmp_path / "c.toml").write_text(f'home = "{tmp_path}"\n')
+    assert main(["bench", "--passes", "--config", str(tmp_path / "c.toml")]) == 0  # the newest run
+    out = capsys.readouterr().out.splitlines()
+    assert out[0].endswith("run.jsonl") and "1st action" in out[1]
+    assert out[2].split()[:4] == ["1", "0.07", "0.90", "1.40"] and "1500/60" in out[2]
+    assert out[3].split()[3] == "-" and out[4].startswith(" med")

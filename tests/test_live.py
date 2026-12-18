@@ -1,10 +1,8 @@
 """Live mode: streaming parser, voice segmenter, screen change signal, and the session loop with a scripted brain."""
 
 import json
-import threading
 
 import numpy as np
-import pytest
 from PIL import Image
 
 from wingman.actions import Action
@@ -238,6 +236,14 @@ def test_without_ears_it_says_so_and_typing_still_works():
     sess.submit_text("do it")
     run_until_idle(sess)
     assert "NEW FROM THE USER: do it" in brain.calls[0]["prompt"]
+
+
+def test_resume_with_nothing_saved_says_so_and_asks_no_model(tmp_path):
+    sess, brain, ex, logs = session([[{"action": "done", "summary": "x"}]])
+    sess.s.home = tmp_path
+    sess.submit_text("Resume.")
+    run_until_idle(sess)
+    assert brain.calls == [] and "   (no unfinished long task to resume)" in logs and not sess.task_active
 
 
 def test_stop_said_aloud_ends_the_task_through_speech_to_text():

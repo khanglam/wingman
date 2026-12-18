@@ -3,7 +3,7 @@
 import json
 from argparse import Namespace
 
-from wingman.config import ModelProfile, Settings
+from wingman.config import ModelProfile, Settings, load_settings
 from wingman.doctor import as_json, report, run_checks, verdict
 from wingman.skills import Skill, SkillStore
 
@@ -113,11 +113,12 @@ def test_home_counts_disabled_skills_and_stale_config(tmp_path):
         store.record_run("broken", False, 1.0)
     config = tmp_path / "config.toml"
     config.write_text('speed = "fast"\nmax_steps = 10\nconfirm = "risky"\n')
+    s.load_notes = load_settings(config).load_notes
     checks = run_checks(s, config, FakeProbes())
     assert "2 skills, 0 lessons, 0 capability records" in by_name(checks, "Home")[0].detail
     assert by_name(checks, "Skills")[0].detail == "disabled after failing: broken"
     notes = [c for c in by_name(checks, "Config") if c.ok is None]
-    assert notes and notes[0].detail.startswith("max_steps, speed no longer do anything")
+    assert notes and notes[0].detail.startswith("max_steps, speed in ") and "no longer do anything" in notes[0].detail
     assert verdict(checks) == "ready"  # notes, not errors
     config.write_text("speed = \n")
     assert by_name(run_checks(s, config, FakeProbes()), "Config")[0].ok is False
@@ -136,3 +137,29 @@ def test_cli_prints_json_and_exits_with_the_verdict(tmp_path, capsys):
     assert cmd_doctor(Namespace(config=config, json=False), probes=FakeProbes(accessibility=False)) == 1
     assert capsys.readouterr().out.strip().endswith("1 thing to fix")
     assert as_json([])["ready"] is True
+
+
+def test_doctor_reports_retired_data_falls_back_and_never_exits(tmp_path, capsys):
+    """His real prefs.json has show_transcript and ui; an old config may name a removed profile or provider."""
+    import json
+
+    from argparse import Namespace
+
+    from wingman.cli import cmd_doctor
+
+    home = tmp_path / "home"
+    home.mkdir()
+    (home / "prefs.json").write_text(json.dumps({"show_transcript": True, "ui": None, "cursor": "fallback"}))
+    config = tmp_path / "config.toml"
+    config.write_text(f'home = "{home}"\nlive_model = "qwen3-vl-fast"\ndeliberate_model = "omni"\n'
+                      '[models.omni]\nprovider = "mlx-omni"\nmodel = "mlx-community/Qwen3-Omni"\n')
+    code = cmd_doctor(Namespace(config=config, json=True, models=False), probes=FakeProbes())
+    out = json.loads(capsys.readouterr().out)
+    details = [c["detail"] for c in out["checks"] if c["ok"] is None and c["name"] in ("Config", "Prefs")]
+    assert any("'omni'" in d and "'mlx-omni'" in d and "left out" in d for d in details)
+    assert any(d.startswith("live_model = 'qwen3-vl-fast'") and "using 'qwen4'" in d for d in details)
+    assert any(d.startswith("deliberate_model = 'omni'") and "using 'qwen4-think'" in d for d in details)
+    assert any("'show_transcript'" in d for d in details) and any("'ui'" in d for d in details)
+    assert code in (0, 1)  # judged on the checks, never a crash on the old data
+    s = load_settings(config)
+    assert (s.live_model, s.deliberate_model) == ("qwen4", "qwen4-think") and "omni" not in s.models

@@ -1,8 +1,7 @@
 /* Tic-tac-toe rules and the opponent (O). Pure: no DOM, loads under node for tests.
 
-A board is an array of 9 strings, "" / "X" / "O", row by row. Difficulties: "random" picks any empty square;
-"medium" wins if it can, else blocks X, else plays randomly; "perfect" plays a minimax-optimal move (ties broken
-by the seeded rng), so it never loses.
+A board is an array of 9 strings, "" / "X" / "O", row by row. Difficulties: "medium" wins if it can, else blocks X,
+else plays randomly; "perfect" plays a minimax-optimal move (ties broken by the seeded rng), so it never loses.
 */
 (function (root) {
   "use strict";
@@ -59,12 +58,10 @@ by the seeded rng), so it never loses.
     const open = empties(board);
     if (!open.length) return -1;
     if (difficulty === "perfect") return rng.pick(bestMoves(board));
-    if (difficulty === "medium") {
-      const win = completingMove(board, "O");
-      if (win >= 0) return win;
-      const block = completingMove(board, "X");
-      if (block >= 0) return block;
-    }
+    const win = completingMove(board, "O");
+    if (win >= 0) return win;
+    const block = completingMove(board, "X");
+    if (block >= 0) return block;
     return rng.pick(open);
   }
 

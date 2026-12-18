@@ -1,7 +1,12 @@
-"""Spoken replies, and the one plain line a "tell me when ..." request gets (watching is not supported)."""
+"""Spoken replies, and the one plain line a request to wait for something later gets (not supported yet): only when the
+triage model says it is one, never from the wording alone."""
+
+import json
+
+import pytest
 
 from fakes import FakeApp, FakeModel, live_session, run_until_idle
-from wingman.live.instant import WATCH_UNSUPPORTED, asks_to_watch
+from wingman import author
 from wingman.live.speech import Speaker, speakable
 
 
@@ -12,24 +17,43 @@ def counter_app():
     return app
 
 
-# ---------------------------------------------------------------- "tell me when ..."
+def triage_says(kind):
+    def reply(system, text):
+        if system == author.TRIAGE_SYSTEM:
+            return json.dumps({"kind": kind, "reason": "fake"})
+        if system == author.VERIFY_SYSTEM:
+            return '{"complete": true, "evidence": "done", "missing": ""}'
+        return '{"lessons": []}'
+    return FakeModel(reply)
 
 
-def test_a_tell_me_when_request_gets_one_plain_line_and_no_model_call(tmp_path):
-    sess, brain, logs = live_session(tmp_path, [], counter_app(), coder=FakeModel([]))
+# ---------------------------------------------------------------- waiting for something later
+
+
+def test_a_request_triage_calls_wait_gets_one_plain_line_and_no_step(tmp_path):
+    triage = triage_says("wait")
+    sess, brain, logs = live_session(tmp_path, [], counter_app(), deliberate=triage, coder=FakeModel([]))
     sess.submit_text("Tell me when it says Count 3")
     run_until_idle(sess)
-    assert brain.calls == [] and not sess.task_active and f"💬 {WATCH_UNSUPPORTED}" in logs
+    assert [s for s, _ in triage.prompts] == [author.TRIAGE_SYSTEM]  # the wording only asked for the triage call
+    assert brain.calls == [] and not sess.task_active and f"💬 {author.WAIT_UNSUPPORTED}" in logs
 
 
-def test_only_requests_that_ask_to_be_told_later_are_refused():
-    for text in ("tell me when the download finishes", "Please let me know when the build is green.",
-                 "notify me when a new email arrives", "when the build is green, open the report",
-                 "keep an eye on the price", "whenever a new message arrives, reply ok"):
-        assert asks_to_watch(text), text
-    for text in ("watch me", "fill in the form and let me know if anything fails", "when you are done, close it",
-                 "open Notes", "tell me what this error says"):
-        assert not asks_to_watch(text), text
+# Each of these was refused by the old no-model wording check; each is something to do now, or a question.
+SWALLOWED = ["tell me when my next meeting is", "let me know when the store opens", "remind me to buy milk tomorrow",
+             "Watch out for the popup and close it", "whenever you are ready open Notes", "monitor brightness to 50%",
+             "ping me on Teams", "notify me in Slack settings"]
+
+
+@pytest.mark.parametrize("text", SWALLOWED)
+def test_wording_alone_never_refuses_a_request(tmp_path, text):
+    triage = triage_says("steps")
+    sess, brain, logs = live_session(tmp_path, [[{"action": "done", "summary": "ok"}]], counter_app(),
+                                     deliberate=triage, coder=FakeModel([]))
+    sess.submit_text(text)
+    run_until_idle(sess)
+    assert author.triage_hint(text) == "something to wait for"  # a gate for the triage call, not a decision
+    assert len(brain.calls) == 1 and not any(author.WAIT_UNSUPPORTED in l for l in logs)
 
 
 # ---------------------------------------------------------------- spoken replies

@@ -322,9 +322,6 @@ class LiveSession:
             self._want_full = False
             self.cancel.clear()  # set by the input that asked for this pass; anything newer is still queued
             text, self._instant_text = self._instant_text, None
-            if text and instant.asks_to_watch(text):
-                self._end_task(f"💬 {instant.WATCH_UNSUPPORTED}")
-                return
             if text and self._try_instant(text):  # needs no model: done, or refused, with no call at all
                 return
             if self.skills.fast is not None:
@@ -344,6 +341,8 @@ class LiveSession:
                 elif not self.task_active:
                     return  # it is not on screen and cannot be set up: stopped, nothing run or written
                 # else the setup runs through the passes below
+            if not self.task_active:
+                return  # triage ended it (a request to wait for something later)
             self._pass()
 
     def _take_events(self, timeout: float) -> None:
@@ -836,6 +835,10 @@ class LiveSession:
                 self.log(f"⌨️  {text}")
                 self.resume_saved(saved)
                 return True
+            if instant.normalize(text).lower() == "resume":  # the word itself, with nothing saved: not a request
+                self.log(f"⌨️  {text}")
+                self.log("   (no unfinished long task to resume)")
+                return True
         if not what or (what == "resume" and not self.task_active):
             return False
         self.log(f"⌨️  {text}")
@@ -1196,7 +1199,10 @@ class LiveSession:
         """The brain asked for a routine on a task that was stepped with no triage call: triage decides now, as it
         would have at the start. "routine" goes the same way as then (a setup first when what it acts on is not on
         screen); anything else is told to carry on step by step, as after a "steps" triage at the start."""
-        if self.skills.triage(why="the brain asked for a routine") != "routine":
+        kind = self.skills.triage(why="the brain asked for a routine")
+        if not self.task_active:
+            return 0  # triage ended it: a request to wait for something later
+        if kind != "routine":
             return self.skills.escalate(item.goal)  # refused: not a task that needs a routine
         if self.skills.ready_for_routine():
             return self.skills.after_ready()
@@ -1942,7 +1948,7 @@ APP_ALIASES = {"chrome": "Google Chrome"}
 
 
 def _quoted_title(request: str) -> str:
-    """The window or page title a request quotes ("the Chrome window titled \"Wingman bench: Catch\""), or ""."""
+    """The window or page title a request quotes ("the Chrome window titled \"Wingman bench: Reaction\""), or ""."""
     m = TITLED.search(request)
     return (m.group(1) or m.group(2)).strip() if m else ""
 

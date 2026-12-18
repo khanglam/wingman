@@ -173,22 +173,29 @@ losing, or repeating the same thing with no result, is not getting closer. Reply
 else: {"progressing": true, "why": "one short reason"}"""
 
 TRIAGE_SYSTEM = """Classify a computer task. You get the task and, when known, the window it starts in.
-Reply with one JSON object: {"kind": "steps", "reason": "...", "ready": true, "setup": ""}
+Reply with one JSON object, e.g. {"kind": "steps", "reason": "..."}, adding the other keys below only when they apply.
 "kind":
 "steps": the default. Look at the screen, act, look again: forms, pages, messages, settings, turn-based games
 (tic-tac-toe, chess, even "until you win"), and repeating something over a list.
 "routine": rare. Only when the screen must be answered within a second or two, faster than looking allows (a
-reaction test, an arcade game, anything timed), or the user asks for a script or automation in so many words.
+reaction test, whack-a-mole or another arcade game, anything timed), or the user asks for a script or automation in
+so many words.
 "answer": the user only asks to be told something, about what is on screen or otherwise ("what does this error
-say?", "how many unread messages are there?"); nothing is to be done.
-"ready" (for "routine"): true only if WINDOW NOW already shows the thing the routine acts on (the game, the test,
-the list); false if it shows something else.
+say?", "how many unread messages are there?", "when is my next meeting?"); nothing is to be done.
+"wait": the user asks to be told, or to have something done, once something that has not happened yet happens
+later ("tell me when the download finishes", "when Sam replies, open it"). Asking when something is scheduled or
+usually happens (a meeting, opening hours) is "answer"; something to do now ("remind me ...", "notify me in Slack
+settings") is never "wait".
+"ready": false (for "routine") only if WINDOW NOW shows something other than the thing the routine acts on (the
+game, the test, the list).
 "setup": when not ready, one short goal that gets that thing on screen, ready to use, without touching what is
-open now: in a browser, in a new tab (e.g. "open an online typing test in a new browser tab"). "" when ready.
+open now: in a browser, in a new tab (e.g. "open an online typing test in a new browser tab").
 "ongoing": true only when the task has no finish line: it goes on until the user stops it, or for a stretch of time
 ("grind until I stop you", "farm gold for 30 minutes", "keep doing this and get better at it"); false when it ends
-once something is done or reached ("win one game", "fill in the form", "until you score under 200 ms"). "minutes": the time limit the user gave, else 0."""
-TRIAGE_KINDS = ("steps", "routine", "answer")
+once something is done or reached ("win one game", "fill in the form", "until you score under 200 ms"); with it,
+"minutes": the time limit the user gave, if any."""
+TRIAGE_KINDS = ("steps", "routine", "answer", "wait")
+WAIT_UNSUPPORTED = "Telling you when something happens later isn't supported yet."
 TRIAGE_SCREEN = "WINDOW NOW"
 TRIAGE_PREVIOUS = ("PREVIOUS REQUEST (asked before this task): {previous}\n"
                    'Also give "goal": the task restated so it stands alone; if it refers to the previous request '
@@ -215,6 +222,13 @@ TRIAGE_HINTS = (
         r"\b(?:forever|indefinitely|endlessly|non-?stop|all (?:day|night|evening)|as long as you can)\b|"
         r"\b(?:grind\w*|farm(?:ing)?|level(?:ling|ing)? up)\b|\bwork out the best\b|\bimprove\b",
         re.IGNORECASE)),
+    # Wording that may ask to wait for something later. Only a gate: "remind me to buy milk" and "notify me in Slack
+    # settings" are tasks, and the triage call (kind "wait") decides.
+    ("something to wait for", re.compile(
+        r"\b(?:tell|let) me (?:know|when|once|if)\b|\b(?:notify|alert|remind|ping) me\b|\bwhenever\b|"
+        r"\bkeep an eye\b|\bwatch (?:for|out)\b|\bmonitor\b|\bwhen(?:ever)? (?:a|an|the|it|my|new)\b.*"
+        r"\b(?:arrives?|finish(?:es|ed)?|completes?|done|changes?|appears?|turns?|goes|comes?|replies|"
+        r"is (?:green|red|ready|back))\b", re.IGNORECASE)),
 )
 WH = r"(?:what|which|who|whom|whose|where|when|why|how)"
 # Asks to be told something: a question, or finding something out ("check what time my flight is", "see if it passed").
@@ -233,7 +247,7 @@ def asks_question(request: str) -> bool:
 
 def triage_hint(request: str, previous: str = "") -> str:
     """Why this request needs the triage call (a short phrase), or "" when it reads as steps: no hint of a timed
-    task, a question, or (with a previous request) a follow-up that triage must restate."""
+    task, something to wait for, a question, or (with a previous request) a follow-up that triage must restate."""
     for why, rx in TRIAGE_HINTS:
         if rx.search(request):
             return why
@@ -643,7 +657,7 @@ def _strings_in(data) -> list[str]:
 
 
 def triage(client, request: str, screen: str = "", previous: str = "") -> Triage:
-    """kind ("steps" | "routine" | "answer"), reason, and for a routine judged against `screen` (the window
+    """kind ("steps" | "routine" | "answer" | "wait"), reason, and for a routine judged against `screen` (the window
     it starts in), whether what it acts on is there (ready) and the goal that gets it there (setup). Anything
     unclear is "steps"; only an explicit "ready": false makes a routine not ready, and only with a screen to judge.
     previous: the last request and how it ended; then "goal" is the task restated to stand alone (read only then: a
@@ -657,7 +671,7 @@ def triage(client, request: str, screen: str = "", previous: str = "") -> Triage
     data = _loose_json(reply)
     kind = str(data.get("kind") or "").strip().lower()
     if kind not in TRIAGE_KINDS:
-        words = re.findall(r"\b(steps|routine|answer)\b", reply.lower())
+        words = re.findall(r"\b(steps|routine|answer|wait)\b", reply.lower())
         kind = words[0] if len(set(words)) == 1 else "steps"
     reason = " ".join(str(data.get("reason") or "").split())[:160]
     goal = " ".join(str(data.get("goal") or "").split())[:GOAL_CHARS] if previous else ""

@@ -262,16 +262,3 @@ def test_medium_opponent_wins_or_blocks_when_it_can():
     game._opponent()
     assert game.board[2] == "O"
     assert "Opponent: medium." in [e.label for e in game.observe(False).elements][1]
-
-
-WHACK_FAST = '''
-def run(w):
-    w.click(w.find(role="Button", text="Start")[0])
-    while not w.has_text("Game over"):
-        targets = w.find(role="Button", text="TARGET")
-        if targets:
-            w.click(targets[0])
-    w.done("the game is over")
-'''
-
-

@@ -1,4 +1,4 @@
-"""`wingman run` / `wingman chat` on the live engine: typed corrections while a task runs, chat commands, flags."""
+"""`wingman run` on the live engine: typed corrections while a task runs, and its flags."""
 
 import queue
 import threading
