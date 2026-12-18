@@ -123,9 +123,10 @@ reviewed (spend, closing models and wording come after):
       unasked; Merge All Windows. Also: a held cmd+shift+t hands the reopened tab to the task; typed text shown
       and logged for a password field when there is no element; card text not cleaned of control characters;
       an address typed into the address bar is unchecked. Evidence: scratchpad r15 (not committed)
-- [~] Running (branch wip/gate-allowlist): replace the list of dangerous commands with an allowlist, fail
-      closed: any shortcut or menu-bar item not on a short list of within-the-window commands asks every time.
-      Independent check follows. No UAT or desktop run until it passes.
+- [ ] Stopped at Khang's request (2026-12-18 10:45) to reassess; not built. Design ready, brief in the session:
+      replace the list of dangerous commands with an allowlist, fail closed: any shortcut or menu-bar item
+      not on a short list of within-the-window commands asks every time. Branch wip/gate-allowlist exists at
+      main with no changes. The four holes above are open on main. No unattended desktop run until closed.
 - [ ] Known limits to verify on the real Mac with Khang: Settings/Get Info windows counted as the task's;
       web scroll sent as arrow keys; held keys' 250 ms focus window; 3 questions to reply to an email.
 - [~] One working window per task, pinned by window number: the Planner reads and captures that window, not
