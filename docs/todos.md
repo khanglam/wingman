@@ -38,11 +38,14 @@ Stage 1, the engine replaces the old loop:
 - [x] Review fixes (eight commits, 1450 passed): a refused human check leaves a task record the next request inherits; the reaction
       bench uses the wrong model attribute; Back can be pressed with no decision after a task ends; event ids not
       thread-safe and unpaired action events; a masking race; tests reaching the real system; the draft file
-- [~] Fresh read of the fix commits only, then merge to local main
+- [x] Fresh read of the fix commits (2026-12-18): seven of eight sound, each new test fails without its fix
+- [~] Held for one gap: when "watch me" ends mid-task the remembered click is kept, so Back can be pressed on a page
+      he went to (`demonstration.py` `_carry_on`). Also the same bug shape on the instant path and in saved skills
+      after a human check. Then merge to local main
 - [ ] Re-check the old-loop bugs against the engine: B1, B4, B5, B9, and the three in handoff section 6 (passes that
       think and do nothing, a missing screenshot costing a pass, losing the target window after he takes over)
 
-Stage 2, the S1 review items:
+Stage 2, the S1 review items (safety and privacy part in progress; spend, closing models and wording after):
 - [ ] Cloud frames: none sent while he is typing or a secure field is active; fields read from the captured window;
       say when nothing can be masked
 - [ ] Guard on his pages armed for every task (review: for the Reactive Model it is armed but never fires, because
@@ -65,7 +68,7 @@ Stage 2, the S1 review items:
 - [ ] Per-model instruction wording (checked on the real model, numbers recorded)
 - [ ] `runner.stop` and `runner.notice` wired, so a human-verification refusal ends the task
 
-Stage 3, before any real-cursor run (handoff section 7):
+Stage 3, before any real-cursor run (handoff section 7), in progress on `wip/s2-cursor`:
 - [ ] Real-cursor clicks cannot land on Wingman's own windows
 - [ ] No race between the engine's "is he active" check and the old etiquette code (no click after 5 s)
 - [ ] The first decision of a run is covered by the stale-decision check
