@@ -86,7 +86,9 @@ def test_a_model_with_no_prices_is_charged_a_high_default_and_said_once():
     "".join(client.stream("s", "u"))
     "".join(client.stream("s", "u"))
     ledger = spend.ledger()
-    assert ledger.total == pytest.approx(2 * 0.1 * spend.DEFAULT_PRICES[0])
+    assert ledger.total == pytest.approx(3.00)  # 2 x 100,000 tokens in at the $15 per million default: literal
+    assert spend.DEFAULT_PRICES == (15.0, 75.0)
+    assert ledger.estimate(0, 1_000_000, UNPRICED) == pytest.approx(75.00)
     said = [n for n in ledger.notices if "has no prices set" in n]
     assert len(said) == 1 and "free?" in said[0]
 
@@ -136,6 +138,19 @@ def test_the_daily_cap_stops_hosted_calls_too():
     with pytest.raises(CapReached) as got:
         "".join(make_client(HOSTED, mock(answer())[1]).stream("s", "u"))
     assert got.value.cap == "daily" and "midnight" in str(got.value)
+
+
+def test_admission_reserves_a_calls_own_output_cap_when_it_overrides_the_profiles():
+    # the profile's 100 tokens out fit under the cap; the same call asking for 10,000 out (a reply cut off, given
+    # more room) could pass it, so it is refused before anything is sent
+    ledger = spend.ledger()
+    ledger.set_caps(hourly=ledger.estimate(spend.request_tokens("s", "u"), 1000, HOSTED), soft=0.0001, daily=10)
+    seen, t = mock(answer())
+    client = make_client(HOSTED, t)
+    assert "".join(client.stream("s", "u")) == "ok"
+    with pytest.raises(CapReached):
+        "".join(client.stream("s", "u", max_tokens=10_000))
+    assert len(seen) == 1
 
 
 def test_two_calls_in_flight_cannot_overshoot_the_cap():
@@ -233,6 +248,18 @@ def test_two_wingman_processes_add_to_the_same_day(tmp_path):
     assert a.today() == pytest.approx(0.10)  # it learns of b's spend when it next writes or starts
     a.charge(Usage(input_tokens=1, output_tokens=0), profile=HOSTED)
     assert a.today() == pytest.approx(0.30, abs=1e-5) and a.last_hour() == pytest.approx(0.30, abs=1e-5)
+
+
+def test_another_processs_spend_is_read_again_before_a_call_is_admitted(tmp_path):
+    path = tmp_path / "spend.json"
+    now = [1_000_000.0]
+    a = Spend(clock=lambda: now[0], path=path, hourly=0.5, soft=0.4, daily=10)
+    b = Spend(clock=lambda: now[0], path=path, hourly=0.5, soft=0.4, daily=10)
+    b.charge(Usage(input_tokens=500_000, output_tokens=0), profile=HOSTED)  # $0.50: the hour is spent
+    now[0] += spend.OTHERS_S + 1
+    with pytest.raises(CapReached) as got:
+        a.admit(HOSTED, 10)
+    assert got.value.cap == "hourly"
 
 
 @pytest.mark.parametrize("content", [

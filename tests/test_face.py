@@ -218,6 +218,18 @@ def test_one_stream_feeds_both_renderers_and_a_broken_one_stops_nothing(tmp_path
     assert render(e.RunDir(path="x")) == ""
 
 
+def test_a_sink_that_raises_stops_neither_the_stream_nor_its_log(tmp_path):
+    written = []
+
+    def sink(ev):
+        raise RuntimeError("renderer hiccup")
+
+    stream = e.Stream(sink=sink, write=written.append)
+    got = stream(e.TaskStart(request="open notes", ts=1))  # no exception reaches the engine
+    stream(e.TaskEnd(outcome="done", result="Notes is open.", ts=2))
+    assert isinstance(got, e.TaskStart) and [r["event"] for r in written] == ["e:task_start", "e:task_end"]
+
+
 # ---------------------------------------------------------------- endings, repeats, and one task after another
 
 def run(*evs, task=1):
