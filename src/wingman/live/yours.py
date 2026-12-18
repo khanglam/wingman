@@ -130,12 +130,9 @@ class YoursParts:
         if pid is None or number is None:
             return "which window it is cannot be told, and the whole screen is never sent"
         browser = self._is_browser(pid)
-        if number in ww.made:
-            if browser and number not in ww.loaded:
-                return "my new window has not loaded my page yet, and its start page shows things of yours"
-            return ""
-        if number in ww.appeared and not browser:
-            return ""  # a window the task made (a dialog of its own window)
+        own = ww.own_picture(number, browser)
+        if own is not None:
+            return own
         bundle = self._bundle(pid)
         app = self._app_name() or "the app"
         if getattr(self.s, "cloud_pictures", "ask") != "always" and not self._app_choice(bundle, app, "cloud_view", f"May I send pictures of your {app} windows to models "
@@ -234,31 +231,15 @@ class YoursParts:
         """Changes in window `number` of app `pid` go unasked: the task made it, he pointed at it by an act, he said
         yes to it (in a browser: with this tab in front), or it is a standard window of an exempt tool."""
         ww = self.working
-        if number in ww.made and not self._his_tab_in_made(pid, number, held):
-            return True
-        if number in ww.appeared or number in ww.pointed:
+        # in the browser window the task made and works in, the tab in front (no tab strip read: the window's)
+        front = lambda: self._front_of(pid, number, held) if number == ww.number and self._is_browser(pid) else None
+        if ww.changed_unasked(number, front):
             return True
         if self._yes_key(pid, number, held) in ww.confirmed:  # None (a tab not told) is never stored
             return True
         if self.desktop is None:
             return False
         return self._bundle(pid) in EXEMPT_APPS and self._standard(pid, number)
-
-    def _his_tab_in_made(self, pid: int | None, number, held: bool = False) -> bool:
-        """In a browser window the task made and works in, the tab in front is his: one he opened there or that its
-        cmd+shift+t brought back (his_tabs), or one neither his nor the task's once the task's tabs are known (it
-        appeared since the last read). A tab with no element is told by its position; no tab strip read leaves the
-        window the task's."""
-        ww = self.working
-        if number != ww.number or not self._is_browser(pid):
-            return False
-        front = self._front_of(pid, number, held)
-        if front is None:
-            return False
-        if ww.is_his_tab(*front):
-            return True
-        known = bool(ww.task_tabs) or ww.task_tab is not None
-        return known and not ww.is_task_tab(*front)
 
     def _closes_his_tab(self, action: Action, target: Element | None, pid: int | None, number) -> bool:
         """cmd+w or Close in the browser window the task made while a tab of his is in it (in front or behind)."""

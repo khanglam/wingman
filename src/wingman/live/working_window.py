@@ -286,6 +286,54 @@ class WorkingWindow:
                 return True
         return False
 
+    # --- whose a window or tab is: every layer asks here. The answers differ in strictness on purpose:
+    # usable (the task may read and act there: pinning, the guard on his pages, its title in a prompt) < changed
+    # unasked (the gate, yours.py: only by an act) < own_picture (a picture off the Mac: also not a window he pointed
+    # at, nor a browser window before its own page loaded). The sets are written where a window becomes the task's:
+    # place.py (_adopt, _point_at_front, _find_new_place, _windows_appeared), engine_inputs ("use it"),
+    # _pin_working, and the gate (confirmed, refused).
+
+    def usable(self, number) -> bool:
+        """The task may work in window `number`: adopted, opened by it, appeared after its action, or chosen."""
+        return number in self.mine
+
+    def is_his(self, pid: int | None, number) -> bool:
+        """A window of his: there when the task first met the app, and not adopted or opened by the task."""
+        return number in self.start_windows.get(pid, set()) and number not in self.mine
+
+    def unsure_of(self, pid: int | None, number) -> bool:
+        """A window that opened during the task that was not told for the task's (he may say "use it")."""
+        return number in self.unsure or number not in self.start_windows.get(pid, {number})
+
+    def changed_unasked(self, number, front) -> bool:
+        """The gate lets changes in window `number` go unasked by an act of the task's or his: the task made it (unless
+        the tab in front, front() -> (position, element) or None, is his), its own action opened it (a sheet of its
+        window), or he pointed at it. A yes (confirmed) and EXEMPT_APPS are the gate's own (yours._exempt)."""
+        if number in self.made and not self.his_tab(front(), new=True):
+            return True
+        return number in self.appeared or number in self.pointed
+
+    def own_picture(self, number, browser: bool) -> str | None:
+        """A picture of window `number` for a model off the Mac, as the task's own window (yours._cloud_window_why):
+        "" it may go; a why not while a browser window it made still shows his start page; None: not its own (his
+        or pointed at: only for an app he allowed)."""
+        if number in self.made:
+            if browser and number not in self.loaded:
+                return "my new window has not loaded my page yet, and its start page shows things of yours"
+            return ""
+        return "" if number in self.appeared and not browser else None
+
+    def his_tab(self, tab, title: str = "", said=(), new: bool = False) -> bool:
+        """The tab `tab` ((position, element), or None: False) is his: one of his tabs (is_his_tab) that `said` (what
+        his requests name) does not name. Reading (the guard, the pinned read, the Reactive keys) lets a tab he names
+        be read; the gate passes no names (words never exempt) and new=True: a tab neither his nor the task's, once the
+        task's tabs are known, is his too (it appeared since the last read)."""
+        if tab is None:
+            return False
+        if self.is_his_tab(*tab):
+            return not named(title, said)
+        return new and (bool(self.task_tabs) or self.task_tab is not None) and not self.is_task_tab(*tab)
+
 
 class PinnedObserver:
     """The observer, reading the working window by its number for the target app (another app: as before). A
@@ -346,13 +394,13 @@ class PinnedObserver:
         for i, e in enumerate(tabs):  # D5: a tab neither his at the first read nor the task's is one he opened since
             if not ww.is_his_tab(i, e.ref) and not ww.is_task_tab(i, e.ref):
                 ww.his_tabs.append((i, e.ref))
-        if front is not None and ww.is_his_tab(front[0], front[1].ref) and not named(_tab_title(front[1]), ww.names):
+        if front is not None and ww.his_tab((front[0], front[1].ref), _tab_title(front[1]), ww.names):
             ww.his_tab_in_front = True
             return Read(read.app, [], pid=read.pid, window=read.window, page=read.page)
         ww.his_tab_in_front = False
         if front is not None:
             ww.own_tab(front[0], front[1].ref)
-        his = [e for i, e in enumerate(tabs) if ww.is_his_tab(i, e.ref) and not named(_tab_title(e), ww.names)]
+        his = [e for i, e in enumerate(tabs) if ww.his_tab((i, e.ref), _tab_title(e), ww.names)]
         if his:  # his tabs' titles are his too: never in a prompt or a file; the tab itself stays (and is guarded)
             from dataclasses import replace
 
@@ -461,7 +509,7 @@ class WorkingWindowParts:
             except Exception:  # noqa: BLE001 - not known: taken as his below
                 number = None
             if number in ww.refused or not settled and (number is None or (
-                    not consented and self._is_his_window(pid, number))):
+                    not consented and ww.is_his(pid, number))):
                 self._withhold_window(pid)
                 return False
         info = next((w for w in windows if w.number == number), None)
@@ -483,11 +531,6 @@ class WorkingWindowParts:
         self.record_event({"event": "working_window", "why": why, "pid": pid, "number": number, "title": ww.title})
         self._sync_task_window()
         return True
-
-    def _is_his_window(self, pid: int, number: int) -> bool:
-        """A window of his: there when the task first met the app, and not adopted or opened by the task."""
-        ww = self.working
-        return number in ww.start_windows.get(pid, set()) and number not in ww.mine
 
     def _withhold_window(self, pid: int | None) -> None:
         """No window of the app is settled: nothing of it is read (PinnedObserver) or captured until one is."""
@@ -639,7 +682,7 @@ class WorkingWindowParts:
         front = next(((i, t) for i, t in enumerate(tabs or []) if t.selected), None)
         if front is None:
             return True
-        return ww.is_his_tab(front[0], front[1].ref) and not named(front[1].title, self._names_said())
+        return ww.his_tab((front[0], front[1].ref), front[1].title, self._names_said())
 
     def _back_to_task_tab(self) -> bool:
         """One of his tabs is in front of the working window (he switched to it): said once, nothing of it read, and
@@ -707,10 +750,10 @@ class WorkingWindowParts:
                 landing = focused
             if landing is not None and landing in ww.refused:
                 return "you said no to changes in that window in this task"  # a no sticks at every layer
-            if other and landing is not None and landing in ww.mine:
+            if other and landing is not None and ww.usable(landing):
                 other = False  # a window the task opened, or one that appeared after its action
-            if other and landing is not None and not self._names_window(obs.pid, landing, said) and (
-                    landing in ww.unsure or landing not in ww.start_windows.get(ww.pid, {landing})):
+            if other and landing is not None and not self._names_window(obs.pid, landing, said) and \
+                    ww.unsure_of(ww.pid, landing):
                 self._use_it = (ww.pid, landing)  # a window that opened during the task: he may say "use it" (G9)
                 self._ask_for_a_window(UNSURE_WINDOW, "a window opened")
                 return UNSURE_WINDOW
@@ -721,13 +764,13 @@ class WorkingWindowParts:
                 return f"that is another of your windows, not the one I am working in (“{_short(ww.title)}”)"
         tabs = tabs_of(obs)
         if (ww.his_tabs and action.kind == "key" and TAB_SWITCH_KEYS.fullmatch(_keys(action.keys))
-                and any(ww.is_his_tab(i, e.ref) and not named(_tab_title(e), said) for i, e in enumerate(tabs))):
+                and any(ww.his_tab((i, e.ref), _tab_title(e), said) for i, e in enumerate(tabs))):
             return "switching tabs with keys could land on one of your own tabs; click the tab to work in"
         if ww.his_tabs and target is not None and target.role in TAB_ROLES and action.kind in POINTER_KINDS:
             at = next((i for i, e in enumerate(tabs) if e is target or (e.ref is not None and e.ref == target.ref)),
                       None)
             title = _tab_title(target)
-            if at is not None and target.value != "1" and ww.is_his_tab(at, target.ref) and not named(title, said):
+            if at is not None and target.value != "1" and ww.his_tab((at, target.ref), title, said):
                 if self.skills.setup_running():
                     return "that is one of your own tabs; work in the new tab"
                 named_as = f" (“{_short(title)}”)" if title and title != HIS_TAB else ""

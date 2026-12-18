@@ -755,6 +755,6 @@ FIND_LIMIT = 12  # matches a find shows
 def _own_title(e, read) -> str:
     """The title of the window the task works in, when it is one of its own (never a title of his windows)."""
     ww = getattr(e, "working", None)
-    if ww is None or ww.number is None or ww.pid != read.pid or ww.number not in ww.mine:
+    if ww is None or ww.number is None or ww.pid != read.pid or not ww.usable(ww.number):
         return ""
     return ww.title or ""
