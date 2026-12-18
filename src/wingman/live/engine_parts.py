@@ -21,6 +21,11 @@ ELEMENTS_FRESH_S = 3.0    # a cloud brain is sent nothing without a read this re
 GATING_HEARTBEAT_S = 1.0  # with gating on, an unchanged frame is asked about again after this long
 SETTLE_S = 0.5            # after an action (gating on), frames are asked about once one differs, or after this
 CURSOR_QUIET_S = 1.5      # your cursor is taken only after you have left the mouse and keyboard alone this long
+# Why a reply was not acted on (engine_frames._too_late and _handle), in words for agent.log
+DROP_WORDS = {"stale": "its frame was from before the last action", "out of order": "a newer frame was handled",
+              "changed": "the window changed since the frame it decided on", "old": "it came too late",
+              "stopping": "the run was stopping", "other run": "it answered an earlier run",
+              "ended": "the task had ended", "cursor": "you took your cursor back"}
 TYPED_QUIET_S = 2.0       # no cloud frame this long after you pressed a printable key (a password being typed)
 MASK_KEEP_READS = 3       # password fields seen in this many recent reads stay masked
 ERRORS_BACKOFF = (0.5, 1.0, 2.0, 4.0)  # seconds between asks after 1, 2, 3, 4+ failed calls in a row
@@ -90,6 +95,8 @@ class _TaskState:
     panel_at: float = -1e9
     handled_ts: float = -1e9         # capture time of the newest frame whose reply was handled
     drops: dict = field(default_factory=dict)   # replies not acted on, by reason
+    dropped_actions: dict = field(default_factory=dict)  # ... of them, the presses and clicks, by reason
+    dropped_presses: int = 0                    # ... of them, the presses
     key_refused: str = ""
     own_refused: str = ""            # a click with your cursor refused: it was on Wingman's own window (said once)
 

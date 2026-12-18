@@ -191,3 +191,68 @@ def test_a_frame_difference_only_cancels_a_first_decision_never_makes_or_ages_on
     wait.action = Action("wait")
     e._handle(st, wait, lambda w: False, False)
     assert app.log == [("key", None, "space")]  # a changed window never turns a wait into a press
+
+
+# --- gap 4: drops are logged as they happen and counted for the bench
+
+
+def test_a_dropped_press_is_written_as_it_happens_with_its_reason_and_counted():
+    from test_engine import _reply
+
+    e, app, logs, records = engine(ColourBrain(), knobs=Knobs(max_age=0.3))
+    details = []
+    e.on_detail = details.append
+    now = time.monotonic()
+    go = Shot(page(GREEN, 200, 120), 0, 0, 200, 120, now - 0.45, 0)
+    st = _first_decision_state([go, Shot(page(RED, 200, 120), 0, 0, 200, 120, now - 0.1, 0)])
+    e._handle(st, _reply(st, go, 0.45), lambda w: False, False)
+    [drop] = [r for r in records if r.get("event") == "reactive_drop"]
+    assert (drop["reason"], drop["action"], drop["keys"], drop["age_ms"]) == ("changed", "key", "space", 450)
+    assert any("not acted on" in line and "window changed" in line for line in details)
+    assert st.dropped_presses == 1 and st.dropped_actions == {"changed": 1} and e.drop_counts == {"key": {"changed": 1}}
+    wait = _reply(st, go, 0.45)
+    wait.action = Action("wait")
+    e._handle(st, wait, lambda w: False, False)  # a dropped wait changes nothing: counted, not written
+    assert st.drops == {"changed": 2} and len([r for r in records if r.get("event") == "reactive_drop"]) == 1
+    st.brain = e.reactive
+    e._summary(st, "enough")
+    end = [r for r in records if r.get("stage") == "end"][-1]
+    assert end["dropped_presses"] == 1 and end["dropped_actions"] == {"changed": 1} and end["dropped"] == {"changed": 2}
+
+
+def test_a_press_dropped_because_he_took_the_cursor_back_is_counted_too():
+    from test_engine import _reply
+
+    e, app, logs, records = engine(ColourBrain())
+    now = time.monotonic()
+    go = Shot(page(GREEN, 200, 120), 0, 0, 200, 120, now - 0.1, 0)
+    st = _first_decision_state([go])
+    st.cursor_gone = True
+    e._handle(st, _reply(st, go, 0.05), lambda w: False, False)
+    assert app.log == [] and st.drops == {"cursor": 1} and st.dropped_presses == 1
+
+
+def test_the_headless_run_reports_the_presses_dropped_during_it():
+    from wingman.live.headless import drops_since
+
+    before = {"key": {"changed": 2}}
+    now = {"key": {"changed": 5, "old": 1}, "click_at": {"stale": 1}}
+    assert drops_since(before, now) == {"key": {"changed": 3, "old": 1}, "click_at": {"stale": 1}}
+    assert drops_since(now, now) == {}
+
+
+def test_the_bench_puts_dropped_presses_next_to_false_starts(tmp_path):
+    from test_bench import FakePage
+
+    from wingman.bench.harness import run_suite
+    from wingman.bench.server import TaskServer
+    from wingman.bench.tasks import TASKS
+
+    assert "dropped_presses" in TASKS["reaction"].key_metrics
+    server = TaskServer().start()
+    try:
+        [res] = run_suite(["reaction"], lambda r, t: {"dropped_presses": 3}, FakePage(server), "x",
+                          results_path=tmp_path / "r.jsonl", server=server, idle_grace=0.1)
+    finally:
+        server.stop()
+    assert res.metrics["dropped_presses"] == 3 and "false_starts" in res.metrics

@@ -134,6 +134,8 @@ def run_task(task: Task, run_request: RunRequest, open_url: Callable[[str], None
             log(f"⚠️  {task.id} [{run_id}] {NOT_ACTING} (no passes, no actions, nothing on the page)")
         scored = task.score(reports)
         result.success, result.metrics = bool(scored["success"]), dict(scored["metrics"])
+        if "dropped_presses" in result.info:  # presses the agent decided and did not make: can hide a false start
+            result.metrics["dropped_presses"] = result.info["dropped_presses"]
         done_at = _first_finished_wall(reports, task.finished)
         result.seconds = round((max(t_req, done_at) if done_at else t_req) - t0, 3)
         log(f"{task.id} [{run_id}] success={result.success} seconds={result.seconds} {result.metrics}")

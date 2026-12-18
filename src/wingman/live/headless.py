@@ -167,6 +167,7 @@ class HeadlessAgent:
         store = driver.skills
         before_skills = {s.name for s in store.all()} if store is not None else set()
         before, taken = driver.finished, sess.taken
+        drops_before = {k: dict(v) for k, v in getattr(sess, "drop_counts", {}).items()}
         started = self.clock()
         sess.submit_text(request)
         if not self._wait(lambda: sess.taken > taken, HANDOVER):  # never report a request nobody took up
@@ -185,6 +186,7 @@ class HeadlessAgent:
         score = driver.last_score if driver.finished > before else None
         after_skills = {s.name for s in store.all()} if store is not None else set()
         score = score or {}
+        dropped = drops_since(drops_before, getattr(sess, "drop_counts", {}))
         return {
             "passes": score.get("passes", 0), "actions": score.get("actions", 0),
             "method": score.get("method", "none"), "skill": score.get("skill"),
@@ -192,6 +194,7 @@ class HeadlessAgent:
             "fast_path": score.get("fast_path", False), "skills_saved": sorted(after_skills - before_skills),
             "success": bool(score.get("success", False)), "timed_out": timed_out, "stopped": stopped,
             "seconds": score.get("seconds", round(self.clock() - started, 2)), "models": score.get("models", {}),
+            "dropped_actions": dropped, "dropped_presses": sum(dropped.get("key", {}).values()),
         }
 
     def close(self) -> None:
@@ -220,6 +223,17 @@ class HeadlessAgent:
                 return False
             time.sleep(self.poll)
         return True
+
+def drops_since(before: dict, now: dict) -> dict:
+    """A Reactive model's actions not acted on since `before` ({kind: {reason: n}}, Engine.drop_counts)."""
+    out: dict = {}
+    for kind, reasons in now.items():
+        for why, n in reasons.items():
+            d = n - before.get(kind, {}).get(why, 0)
+            if d > 0:
+                out.setdefault(kind, {})[why] = d
+    return out
+
 
 def first_frame_problem(screen, timeout: float = 10.0, permitted=None) -> str:
     """"" once the screen stream delivers a frame (waiting twice), else why it did not, in words: the capture's own

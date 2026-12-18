@@ -13,9 +13,9 @@ from wingman.live import change
 from wingman.live import events as ev
 from wingman.live import own_windows
 from wingman.live.brains import BrainEvent, Frame, Observation
-from wingman.live.engine_parts import (AUTH_FAILURE, CURSOR_QUIET_S, ERRORS_BACKOFF, ERRORS_STOP, GATING_HEARTBEAT_S,
-                                       IDLE_AFTER_S, SETTLE_S, TIMED_WINDOW_S, TYPED_QUIET_S, _cause, _pct, _said,
-                                       _split, _TaskState, _window_name)
+from wingman.live.engine_parts import (AUTH_FAILURE, CURSOR_QUIET_S, DROP_WORDS, ERRORS_BACKOFF, ERRORS_STOP,
+                                       GATING_HEARTBEAT_S, IDLE_AFTER_S, SETTLE_S, TIMED_WINDOW_S, TYPED_QUIET_S,
+                                       _cause, _pct, _said, _split, _TaskState, _window_name)
 from wingman.live.frames import Shot, pad, view_of
 from wingman.perception import Observation as Read
 from wingman.runner import succeeded
@@ -204,7 +204,7 @@ class FramesLoop:
         cost = self._meter(event)
         frame = event.obs.frame
         if event.obs.run != st.run:  # a reply to an earlier (stopped, paused or replaced) run: never acted on
-            st.drops["other run"] = st.drops.get("other run", 0) + 1
+            self._drop(st, event, None, "other run")
             return
         if event.kind == "usage":  # the metered end of a call whose answer came earlier
             mine = next((e for e in reversed(list(self.trace)[-20:]) if e.get("sent") == event.obs.sent), None)
@@ -244,8 +244,7 @@ class FramesLoop:
         if event.first_token is not None:  # measured after the check: a reply never stretches its own limit
             self.decisions.append(event.decided - event.obs.sent)
         if why:
-            entry["dropped"] = why
-            st.drops[why] = st.drops.get(why, 0) + 1
+            self._drop(st, event, entry, why)
             return
         if frame is not None:
             st.handled_ts = max(st.handled_ts, frame.ts)
@@ -270,13 +269,35 @@ class FramesLoop:
         if a is None or a.kind == "wait":
             return
         if st.hosted and not self.task_active:  # an earlier reply in this batch ended the task (a human check)
-            entry["dropped"] = "ended"
-            st.drops["ended"] = st.drops.get("ended", 0) + 1
+            self._drop(st, event, entry, "ended")
             return
         if st.cursor_gone or self._cursor_back(st):  # input of yours since a click with your cursor: no more
-            entry["dropped"] = "cursor"
+            self._drop(st, event, entry, "cursor")
             return
         self._act(st, a, event, entry)
+
+    def _drop(self, st, event: BrainEvent, entry: dict | None, why: str) -> None:
+        """A reply not acted on, counted by reason. A dropped action (a press, a click) is also written as it
+        happens, a "reactive_drop" record with the reason (run log, panel) and a line in agent.log, and counted for
+        the bench (st.dropped_actions; self.drop_counts, by action kind then reason, across runs): a dropped press can hide a false start.
+        A dropped wait changes nothing and is only counted."""
+        if entry is not None:
+            entry["dropped"] = why
+        st.drops[why] = st.drops.get(why, 0) + 1
+        a = event.action
+        if event.kind != "action" or a is None or a.kind == "wait" or event.invalid:
+            return
+        st.dropped_actions[why] = st.dropped_actions.get(why, 0) + 1
+        if a.kind == "key":
+            st.dropped_presses += 1
+        kind = self.drop_counts.setdefault(a.kind, {})
+        kind[why] = kind.get(why, 0) + 1
+        frame = event.obs.frame
+        age = round((event.decided - frame.ts) * 1000) if frame is not None and event.decided else None
+        self.record({"event": "reactive_drop", "reason": why, "action": a.kind, "keys": a.keys,
+                     "point": [a.x, a.y] if a.x is not None else None, "frame": frame.id if frame else None,
+                     "age_ms": age, "raw": (event.raw or "")[:60], "run": event.obs.run})
+        self.detail(f"   (the reactive model's {a.describe()} was not acted on: {DROP_WORDS.get(why, why)})")
 
     def max_age(self) -> float:
         """The backstop on a reply's age in a timed phase: the setting, or twice this brain's median decision time
@@ -507,7 +528,8 @@ class FramesLoop:
         rec = {"event": "reactive", "stage": "end", "reason": reason, "seconds": round(elapsed, 2),
                "frames": st.frame_count, "frames_changed": st.diff.changes, "asked": st.asked,
                "answered": st.answered, "actions": st.actions, "dropped_stale": st.drops.get("stale", 0),
-               "dropped": dict(st.drops), "max_age": round(self.max_age(), 3), "invalid": st.invalid,
+               "dropped": dict(st.drops), "dropped_actions": dict(st.dropped_actions),
+               "dropped_presses": st.dropped_presses, "max_age": round(self.max_age(), 3), "invalid": st.invalid,
                "errors": st.errors, "frames_per_s": round(st.frame_count / elapsed, 2),
                "answered_per_s": round(st.answered / elapsed, 2),
                "latency_p50": _pct(lat, 0.5), "latency_p90": _pct(lat, 0.9), **self.badge()}
