@@ -159,7 +159,7 @@ def test_seen_again_is_confirmed_not_duplicated_and_a_contradiction_retires(tmp_
     assert len(store.all()) == first and not again.added and len(again.confirmed) == first
     lesson = next(l for l in store.all() if l.fact["target"] == "Click anywhere to start.")
     assert lesson.confirmed == 1 and [e["run"] for e in lesson.evidence] == ["r1", "r2"]
-    # now the same element changes nothing, twice: the "works" lesson is retired, the new fact replaces it
+    # now the same element changes nothing, twice: the "works" lesson is retired; a stuck run adds no guess of its own
     clock.now += 60
     dead = reaction_run(run="r3", success=False, evidence="",
                         steps=[step(1, target="Click anywhere to start.", changed=False),
@@ -168,7 +168,7 @@ def test_seen_again_is_confirmed_not_duplicated_and_a_contradiction_retires(tmp_
     assert lesson.text in [l.text for l in out.retired]
     retired = next(l for l in store.all() if l.id == lesson.id)
     assert retired.status == RETIRED and "contradicted in run r3" in retired.retired_why
-    assert any("changes nothing" in l.text for l in out.added)
+    assert not out.added
 
 
 def test_lessons_shown_in_a_verified_success_gain_weight_and_failed_only_ones_retire(tmp_path):
@@ -377,3 +377,37 @@ def test_remember_with_no_task_running_is_saved_and_starts_no_task(tmp_path):
     assert [(l.app, l.text) for l in told] == [("Google Chrome", "The login button is at the bottom.")]
     assert brain.calls == [] and not sess.task_active
     assert "📝 Noted for Google Chrome: The login button is at the bottom." in logs
+
+
+# ---------------------------------------------------------------- nothing learned, nothing written
+
+
+def note_run(**kw) -> RunFacts:
+    """A note typed straight into TextEdit and verified: nothing failed, nothing was corrected."""
+    steps = [Step(n=1, app="TextEdit", site="", kind="type", target="", text="one line of words"),
+             Step(n=2, app="TextEdit", site="", kind="key", target="")]
+    base = dict(run="n1", app="TextEdit", goal="write a note in TextEdit", success=True, steps=steps,
+                evidence="the text area shows 'one line of words' and the menu bar shows 'TextEdit'",
+                final_texts=["TextEdit", "one line of words"])
+    base.update(kw)
+    return RunFacts(**base)
+
+
+def test_a_run_that_went_straight_through_writes_no_lesson(tmp_path):
+    out = LessonStore(tmp_path, Clock()).learn(note_run())
+    assert not out.added and LessonStore(tmp_path, Clock()).all() == []
+
+
+def test_a_lesson_never_carries_the_typed_text_or_the_app_name_as_what_was_shown(tmp_path):
+    slow = note_run(steps=[Step(n=1, app="TextEdit", site="", kind="click", target="Format", outcome="not done: x"),
+                           *note_run().steps])
+    out = LessonStore(tmp_path, Clock()).learn(slow, phrase=lambda r, facts: {
+        i: "In TextEdit, the text area shows 'one line of words' when done" for i in range(1, len(facts) + 1)})
+    assert not any("one line of words" in l.text or "“TextEdit” is shown" in l.text for l in out.added)
+
+
+def test_a_stuck_run_does_not_guess_why_from_what_changed_nothing(tmp_path):
+    clears = [Step(n=n, app="Calculator", site="", kind="click", target="All Clear", changed=False) for n in (1, 2)]
+    out = LessonStore(tmp_path, Clock()).learn(RunFacts(run="c1", app="Calculator", goal="work out a sum",
+                                                        success=False, steps=clears, outcome="FAILED: I'm stuck"))
+    assert not out.added
