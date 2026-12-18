@@ -206,7 +206,7 @@ def entry(kind: str, model: str, vision: bool, think: bool | str | None = None, 
 
 
 def kind_of(profile: ModelProfile) -> str:
-    """The Add-sheet provider a profile belongs to ("" for one it does not offer, e.g. mlx-omni)."""
+    """The Add-sheet provider a profile belongs to ("" for one it does not offer, e.g. a local server)."""
     if profile.provider == "openai":
         return "openai" if profile.key_provider == "openai" else ""
     return profile.provider if profile.provider in KINDS else ""
@@ -294,7 +294,7 @@ def reset(s: Settings, prefs, name: str) -> None:
 
 def model_page(profile: ModelProfile) -> str:
     """The web page about a model: its Ollama library page (also for cloud models), its OpenRouter page, the provider's
-    models documentation, or its Hugging Face page (mlx-omni); "" for a model with none (a local server)."""
+    models documentation; "" for a model with none (a local server)."""
     from wingman.ollama_local import split_tag
 
     if profile.provider in ("ollama", "ollama-cloud"):
@@ -310,8 +310,6 @@ def model_page(profile: ModelProfile) -> str:
         return "https://platform.claude.com/docs/en/about-claude/models/overview"
     if profile.provider == "openai" and profile.key_provider == "openai":
         return "https://developers.openai.com/api/docs/models"
-    if profile.provider == "mlx-omni":
-        return f"https://huggingface.co/{profile.model}"
     return ""
 
 
@@ -374,7 +372,5 @@ def unhide(prefs, name: str) -> None:
 
 def can_fill(profile: ModelProfile, role: str) -> bool:
     """Whether the model can do the role. The Everyday brain needs a model that reads screenshots (canvases, games
-    and poor element lists are seen only in pictures); a live-only brain (mlx-omni) can fill no other role."""
-    if profile.provider == "mlx-omni":
-        return role == "reactive"
+    and poor element lists are seen only in pictures)."""
     return profile.vision or role != "reactive"

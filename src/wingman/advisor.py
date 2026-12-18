@@ -416,7 +416,6 @@ class AdvisorBrain:
     """The advisor as the live brain for a few passes (taking over): the same step protocol as the local brain, a
     masked screenshot of what Settings says (with element ids) on every pass, and each call logged."""
 
-    hears_audio = False
     always_looks = True
 
     def __init__(self, client, advisor: Advisor, session, choice: Choice, on_call: Callable[[], int]):
@@ -432,7 +431,7 @@ class AdvisorBrain:
         self._shot = (image, what, masked)
         return image
 
-    def stream(self, system, prompt, image, audio, cancel, *, stable: str = "", temperature: float | None = None,
+    def stream(self, system, prompt, image, cancel, *, stable: str = "", temperature: float | None = None,
                max_tokens: int | None = None) -> Iterator[str]:
         n = self._on_call()
         what, masked = (self._shot[1], self._shot[2]) if self._shot and image is not None else ("", 0)

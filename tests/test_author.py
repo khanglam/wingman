@@ -94,7 +94,7 @@ def test_same_meaning_reads_yes_or_no():
 def test_role_clients_give_the_coder_room_and_plain_text():
     s = Settings()
     s.models = {"big": ModelProfile(name="big", provider="ollama", model="m", max_tokens=600),
-                "omni": ModelProfile(name="omni", provider="mlx-omni", model="o")}
+                "omni": ModelProfile(name="omni", provider="ollama", model="o")}
     s.deliberate_model, s.coder_model = "big", ""
     made = []
     deliberate, coder = author.role_clients(s, log=lambda *_: None, factory=lambda p: made.append(p) or p)
@@ -102,8 +102,8 @@ def test_role_clients_give_the_coder_room_and_plain_text():
     logs = []
 
     def factory(p):
-        if p.provider == "mlx-omni":
-            raise ModelError("live-only")
+        if p.name == "omni":  # a client that cannot be made
+            raise ModelError("cannot be made")
         return p
 
     s.deliberate_model = "omni"
@@ -117,7 +117,7 @@ def test_checker_clients_follow_the_triage_and_verify_settings():
     s = Settings()
     s.models = {"fast": ModelProfile(name="fast", provider="ollama", model="m"),
                 "deep": ModelProfile(name="deep", provider="ollama", model="m", think="low"),
-                "omni": ModelProfile(name="omni", provider="mlx-omni", model="o")}
+                "omni": ModelProfile(name="omni", provider="ollama", model="o")}
     s.live_model, s.deliberate_model = "fast", "deep"
     triage, verify = author.checker_clients(s, log=lambda *_: None, factory=lambda p: p)
     assert (triage.name, verify.name) == ("fast", "deep")  # defaults: reactive for triage, deliberate to verify
@@ -126,8 +126,8 @@ def test_checker_clients_follow_the_triage_and_verify_settings():
     s.live_model, logs = "omni", []
 
     def factory(p):
-        if p.provider == "mlx-omni":
-            raise ModelError("live-only")
+        if p.name == "omni":  # a client that cannot be made
+            raise ModelError("cannot be made")
         return p
 
     triage, verify = author.checker_clients(s, log=logs.append, factory=factory)

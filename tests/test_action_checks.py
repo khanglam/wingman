@@ -95,14 +95,13 @@ def test_change_compares_cell_by_cell():
 class CutBrain:
     """A reply whose last line was cut off at the output cap (it parses, but the model was not done with it)."""
 
-    hears_audio = False
 
     def __init__(self):
         self.profile = ModelProfile(name="r", provider="ollama", model="m")
         self.client = SimpleNamespace(last_usage=None)
         self.calls = []
 
-    def stream(self, system, prompt, image, audio, cancel, *, stable=""):
+    def stream(self, system, prompt, image, cancel, *, stable=""):
         self.calls.append(f"{stable}\n\n{prompt}")
         if len(self.calls) == 1:
             self.client.last_usage = SimpleNamespace(finish="length", input_tokens=1, output_tokens=300)
@@ -131,13 +130,12 @@ def test_a_line_cut_off_at_the_output_cap_never_runs_and_the_brain_is_told(tmp_p
 class SlowBrain:
     """A brain that takes model time: 0.8 s to its first text, 0.3 s per line after it (on the session's clock)."""
 
-    hears_audio = False
 
     def __init__(self, clock, passes):
         self.profile = ModelProfile(name="r", provider="ollama", model="m")
         self.clock, self.passes, self.calls = clock, list(passes), []
 
-    def stream(self, system, prompt, image, audio, cancel, *, stable=""):
+    def stream(self, system, prompt, image, cancel, *, stable=""):
         self.calls.append(prompt)
         self.clock.sleep(0.8)
         for i, line in enumerate(self.passes.pop(0) if self.passes else []):

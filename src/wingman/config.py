@@ -14,7 +14,7 @@ from urllib.parse import urlsplit
 DEFAULT_CONFIG_PATH = Path(os.environ.get("WINGMAN_CONFIG", "~/.config/wingman/config.toml")).expanduser()
 DEFAULT_HOME = Path(os.environ.get("WINGMAN_HOME", "~/.wingman")).expanduser()
 
-PROVIDERS = ("ollama", "openai", "anthropic", "openrouter", "ollama-cloud", "mlx-omni")
+PROVIDERS = ("ollama", "openai", "anthropic", "openrouter", "ollama-cloud")
 # Cloud providers whose API keys Settings keeps in the Keychain (wingman.secrets), by the environment variable a
 # profile names: a key saved in Settings works for a profile in any role, not just the advisor.
 KEY_PROVIDERS = {"ANTHROPIC_API_KEY": "anthropic", "OPENAI_API_KEY": "openai", "OPENROUTER_API_KEY": "openrouter",
@@ -70,7 +70,6 @@ class ModelProfile:
                 "anthropic": "https://api.anthropic.com",
                 "openrouter": "https://openrouter.ai/api/v1",
                 "ollama-cloud": "https://ollama.com",
-                "mlx-omni": "",
             }[self.provider]
         if not self.max_tokens:
             self.max_tokens = 16000 if self.provider == "anthropic" else 600
@@ -87,8 +86,6 @@ class ModelProfile:
     def local(self) -> bool:
         """The model runs on this Mac: nothing it is sent leaves it. A server on localhost is local, except for an
         Ollama cloud model, which the local Ollama only relays to ollama.com."""
-        if self.provider == "mlx-omni":
-            return True
         if urlsplit(self.base_url).hostname not in LOCAL_HOSTS:
             return False
         return not (self.provider == "ollama" and is_cloud_tag(self.model))
@@ -109,7 +106,7 @@ class ModelProfile:
 
 
 # Only brains that proved good enough to be worth picking (see docs/experiments.md). Others can be added in
-# ~/.config/wingman/config.toml (any Ollama / OpenAI-compatible / Anthropic model, or provider "mlx-omni").
+# ~/.config/wingman/config.toml (any Ollama / OpenAI-compatible / Anthropic model).
 BUILTIN_MODELS: dict[str, dict] = {
     # Qwen4-35B-A3B, measured on this M3 Max: 79-86 tok/s. Thinking off for step-by-step speed; "low" for writing
     # routines (48 s for a 65-line program that won on the real page at the first attempt).
@@ -278,6 +275,7 @@ class Settings:
 # Settings of features that were removed, ignored when an older config file still has them.
 RETIRED = {"practice_confirm_runs", "practice_margin", "score_from_screen", "ui", "scout", "scout_actions",
            "scout_seconds"}
+RETIRED_PROVIDERS = {"mlx-omni"}  # the local audio-hearing brain (Qwen3-Omni through mlx-vlm)
 
 
 def load_settings(path: Path | None = None) -> Settings:
@@ -292,6 +290,8 @@ def load_settings(path: Path | None = None) -> Settings:
 
     raw_models = {name: dict(spec) for name, spec in BUILTIN_MODELS.items()}
     for name, spec in data.pop("models", {}).items():
+        if spec.get("provider") in RETIRED_PROVIDERS:
+            continue  # a provider Wingman no longer has: the profile is left out, the rest still loads
         raw_models[name] = {**raw_models.get(name, {}), **spec}
 
     known = {f.name for f in fields(Settings)} - {"models"}

@@ -96,11 +96,6 @@ class Probes:
         except RuntimeError:
             return False
 
-    def live_only_status(self, profile) -> str:
-        from wingman.models import check_reachable
-
-        return check_reachable(profile)
-
     def ram_bytes(self) -> int:
         return os.sysconf("SC_PAGE_SIZE") * os.sysconf("SC_PHYS_PAGES")
 
@@ -158,10 +153,6 @@ def run_checks(settings, config_path: Path, probes: Probes | None = None) -> lis
             detail = f"{p.name} ({p.model}): " + ("pulled" if present else "not pulled" if reachable else
                                                    "Ollama not answering")
             add(Check(f"role {role}", present, detail, f"ollama pull {p.model}", "models"))
-        elif p.provider == "mlx-omni":
-            status = probes.live_only_status(p)
-            add(Check(f"role {role}", status.startswith("downloaded"), f"{p.name} ({p.model}): {status}",
-                      f"uv run hf download {p.model}", "models"))
         else:
             ok = probes.key_set(p)
             from wingman import secrets

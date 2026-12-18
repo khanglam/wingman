@@ -60,8 +60,10 @@ class HeadlessAgent:
         self._runs = 0
         self._frontmost = frontmost or _real_frontmost
 
-        brain = brain or _load_brain(reactive_profile(settings.profile(settings.live_model), settings.live_max_tokens),
-                                     log)
+        if brain is None:
+            from wingman.live.brains import make_brain
+
+            brain = make_brain(reactive_profile(settings.profile(settings.live_model), settings.live_max_tokens))
         self._owns_desktop = control is None
         if control is None:
             from wingman.control import Control
@@ -261,15 +263,6 @@ def _real_frontmost() -> tuple[str, int | None]:
     from wingman.perception import frontmost_app
 
     return frontmost_app()
-
-
-def _load_brain(profile, log):
-    from wingman.live.brains import make_brain
-
-    brain = make_brain(profile, log)
-    if hasattr(brain, "load"):
-        brain.load()
-    return brain
 
 
 def _name(client) -> str:

@@ -204,7 +204,7 @@ def test_a_point_click_on_the_left_out_browser_chrome_is_refused():
 
 def test_the_brain_can_ask_for_the_full_browser_list_for_one_pass(tmp_path):
     assert parse_line('{"action": "look", "full": true}') == Look(True) and parse_line('{"action": "look"}') == Look()
-    assert '"full": true' in live_system_prompt(False, False, 0, 3)
+    assert '"full": true' in live_system_prompt(False, 0, 3)
     app, _ = counter_app()
     seen = []
     app.browser_trim = True

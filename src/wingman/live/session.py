@@ -1,8 +1,7 @@
 """The live session: a continuous loop over screen + voice, in the style of Skydive.
 
     you speak ──► mic ──► on_start: cancel whatever is running (barge-in)
-                       ├► on_partial: early pass, only harmless actions (open an app) while you talk
-                       └► on_end: full pass with your words as audio
+                       └► on_end: your words, transcribed locally (Whisper), start a pass
     screen ──► latest frame + change signal (always fresh, ~4 fps)
     pass:  latest frame + UI elements + what you asked + what was done ──► brain (streams JSON lines)
            each line runs the moment it is complete; anything you say or do stops the stream
@@ -34,8 +33,8 @@ from wingman.config import Settings
 from wingman.control import Control
 from wingman.live import change, instant
 from wingman.live.demonstration import Demonstration
-from wingman.live.protocol import (EARLY_SAFE_KINDS, SCREEN_REPLACING_KINDS, Automate, Check, Find,
-                                   Heard, Invalid, LiveContext, Look, Say, SkillCall, Unknown, lines,
+from wingman.live.protocol import (SCREEN_REPLACING_KINDS, Automate, Check, Find,
+                                   Invalid, LiveContext, Look, Say, SkillCall, Unknown, lines,
                                    live_system_prompt, parse_line, step_elements)
 from wingman.live.keepawake import KeepAwake
 from wingman.live.screen_stream import ScreenStream
@@ -48,8 +47,6 @@ from wingman.runner import NO_SCREENSHOT, ActionRunner, resolve, succeeded
 from wingman.runs import run_dir, write_attempts
 from wingman.world import Halt
 
-MAX_PENDING_AUDIO_S = 30.0
-CONTROL_AUDIO_S = 3.0  # speech this short may be a control phrase ("stop", "watch me"): read before a brain hears it
 RECENT_CAP, RECENT_KEEP = 400, 200  # the action history: past the cap the oldest lines go, down to the keep
 REQUESTS_CAP = 50
 # A failure that may pass: no connection, a local server restarting or loading the model, a dropped stream
@@ -70,7 +67,7 @@ class LiveSession:
         pixels. on_event: every run-log record as it happens, plus a few for the panel's timeline only (a pass and
         its model call starting, the check line, the action about to run and where), whether or not there is a
         run log."""
-        self.ears = ears  # speech-to-text for brains that cannot hear audio themselves
+        self.ears = ears  # speech-to-text (live/ears.py)
         # The app Wingman is working in. It keeps working there (reading it through Accessibility and capturing
         # its window) even if you switch to another app meanwhile.
         self.target_pid: int | None = None
@@ -102,8 +99,6 @@ class LiveSession:
         self.cancel = threading.Event()
         self.requests: list[str] = []
         self.recent: list[str] = []
-        self.pending_audio: list[np.ndarray] = []
-        self.partial_audio: np.ndarray | None = None
         self.typed: list[str] = []
         self.task_active = False
         self.steps = 0
@@ -111,9 +106,7 @@ class LiveSession:
         self.taken = 0      # instructions taken up so far: HeadlessAgent waits for its own to be counted
         self.doing = "idle"  # the latest status, for saying what a busy session is busy with
         self._want_full = False
-        self._want_early = False
         self._paused_announced = False
-        self._retried_after_heard = False
         self._task_actions = 0
         self._guard_from = 0  # the loop guard only looks at `recent` from here on (moved on after advice)
         self._look_next = False  # the brain asked for a screenshot
@@ -172,10 +165,6 @@ class LiveSession:
 
     def on_speech_start(self) -> None:
         self.cancel.set()  # barge-in: stop the stream and any remaining actions now
-        self.events.put(("speech_start", None))
-
-    def on_speech_partial(self, audio: np.ndarray) -> None:
-        self.events.put(("partial", audio))
 
     def on_speech_end(self, audio: np.ndarray) -> None:
         self.events.put(("speech", audio))
@@ -330,7 +319,7 @@ class LiveSession:
             self._end_task(f"🛑 {said}", speak=False)
             return
         if self._want_full:
-            self._want_full = self._want_early = False
+            self._want_full = False
             self.cancel.clear()  # set by the input that asked for this pass; anything newer is still queued
             text, self._instant_text = self._instant_text, None
             if text and instant.asks_to_watch(text):
@@ -355,10 +344,7 @@ class LiveSession:
                 elif not self.task_active:
                     return  # it is not on screen and cannot be set up: stopped, nothing run or written
                 # else the setup runs through the passes below
-            self._pass(early=False)
-        elif self._want_early:
-            self._want_early = False
-            self._pass(early=True)
+            self._pass()
 
     def _take_events(self, timeout: float) -> None:
         try:
@@ -372,20 +358,7 @@ class LiveSession:
             except queue.Empty:
                 break
         for kind, payload in batch:
-            if kind == "speech_start":
-                self.partial_audio = None
-            elif kind == "partial":
-                if self.brain.hears_audio:
-                    self.partial_audio = payload
-                    self._want_early = True
-            elif kind == "speech":
-                self.partial_audio = None
-                if self.brain.hears_audio and not self.demo.active:
-                    if self._spoken_control(payload):
-                        continue
-                    self.pending_audio.append(payload)
-                    self._new_instruction()
-                    continue
+            if kind == "speech":
                 text = self._transcribe(payload)
                 self._notify({"event": "heard", "text": text})  # the ask box swaps its live words for these
                 if text and self._control(text):
@@ -425,21 +398,9 @@ class LiveSession:
                     self.log("▶️  resuming" + self._took_over_note())
                     self._want_full = True
 
-    def _spoken_control(self, audio) -> bool:
-        """For a brain that hears audio itself: a short utterance is transcribed first (about 0.1 s with Whisper), so
-        "stop", "watch me", "remember ..." said aloud are acted on as when typed. True if it was one of those."""
-        if self.ears is None or len(audio) > CONTROL_AUDIO_S * 16000:
-            return False
-        try:
-            text = self.ears.transcribe(audio)
-        except Exception as e:  # noqa: BLE001 - the brain still hears the audio
-            self.detail(f"(could not read a short utterance for control words: {e})")
-            return False
-        return bool(text) and self._control(text)
-
     def _transcribe(self, audio) -> str:
         if self.ears is None:
-            self.log(f"🙉 {self.brain.profile.name} can't hear and speech-to-text is off; type instead")
+            self.log("🙉 speech-to-text is off; type instead")
             return ""
         self._status("thinking", "transcribing")
         try:
@@ -453,12 +414,11 @@ class LiveSession:
             self._status("idle", "")
         return text
 
-    def _new_instruction(self, text: str | None = None) -> None:
+    def _new_instruction(self, text: str) -> None:
         was_active = self.task_active
         self.taken += 1
         self.aim()  # the app you were looking at when you asked
         self._task_actions = 0
-        self._retried_after_heard = False
         self.plan = self.nudge = ""  # planned for what you said before
         if not was_active:
             self._dead_scrolls = set()
@@ -475,10 +435,10 @@ class LiveSession:
             if self.keep_awake is not None:
                 self.keep_awake.hold()
             self._fail_streak, self._paused_at = 0, None
-            self._open_run(text or "speech")
+            self._open_run(text)
             if self.run_log is None or self.pinned_log:  # no record of its own: the panel still hears of it
-                self._notify({"event": "task_start", "request": text or "speech"})
-            self._resolve_target(text or "")
+                self._notify({"event": "task_start", "request": text})
+            self._resolve_target(text)
             self._announce_target()
         if self.uncover is not None and not was_active:
             self.uncover.new_task()
@@ -486,73 +446,66 @@ class LiveSession:
 
     # ------------------------------------------------------------------ one pass
 
-    def _pass(self, early: bool) -> None:
+    def _pass(self) -> None:
         """One look, one reply with its actions as they stream, and the wait for the screen to settle. Where the time
         went is recorded per pass (the pass record's "timing", one ⏱ line in agent.log) and per action (action
         events)."""
         self._pass_no += 1
-        self._timing = {"pass": self._pass_no, "early": early}
+        self._timing = {"pass": self._pass_no}
         self._pass_at = self.clock()
         self._pass_record = None
-        if not early:
-            self._notify({"event": "pass_start", "pass": self._pass_no})
+        self._notify({"event": "pass_start", "pass": self._pass_no})
         try:
-            self._one_pass(early, self._timing)
+            self._one_pass(self._timing)
         finally:
             self._write_timing(self._timing)
 
-    def _one_pass(self, early: bool, t: dict) -> None:
+    def _one_pass(self, t: dict) -> None:
         self.cancel.clear()
-        self._status("thinking", "getting a head start while you talk" if early else "")
-        if not early:
-            self.check_covered()
+        self._status("thinking", "")
+        self.check_covered()
         frame = self.screen.latest()
         question = self.skills.task is not None and self.skills.is_question()
         obs = self._read_app(full=self._full_next, many_texts=question)
         t["read_s"] = self._since_pass()
         self._follow_own_tab(obs.pid)
-        if not early:
-            self.current_title()
-        seen = None if early else self._print(obs)  # the window's pixels now: did the last actions change them?
+        self.current_title()
+        seen = self._print(obs)  # the window's pixels now: did the last actions change them?
         self._seen_print = seen
         self._bound_memory()
         self._last_app = obs.app
         changed = self._note_if_nothing_changed(obs, seen)
         image = self._screenshot(obs, frame) if self._wants_screenshot(obs, changed) else None
-        if not early:
-            self.skills.on_look(obs, _jpeg(image) if image is not None and self.skills.task is not None
-                                and self.skills.task.ongoing is not None and not self.skills.task.ongoing.began
-                                else None, obs.geometry)
+        self.skills.on_look(obs, _jpeg(image) if image is not None and self.skills.task is not None
+                            and self.skills.task.ongoing is not None and not self.skills.task.ongoing.began
+                            else None, obs.geometry)
         self.skills.commit_batch(changed)
         if changed is not None:
             self.runner.effect(changed)  # an input method that keeps doing nothing in this app is dropped
-        audio = self._audio_for_pass(early)
         lessons, skills, advice = self.skills.context(obs.app, obs)
-        extra = self.skills.extra_context(obs, obs.app) if not early else {}
+        extra = self.skills.extra_context(obs, obs.app)
         ctx = LiveContext(
             # the request is in the stable part from the first pass on, so the second pass does not re-read it
-            requests=self.skills.shown_requests(list(self.requests) + ([] if early else list(self.typed))),
+            requests=self.skills.shown_requests(list(self.requests) + list(self.typed)),
             recent=list(self.recent), app=obs.app,
             # a question is answered from the page's text: more of it, within about 2,000 tokens
             elements=step_elements(obs, image is not None, self.s.step_max_controls,
                                    self.s.answer_max_text if question else self.s.step_max_text,
                                    self.s.answer_text_chars if question else self.s.step_text_chars),
             new_speech_text="; ".join(self.typed) if self.typed else None,
-            new_speech_audio=audio is not None,
-            speech_in_progress=early,
             screen_size=(obs.geometry.image_w, obs.geometry.image_h) if obs.geometry else None,
-            lessons=lessons, skills=skills, advice=advice, plan=self.plan, nudge="" if early else self.nudge,
-            found="" if early else self.found,
+            lessons=lessons, skills=skills, advice=advice, plan=self.plan, nudge=self.nudge,
+            found=self.found,
             notes=extra.get("notes", []), strategy=extra.get("strategy", ""), ongoing=extra.get("ongoing", ""),
             tracked=extra.get("tracked", ""), shown=extra.get("shown", ""), canvas=image is not None and _poor(obs, self.s.vision_min_elements),
         )
         profile = self.brain.profile
-        system = live_system_prompt(profile.vision, self.brain.hears_audio, profile.coord_scale,
+        system = live_system_prompt(profile.vision, profile.coord_scale,
                                     self.s.live_max_batch, self.skills.has_skills, self.skills.can_automate)
 
         started = self.clock()
         first_line_at = None
-        executed, heard, done = 0, False, False
+        executed, done = 0, False
         pending = None  # a skill, a routine or a repair to run once the stream is closed
         look = asked = checked = False
         done_here: dict = {}  # actions already run in this reply -> the app's state before they ran
@@ -562,8 +515,7 @@ class LiveSession:
         said = ""  # what it said to you (a say line), as opposed to asking with ask_user
         last_check = None  # this reply's check line
         found_now = False  # it asked to find a text: the next pass shows what matched
-        if not early:
-            self.found = ""  # shown once, on this pass
+        self.found = ""  # shown once, on this pass
         last_target = None  # the element the last action of this reply went to, as planned
         wait_enabled = False  # it pressed a disabled control: wait for the screen to change before looking again
         last_action_at = started
@@ -576,11 +528,10 @@ class LiveSession:
         self._last_stable = stable
         self._acted_keys = []
         t["prompt_s"] = self._since_pass()  # the read, the screenshot (if any) and the prompt, before the model
-        if not early:
-            self._notify({"event": "model_start", "pass": self._pass_no, "screenshot": image is not None})
+        self._notify({"event": "model_start", "pass": self._pass_no, "screenshot": image is not None})
         try:
             prompt = ctx.render()
-            for line in lines(self._timed(self._stream(system, ctx, image, audio), t), cut=self._reply_cut,
+            for line in lines(self._timed(self._stream(system, ctx, image), t), cut=self._reply_cut,
                               on_cut=cut.append):
                 if first_line_at is None:
                     first_line_at = self.clock() - started
@@ -592,38 +543,29 @@ class LiveSession:
                 if failed:  # one action was not carried out: everything after it in this reply rested on it
                     dropped += isinstance(item, (Action, Invalid, Unknown, SkillCall, Automate))
                     continue
-                if isinstance(item, Heard):
-                    if not self.brain.hears_audio:
-                        continue  # it was given your words as text; an echo adds nothing
-                    heard = True
-                    if not early and item.text:
-                        self.requests.append(item.text)
-                        self.skills.heard(item.text)
-                        self.log(f"🗣  {item.text}")
-                elif isinstance(item, Check):
-                    if not early and (checked or executed):
+                if isinstance(item, Check):
+                    if checked or executed:
                         break  # re-evaluating without a new look: the rest waits for the next pass
                     checked = True
                     t.setdefault("check_s", self._since_pass())
-                    if not early:
-                        self._notify({"event": "check", "text": item.text, "next": item.next,
-                                      "complete": item.complete})
-                        self.log(f"💭 {plain(item.text, 120)}" + (f" → next: {plain(item.next, 80)}"
-                                                                  if item.next and not item.complete else ""))
-                        self.skills.checked(item.text)
-                        self.plan = item.next
-                        plan_said = item.next or item.text  # what this reply itself says it will do next
-                        last_check = item
+                    self._notify({"event": "check", "text": item.text, "next": item.next,
+                                  "complete": item.complete})
+                    self.log(f"💭 {plain(item.text, 120)}" + (f" → next: {plain(item.next, 80)}"
+                                                              if item.next and not item.complete else ""))
+                    self.skills.checked(item.text)
+                    self.plan = item.next
+                    plan_said = item.next or item.text  # what this reply itself says it will do next
+                    last_check = item
                     nothing = not (self._task_actions or executed)
-                    if item.complete and not early and self._no_finish():
+                    if item.complete and self._no_finish():
                         break
-                    if item.complete and not early and (not nothing or self.skills.verifier is not None):
+                    if item.complete and (not nothing or self.skills.verifier is not None):
                         if self._claim_complete(item.text, nothing_done=nothing):
                             done = True
                         else:
                             pending = REJECTED  # the rest was planned on a false "done"
                         break
-                    if not early and self.skills.verifying:
+                    if self.skills.verifying:
                         pending = item  # a routine said it finished, the screen says otherwise: repair it
                         break
                 elif isinstance(item, Invalid):
@@ -634,17 +576,15 @@ class LiveSession:
                                        "replaces what is in it)")
                     failed = f"{item.name} is not an action here"
                 elif isinstance(item, Find):
-                    if not early:
-                        self.found, found_now = self._find_on_page(item.text), True
-                        self.log(f"🔍 find \"{item.text}\"")
+                    self.found, found_now = self._find_on_page(item.text), True
+                    self.log(f"🔍 find \"{item.text}\"")
                     break
                 elif isinstance(item, Look):
-                    look = not early
+                    look = True
                     self._full_next = look and item.full
                     break
                 elif isinstance(item, (SkillCall, Automate)):
-                    if not early:
-                        pending = item
+                    pending = item
                     break
                 elif isinstance(item, Say):
                     self.log(f"💬 {item.text}")
@@ -652,8 +592,6 @@ class LiveSession:
                     asked = True
                     said = item.text
                 elif isinstance(item, Action):
-                    if early and item.kind not in EARLY_SAFE_KINDS:
-                        break  # wait for the user to finish before doing anything that matters
                     if item.kind == "done" and self._no_finish():
                         if not item.success:
                             pending = RETHINK  # it gave up: the stuck ladder decides, not the end of a long task
@@ -723,7 +661,7 @@ class LiveSession:
                     if self.control.takeover_pauses and not self.control.wait_user_idle():
                         self.control.paused.set()  # you kept moving the mouse: treat it as taking over
                         break
-                    if not executed and not early:  # the pixels just before acting, and what changed on its own
+                    if not executed:  # the pixels just before acting, and what changed on its own
                         before = self._print(obs)
                         self._busy, self._print_acted = change.moving(seen, before), before
                     tabs = self._titles_before_new_tab(item, obs)
@@ -791,17 +729,17 @@ class LiveSession:
         finally:
             t["model_s"] = round(t.get("_last_chunk", self.clock()) - started, 3)
             t["executed"] = executed
-            self._record(early, started, first_line_at, executed, heard, done, raw, locals().get("prompt"),
+            self._record(started, first_line_at, executed, done, raw, locals().get("prompt"),
                          ctx.token_estimate(system), stable_changed)
         if failed_with is not None:
             self._failure("the model", failed_with)
             return
 
-        if cut and not early:  # the output cap cut the last line short: it did not run, and the brain is told
+        if cut:  # the output cap cut the last line short: it did not run, and the brain is told
             self.log(f"   (reply cut off at the output cap; its last line did not run: {_short_text(cut[0], 80)})")
             self.recent.append(f"(not run) your reply was cut off; its last line did not run: {_short_text(cut[0], 60)}")
 
-        if gave_up and not early:
+        if gave_up:
             self.log(f"💬 {gave_up}")
             self.say(gave_up)
             self._end_task(f"🛑 {gave_up}", speak=False)
@@ -810,15 +748,11 @@ class LiveSession:
             note = f"dropped {dropped} later action{'s' if dropped > 1 else ''}: they were planned on that one working"
             self.log(f"   ({note})")
             self.recent.append(f"(not run) {note}")
-        self._consume_inputs(early, heard)
-        if not early:
-            self._after_reply(obs, last_check, executed or done or pending is not None or look or asked or found_now)
+        self._consume_inputs()
+        self._after_reply(obs, last_check, executed or done or pending is not None or look or asked or found_now)
         self._look_next = look or self._shot_next
         self._shot_next = False
         self._full_next = self._full_next and look
-        if early:
-            self._status("listening", "")
-            return
         if done or self._interrupted():
             return
         if executed and self.dry_run:
@@ -830,12 +764,6 @@ class LiveSession:
                 return
         self.steps += 1
         if executed == 0:
-            if heard and not self._retried_after_heard:
-                # It only wrote down what it heard. Look again with the request as text before giving up.
-                self._retried_after_heard = True
-                self._want_full = True
-                return
-            self._retried_after_heard = False
             if look or found_now:
                 self._want_full = True  # it asked to see the screen or find a text: that is not doing nothing
                 return
@@ -868,7 +796,6 @@ class LiveSession:
                 return
             self._nothing_done()
             return
-        self._retried_after_heard = False
         self._empty_passes = self._refusals = 0
         self._task_actions += executed
         if self.skills.should_escalate(self.steps):
@@ -1119,12 +1046,12 @@ class LiveSession:
         record, self._pass_record = self._pass_record, None
         if record is not None and self.run_log:
             self.record_event({**record, "timing": t})
-        elif not t.get("early"):
-            self._notify({"event": "pass", "early": False, "executed": t.get("executed", 0), "timing": t})
+        else:
+            self._notify({"event": "pass", "executed": t.get("executed", 0), "timing": t})
         parts = [("read", "read_s"), ("first token", "first_token_s"), ("first action", "first_action_s"),
                  ("model", "model_s"), ("actions", "actions_s"), ("settle", "settle_s"), ("total", "total_s")]
         shown = " · ".join(f"{name} {t[key]:.2f}" for name, key in parts if t.get(key) is not None)
-        self._log_file(f"⏱ pass {t['pass']}{' (early)' if t['early'] else ''}: {shown} s")
+        self._log_file(f"⏱ pass {t['pass']}: {shown} s")
 
     def detail(self, line: str) -> None:
         """A line for agent.log only (ids, lanes, timings, whole texts): the transcript stays plain."""
@@ -1698,25 +1625,10 @@ class LiveSession:
 
         return grab_app_window(pid)
 
-    def _audio_for_pass(self, early: bool) -> np.ndarray | None:
-        if not self.brain.hears_audio:
-            return None
-        if early:
-            return self.partial_audio
-        if not self.pending_audio:
-            return None
-        audio = np.concatenate(self.pending_audio)
-        return audio[-int(MAX_PENDING_AUDIO_S * 16000):]
-
-    def _consume_inputs(self, early: bool, heard: bool) -> None:
-        if early:
-            return
+    def _consume_inputs(self) -> None:
         if self.typed:
             self.requests.extend(self.typed)
             self.typed = []
-        if heard:
-            self.pending_audio = []  # the brain wrote down what it heard; later passes use the text
-        # Without a "heard" line the audio stays pending and is sent again, so the request is never lost.
 
     def _interrupted(self) -> bool:
         return self.cancel.is_set() or self.control.killed.is_set() or self.control.paused.is_set()
@@ -1741,10 +1653,10 @@ class LiveSession:
         if self.task_active or message.startswith("stopped"):
             self.record_event({"event": "task_end", "success": message.startswith("✅"), "message": message})
         self.task_active = False
-        self._want_full = self._want_early = False
+        self._want_full = False
         self._user_pages = None
         self.plan = ""
-        self.pending_audio, self.partial_audio, self.typed = [], None, []
+        self.typed = []
         self.runner.release_keys()
         self.skills.finish(message.startswith("✅"), message)
         if self.keep_awake is not None:
@@ -1812,7 +1724,7 @@ class LiveSession:
             self.nudge += (f' The element for it is [{target.id}] {target.role.removeprefix("AX")} '
                            f'"{(_texts_of(target) or [""])[0][:40]}".')
 
-    def _stream(self, system: str, ctx, image, audio):
+    def _stream(self, system: str, ctx, image):
         """The brain's reply. The stable part of the prompt goes separately when the brain takes it, so it is read
         once and later passes resume from it (qwen4: first text 5.3 s -> 2.1 s, measured); else all as one text.
         After a reply with no action line the retry is sampled warmer (the reactive profile does not think, so
@@ -1826,17 +1738,17 @@ class LiveSession:
             kwargs["max_tokens"] = max(self.brain.profile.max_tokens, 1) * 2
         stable = ctx.stable_text()
         if stable and _takes_stable(self.brain.stream):
-            return self.brain.stream(system, ctx.volatile_text(), image, audio, self.cancel, stable=stable, **kwargs)
-        return self.brain.stream(system, ctx.render(), image, audio, self.cancel, **kwargs)
+            return self.brain.stream(system, ctx.volatile_text(), image, self.cancel, stable=stable, **kwargs)
+        return self.brain.stream(system, ctx.render(), image, self.cancel, **kwargs)
 
-    def _record(self, early, started, first_line_at, executed, heard, done, raw, prompt=None, tokens=None,
+    def _record(self, started, first_line_at, executed, done, raw, prompt=None, tokens=None,
                 stable_changed=None) -> None:
         """The pass's record, kept until the pass is over (_write_timing adds its timing and writes it)."""
         if self.run_log:
             usage = getattr(getattr(self.brain, "client", None), "last_usage", None)
-            self._pass_record = {"event": "pass", "early": early, "total_s": round(self.clock() - started, 3),
+            self._pass_record = {"event": "pass", "total_s": round(self.clock() - started, 3),
                                  "first_line_s": None if first_line_at is None else round(first_line_at, 3),
-                                 "executed": executed, "heard": heard, "done": done, "raw": raw, "prompt": prompt,
+                                 "executed": executed, "done": done, "raw": raw, "prompt": prompt,
                                  "tokens_est": tokens, "input_tokens": getattr(usage, "input_tokens", None),
                                  "output_tokens": getattr(usage, "output_tokens", None),
                                  "finish": getattr(usage, "finish", None), "nudged": bool(self.nudge),

@@ -109,8 +109,6 @@ def leaves_mac(profile: ModelProfile, local: list[Available] = ()) -> bool:
 
 def where(profile: ModelProfile, local: list[Available]) -> str:
     """Where a model runs, for its label: "local, 19.6 GB", "cloud · Ollama", "local server"."""
-    if profile.provider == "mlx-omni":
-        return "local, hears audio"
     if retired(profile, local):
         return "retired by Ollama"
     if leaves_mac(profile, local):
@@ -131,7 +129,7 @@ def retired(profile: ModelProfile, local: list[Available]) -> str:
 
 
 def option_label(name: str, profile: ModelProfile, local: list[Available]) -> str:
-    sees = "" if profile.provider == "mlx-omni" else ", sees images" if profile.vision else ", text only"
+    sees = ", sees images" if profile.vision else ", text only"
     return f"{name} ({where(profile, local)}{sees})"
 
 

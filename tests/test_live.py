@@ -10,7 +10,7 @@ from PIL import Image
 from wingman.actions import Action
 from wingman.config import ModelProfile, Settings
 from wingman.control import Control
-from wingman.live.protocol import Heard, Say, lines, live_system_prompt, parse_line
+from wingman.live.protocol import Say, lines, live_system_prompt, parse_line
 from wingman.live.screen_stream import ScreenStream
 from wingman.live.session import LiveSession
 from wingman.perception import Element, Observation
@@ -29,7 +29,7 @@ def test_lines_are_yielded_as_soon_as_complete():
 
 
 def test_parse_line_kinds():
-    assert parse_line('{"heard": "make a note"}') == Heard("make a note")
+    assert parse_line('{"heard": "make a note"}') is None  # no line kind of its own any more
     assert parse_line('{"action": "say", "text": "Which folder?"}') == Say("Which folder?")
     a = parse_line('{"action": "key", "keys": "cmd+n"},')
     assert isinstance(a, Action) and a.keys == "cmd+n"
@@ -39,9 +39,8 @@ def test_parse_line_kinds():
 
 
 def test_system_prompt_variants():
-    p = live_system_prompt(vision=True, hears_audio=True, coord_scale=1000, max_batch=3)
-    assert "hear the user's newest speech as audio" in p and "0-1000 grid" in p and "up to 3 actions" in p
-    assert "given as text" in live_system_prompt(False, False, 0, 2)
+    p = live_system_prompt(vision=True, coord_scale=1000, max_batch=3)
+    assert "given as text" in p and "0-1000 grid" in p and "up to 3 actions" in p and '"heard"' not in p
 
 
 # ---------------------------------------------------------------- screen stream
@@ -69,16 +68,14 @@ def test_wait_settled_times_out_while_changing():
 
 
 class ScriptedBrain:
-    def __init__(self, passes, hears_audio=True, vision=True):
-        self.profile = ModelProfile(name="omni", provider="mlx-omni", model="m", vision=vision)
-        self.hears_audio = hears_audio
+    def __init__(self, passes, vision=True):
+        self.profile = ModelProfile(name="brain", provider="ollama", model="m", vision=vision)
         self.passes = list(passes)
         self.calls = []
         self.on_line = None
 
-    def stream(self, system, prompt, image, audio, cancel, *, stable=""):
-        self.calls.append({"prompt": f"{stable}\n\n{prompt}" if stable else prompt, "image": image, "audio": audio,
-                           "stable": stable})
+    def stream(self, system, prompt, image, cancel, *, stable=""):
+        self.calls.append({"prompt": f"{stable}\n\n{prompt}" if stable else prompt, "image": image, "stable": stable})
         for line in (self.passes.pop(0) if self.passes else []):
             if cancel.is_set():
                 return
@@ -119,9 +116,9 @@ class Recorder:
         return False
 
 
-def session(passes, *, hears_audio=True, control=None, confirm=True, host_pid=None, max_steps=30):
+def session(passes, *, control=None, confirm=True, host_pid=None, max_steps=30):
     s = Settings(home=None, live_max_steps=max_steps)
-    brain = ScriptedBrain(passes, hears_audio)
+    brain = ScriptedBrain(passes)
     ex = Recorder()
     control = control or Control()
     runner = ActionRunner(ex, lambda d, r: confirm, "risky", host_pid, log=lambda *_: None)
@@ -137,28 +134,37 @@ def session(passes, *, hears_audio=True, control=None, confirm=True, host_pid=No
 def run_until_idle(sess, limit=20):
     for _ in range(limit):
         sess.tick(0)
-        if not (sess._want_full or sess._want_early) and sess.events.empty():
+        if not sess._want_full and sess.events.empty():
             return
 
 
 VOICE = np.zeros(16000, dtype=np.float32)
 
 
-def test_spoken_request_runs_to_done_with_audio_then_text():
+class Ears:
+    """Speech to text that hears what the test says was said."""
+
+    def __init__(self, *texts):
+        self.texts = list(texts)
+
+    def transcribe(self, audio):
+        return self.texts.pop(0) if self.texts else ""
+
+
+def test_spoken_request_is_transcribed_and_runs_to_done():
     sess, brain, ex, logs = session([
-        [{"heard": "make a new note"}, {"action": "open_app", "app": "Notes"}, {"action": "key", "keys": "cmd+n"}],
+        [{"action": "open_app", "app": "Notes"}, {"action": "key", "keys": "cmd+n"}],
         [{"action": "type", "text": "groceries"}],
         [{"action": "done", "summary": "note created"}],
     ])
+    sess.ears = Ears("make a new note in my notes app")
     sess.on_speech_end(VOICE)
     run_until_idle(sess)
     assert [k for k, _ in ex.calls] == ["open_app", "type"]  # cmd+n was planned on the old screen: dropped
-    assert brain.calls[0]["audio"] is not None  # first pass hears the voice
-    assert brain.calls[1]["audio"] is None       # later passes use the transcript
-    assert "- make a new note" in brain.calls[1]["prompt"]
+    assert "NEW FROM THE USER: make a new note in my notes app" in brain.calls[0]["prompt"]
+    assert "- make a new note in my notes app" in brain.calls[1]["prompt"]
     assert brain.calls[0]["image"].size == (768, 384)
-    assert "first line must be {\"heard\"" in brain.calls[0]["prompt"]
-    assert "ATTACHED AS AUDIO" not in brain.calls[1]["prompt"]
+    assert "🗣  make a new note in my notes app" in logs
     assert any("note created" in l for l in logs) and not sess.task_active
 
 
@@ -170,30 +176,15 @@ def test_batch_stops_after_an_app_switch():
     assert ex.calls == [("open_url", None)]
 
 
-def test_audio_is_kept_until_the_brain_writes_what_it_heard():
-    sess, brain, *_ = session([[{"action": "wait", "seconds": 0}], [{"action": "done", "summary": "ok"}]])
-    sess.on_speech_end(VOICE)
-    run_until_idle(sess)
-    assert brain.calls[1]["audio"] is not None
-
-
 def test_barge_in_stops_the_stream_mid_batch():
     sess, brain, ex, _ = session([
-        [{"heard": "x"}, {"action": "key", "keys": "cmd+n"}, {"action": "key", "keys": "tab"}],
+        [{"action": "key", "keys": "cmd+n"}, {"action": "key", "keys": "tab"}],
         [{"action": "done", "summary": "ok"}],
     ])
     brain.on_line = lambda line: line.get("keys") == "cmd+n" and sess.on_speech_start()
-    sess.on_speech_end(VOICE)
+    sess.submit_text("make a note")
     sess.tick(0)
     assert [c[0] for c in ex.calls] == ["key"]  # tab never ran
-
-
-def test_early_pass_only_runs_harmless_actions():
-    sess, brain, ex, _ = session([[{"action": "open_app", "app": "Notes"}, {"action": "key", "keys": "cmd+n"}]])
-    sess.on_speech_partial(VOICE)
-    sess.tick(0)
-    assert ex.calls == [("open_app", None)]
-    assert "STILL SPEAKING" in brain.calls[0]["prompt"]
 
 
 def test_takeover_pauses_and_enter_resumes():
@@ -221,40 +212,43 @@ def test_double_esc_ends_the_task():
 
 
 def test_new_speech_while_working_replaces_the_plan():
-    sess, brain, *_ = session([[{"action": "key", "keys": "tab"}], [{"heard": "no, use Pages"},
-                                                                    {"action": "done", "summary": "ok"}]])
+    sess, brain, *_ = session([[{"action": "key", "keys": "tab"}], [{"action": "done", "summary": "ok"}]])
+    sess.ears = Ears("no, use Pages")
     sess.submit_text("write a letter in Notes")
     sess.tick(0)
     sess.on_speech_end(VOICE)
     run_until_idle(sess)
-    assert brain.calls[1]["audio"] is not None
-    assert sess.requests[-1] == "no, use Pages"
+    assert "NEW FROM THE USER: no, use Pages" in brain.calls[1]["prompt"]
 
 
-def test_a_brain_that_cannot_hear_gets_your_speech_as_text():
-    class FakeEars:
-        def transcribe(self, audio):
-            return "write it in notes"  # "open notes" alone opens the app with no model call (instant.py)
-
-    sess, brain, ex, logs = session([[{"action": "open_app", "app": "Notes"}], [{"action": "done", "summary": "ok"}]],
-                                    hears_audio=False)
-    sess.ears = FakeEars()
-    sess.on_speech_partial(VOICE)  # no head start for brains that cannot hear
+def test_speech_reaches_the_brain_as_text():
+    sess, brain, ex, logs = session([[{"action": "open_app", "app": "Notes"}], [{"action": "done", "summary": "ok"}]])
+    sess.ears = Ears("write it in notes")  # "open notes" alone opens the app with no model call (instant.py)
     sess.on_speech_end(VOICE)
     run_until_idle(sess)
-    assert brain.calls[0]["audio"] is None
     assert "NEW FROM THE USER: write it in notes" in brain.calls[0]["prompt"]
     assert ex.calls == [("open_app", None)] and "🗣  write it in notes" in logs
 
 
-def test_without_ears_a_deaf_brain_says_so_and_typing_still_works():
-    sess, brain, ex, logs = session([[{"action": "done", "summary": "ok"}]], hears_audio=False)
+def test_without_ears_it_says_so_and_typing_still_works():
+    sess, brain, ex, logs = session([[{"action": "done", "summary": "ok"}]])
     sess.on_speech_end(VOICE)
     run_until_idle(sess)
-    assert brain.calls == [] and any("can't hear" in l for l in logs)
+    assert brain.calls == [] and any("speech-to-text is off" in l for l in logs)
     sess.submit_text("do it")
     run_until_idle(sess)
     assert "NEW FROM THE USER: do it" in brain.calls[0]["prompt"]
+
+
+def test_stop_said_aloud_ends_the_task_through_speech_to_text():
+    sess, brain, ex, logs = session([[{"action": "key", "keys": "tab"}]] * 5)
+    sess.ears = Ears("Stop.")
+    sess.submit_text("keep pressing tab")
+    sess.tick(0)
+    assert sess.task_active
+    sess.on_speech_end(VOICE)
+    sess.tick(0)
+    assert not sess.task_active and len(brain.calls) == 1
 
 
 def test_silence_transcribes_to_nothing_and_asks_again():
@@ -262,7 +256,7 @@ def test_silence_transcribes_to_nothing_and_asks_again():
         def transcribe(self, audio):
             return ""
 
-    sess, brain, ex, logs = session([], hears_audio=False)
+    sess, brain, ex, logs = session([])
     sess.ears = SilentEars()
     sess.on_speech_end(VOICE)
     run_until_idle(sess)
@@ -315,21 +309,11 @@ def test_keeps_moving_mouse_before_an_action_counts_as_takeover():
     assert ex.calls == [] and control.paused.is_set()
 
 
-def test_a_pass_that_only_transcribes_is_followed_by_another_pass():
-    sess, brain, ex, logs = session([[{"heard": "play the game in chrome"}],
-                                     [{"action": "open_app", "app": "Google Chrome"}],
-                                     [{"action": "done", "summary": "ok"}]])
-    sess.on_speech_end(VOICE)
-    run_until_idle(sess)
-    assert ex.calls == [("open_app", None)]
-    assert "- play the game in chrome" in brain.calls[1]["prompt"] and brain.calls[1]["audio"] is None
-
-
 def test_when_the_brain_does_nothing_you_are_told():
-    sess, brain, ex, logs = session([[{"heard": "do the thing"}], [], [], []])
-    sess.on_speech_end(VOICE)
+    sess, brain, ex, logs = session([[], [], [], []])
+    sess.submit_text("do the thing")
     run_until_idle(sess)
-    assert len(brain.calls) == 4 and any("didn't find anything to do" in l for l in logs)
+    assert len(brain.calls) == 3 and any("didn't find anything to do" in l for l in logs)
 
 
 def test_repeating_the_same_action_that_changes_nothing_is_refused_then_the_task_stops():
@@ -341,21 +325,6 @@ def test_repeating_the_same_action_that_changes_nothing_is_refused_then_the_task
     assert len(brain.calls) == 4  # refused twice in a row: the ladder (no coder, no advice here) stops it
     assert any("repeating the same action" in l for l in logs)
 
-
-def test_text_brains_are_not_asked_for_heard_lines_and_echoes_are_ignored():
-    assert '"heard"' not in live_system_prompt(True, False, 0, 3)
-
-    class FakeEars:
-        def transcribe(self, audio):
-            return "play the game"
-
-    sess, brain, ex, logs = session([[{"heard": "play the game"}, {"action": "key", "keys": "tab"}],
-                                     [{"action": "done", "summary": "ok"}]], hears_audio=False)
-    sess.ears = FakeEars()
-    sess.on_speech_end(VOICE)
-    run_until_idle(sess)
-    assert sum("play the game" in l for l in logs if l.startswith("🗣")) == 1
-    assert ex.calls == [("key", None)]
 
 
 def test_client_brain_turns_off_single_object_json_mode():

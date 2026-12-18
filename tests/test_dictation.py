@@ -63,18 +63,6 @@ def test_the_timeline_takes_the_final_transcript_and_clears_the_box_when_the_req
     assert t.dictation.state == "idle" and t.card.title == "Open Notes and make a new note"
 
 
-def test_a_brain_that_hears_the_audio_gets_the_live_words_as_the_cards_title():
-    t = Timeline(clock=lambda: 10.0)
-    t.dictation.listen(1)
-    t.dictation.words("play tic tac toe against the bot", 2)
-    t.dictation.release(3)
-    t.event({"event": "task_start", "request": "speech"}, 3.1)
-    assert t.card.title == "Play tic tac toe against the bot" and t.card.request == ""
-    assert t.dictation.state == "idle"
-    t.event({"event": "task_start", "request": "speech"}, 9)
-    assert t.card.title == "Listening"
-
-
 def test_a_recogniser_that_cannot_start_leaves_listening_and_release_and_says_so_once():
     changes, lines = [], []
     words = LiveWords(lambda kind, text: changes.append((kind, text)), lines.append)
@@ -141,7 +129,7 @@ def test_push_to_talk_streams_every_block_to_the_words_and_finishes_even_a_short
 
     words = FakeWords()
     ended = []
-    p = PushToTalk(lambda: None, lambda a: None, ended.append,
+    p = PushToTalk(lambda: None, ended.append,
                    open_stream=lambda cb: streams.append(Stream(cb)) or streams[-1], words=words)
     p.press()
     streams[0].on_block(np.zeros(480, np.float32))

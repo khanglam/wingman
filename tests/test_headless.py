@@ -103,7 +103,7 @@ def test_the_target_app_must_come_to_the_front(tmp_path, monkeypatch):
 
 def test_a_run_that_does_not_end_is_stopped_at_the_timeout(tmp_path):
     class StuckBrain(ScriptedBrain):
-        def stream(self, system, prompt, image, audio, cancel):
+        def stream(self, system, prompt, image, cancel):
             self.calls.append({"system": system, "prompt": prompt})
             cancel.wait(5)  # thinks until it is interrupted
             return iter(())

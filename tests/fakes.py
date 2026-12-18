@@ -111,16 +111,15 @@ def run(w):
 
 
 class ScriptedBrain:
-    def __init__(self, passes, hears_audio=False, on_pass=None):
+    def __init__(self, passes, on_pass=None):
         from wingman.config import ModelProfile
 
-        self.profile = ModelProfile(name="reactive", provider="mlx-omni", model="m", vision=False)
-        self.hears_audio = hears_audio
+        self.profile = ModelProfile(name="reactive", provider="ollama", model="m", vision=False)
         self.passes = list(passes)
         self.calls = []
         self.on_pass = on_pass
 
-    def stream(self, system, prompt, image, audio, cancel, *, stable=""):
+    def stream(self, system, prompt, image, cancel, *, stable=""):
         import json
 
         # "prompt" is the whole text as the brain reads it (stable part first), so tests can look for any section
@@ -198,6 +197,6 @@ def live_session(tmp_path, passes, app, *, coder=None, deliberate=None, store=Tr
 def run_until_idle(sess, limit=60):
     for _ in range(limit):
         sess.tick(0)
-        if not (sess._want_full or sess._want_early) and sess.events.empty():
+        if not sess._want_full and sess.events.empty():
             break
     sess.wait_for_learning()

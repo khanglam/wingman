@@ -103,7 +103,7 @@ def run_panel_app(s: Settings, model: str | None, dry_run: bool, confirm_flag: s
     screen.start()
 
     ears = Ears(s.voice_model, log)
-    ears.load_in_background()  # so every brain can hear you, not only omni
+    ears.load_in_background()  # speech to text, ready before the first time you talk
     session_box: dict = {}
     stop = threading.Event()
 
@@ -151,7 +151,6 @@ def run_panel_app(s: Settings, model: str | None, dry_run: bool, confirm_flag: s
 
     ptt = PushToTalk(
         on_start=lambda: with_session(lambda x: x.on_speech_start()),
-        on_partial=lambda a: with_session(lambda x: x.on_speech_partial(a)),
         on_end=lambda a: with_session(lambda x: x.on_speech_end(a)),
         on_level=lambda lvl: panel.set_level(max(lvl, 0.02) if ptt.holding else 0.0),
         words=LiveWords(panel.dictate, log),
@@ -269,10 +268,7 @@ def run_panel_app(s: Settings, model: str | None, dry_run: bool, confirm_flag: s
 
 def _load_brain(profile, log):
     try:
-        brain = make_brain(profile, log)
-        if hasattr(brain, "load"):
-            brain.load()
-        return brain
+        return make_brain(profile)
     except Exception as e:  # noqa: BLE001 - shown in the panel; the session keeps its previous brain
         log(f"❌ could not load {profile.name}: {e}")
         return None
@@ -466,8 +462,6 @@ class SettingsActions:
         profile = self.settings.models.get(name)
         if profile is None:
             return False, "No model is chosen for this role."
-        if profile.provider == "mlx-omni":
-            return False, "This model runs only inside the live session; it cannot be tested here."
         ok, words, sees = test_model(profile)
         if sees and not profile.vision:
             self.set_sees_images(name)

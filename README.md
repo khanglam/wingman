@@ -473,9 +473,9 @@ cursor) say **Watching you** for the whole time, and the log has a line at the s
 "done", "that's it" or "your turn", press Resume, or press Esc twice (Esc is common in apps, so this keeps what you
 showed) when you are finished; "cancel", "discard", "never mind" or the Stop button throw it away ("stop" also ends a
 running task); after 5 minutes with no input from you it ends by itself and keeps what you showed. The phrases are
-matched on the whole utterance (no model call; "watch me play and tell me who wins" is a request). With a brain that
-hears audio itself, a short utterance (under 3 s) is transcribed first so "watch me", "done" and "stop" said aloud
-work the same. Anything else you say or type meanwhile is kept with the steps as narration and starts no task.
+matched on the whole utterance (no model call; "watch me play and tell me who wins" is a request). Said aloud, they
+are transcribed first (Whisper, about 0.25 s) and work the same. Anything else you say or type meanwhile is kept with
+the steps as narration and starts no task.
 
 **What it records: what you did, never what the screen said after you began entering text.** Only while it watches,
 and never what you do in Wingman's own panel. A demonstration has two states. *Clean* lasts until your own first

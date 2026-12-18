@@ -27,7 +27,6 @@ class FakeProbes:
     def chrome_automation(self): return self.values["chrome_automation"]
     def ollama(self, base_url): return self.values["ollama"]
     def key_set(self, profile): return self.values["keys"]
-    def live_only_status(self, profile): return "downloaded (live only)"
     def ram_bytes(self): return self.values["ram"]
 
 

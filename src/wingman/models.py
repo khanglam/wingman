@@ -648,8 +648,6 @@ class AnthropicClient(_HttpClient):
 
 
 def make_client(profile: ModelProfile, transport: httpx.BaseTransport | None = None) -> ModelClient:
-    if profile.provider == "mlx-omni":
-        raise ModelError(f"{profile.name} is a live-only brain: use it with `wingman live`")
     cls = {"ollama": OllamaClient, "openai": OpenAICompatClient, "anthropic": AnthropicClient,
            "openrouter": OpenRouterClient, "ollama-cloud": OllamaClient}[profile.provider]
     return cls(profile, transport)
@@ -660,14 +658,6 @@ def check_reachable(profile: ModelProfile, transport: httpx.BaseTransport | None
     provider's model list."""
     try:
         base = profile.base_url.rstrip("/")
-        if profile.provider == "mlx-omni":
-            try:
-                from huggingface_hub import try_to_load_from_cache
-            except ImportError:
-                return "needs the local-omni extra: uv sync --extra local-omni"
-
-            found = try_to_load_from_cache(profile.model, "config.json")
-            return "downloaded (live only)" if isinstance(found, str) else f"not downloaded (hf download {profile.model})"
         with http_client(timeout=5, transport=transport) as http:
             if profile.provider == "ollama-cloud":
                 key = profile.api_key()

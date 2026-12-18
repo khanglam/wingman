@@ -254,7 +254,6 @@ def test_the_session_keeps_the_mac_awake_only_while_a_task_runs(tmp_path):
 
     class Broken:
         profile = brain.profile
-        hears_audio = False
 
         def stream(self, *a, **k):
             raise RuntimeError("a bug in the brain")
@@ -295,12 +294,11 @@ class LoopBrain:
     def __init__(self, clock, seconds=2.0, complete_every=0):
         from wingman.config import ModelProfile
 
-        self.profile = ModelProfile(name="reactive", provider="mlx-omni", model="m", vision=False)
-        self.hears_audio = False
+        self.profile = ModelProfile(name="reactive", provider="ollama", model="m", vision=False)
         self.clock, self.seconds, self.complete_every = clock, seconds, complete_every
         self.calls = []
 
-    def stream(self, system, prompt, image, audio, cancel, *, stable=""):
+    def stream(self, system, prompt, image, cancel, *, stable=""):
         self.clock.now += self.seconds
         self.calls.append({"system": system, "prompt": f"{stable}\n\n{prompt}", "stable": stable})
         n = len(self.calls)
@@ -427,7 +425,6 @@ def test_failures_are_retried_then_pause_a_long_task_and_resume_carries_on(tmp_p
 
     class Down:
         profile = brain.profile
-        hears_audio = False
         calls = 0
 
         def stream(self, *a, **k):

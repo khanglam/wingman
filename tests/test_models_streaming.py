@@ -271,7 +271,7 @@ def test_client_brain_yields_the_first_line_before_the_stream_ends():
                         {"message": {"content": 'ion": "done"}'}, "done": True}))
     _, t = transport(streamed(body, "application/x-ndjson"))
     brain = ClientBrain(make_client(ModelProfile(name="q", provider="ollama", model="m"), t))
-    it = lines(brain.stream("s", "p", None, None, threading.Event()))
+    it = lines(brain.stream("s", "p", None, threading.Event()))
     assert next(it) == '{"action": "wait"}' and body.sent == 1
     body.step.release()
     assert list(it) == ['{"action": "done"}']
@@ -376,7 +376,7 @@ def test_client_brain_passes_the_stable_part_through():
 
     seen, t = transport(ollama_ok(), ollama_ok())
     brain = ClientBrain(make_client(ModelProfile(name="q", provider="ollama", model="m"), t))
-    assert list(brain.stream("sys", "volatile", None, None, threading.Event(), stable="stable")) == ["ok"]
+    assert list(brain.stream("sys", "volatile", None, threading.Event(), stable="stable")) == ["ok"]
     assert [m["content"] for m in seen[1][2]["messages"]] == ["sys", "stable", "volatile"]
 
     class OldClient:  # a client without stream() or the stable keyword still gets the whole prompt
@@ -385,7 +385,7 @@ def test_client_brain_passes_the_stable_part_through():
         def complete(self, system, text, image):
             return text
 
-    assert list(ClientBrain(OldClient()).stream("s", "volatile", None, None, threading.Event(),
+    assert list(ClientBrain(OldClient()).stream("s", "volatile", None, threading.Event(),
                                                 stable="stable")) == ["stable\n\nvolatile"]
 
 
@@ -494,8 +494,8 @@ def test_client_brain_passes_temperature_and_max_tokens_for_one_pass(provider):
         lambda: httpx.Response(200, json={"choices": [{"message": {"content": "ok"}}]}))
     seen, t = transport(ok(), ok())
     brain = ClientBrain(make_client(profile, t))
-    list(brain.stream("s", "p", None, None, threading.Event(), temperature=0.7, max_tokens=1200))
-    list(brain.stream("s", "p", None, None, threading.Event()))
+    list(brain.stream("s", "p", None, threading.Event(), temperature=0.7, max_tokens=1200))
+    list(brain.stream("s", "p", None, threading.Event()))
     if provider == "ollama":
         sent = [(b["options"]["temperature"], b["options"]["num_predict"]) for _, _, b in seen]
     else:
@@ -522,8 +522,8 @@ def test_client_brain_overrides_reach_a_client_that_only_has_complete():
             return "ok"
 
     brain = ClientBrain(CompleteOnly())
-    assert list(brain.stream("s", "p", None, None, threading.Event(), temperature=0.5)) == ["ok"]
+    assert list(brain.stream("s", "p", None, threading.Event(), temperature=0.5)) == ["ok"]
     assert got == {"temperature": 0.5}
     got.clear()
-    list(brain.stream("s", "p", None, None, threading.Event()))
+    list(brain.stream("s", "p", None, threading.Event()))
     assert got == {}  # nothing extra for old-style clients when no override is given

@@ -26,8 +26,7 @@ def make(monkeypatch=None):
         streams.append(s)
         return s
 
-    p = PushToTalk(lambda: events.append("start"), lambda a: events.append(("partial", len(a))),
-                   lambda a: events.append(("end", len(a))), open_stream=open_stream)
+    p = PushToTalk(lambda: events.append("start"), lambda a: events.append(("end", len(a))), open_stream=open_stream)
     return p, events, streams
 
 
@@ -49,15 +48,14 @@ def test_a_tap_is_ignored():
     assert events == ["start"]
 
 
-def test_partials_while_holding(monkeypatch):
-    monkeypatch.setattr(ptt_mod, "PARTIAL_EVERY_S", 0.05)
+def test_a_key_held_too_long_is_let_go_of(monkeypatch):
+    monkeypatch.setattr(ptt_mod, "MAX_HOLD_S", 0.05)
     p, events, streams = make()
     p.press()
-    streams[0].on_block(np.zeros(1600, np.float32))
+    streams[0].on_block(np.zeros(8000, np.float32))
+    p._held_since -= 0.5
     time.sleep(0.35)
-    p._held_since -= 1
-    p.release()
-    assert any(isinstance(e, tuple) and e[0] == "partial" for e in events)
+    assert not p.holding and events == ["start", ("end", 8000)]
 
 
 def test_press_twice_opens_one_stream():

@@ -61,8 +61,8 @@ def test_a_correction_changes_the_stable_part_once(tmp_path):
 
 def test_a_brain_without_the_parameter_gets_the_whole_text(tmp_path):
     class OldBrain(ScriptedBrain):
-        def stream(self, system, prompt, image, audio, cancel):
-            return super().stream(system, prompt, image, audio, cancel)
+        def stream(self, system, prompt, image, cancel):
+            return super().stream(system, prompt, image, cancel)
 
     app = counter_app()
     sess, _, logs = live_session(tmp_path, [], app)

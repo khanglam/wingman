@@ -368,7 +368,7 @@ class Timeline:
             self._transcribing_at = None
             if card is None:
                 return
-            if not card.asked and said and card.request in (said, "", "speech"):
+            if not card.asked and said and card.request in (said, ""):
                 card.asked = True  # the request itself: it is the card's title, not a line of its own
                 card.request, card.title = said, title_of(said)
                 self.version += 1
@@ -435,10 +435,8 @@ class Timeline:
 
     def _on_task_start(self, r: dict, at: float) -> None:
         request = str(r.get("request") or "")
-        spoken = self.dictation.text if request == "speech" else ""  # a brain that hears the audio itself
         self.dictation.clear()
-        self.card = Card(title_of(request) if request != "speech" else title_of(spoken) or "Listening", at,
-                         request="" if request == "speech" else request)
+        self.card = Card(title_of(request), at, request=request)
         self.point, self._think, self.confirm = None, None, None
         self._result_at, self._result = None, ""
 
@@ -548,8 +546,6 @@ class Timeline:
                 row.note = "instant" if not row.note else f"{row.note} · instant"
 
     def _on_pass(self, r: dict, at: float) -> None:
-        if r.get("early"):
-            return
         if self._think is not None and self._think.state == ACTIVE:  # a pass with nothing to show for it
             self._drop(self._think)
             self._think = None

@@ -260,13 +260,6 @@ class SkillDriver:
             self.fast = self.skills.exact(text, obs.app)
             self._start_obs = obs if self.fast is not None else None
 
-    def heard(self, text: str) -> None:
-        task = self._task()
-        if text and text not in task.requests:
-            if task.requests or task.actions:  # said while it worked (an audio brain writes down what it heard)
-                self._utterance(task, text)
-            task.requests.append(text)
-
     # ------------------------------------------------------------------ what you say while it works
 
     def remember(self, text: str) -> bool:

@@ -119,8 +119,7 @@ def test_speech_becomes_the_title_and_a_correction_is_a_line():
     t = Timeline(clock=clock)
     t.status("thinking", "transcribing")
     clock.tick(0.9)
-    t.event({"event": "task_start", "request": "speech"})
-    assert t.card.title == "Listening"
+    t.event({"event": "task_start", "request": "search for Jev"})
     t.log("🗣  search for Jev")
     assert t.card.title == "Search for Jev" and t.card.rows == []
     t.log("🗣  no, for Jen")

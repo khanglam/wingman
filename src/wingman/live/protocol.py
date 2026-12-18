@@ -19,10 +19,10 @@ from wingman.actions import KINDS, SKILL_KINDS, Action, ActionParseError, parse_
 
 LIVE_SYSTEM = """You are Wingman: you operate this Mac for the user while they watch.
 You get their request and the app's elements: [id] Role text="..."; inputs show label="..." value="..."
-(value="" means EMPTY); checkboxes say checked or unchecked; greyed ones say disabled.{vision_note} {audio_note}
+(value="" means EMPTY); checkboxes say checked or unchecked; greyed ones say disabled.{vision_note} The user's newest words are given as text.
 
 JSON lines only. No explanations.
-{heard_rule}First: {{"check": "<under 10 words: screen vs request>", "complete": false, "next": "<rest of plan>"}}
+First: {{"check": "<under 10 words: screen vs request>", "complete": false, "next": "<rest of plan>"}}
 "complete": true ONLY when the screen shows it all done; then nothing else.
 Then up to {max_batch} actions whose targets stay put (keys, fields); a screen change stops them.
 A second check line ends the reply. Repeat an action only on purpose.
@@ -46,13 +46,12 @@ SKILL_ACTION = """
 AUTOMATE_ACTION = """
 {"action": "automate", "goal": "<the request>"}   (a timed task: it must react within a second)"""
 
-EARLY_SAFE_KINDS = {"open_app", "open_url", "wait"}  # allowed while the user is still talking (plus "say")
 # What comes after these must be planned on the screen they produce, so a batch ends right after one. Other
 # actions go on while their targets stay put (live/session.py checks before each one).
 SCREEN_REPLACING_KINDS = {"open_app", "open_url"}
 
 
-def live_system_prompt(vision: bool, hears_audio: bool, coord_scale: int, max_batch: int, skills: bool = False,
+def live_system_prompt(vision: bool, coord_scale: int, max_batch: int, skills: bool = False,
                        automate: bool = False) -> str:
     """vision: the brain can see screenshots at all (not: this pass has one), so the prompt stays the same."""
     if not vision:
@@ -62,14 +61,10 @@ def live_system_prompt(vision: bool, hears_audio: bool, coord_scale: int, max_ba
     else:
         coord_note = '; "x", "y" in screenshot pixels'
     extra = "".join(text for text, on in ((SKILL_ACTION, skills), (AUTOMATE_ACTION, automate)) if on)
-    heard_rule = ('New speech? Write it down first: {"heard": "<their words>"}\n' if hears_audio else '')
     return LIVE_SYSTEM.format(
-        heard_rule=heard_rule,
         vision_note=" Sometimes also a screenshot." if vision else "",
         look_line=('\n{"action": "look"}   (a screenshot next time; "full": true adds the browser\'s own toolbar)'
                    if vision else '\n{"action": "look", "full": true}   (adds the browser\'s own toolbar and menus)'),
-        audio_note=("You also hear the user's newest speech as audio." if hears_audio
-                    else "The user's newest words are given as text."),
         coord_note=coord_note,
         max_batch=max_batch,
         extra_actions=extra,
@@ -82,9 +77,7 @@ class LiveContext:
     recent: list[str] = field(default_factory=list)    # what Wingman did recently, with outcomes
     app: str = ""
     elements: list[str] = field(default_factory=list)
-    new_speech_text: str | None = None  # typed input, or speech for brains that cannot hear
-    new_speech_audio: bool = False      # the user's newest speech is attached as audio
-    speech_in_progress: bool = False
+    new_speech_text: str | None = None  # what the user just typed or said (transcribed)
     screen_size: tuple[int, int] | None = None
     lessons: list[str] = field(default_factory=list)  # learned in earlier runs in this app
     skills: list[str] = field(default_factory=list)   # saved skills that may fit, one line each
@@ -127,11 +120,6 @@ class LiveContext:
         new = []
         if self.new_speech_text:
             new.append(f"NEW FROM THE USER: {self.new_speech_text}")
-        if self.new_speech_audio and not self.speech_in_progress:
-            new.append('NEW SPEECH FROM THE USER IS ATTACHED AS AUDIO. Your first line must be {"heard": "<their '
-                       'exact words>"}.')
-        if self.speech_in_progress:
-            new.append("The user is STILL SPEAKING. Only open_app / open_url / wait / say for now, if clearly useful.")
         screen = [f"FRONTMOST APP: {self.app or 'unknown'}"]
         if self.screen_size:
             screen.append(f"SCREENSHOT: {self.screen_size[0]}x{self.screen_size[1]} px")
@@ -160,11 +148,6 @@ class LiveContext:
         sizes["system"] = len(system) // 4
         sizes["total"] = sum(sizes.values())
         return sizes
-
-
-@dataclass
-class Heard:
-    text: str
 
 
 @dataclass
@@ -291,7 +274,7 @@ def lines(chunks: Iterable[str], cut: Callable[[], bool] | None = None,
         yield buf.strip()
 
 
-def parse_line(line: str) -> Action | Heard | Say | Check | SkillCall | Automate | Look | None:
+def parse_line(line: str) -> Action | Say | Check | SkillCall | Automate | Look | None:
     """One streamed line -> an action, a transcript, a reply to the user, or None (noise, fences, prose)."""
     line = line.strip().strip(",")
     if not line.startswith("{"):
@@ -300,8 +283,6 @@ def parse_line(line: str) -> Action | Heard | Say | Check | SkillCall | Automate
         data = json.loads(line)
     except json.JSONDecodeError:
         return None
-    if isinstance(data, dict) and "heard" in data and "action" not in data:
-        return Heard(str(data["heard"]).strip())
     if isinstance(data, dict) and "check" in data and "action" not in data:
         return Check(str(data["check"]).strip(), data.get("complete") is True,
                      " ".join(str(data.get("next") or "").split())[:200])

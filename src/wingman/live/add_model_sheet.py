@@ -67,7 +67,7 @@ class AddModelSheet(NSObject):
         f.add(text("Edit model" if self.editing else "Add a model", 15, bold=True), X0, W - 2 * X0, 20)
         f.y += 30
         self.kind_options = [(k.id, k.label) for k in model_list.KINDS.values()]
-        if self.kind not in model_list.KINDS:  # a provider the sheet does not add (a local server, mlx-omni)
+        if self.kind not in model_list.KINDS:  # a provider the sheet does not add (a local server)
             self.kind_options.insert(0, (self.kind, self.provider_label))
         self.kind_menu = self._popup(f, "Provider", self.kind_options, self.kind, "kindPicked:")
         self.kind_menu.setEnabled_(not self.editing)

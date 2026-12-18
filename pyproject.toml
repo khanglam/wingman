@@ -23,11 +23,6 @@ voice = [
     "sounddevice>=0.4.6",
     "mlx-whisper>=0.4",
 ]
-local-omni = [
-    "mlx-vlm>=0.8.5",
-    "mlx-whisper>=0.4",
-    "sounddevice>=0.4.6",
-]
 
 [project.scripts]
 wingman = "wingman.cli:main"
