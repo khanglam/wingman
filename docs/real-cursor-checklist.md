@@ -15,7 +15,7 @@ the operator has to make sure of.
 6. **For a local model, downloaded first,** so the first decision is not slowed by loading it.
 7. **Exactly one browser window, with one tab.** Keys are matched to the watched window by window number. If
    Accessibility gives no number, the title decides, and two windows with the same title still look alike then.
-   Frames capture the first window whose title matches.
+   At the start, frames take the frontmost window whose title matches.
 8. **Nothing of another app floating over the target window,** and **notifications silenced.** Only Wingman's own
    windows are checked under a click point. A banner, a chat window or the terminal over the point would get the
    click.
@@ -30,10 +30,11 @@ the operator has to make sure of.
 ## Now enforced in code (S2 branch)
 
 - **A click never lands on a Wingman window.** At click time, any visible window of Wingman's process under the
-  point refuses the click, with one plain line per run. The window is checked at the engine's check and again
-  just before the click. If the window list cannot be read, the click is refused too.
+  point refuses the click, with one plain line per run. The window is checked at the engine's check, before the
+  app is brought forward, and again just before each mouse-down. If the window list cannot be read, the click is
+  refused too.
 - **One authority for "he is active".** If he has used the mouse, the keyboard or the trackpad since the engine's
-  check, the click is called off just before it would happen. There is no wait-then-click-anyway. The cursor is
+  check, the click is called off, at the latest just before the mouse-down is posted. There is no wait-then-click-anyway. The cursor is
   given back, and only "resume" returns it. Before the cursor is first taken in a run, it waits and says so.
 - **His input around Wingman's own clicks counts.** Only Wingman's tagged events, and untagged mouse-moved events
   that did not move the pointer (at the point where Wingman put it), are ignored. His moves, clicks, scrolls and
@@ -43,8 +44,9 @@ the operator has to make sure of.
 - **Dropped presses are visible.** Each one is written as it happens: a `reactive_drop` record with the reason in
   run.jsonl, plus a line in agent.log. The end record has `dropped_presses` and `dropped_actions`, and the benches
   report `dropped_presses` (the reaction task shows it next to `false_starts`).
-- **Keys go only to the watched window,** matched by window number (title only as the fallback). An unknown window
-  gets no key.
+- **Keys go only to the watched window,** matched by window number (title only as the fallback). The watched window
+  is the first one captured, pinned for the run, so a same-titled window brought forward never becomes it. An
+  unknown window gets no key.
 - **Only the configured key is pressed.** Any other key from a model is dropped ("not the set key"), logged once
   per run and counted.
 
