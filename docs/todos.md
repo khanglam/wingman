@@ -70,7 +70,14 @@ Stage 1, the engine replaces the old loop:
 
 Stage 2, the S1 review items. No hosted model sees a real screenshot until the working-window items are done and
 reviewed (spend, closing models and wording come after):
-- [~] (built, reviewed 2026-12-18: not mergeable; second round under way) One working window per task, pinned by window number: the Planner reads and captures that window, not
+- [~] Third review of the working window (2026-12-18, 90 mutations, ~145 requests tried): the mechanics hold on the
+      real Mac (a new window in 0.1 s, a new tab told by identity, a save sheet as its own window), but the word
+      rules still default to his front window when they do not recognise a request ("Please do this: open
+      TextEdit…", "Open Text Edit", "summarize my Slack messages" going to Messages, "try again"). Third round
+      changes the shape: front window only on positive evidence, otherwise ask one question; follow-ups keep their
+      place; a change to a window of his that was not pointed at is confirmed first, whatever the wording; windows
+      and tabs he opens during a task are his; cloud pictures of adopted windows need his say per app
+- [~] One working window per task, pinned by window number: the Planner reads and captures that window, not
       whichever is focused (review: with a hosted Planner, clicking over to another window of the same app sent
       that window, e.g. mail, to the cloud)
 - [~] The guard rebuilt on identity: his other windows by number, his start-time tabs by title, except a tab he
@@ -241,6 +248,9 @@ Results in `eval/results/<date>-uat/`; each failure becomes a bug below with its
       left for Khang to delete). Scenario 1 passed 3 of 3; scenario 2 0 of 3 typed, 1 of 1 through the panel;
       4, 5, 8, 10, 11 not run
 - [ ] Round 1 again after the fixes below, with none of Khang's documents or browser windows open
+  - Blocked while his own apps are open and the working-window third round is unmerged. The reaction bench also
+    gets no frames on that branch (its pinned window is withheld); being fixed with it
+  - Launching an app with `open -g` still brought it in front of his windows (seen in the review's probe)
 - [ ] Round 2 after S2 stages 2 and 3 and the panel: hosted candidates join; paid against local compared
 - [ ] Round 3 after S3
 
