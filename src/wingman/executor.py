@@ -44,6 +44,7 @@ MODIFIER_FLAGS = {"Command": 0x100000, "Shift": 0x20000, "Alternate": 0x80000, "
 AX_MENU_MODIFIERS = {"Shift": 1, "Alternate": 2, "Control": 4}  # kAXMenuItemModifier*; cmd is implied
 CHAR_KEYCODES = {" ": 49, "\t": 48}
 FOREGROUND_ACTING_S = 0.1
+PUT_SLACK_PT = 1.0  # the pointer within this of where Wingman moved it has not been moved by you since
 # A key posted to a window made main for it, before the previous main window is put back: a margin (Chrome took the
 # key 6 / 6 with no pause too; docs/experiments.md, "Return after typing into the address bar").
 KEY_LANDS_S = 0.05
@@ -83,6 +84,7 @@ class MacBackend:
         self._on_acting = on_acting or (lambda seconds, at=None: None)
         self.restore_cursor = restore_cursor
         self.restore_focus = restore_focus
+        self._put: tuple[float, float] | None = None  # where Wingman last moved the pointer, in a foreground action
 
     # --- reading the target ---
 
@@ -387,20 +389,30 @@ class MacBackend:
                 self._post(ev, pid)
             time.sleep(0.002)
 
-    def hid_click(self, point: tuple[float, float], button: str, count: int, before_press=None) -> None:
-        """before_press(): called just before each mouse-down is posted; it raises (lanes.Yielded) to call the click
-        off with nothing pressed (the Reactive model's click with your cursor, lanes.Driver.last_moment)."""
+    def hid_click(self, point: tuple[float, float], button: str, count: int, check=None) -> None:
+        """check(stage): called just before the pointer is moved ("move") and again just before each mouse-down is
+        posted ("press"); it raises (lanes.Yielded) to call the click off: before the move, with his pointer left
+        alone; before a press, with nothing (more) pressed (lanes.Driver: where the click lands, and the Reactive
+        model's rule for your cursor)."""
         import Quartz
+
+        from wingman.lanes import Yielded
 
         if button == "right":
             down, up, btn = Quartz.kCGEventRightMouseDown, Quartz.kCGEventRightMouseUp, Quartz.kCGMouseButtonRight
         else:
             down, up, btn = Quartz.kCGEventLeftMouseDown, Quartz.kCGEventLeftMouseUp, Quartz.kCGMouseButtonLeft
+        if check is not None:
+            check("move")
         self.hid_move(point)
         time.sleep(0.05)
         for n in range(1, count + 1):
-            if before_press is not None:
-                before_press()
+            if check is not None:
+                try:
+                    check("press")
+                except Yielded as e:
+                    e.pressed = n - 1  # a double click stopped after its first press says so
+                    raise
             for kind in (down, up):
                 ev = Quartz.CGEventCreateMouseEvent(None, kind, point, btn)
                 Quartz.CGEventSetIntegerValueField(ev, Quartz.kCGMouseEventClickState, n)
@@ -410,8 +422,23 @@ class MacBackend:
     def hid_move(self, point: tuple[float, float]) -> None:
         import Quartz
 
+        self._put = (float(point[0]), float(point[1]))
         self._post(Quartz.CGEventCreateMouseEvent(None, Quartz.kCGEventMouseMoved, point, Quartz.kCGMouseButtonLeft),
                    None, point)
+
+    def landing(self, point: tuple[float, float], t: Target, window: int | None = None) -> tuple[str, str]:
+        """(why a real click at `point` would not land in the target's window, "" if it would; what was not checked).
+        window: the window number it must land in, when the caller knows it; else the window of the target's element
+        (the one foreground() raises). The rule is own_windows.landing; a window list that cannot be read refuses."""
+        from wingman.live import own_windows
+        from wingman.perception import window_number
+
+        if window is None and t.ref is not None:
+            window = window_number(_ax(t.ref, "AXWindow"))
+        try:
+            return own_windows.landing(point, window, t.pid)
+        except Exception:  # noqa: BLE001 - cannot tell: no click
+            return "I cannot read which window is on top at that point, so I did not click", ""
 
     def hid_wheel(self, point: tuple[float, float] | None, dy: int) -> None:
         """A real scroll wheel event of dy lines (negative = down). Sent in pixels (WHEEL_PX_PER_LINE per line):
@@ -437,6 +464,7 @@ class MacBackend:
         home = Quartz.CGEventGetLocation(Quartz.CGEventCreate(None))
         previous = frontmost_app()[1]
         activated = False
+        self._put = None
         try:
             window = _ax(t.ref, "AXWindow") if t.ref is not None else None
             with self._main_kept(t.pid, window):  # your window of the same app comes back in front afterwards
@@ -448,13 +476,25 @@ class MacBackend:
                     activated = True
                 yield
         finally:
-            if self.restore_cursor:
+            if self.restore_cursor and self._still_where_put():
                 self._on_acting(FOREGROUND_ACTING_S, (home.x, home.y))  # the pointer put back is not you moving it
                 Quartz.CGWarpMouseCursorPosition((home.x, home.y))
                 Quartz.CGAssociateMouseAndMouseCursorPosition(True)
+            self._put = None
             if activated and self.restore_focus and previous is not None and _is_frontmost(t.pid):
                 time.sleep(0.1)
                 _activate(previous, wait=0.0)
+
+
+    def _still_where_put(self) -> bool:
+        """The pointer is still where Wingman moved it in this foreground action: it may be put back. Not when Wingman
+        never moved it (nothing to undo), nor when it is elsewhere now: you moved it, and it stays where you put it."""
+        import Quartz
+
+        if self._put is None:
+            return False
+        now = Quartz.CGEventGetLocation(Quartz.CGEventCreate(None))
+        return abs(now.x - self._put[0]) <= PUT_SLACK_PT and abs(now.y - self._put[1]) <= PUT_SLACK_PT
 
 
 class MacExecutor:

@@ -100,7 +100,6 @@ class _TaskState:
     dropped_presses: int = 0                    # ... of them, the presses
     key_refused: str = ""
     wrong_key_said: bool = False     # a key other than the task's was dropped (said once)
-    own_refused: str = ""            # a click with your cursor refused: it was on Wingman's own window (said once)
     watcher_off: bool = False        # a click with your cursor refused: the input watcher is off (the run pauses)
 
     def latency(self) -> float:
@@ -219,26 +218,13 @@ def _focused_title(pid: int) -> str | None:
 
 def _focused_window_id(pid: int) -> int | None:
     """The window number (CGWindowID) of the app's focused window, where a posted key goes; None if it has none or it
-    cannot be read. Accessibility gives the window as an element; _AXUIElementGetWindow (HIServices, private but
-    stable since 10.6 and used widely) gives its number, the one Quartz and the frame capture use."""
+    cannot be read (perception.window_number)."""
     try:
-        import ctypes
-
         from ApplicationServices import AXUIElementCreateApplication
 
-        from wingman.perception import _ax
+        from wingman.perception import _ax, window_number
 
-        window = _ax(AXUIElementCreateApplication(pid), "AXFocusedWindow")
-        if window is None:
-            return None
-        lib = ctypes.cdll.LoadLibrary("/System/Library/Frameworks/ApplicationServices.framework/ApplicationServices")
-        get = lib._AXUIElementGetWindow
-        get.argtypes = [ctypes.c_void_p, ctypes.POINTER(ctypes.c_uint32)]
-        get.restype = ctypes.c_int32
-        wid = ctypes.c_uint32(0)
-        if get(window.__c_void_p__(), ctypes.byref(wid)) != 0 or not wid.value:
-            return None
-        return int(wid.value)
+        return window_number(_ax(AXUIElementCreateApplication(pid), "AXFocusedWindow"))
     except Exception:  # noqa: BLE001 - cannot tell: the caller falls back to the title
         return None
 

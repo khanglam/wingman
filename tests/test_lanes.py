@@ -100,8 +100,20 @@ class FakeBackend:
     def scroll_focus(self, t):
         return self.results.get("scroll_focus", "webarea")
 
-    def hid_click(self, point, button, count):
+    def hid_click(self, point, button, count, check=None):
+        """MacBackend.hid_click's order: check("move") before the pointer moves, check("press") before each press."""
+        if check is not None:
+            check("move")
+        for _ in range(count):
+            if check is not None:
+                check("press")
         self.calls.append(("hid_click", point, button, count, self.in_foreground))
+
+    landed = ("", "")  # (why a real click would not land in the target window, what was not checked)
+
+    def landing(self, point, t, window=None):
+        self.calls.append(("landing", point, window))
+        return self.landed
 
     def hid_wheel(self, point, dy):
         self.calls.append(("hid_wheel", point, dy, self.in_foreground))

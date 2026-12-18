@@ -12,7 +12,6 @@ from wingman.actions import Action
 from wingman.executor import parse_keys
 from wingman.live import change, engine_parts
 from wingman.live import events as ev
-from wingman.live import own_windows
 from wingman.live.brains import BrainEvent, Frame, Observation
 from wingman.live.engine_parts import (AUTH_FAILURE, CURSOR_QUIET_S, DROP_WORDS, ERRORS_BACKOFF, ERRORS_STOP,
                                        GATING_HEARTBEAT_S, IDLE_AFTER_S, SETTLE_S, TIMED_WINDOW_S, TYPED_QUIET_S,
@@ -341,16 +340,22 @@ class FramesLoop:
             return "stale"
         if frame.ts < st.handled_ts:
             return "out of order"
-        diff = st.diff
-        if diff is not None and event.obs.fp is not None and diff._prev is not None:
-            moved = change.moving(event.obs.fp, diff._prev)
-            if moved is not None and (moved & ~diff.always()).any():
-                return "changed"
+        if st.diff is not None and self._changed(st, event.obs, event.action, st.diff._prev):
+            return "changed"
         if not self._timed(st):
             return ""
         if event.decided - frame.ts > self.max_age():
             return "old"
         return ""
+
+    def _changed(self, st, obs, a: Action | None, now_fp) -> bool:
+        """The window print `now_fp` differs from the one `obs` was decided on (cells that always change masked).
+        A difference only ever cancels a decision."""
+        diff = st.diff
+        if diff is None or obs is None or obs.fp is None or now_fp is None or diff._prev is None:
+            return False
+        moved = change.moving(obs.fp, now_fp)
+        return moved is not None and bool((moved & ~diff.always()).any())
 
     def _timed(self, st) -> bool:
         return st.last_action is not None and self.clock() - st.last_action <= TIMED_WINDOW_S
@@ -384,7 +389,7 @@ class FramesLoop:
             if st.tools is not None and kind not in st.tools:  # only what its prompt offered, in code
                 outcome = f"not done: {a.kind} was not offered to the reactive model"
             elif kind == "click_at":
-                outcome = self._cursor_click(st, a, read, frame)
+                outcome = self._cursor_click(st, a, read, frame, event)
             elif a.kind == "key" and (why := self._not_key_window(st, pid)):
                 outcome = f"not done: {why}"
             else:
@@ -469,11 +474,15 @@ class FramesLoop:
 
     # --- the real cursor: one switch, one place
 
-    def _cursor_click(self, st, a: Action, read: Read, frame: Frame | None) -> str:
+    def _cursor_click(self, st, a: Action, read: Read, frame: Frame | None, event: BrainEvent | None = None) -> str:
         """A click with no element to press (a canvas, a game): only with the real-cursor switch on and cursor use
         not Never, only with the input watcher running (else the run pauses and says why), never while you are
-        using the mouse or keyboard (before it first takes the cursor it says it waits), never on Wingman's own window, said once, and given back the moment you move the mouse or press a
-        key, also between its check and the click (it never takes it again until you say resume)."""
+        using the mouse or keyboard (before it first takes the cursor it says it waits), said once, and given back
+        the moment you move the mouse or press a key, also between its check and the click (it never takes it again
+        until you say resume). Where it lands is the driver's one rule (lanes.Driver._click_check: the watched
+        window must be the topmost window at the point), checked with this rule just before the pointer is moved
+        and again before each mouse-down; the window is also checked for change since the decided frame (`event`)
+        just before the pointer is moved, after the window reads and the activation that follow the decision."""
         mode = getattr(self.runner, "mode", "drive")
         if mode == "background":  # cursor use "Never" in Settings wins over the reactive model's switch
             return "not done: it needs your cursor, and cursor use is set to Never in Settings"
@@ -487,6 +496,9 @@ class FramesLoop:
             a = Action("click_at", x=a.x, y=a.y)
         if mode == "dry_run":
             return self.runner.run(a, read)
+        driver = getattr(self.runner.executor, "driver", None)
+        if driver is None or not hasattr(driver, "click_window"):  # nothing would check where the click lands
+            return "not done: this executor cannot check where a click with your cursor would land"
         if not getattr(self.control, "tap_ok", False):  # he could not take it back, and Esc Esc would do nothing
             if not st.watcher_off:
                 st.watcher_off = True  # the run pauses (_stop_reason "watcher"); resume tries again
@@ -503,57 +515,40 @@ class FramesLoop:
                 self._status("waiting", "for you to stop using the mouse")
             return "not done: waiting for you to stop using the mouse and keyboard"
         st.cursor_waiting = False
-        point = (float(a.x), float(a.y))
-        if why := self._on_own_window(st, point):
-            return f"not done: {why}"
         if st.cursor_at is None:
             self.log(f"🖱 Using your cursor for clicks in {read.app or 'this window'}: move the mouse or press a key "
                      "to take it back")
             self.record({"event": "cursor", "stage": "take", "app": read.app})
+        obs = event.obs if event is not None else None
 
-        def blocked() -> str:
-            """Asked again before the foreground lane is entered (lanes.Driver.last_moment, and the etiquette's
-            hook) and just before each mouse-down is posted: the engine's rule is the only one, so the old
-            wait-for-a-quiet-moment-then-click-anyway can never decide."""
+        def blocked(stage: str = "") -> str:
+            """Asked before the foreground lane is entered (lanes.Driver.last_moment, and the etiquette's hook), just
+            before the pointer is moved ("move") and just before each mouse-down ("press"): the engine's rule is
+            the only one, so the old wait-for-a-quiet-moment-then-click-anyway can never decide. The window is
+            compared with the decided frame until the pointer moves; after that, what the pointer's hover changed
+            would be taken for a change."""
             if getattr(self.control, "lost_at", 0.0) > checked or not getattr(self.control, "tap_ok", False):
                 return "macOS switched the input watcher off for a moment, so I did not click"
             if getattr(self.control, "last_user_input", 0.0) > checked:
                 return "you used the mouse or keyboard, so I did not click"
-            return self._on_own_window(st, point)
+            if stage != "press" and obs is not None and obs.frame is not None and st.frames is not None:
+                shot = st.frames.next(obs.frame.ts, 0.0)  # the newest frame since the one it decided on
+                if shot is not None and self._changed(st, obs, a, change.fingerprint(shot.image)):
+                    return "the window changed since the frame I decided on, so I did not click"
+            return ""
 
-        driver = getattr(self.runner.executor, "driver", None)
-        if driver is not None:
-            driver.background_only = False
-            driver.last_moment = blocked
+        driver.background_only = False
+        driver.last_moment = blocked
+        driver.click_window = getattr(st.frames, "window_id", None)  # the watched window, when it is known
         try:
             with self.foreground.only_if(blocked) if self.foreground is not None else nullcontext():
                 outcome = self.runner.run(a, read)
         finally:
-            if driver is not None:
-                driver.background_only = True
-                driver.last_moment = None
+            driver.background_only = True
+            driver.last_moment = None
+            driver.click_window = None
         st.cursor_at = checked  # Wingman's own events are tagged: any input of yours after the check is you
         return outcome
-
-    def own_window_at(self, point: tuple[float, float]) -> str:
-        """Which of Wingman's own windows is on screen at `point` now (own_windows.py); a seam for tests."""
-        return own_windows.own_window_at(point)
-
-    def _on_own_window(self, st, point: tuple[float, float]) -> str:
-        """Why a click with your cursor at `point` must not happen because it would land on one of Wingman's own
-        windows (or that cannot be told), "" if it may. Checked at click time; said once per run and reason."""
-        try:
-            name = self.own_window_at(point)
-        except Exception:  # noqa: BLE001 - cannot tell: no click
-            why = "I cannot tell whether that point is on Wingman's own window, so I did not click"
-        else:
-            if not name:
-                return ""
-            why = f"that point is on Wingman's own window ({name}), so I did not click; move it off the app"
-        if st.own_refused != why:
-            st.own_refused = why
-            self.log(f"🖱 {why}")
-        return why
 
     def _give_back(self, st, why: str) -> None:
         self.cursor_revoked = True

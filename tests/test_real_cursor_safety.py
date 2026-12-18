@@ -4,14 +4,17 @@ keys only to the watched window and only the configured key, his input seen arou
 no window server, no input events, no model."""
 
 import time
+from types import SimpleNamespace
 
-from test_engine import GREEN, RED, ColourBrain, engine, page
+from test_engine import GREEN, RED, ColourBrain, clicked, engine, page, real_lane
 
 from wingman.actions import Action
 from wingman.control import Control
 from wingman.live import own_windows
 from wingman.live.engine import Frame, Knobs, Shot, _TaskState
 from wingman.perception import Observation as Read
+
+REAL_LANDING = own_windows.landing  # the real lookup, kept before conftest replaces it in each test
 
 
 def watching() -> Control:
@@ -22,56 +25,91 @@ def watching() -> Control:
 
 
 def cursor_engine(**kw):
-    clicks = []
+    """The engine with the real-cursor switch on, on the real executor and driver over a fake backend (clicked(fb):
+    the points clicked), the runner's lines in `logs` too."""
     e, app, logs, records = engine(ColourBrain(), knobs=Knobs(real_cursor=True), control=kw.pop("control", watching()),
                                    **kw)
-    app.click_at = lambda point, pid, button="left", count=1: clicks.append(point)
+    fb = real_lane(e)
+    e.runner.log = logs.append
     e.control.last_user_input = time.monotonic() - 10  # he has left the mouse alone
     st = _TaskState("g", 42, "Google Chrome", time.monotonic(), run=1)
     frame = Frame(1, page(GREEN, 10, 10), None, time.monotonic(), 0, True, False)
-    return e, st, frame, clicks, logs, records
+    return e, st, frame, fb, logs, records
 
 
-# --- gap 1: a click with his cursor never lands on a Wingman window
+def win(n, pid, x=0, y=0, w=100, h=100, **kw):
+    """One entry of CGWindowListCopyWindowInfo."""
+    return {"kCGWindowOwnerPID": pid, "kCGWindowNumber": n, "kCGWindowBounds": {"X": x, "Y": y, "Width": w, "Height": h},
+            **kw}
+
+
+# --- gap 1: a click with his cursor lands only in the target window
 
 
 def test_a_click_on_wingmans_own_window_is_refused_with_one_plain_line():
-    e, st, frame, clicks, logs, _ = cursor_engine()
-    e.own_window_at = lambda point: "Wingman" if point[0] < 100 else ""
+    e, st, frame, fb, logs, _ = cursor_engine()
+    fb.landed = ("that point is on Wingman's own window (Wingman), so I did not click; move it off the app", "")
     read = Read("Google Chrome", [], pid=42)
     for _ in range(3):
         out = e._cursor_click(st, Action("click_at", x=50, y=50), read, frame)
         assert out.startswith("not done") and "Wingman's own window" in out
-    assert clicks == [] and st.cursor_at is None  # never clicked, never took the cursor
+    assert clicked(fb) == []
     assert sum("Wingman's own window" in line for line in logs) == 1
-    assert e._cursor_click(st, Action("click_at", x=150, y=50), read, frame) == "ok"
-    assert clicks == [(150.0, 50.0)]
+    fb.landed = ("", "")
+    assert e._cursor_click(st, Action("click_at", x=150, y=50), read, frame).startswith("ok")
+    assert clicked(fb) == [(150.0, 50.0)]
 
 
-def test_a_window_list_that_cannot_be_read_refuses_the_click():
-    e, st, frame, clicks, logs, _ = cursor_engine()
+def test_a_window_list_that_cannot_be_read_refuses_the_click(monkeypatch):
+    import sys
+    import types
 
-    def broken(point):
-        raise RuntimeError("no window server")
+    from wingman.executor import MacBackend
+    from wingman.lanes import Target
 
-    e.own_window_at = broken
-    out = e._cursor_click(st, Action("click_at", x=50, y=50), Read("Google Chrome", [], pid=42), frame)
-    assert out.startswith("not done") and "cannot tell" in out and clicks == []
+    monkeypatch.setattr(own_windows, "landing", REAL_LANDING)
+    fake = types.SimpleNamespace(kCGWindowListOptionOnScreenOnly=1, kCGWindowListOptionAll=0, kCGNullWindowID=0,
+                                 CGWindowListCopyWindowInfo=lambda opt, rel: None)
+    monkeypatch.setitem(sys.modules, "Quartz", fake)
+    why, _ = MacBackend().landing((50, 50), Target(pid=42), window=10)
+    assert "cannot read" in why
 
 
-def test_own_windows_are_this_process_visible_windows_under_the_point_and_not_click_through_ones():
-    infos = [
-        {"kCGWindowOwnerPID": 7, "kCGWindowNumber": 1, "kCGWindowBounds": {"X": 0, "Y": 0, "Width": 50, "Height": 50}},
-        {"kCGWindowOwnerPID": 9, "kCGWindowNumber": 2, "kCGWindowBounds": {"X": 0, "Y": 0, "Width": 500, "Height": 500},
-         "kCGWindowAlpha": 0},  # hidden
-        {"kCGWindowOwnerPID": 9, "kCGWindowNumber": 3, "kCGWindowBounds": {"X": 0, "Y": 0, "Width": 500, "Height": 500}},
-        {"kCGWindowOwnerPID": 9, "kCGWindowNumber": 4, "kCGWindowName": "Settings",
-         "kCGWindowBounds": {"X": 600, "Y": 0, "Width": 100, "Height": 100}},
-    ]
-    assert own_windows.own_window_in(infos, (10, 10), pid=9, passive={3}) == ""  # another app; hidden; passive
-    assert own_windows.own_window_in(infos, (10, 10), pid=9) == "Wingman's panel"
-    assert own_windows.own_window_in(infos, (650, 50), pid=9) == "Settings"
-    assert own_windows.own_window_in(infos, (700, 50), pid=9) == ""  # the right edge is outside
+def test_the_click_must_land_in_the_target_window_topmost_at_the_point():
+    me, chrome = 9, 42
+    banner = win(5, 77, 0, 0, 300, 60, kCGWindowOwnerName="Notification Center")
+    panel = win(3, me, 0, 0, 500, 500, kCGWindowName="Wingman")
+    target = win(10, chrome, 0, 0, 800, 600, kCGWindowOwnerName="Google Chrome", kCGWindowName="Reaction")
+    other = win(11, chrome, 0, 0, 800, 600, kCGWindowOwnerName="Google Chrome", kCGWindowName="Mail")
+    behind = win(4, me, 0, 0, 800, 600)  # a Wingman window under the target: not where the click lands
+    assert own_windows.landing_in([target, behind], (10, 10), me, window=10, pid=chrome) == ("", "")
+    why, _ = own_windows.landing_in([banner, target], (10, 10), me, window=10, pid=chrome)
+    assert "another window" in why and "Notification Center" in why
+    assert own_windows.landing_in([banner, target], (10, 100), me, window=10, pid=chrome) == ("", "")  # below it
+    why, _ = own_windows.landing_in([other, target], (10, 10), me, window=10, pid=chrome)
+    assert "another window" in why and "Mail" in why  # the same app's other window, by number
+    why, _ = own_windows.landing_in([panel, target], (10, 10), me, window=10, pid=chrome)
+    assert "Wingman's own window (Wingman)" in why
+    assert own_windows.landing_in([panel, target], (10, 10), me, passive={3}, window=10, pid=chrome) == ("", "")
+    hidden = win(6, me, 0, 0, 500, 500, kCGWindowAlpha=0)
+    assert own_windows.landing_in([hidden, target], (10, 10), me, window=10, pid=chrome) == ("", "")
+    why, _ = own_windows.landing_in([target], (800, 10), me, window=10, pid=chrome)
+    assert "no window" in why  # the right edge is outside
+    why, _ = own_windows.landing_in([win(7, 77, kCGWindowAlpha=0), target], (10, 10), me, window=10, pid=chrome)
+    assert "another window" in why  # another app's transparent window may still take the click: refused
+
+
+def test_with_the_target_window_unknown_the_app_and_wingmans_windows_are_checked_and_the_rest_is_said():
+    me, chrome = 9, 42
+    target = win(10, chrome, 0, 0, 800, 600)
+    why, unchecked = own_windows.landing_in([target], (10, 10), me, pid=chrome)
+    assert why == "" and "not checked" in unchecked
+    why, _ = own_windows.landing_in([win(5, 77, kCGWindowOwnerName="Slack"), target], (10, 10), me, pid=chrome)
+    assert "another app's window" in why and "Slack" in why
+    why, _ = own_windows.landing_in([win(3, me), target], (10, 10), me, pid=chrome)
+    assert "Wingman's own window" in why
+    why, unchecked = own_windows.landing_in([target], (10, 10), me)
+    assert why == "" and "only Wingman's own windows" in unchecked
 
 
 # --- gap 2: one authority for "he is active"
@@ -80,25 +118,13 @@ def test_own_windows_are_this_process_visible_windows_under_the_point_and_not_cl
 def _real_lane_engine():
     """The engine on the real executor and driver (lanes.Driver, MacExecutor) over a fake backend, with the
     etiquette's policy as its on_foreground hook, as live/app.py wires it."""
-    from test_lanes import FakeBackend, button
-
     from wingman.etiquette import ForegroundPolicy
     from wingman.executor import MacExecutor
 
-    class PressingBackend(FakeBackend):
-        """MacBackend.hid_click's order: before_press() just before the mouse-down, then the press."""
-
-        def hid_click(self, point, button, count, before_press=None):
-            if before_press is not None:
-                before_press()
-            super().hid_click(point, button, count)
-
-    e, st, frame, clicks, logs, records = cursor_engine()
+    e, st, frame, fb, logs, records = cursor_engine()
     policy = ForegroundPolicy(e.control)  # the real 5 s wait-then-go-anyway, unless the engine decides
     policy.attach(logs.append, lambda state, detail: None)
-    fb = PressingBackend(button())
     e.runner.executor = MacExecutor(backend=fb, on_foreground=policy.before_foreground)
-    e.runner.mode = "drive"
     e.foreground = policy
     return e, st, frame, fb, logs, records
 
@@ -157,18 +183,22 @@ def test_with_him_quiet_the_click_goes_through_the_real_lane_and_any_input_after
     assert e._stop_reason(st, lambda: "") == "cursor"
 
 
-def test_a_wingman_window_appearing_under_the_point_after_the_check_calls_the_click_off():
+def test_a_wingman_window_appearing_under_the_point_after_the_move_calls_the_press_off():
     e, st, frame, fb, logs, records = _real_lane_engine()
-    calls = []
+    stages = []
 
-    def appears(point):  # free at the engine's check, the panel there at click time
-        calls.append(point)
-        return "" if len(calls) == 1 else "Wingman"
+    def appears(point, t, window=None):  # free when the pointer is moved, the panel there at the press
+        stages.append(window)
+        return ("", "") if len(stages) == 1 else ("that point is on Wingman's own window (Wingman), so I did not "
+                                                  "click; move it off the app", "")
 
-    e.own_window_at = appears
+    fb.landing = appears
+    st.frames = SimpleNamespace(window_id=10, next=lambda after, timeout: None)
     out = e._cursor_click(st, Action("click_at", x=10, y=10), Read("Google Chrome", [], pid=42), frame)
-    assert out.startswith("not done") and "Wingman's own window" in out and len(calls) == 2
+    assert out.startswith("not done") and "Wingman's own window" in out
+    assert stages == [10, 10]  # checked against the watched window, before the move and before the press
     assert not any(c[0] == "hid_click" for c in fb.calls)
+    assert e.runner.executor.driver.click_window is None  # for that one click only
 
 
 def test_the_policy_never_waits_or_goes_ahead_anyway_when_its_caller_decides():
@@ -495,12 +525,12 @@ def test_the_watched_window_is_pinned_so_a_same_titled_window_brought_forward_ne
 
 def test_with_the_input_watcher_off_the_cursor_is_refused_with_one_line_and_the_task_pauses():
     c = Control()  # start() failed: no Input Monitoring
-    e, st, frame, clicks, logs, records = cursor_engine(control=c)
+    e, st, frame, fb, logs, records = cursor_engine(control=c)
     read = Read("Google Chrome", [], pid=42)
     for _ in range(2):
         out = e._cursor_click(st, Action("click_at", x=50, y=50), read, frame)
         assert out.startswith("not done") and "input watcher is off" in out
-    assert clicks == [] and st.cursor_at is None
+    assert clicked(fb) == [] and st.cursor_at is None
     assert sum("input watcher is off" in line for line in logs) == 1
     assert e._stop_reason(st, lambda: "") == "watcher"
     e._after_run("watcher")
@@ -508,9 +538,9 @@ def test_with_the_input_watcher_off_the_cursor_is_refused_with_one_line_and_the_
 
 
 def test_the_watcher_switched_off_by_macos_during_a_cursor_run_gives_the_cursor_back_and_says_so():
-    e, st, frame, clicks, logs, records = cursor_engine()
+    e, st, frame, fb, logs, records = cursor_engine()
     read = Read("Google Chrome", [], pid=42)
-    assert e._cursor_click(st, Action("click_at", x=50, y=50), read, frame) == "ok"
+    assert e._cursor_click(st, Action("click_at", x=50, y=50), read, frame).startswith("ok")
     assert e._stop_reason(st, lambda: "") == ""
     e.control.tap_lost()  # kCGEventTapDisabledByTimeout: what he did meanwhile was not seen
     assert e._stop_reason(st, lambda: "") == "cursor" and e.cursor_revoked
@@ -549,3 +579,177 @@ def test_the_tap_callback_notes_a_lost_tap_and_a_tap_that_does_not_come_back(mon
     state["on"] = False
     c._callback(None, fake.kCGEventTapDisabledByUserInput, "event", None)
     assert not c.tap_ok  # it stayed off: no click with his cursor from now on
+
+
+# --- one rule for where a real click lands, on every path, checked before the pointer moves and before each press
+
+
+def _lane_runner(target):
+    """An ActionRunner on the real MacExecutor and Driver over a fake backend: the text brain's and a skill's path."""
+    from test_lanes import FakeBackend
+
+    from wingman.executor import MacExecutor
+    from wingman.runner import ActionRunner
+
+    fb = FakeBackend(target)
+    logs = []
+    return ActionRunner(MacExecutor(backend=fb), lambda d, r: True, "risky", None, log=logs.append), fb, logs
+
+
+def test_a_skills_click_at_and_the_text_brains_click_are_refused_where_the_click_would_not_land():
+    from test_lanes import button
+
+    from wingman.perception import Element
+
+    canvas = button(role="AXGroup", actions=(), size=(800, 600))  # nothing to press: only a real click does it
+    runner, fb, logs = _lane_runner(canvas)
+    fb.landed = ("another window is on top at that point (Slack), so I did not click", "")
+    obs = Read("Game", [Element(1, "AXGroup", "board", "", 0, 0, 800, 600, ref="btn")], pid=7)
+    out = runner.run(Action("click_at", x=50, y=50), obs)  # a skill's or controller's click at a point
+    assert out.startswith("not done") and "Slack" in out
+    out = runner.run(Action("click", element=1), obs)  # the text brain's click on an element
+    assert out.startswith("not done") and "Slack" in out
+    assert not any(c[0] == "hid_click" for c in fb.calls)
+    assert [c[0] for c in fb.calls].count("landing") == 2  # checked before the pointer moved, both times
+    assert sum("Slack" in line for line in logs) == 1  # the same refusal is said once
+    fb.landed = ("", "which of the app's windows is on top at the click point was not checked (the target "
+                     "window's number is not known)")
+    assert runner.run(Action("click_at", x=50, y=50), obs).startswith("ok")
+    assert runner.run(Action("click_at", x=60, y=50), obs).startswith("ok")
+    assert sum("was not checked" in line for line in logs) == 1  # what it could not check is said
+
+
+def test_the_real_hid_click_checks_before_the_pointer_moves_and_before_each_press(monkeypatch):
+    import sys
+    import types
+
+    import pytest
+
+    from wingman.executor import MacBackend
+    from wingman.lanes import Yielded
+
+    posted = []
+    fake = types.SimpleNamespace(
+        kCGEventSourceUserData=42, kCGHIDEventTap=0, kCGEventMouseMoved=5, kCGMouseButtonLeft=0,
+        kCGEventLeftMouseDown=1, kCGEventLeftMouseUp=2, kCGMouseEventClickState=1,
+        CGEventCreateMouseEvent=lambda src, kind, point, btn: [kind],
+        CGEventSetIntegerValueField=lambda ev, field, value: ev.append(value) if field == 1 else None,
+        CGEventPost=lambda tap, e: posted.append(e[0]))
+    monkeypatch.setitem(sys.modules, "Quartz", fake)
+    monkeypatch.setattr(time, "sleep", lambda s: None)
+    b = MacBackend()
+
+    def refuse_at(when):
+        def check(stage):
+            if stage == when.pop(0):
+                raise Yielded("no")
+        return check
+
+    with pytest.raises(Yielded):
+        b.hid_click((30, 40), "left", 1, check=refuse_at(["move"]))
+    assert posted == []  # his pointer was not moved
+    with pytest.raises(Yielded) as e:
+        b.hid_click((30, 40), "left", 2, check=lambda stage: (_ for _ in ()).throw(Yielded("no"))
+                    if stage == "press" else None)
+    assert posted == [5] and e.value.pressed == 0  # moved, nothing pressed
+    posted.clear()
+    stages = []
+
+    def second_press_refused(stage):
+        stages.append(stage)
+        if stages.count("press") == 2:
+            raise Yielded("he moved")
+
+    with pytest.raises(Yielded) as e:
+        b.hid_click((30, 40), "left", 2, check=second_press_refused)
+    assert posted == [5, 1, 2] and e.value.pressed == 1 and stages == ["move", "press", "press"]
+
+
+def _foreground_backend(monkeypatch, pointer):
+    import sys
+    import types
+    from contextlib import nullcontext
+
+    from wingman import perception
+    from wingman.executor import MacBackend
+
+    warped = []
+    fake = types.SimpleNamespace(
+        kCGEventSourceUserData=42, kCGHIDEventTap=0, kCGEventMouseMoved=5, kCGMouseButtonLeft=0,
+        CGEventCreate=lambda src: None,
+        CGEventGetLocation=lambda ev: types.SimpleNamespace(x=pointer[0], y=pointer[1]),
+        CGEventCreateMouseEvent=lambda src, kind, point, btn: [kind, point],
+        CGEventSetIntegerValueField=lambda *a: None,
+        CGEventPost=lambda tap, e: pointer.__setitem__(slice(0, 2), list(e[1])),
+        CGWarpMouseCursorPosition=lambda p: warped.append(p), CGAssociateMouseAndMouseCursorPosition=lambda on: None)
+    monkeypatch.setitem(sys.modules, "Quartz", fake)
+    monkeypatch.setattr(perception, "frontmost_app", lambda: ("Game", 7))
+    b = MacBackend()
+    monkeypatch.setattr(b, "_main_kept", lambda pid, window: nullcontext())
+    return b, warped
+
+
+def test_his_pointer_is_put_back_after_a_click_but_never_after_he_moved_it(monkeypatch):
+    import pytest
+
+    from wingman.lanes import Target, Yielded
+
+    pointer = [80.0, 90.0]  # where he left it
+    b, warped = _foreground_backend(monkeypatch, pointer)
+    t = Target(pid=7, frontmost=True)
+    with b.foreground(t):
+        b.hid_move((300, 200))
+    assert warped == [(80.0, 90.0)]  # a click done: his pointer goes back where he left it
+    warped.clear()
+    with pytest.raises(Yielded):
+        with b.foreground(t):
+            b.hid_move((300, 200))
+            pointer[:] = [310.0, 260.0]  # he moves it during the click
+            raise Yielded("you used the mouse or keyboard, so I did not click")
+    assert warped == []  # it stays where he put it
+    with pytest.raises(Yielded):
+        with b.foreground(t):
+            pointer[:] = [5.0, 5.0]  # he moved before the pointer was ever moved: refused at the move
+            raise Yielded("you used the mouse or keyboard, so I did not click")
+    assert warped == []
+
+
+def test_a_late_click_is_called_off_when_the_window_changed_after_the_decision():
+    from test_engine import _reply
+
+    e, st, frame, fb, logs, records = cursor_engine()
+    now = time.monotonic()
+    go = Shot(page(GREEN, 200, 120), 0, 0, 200, 120, now - 0.2, 0)
+    red = Shot(page(RED, 200, 120), 0, 0, 200, 120, now, 0)
+    st = _first_decision_state([go])
+    st.frames = SimpleNamespace(window_id=10, next=lambda after, timeout: red)  # red by the time it would move
+    event = _reply(st, go, 0.05)
+    event.action = Action("click_at", x=100, y=60)
+    out = e._cursor_click(st, event.action, Read("Google Chrome", [], pid=42), event.obs.frame, event)
+    assert out.startswith("not done") and "window changed" in out and clicked(fb) == []
+    st.frames = SimpleNamespace(window_id=10, next=lambda after, timeout: Shot(page(GREEN, 200, 120), 0, 0, 200, 120,
+                                                                                now, 0))
+    assert e._cursor_click(st, event.action, Read("Google Chrome", [], pid=42), event.obs.frame, event).startswith("ok")
+    assert clicked(fb) == [(100.0, 60.0)]
+
+
+def test_the_real_window_lookup_skips_only_this_process_passive_windows_and_prunes_closed_ones(monkeypatch):
+    import os
+    import sys
+    import types
+
+    me, other = os.getpid(), os.getpid() + 1
+    target = win(10, 42, 0, 0, 800, 600)
+    on_screen = [win(3, other, kCGWindowOwnerName="Other"), target]
+    every = [win(3, other), win(4, me), target]
+    fake = types.SimpleNamespace(kCGWindowListOptionOnScreenOnly=1, kCGWindowListOptionAll=0, kCGNullWindowID=0,
+                                 CGWindowListCopyWindowInfo=lambda opt, rel: list(on_screen if opt else every))
+    monkeypatch.setitem(sys.modules, "Quartz", fake)
+    monkeypatch.setattr(own_windows, "PASSIVE", {3, 4, 99})
+    why, _ = REAL_LANDING((10, 10), 10, 42)
+    assert "Other" in why  # number 3 is passive for this process only: another app's window 3 still refuses
+    assert own_windows.PASSIVE == {4}  # 3 and 99 are not windows of this process (closed): forgotten
+    on_screen[0] = win(4, me, kCGWindowName="Wingman")
+    assert REAL_LANDING((10, 10), 10, 42) == ("", "")  # this process's passive window: the click reaches the target
+    own_windows.set_passive(4, False)  # it takes clicks again (the pill with its stop button)
+    assert "Wingman's own window" in REAL_LANDING((10, 10), 10, 42)[0]

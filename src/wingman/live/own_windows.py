@@ -1,17 +1,35 @@
-"""Wingman's own windows on screen, for a click with your real cursor: such a click goes through the HID tap and lands
-on whatever window is on top at that point, so it must never be a point on Wingman's panel, its marker's pill or any
-other window of this process. The panel's click-through (live/app.py ClickThrough) covers only executor.execute,
-not a click at a point, and a click that passed through would land somewhere the model did not see (frames leave
-Wingman's windows out): the click is refused instead.
+"""Where a click with your real cursor may land. Such a click goes through the HID tap and lands on whatever window
+takes clicks at that point, so the one rule (lanes.Driver, just before the pointer is moved and again before each
+mouse-down, for every path that clicks with the real cursor) is: the topmost window at the point that takes clicks
+must be the task's target window (by window number when the caller knows it). A Wingman window there (its panel, the
+marker's pill, a dialog), a notification banner or another app's window refuses the click. When the target window
+is not known, the topmost window must still not be Wingman's and must belong to the target app, and what was not
+checked is said.
 
-PASSIVE holds the windows that never take a click (the capture anchor, the marker's mark): a click over them reaches
-the window underneath, so they do not count."""
+PASSIVE holds this process's windows that ignore mouse events now (the capture anchor, the marker's mark, the pill
+or the panel while they let clicks through): a click over them reaches the window underneath, so they are skipped.
+Every setIgnoresMouseEvents_ of a Wingman window goes through set_passive, and numbers of windows that no longer
+exist are pruned at each check (a window number can be given to a new window later). Other apps' windows are never
+skipped: whether one of them takes clicks cannot be told, so it refuses."""
 
 from __future__ import annotations
 
 import os
 
-PASSIVE: set[int] = set()  # window numbers of this process's windows that ignore mouse events
+PASSIVE: set[int] = set()  # window numbers of this process's windows that ignore mouse events now
+
+
+def set_passive(number: int, ignores: bool) -> None:
+    """Window `number` of this process ignores mouse events (True) or takes them again (False)."""
+    if ignores:
+        PASSIVE.add(int(number))
+    else:
+        PASSIVE.discard(int(number))
+
+
+def prune(alive) -> None:
+    """Forget passive windows that no longer exist (`alive`: the numbers of this process's windows now)."""
+    PASSIVE.intersection_update({int(n) for n in alive})
 
 
 def contains(bounds: dict, point: tuple[float, float]) -> bool:
@@ -20,25 +38,56 @@ def contains(bounds: dict, point: tuple[float, float]) -> bool:
     return x <= point[0] < x + w and y <= point[1] < y + h
 
 
-def own_window_in(infos, point: tuple[float, float], pid: int, passive=frozenset()) -> str:
-    """The name of the first visible window of process `pid` under `point` (screen points) in a
-    CGWindowListCopyWindowInfo list, "" if none. A window with no name is "Wingman's panel"."""
+def top_window_at(infos, point: tuple[float, float], own_pid: int, passive=frozenset()) -> dict | None:
+    """The window a click at `point` reaches in a CGWindowListCopyWindowInfo list (front to back), None if none:
+    the first one under the point, skipping this process's windows that ignore clicks or are fully transparent."""
     for info in infos or []:
-        if info.get("kCGWindowOwnerPID") != pid or int(info.get("kCGWindowNumber") or 0) in passive:
-            continue
-        if not info.get("kCGWindowAlpha", 1):
+        if info.get("kCGWindowOwnerPID") == own_pid and (int(info.get("kCGWindowNumber") or 0) in passive
+                                                         or not info.get("kCGWindowAlpha", 1)):
             continue
         if contains(info.get("kCGWindowBounds") or {}, point):
-            return str(info.get("kCGWindowName") or "") or "Wingman's panel"
-    return ""
+            return info
+    return None
 
 
-def own_window_at(point: tuple[float, float]) -> str:
-    """Which of Wingman's own windows is on screen at `point` now ("" if none). Raises when the window list cannot
-    be read (the caller refuses the click: it cannot tell)."""
+def _describe(info: dict) -> str:
+    owner, name = str(info.get("kCGWindowOwnerName") or ""), str(info.get("kCGWindowName") or "")
+    return f"{owner}: {name}" if owner and name else owner or name or f"window {info.get('kCGWindowNumber')}"
+
+
+def landing_in(infos, point: tuple[float, float], own_pid: int, passive=frozenset(), window: int | None = None,
+               pid: int | None = None) -> tuple[str, str]:
+    """(why a real click at `point` must not happen, "" if it may; what was not checked, "" if nothing). window: the
+    number of the window it must land in (None: unknown); pid: the target app (None: unknown)."""
+    top = top_window_at(infos, point, own_pid, passive)
+    if top is None:
+        return "no window is on screen at that point, so I did not click", ""
+    if top.get("kCGWindowOwnerPID") == own_pid:
+        name = str(top.get("kCGWindowName") or "") or "Wingman's panel"
+        return f"that point is on Wingman's own window ({name}), so I did not click; move it off the app", ""
+    if window is not None:
+        if int(top.get("kCGWindowNumber") or 0) == int(window):
+            return "", ""
+        return f"another window is on top at that point ({_describe(top)}), so I did not click", ""
+    if pid is not None:
+        if top.get("kCGWindowOwnerPID") != pid:
+            return f"another app's window is on top at that point ({_describe(top)}), so I did not click", ""
+        return "", ("which of the app's windows is on top at the click point was not checked (the target window's "
+                    "number is not known)")
+    return "", "only Wingman's own windows were checked at the click point (the target app is not known)"
+
+
+def landing(point: tuple[float, float], window: int | None = None, pid: int | None = None) -> tuple[str, str]:
+    """landing_in on the window list now. Raises when it cannot be read (the caller refuses the click: it cannot
+    tell)."""
     import Quartz
 
     infos = Quartz.CGWindowListCopyWindowInfo(Quartz.kCGWindowListOptionOnScreenOnly, Quartz.kCGNullWindowID)
     if infos is None:
         raise RuntimeError("the window list could not be read")
-    return own_window_in(infos, point, os.getpid(), PASSIVE)
+    me = os.getpid()
+    if PASSIVE:
+        every = Quartz.CGWindowListCopyWindowInfo(Quartz.kCGWindowListOptionAll, Quartz.kCGNullWindowID)
+        if every is not None:
+            prune(int(i.get("kCGWindowNumber") or 0) for i in every if i.get("kCGWindowOwnerPID") == me)
+    return landing_in(infos, point, me, PASSIVE, window, pid)

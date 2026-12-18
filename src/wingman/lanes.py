@@ -136,8 +136,15 @@ class Refused(RuntimeError):
 
 
 class Yielded(Exception):
-    """Raised by an on_foreground hook to call off a foreground action before anything is done (you are using the
-    mouse or keyboard): the driver returns a refused Outcome ("active") instead of trying another method."""
+    """Raised by an on_foreground hook or a real click's check to call off a foreground action (you are using the
+    mouse or keyboard: refused "active"; the click would not land in the target window: "covered"): the driver
+    returns a refused Outcome instead of trying another method. pressed: presses already posted (a double click
+    stopped after its first), set by the backend."""
+
+    def __init__(self, why: str, refused: str = "active"):
+        super().__init__(why)
+        self.refused = refused
+        self.pressed = 0
 
 
 @dataclass
@@ -174,7 +181,8 @@ class Backend(Protocol):
     def visible(self, target: Target) -> bool: ...
     def frame_center(self, ref) -> tuple[float, float] | None: ...
     def scroll_focus(self, target: Target): ...
-    def hid_click(self, point: tuple[float, float], button: str, count: int) -> None: ...
+    def hid_click(self, point: tuple[float, float], button: str, count: int, check=None) -> None: ...
+    def landing(self, point: tuple[float, float], t: Target, window: int | None = None) -> tuple[str, str]: ...
     def hid_wheel(self, point: tuple[float, float] | None, dy: int) -> None: ...
     def foreground(self, t: Target): ...  # context manager: activate, then restore cursor and front app
     def popup_items(self, ref, wait: float = 1.0) -> list[tuple[str, object]]: ...
@@ -333,7 +341,11 @@ class Driver:
         # Set by a caller for one action (the Reactive model's click with your cursor): why the real cursor must
         # not be used now ("" if it may), asked before the foreground lane is entered and again just before each
         # mouse-down is posted. A reason calls the action off (a refused Outcome, "active").
-        self.last_moment: Callable[[], str] | None = None
+        self.last_moment: Callable[..., str] | None = None
+        # Set by a caller for one action that knows it (the Reactive model's watched window): the window number a
+        # real click must land in. Otherwise the window of the target's element is used (Backend.landing).
+        self.click_window: int | None = None
+        self.on_note: Callable[[str], None] = lambda line: None  # what a real click's check could not check
 
     def set_foreground_hooks(self, enter: Callable[[], None] | None, exit: Callable[[], None] | None) -> None:
         """Callbacks around each foreground action (e.g. the panel letting clicks pass through while the real cursor
@@ -407,8 +419,11 @@ class Driver:
                         ok = self._do(m, kind, t, text, code, mods, dy, button, count)
                 else:
                     ok = self._do(m, kind, t, text, code, mods, dy, button, count)
-            except Yielded as e:  # the caller called it off before the cursor or keyboard was touched
-                return Outcome(False, kind, detail=str(e), bundle=t.bundle, refused="active")
+            except Yielded as e:  # called off before the cursor or keyboard was used (or between presses)
+                if e.pressed:
+                    return Outcome(False, kind, m, lane, activated,
+                                   f"pressed {e.pressed} of {count} times, then stopped: {e}", t.bundle)
+                return Outcome(False, kind, detail=str(e), bundle=t.bundle, refused=e.refused)
             except Exception as e:  # noqa: BLE001 - try the next method, report the last error
                 tried.append(f"{m}: {e}")
                 continue
@@ -701,10 +716,7 @@ class Driver:
         if m == "ax_show_menu":
             return b.perform(t.ref, "AXShowMenu")
         if m == "hid_click":
-            if self.last_moment is not None:
-                b.hid_click(t.point, button, count, before_press=self._yield_if_blocked)
-            else:
-                b.hid_click(t.point, button, count)
+            b.hid_click(t.point, button, count, check=self._click_check(t))
             return True
         if m == "ax_value":
             return b.set_attr(t.ref, "AXValue", text)
@@ -723,7 +735,7 @@ class Driver:
                 return True
             if kind == "type":
                 if m == "hid_keys" and t.point is not None:
-                    b.hid_click(t.point, "left", 1)
+                    b.hid_click(t.point, "left", 1, check=self._click_check(t))
                     time.sleep(0.15)
                 b.type_chars(pid, text)
                 return True
@@ -749,9 +761,24 @@ class Driver:
             return True
         return False
 
-    def _yield_if_blocked(self) -> None:
-        if self.last_moment is not None and (why := self.last_moment()):
-            raise Yielded(why)
+    def _click_check(self, t: Target) -> Callable[[str], None]:
+        """The one check of a click with the real cursor, on every path (a Reactive model's click, the text brain's,
+        a skill's click_at): called by the backend just before the pointer is moved and again just before each
+        mouse-down. It raises Yielded when the caller's rule says no (last_moment: he is using the mouse) or the
+        click would not land in the target window (Backend.landing: the topmost window at the point that takes
+        clicks), and says once per action what it could not check."""
+        noted = []
+
+        def check(stage: str) -> None:
+            if self.last_moment is not None and (why := self.last_moment(stage)):
+                raise Yielded(why)
+            why, unchecked = self.b.landing(t.point, t, self.click_window)
+            if why:
+                raise Yielded(why, "covered")
+            if unchecked and not noted:
+                noted.append(unchecked)
+                self.on_note(unchecked)
+        return check
 
     def key_down(self, t: Target, keys: str) -> Outcome:
         return self.run("key_down", t, keys=keys)

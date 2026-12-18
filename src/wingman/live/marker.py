@@ -126,7 +126,7 @@ class MarkerOverlay(NSObject):
     def _build(self):
         self.mark_win = self._panel(MARK_BOX, MARK_BOX)
         self.mark_win.setIgnoresMouseEvents_(True)  # never takes a click
-        own_windows.PASSIVE.add(int(self.mark_win.windowNumber()))  # so a click under the mark is not refused
+        own_windows.set_passive(self.mark_win.windowNumber(), True)  # so a click under the mark is not refused
         self.mark_view = canvas(NSMakeRect(0, 0, MARK_BOX, MARK_BOX), self._paint_mark)
         self.mark_win.setContentView_(self.mark_view)
         self.pill_win = self._panel(120, PILL_H)
@@ -175,7 +175,14 @@ class MarkerOverlay(NSObject):
     @objc.python_method
     def set_click_through(self, on: bool) -> None:
         self._through = on
-        self.pill_win.setIgnoresMouseEvents_(on or not self.shown.stop)
+        self._pill_ignores(on or not self.shown.stop)
+
+    @objc.python_method
+    def _pill_ignores(self, ignores: bool) -> None:
+        """The pill lets clicks through (True) or takes them; a real-cursor click over it is refused only when it
+        takes them (own_windows)."""
+        self.pill_win.setIgnoresMouseEvents_(ignores)
+        own_windows.set_passive(self.pill_win.windowNumber(), ignores)
 
     @objc.python_method
     def pill_rect_cg(self):
@@ -213,7 +220,7 @@ class MarkerOverlay(NSObject):
             self.pill_view.setFrame_(NSMakeRect(0, 0, w, PILL_H))
             self.stop_view.setFrame_(NSMakeRect(w - 24, 5, 18, 18))
             self.stop_view.setHidden_(not m.stop)
-            self.pill_win.setIgnoresMouseEvents_(self._through or not m.stop)
+            self._pill_ignores(self._through or not m.stop)
             self.pill_view.setNeedsDisplay_(True)
             if not self.pill_win.isVisible():
                 self.pill_win.orderFrontRegardless()

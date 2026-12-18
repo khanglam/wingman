@@ -16,24 +16,39 @@ the operator has to make sure of.
 7. **Exactly one browser window, with one tab.** Keys are matched to the watched window by window number. If
    Accessibility gives no number, the title decides, and two windows with the same title still look alike then.
    At the start, frames take the frontmost window whose title matches.
-8. **Nothing of another app floating over the target window,** and **notifications silenced.** Only Wingman's own
-   windows are checked under a click point. A banner, a chat window or the terminal over the point would get the
-   click.
+8. **Nothing of another app floating over the target window,** and **notifications silenced.** A click whose point
+   is under a banner, a chat window or the terminal is now refused (see below), so it no longer lands there, but
+   the task stalls at that point instead.
 9. **Input Monitoring permission for the app running Wingman** (the panel warns "Input Monitoring is off" if not).
    Without it, his moves, keys and gestures are not seen at all and Esc Esc does nothing, in the terminal too: only
    Ctrl+C in the terminal stops a run. The code now refuses the real cursor in that case (see below), so a run
    without the permission clicks nothing with his cursor; it pauses instead.
 10. **Wingman's panel moved off the target window.** It is no longer a safety condition (see below), but a click
-    whose point is under the panel is refused, so the task stalls there.
+    whose point is under the panel (or a Wingman dialog) is refused, so the task stalls there.
 11. **Tell him first,** and on a machine he has left to you, say in the log that his cursor will be used (handoff
     section 2).
 
 ## Now enforced in code (S2 branch)
 
-- **A click never lands on a Wingman window.** At click time, any visible window of Wingman's process under the
-  point refuses the click, with one plain line per run. The window is checked at the engine's check, before the
-  app is brought forward, and again just before each mouse-down. If the window list cannot be read, the click is
-  refused too.
+- **A click lands only in the target window.** One rule, in one place (lanes.Driver, for every click with the real
+  cursor: the Reactive model's, the text brain's when only a real click works, and a skill's or controller's
+  `click_at`): just before the pointer is moved, and again just before each mouse-down, the topmost window at the
+  point that takes clicks must be the target window. Anything else refuses the click with one plain line (the same
+  refusal is not repeated): a Wingman window that takes clicks, a notification banner, another app's window, or
+  nothing at all. Wingman's windows that let clicks through at that moment (the capture anchor, the marker's mark,
+  the pill without its stop button, the panel during its click-through) are skipped; other apps' windows never are,
+  transparent or not. If the window list cannot be read, the click is refused. What "the target window" is, per path:
+  - Reactive model: the watched window, by window number (the frames' pinned window). If its number is unknown, as
+    for the other paths below.
+  - Text brain and skills or controllers: the window, by number, of the target app's element that Accessibility
+    finds under the point (the one raised for the click).
+  - If no window number can be had: the topmost window must not be Wingman's and must belong to the target app;
+    which of the app's windows is on top is not checked, and the log says so once.
+- **The order inside a click.** His input, the input watcher and where the click lands are checked before the
+  pointer is moved and again before each press. For the Reactive model the window is also compared with the frame it
+  decided on just before the pointer is moved (after the window reads and the activation that follow the decision;
+  not after the move, where the pointer's hover would read as a change). If a click is called off, his pointer is
+  only put back if it is still exactly where Wingman moved it: if he moved it, it stays where he put it.
 - **No real cursor without the input watcher.** If the event tap is not running (no Input Monitoring), a click with
   his cursor is refused with one plain line and the run pauses until "resume". If macOS switches the tap off for a
   moment during a cursor run (a timeout, or a secure prompt), that counts as his input: a click in progress is called
