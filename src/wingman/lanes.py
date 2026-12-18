@@ -152,12 +152,13 @@ class Yielded(Exception):
     keyboard: refused "active"; your input cannot be seen, the input watcher is off or was switched off meanwhile:
     "watcher"; the click would not land in the target window: "covered"): the driver returns a refused Outcome
     instead of trying another method. pressed: presses already posted (a double click stopped after its first), set
-    by the backend."""
+    by the backend. typed: what real typing had typed before it stopped (Driver._type_chars)."""
 
     def __init__(self, why: str, refused: str = "active"):
         super().__init__(why)
         self.refused = refused
         self.pressed = 0
+        self.typed: tuple[str, str] | None = None  # (typed, the whole text): real typing stopped part-way
 
 
 @dataclass
@@ -460,9 +461,19 @@ class Driver:
         self.b.key_event(pid, code, down, flags)
 
     def _type_chars(self, pid: int | None, text: str) -> None:
-        if pid is None:
-            self._before_key()
-        self.b.type_chars(pid, text)
+        """Text to the app's process at once, or through the real keyboard one character at a time, each checked
+        just before it is posted (_before_key): a focus change, his input or the watcher lost stops it part-way, and
+        the Yielded says how much was typed."""
+        if pid is not None:
+            self.b.type_chars(pid, text)
+            return
+        for i, ch in enumerate(text):
+            try:
+                self._before_key()
+            except Yielded as e:
+                e.typed = (text[:i], text)
+                raise
+            self.b.type_chars(None, ch)
 
     def _before_key(self) -> None:
         """Just before the real keyboard posts a press, the same check as a real click's: the caller's rule
@@ -523,6 +534,8 @@ class Driver:
             return refused
         if kind == "scroll":
             return self.scroll(t, dy)
+        if kind == "key_up" and (released := self._release(t, keys)) is not None:
+            return released
         if kind == "type" and not append and replaceable(t, text):
             return self.set_text(t, text)
         mods: tuple[str, ...] = ()
@@ -557,6 +570,8 @@ class Driver:
                 if e.pressed:
                     return Outcome(False, kind, m, lane, activated,
                                    f"pressed {e.pressed} of {count} times, then stopped: {e}", t.bundle)
+                if e.typed is not None and e.typed[0]:
+                    return Outcome(False, kind, m, lane, activated, _typed_part(e), t.bundle)
                 return Outcome(False, kind, detail=str(e), bundle=t.bundle, refused=e.refused)
             except Exception as e:  # noqa: BLE001 - try the next method, report the last error
                 tried.append(f"{m}: {e}")
@@ -616,6 +631,9 @@ class Driver:
                     ok, verified = self._replace_checked(m, t, body, enter)
             except Yielded as e:  # called off: not a method that failed
                 self._called_off(e)
+                if e.typed is not None and e.typed[0]:
+                    return Outcome(False, "type", m, lane, lane == FOREGROUND and not t.frontmost, _typed_part(e),
+                                   t.bundle)
                 return Outcome(False, "type", detail=str(e), bundle=t.bundle, refused=e.refused)
             except Exception as e:  # noqa: BLE001 - try the next method
                 tried.append(f"{m}: {e}")
@@ -932,6 +950,22 @@ class Driver:
     def key_down(self, t: Target, keys: str) -> Outcome:
         return self.run("key_down", t, keys=keys)
 
+    def _release(self, t: Target, keys: str) -> Outcome | None:
+        """A held key is let go at once, where it was pressed (the app's process, or the real keyboard), with no
+        check: a release held back left the key down until HeldKeys let it go up to MAX_HOLD_S later, perhaps with
+        another app in front by then. None when the key is not held (nothing to let go of: the usual plan runs)."""
+        from wingman.executor import parse_keys
+
+        code, mods = parse_keys(keys)
+        where = [pid for pid, c in self.held.held() if c == code]
+        if not where:
+            return None
+        for pid in where:
+            self.held.up(pid, code)
+            self.b.key_event(pid, code, False, _flags(mods))
+        lane = FOREGROUND if None in where else BACKGROUND
+        return Outcome(True, "key_up", "hid_keys" if lane == FOREGROUND else "pid_keys", lane, bundle=t.bundle)
+
     def key_up(self, t: Target, keys: str) -> Outcome:
         return self.run("key_up", t, keys=keys)
 
@@ -996,6 +1030,13 @@ class Driver:
             return Outcome(False, "adjust", detail=f"element has no {action}", bundle=t.bundle)
         ok = all(self.b.perform(t.ref, action) for _ in range(min(abs(steps), MAX_SCROLL_STEPS)))
         return Outcome(ok, "adjust", "ax_increment", BACKGROUND, bundle=t.bundle)
+
+
+def _typed_part(e: Yielded) -> str:
+    """What real typing stopped part-way typed, exactly, for the model: so it neither types it again nor thinks it
+    is all there."""
+    done, whole = e.typed
+    return f"typed {len(done)} of {len(whole)} characters ({done!r}), then stopped: {e}"
 
 
 def _flags(mods) -> int:

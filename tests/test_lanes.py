@@ -272,7 +272,8 @@ def test_keys_are_not_posted_when_the_target_window_cannot_be_made_main():
     fb = FakeBackend(button(role="AXTextField", value="old", web=True), results={"key_target": False})
     o = Driver(fb).run("type", fb.inspect(7, "field", None), text="hi", append=True)
     assert o.method == "hid_keys" and o.lane == FOREGROUND
-    assert ("type", 7, "hi", False) not in fb.calls and ("type", None, "hi", True) in fb.calls
+    real = "".join(c[2] for c in fb.calls if c[0] == "type" and c[1] is None and c[3])  # one character at a time
+    assert ("type", 7, "hi", False) not in fb.calls and real == "hi"
 
 
 def test_plain_key_goes_to_the_pid_and_shortcut_to_its_menu_item():
@@ -882,3 +883,71 @@ def test_with_no_working_window_settled_no_key_is_posted_and_a_scroll_with_no_el
     assert d2.scroll(Target(pid=7, web=True), -5).refused == "window" and _posted(fb2) == []
     fb2.pid_keyed = ""
     assert d2.scroll(Target(pid=7, web=True), -5).ok
+
+
+# --- releases go at once to where the press went; real typing is checked per character
+
+
+def test_a_held_real_key_is_released_at_once_even_when_the_foreground_lane_would_refuse():
+    d, fb = _driver_real(Target(pid=7, bundle="com.example"))
+    assert d.key_down(Target(pid=7, bundle="com.example"), "left").ok  # posting to the app did not work: real key
+    assert d.held.held() == [(None, KEYCODES["left"])]
+    d.last_moment = lambda stage="": "you used the mouse or keyboard"  # anything that would refuse a press now
+    d.set_task_window(None, withheld=True)
+    fb.calls.clear()
+    out = d.key_up(Target(pid=7, bundle="com.example"), "left")
+    assert out.ok and out.lane == FOREGROUND
+    assert [c for c in fb.calls if c[0] == "key"] == [("key", None, KEYCODES["left"], False, 0, False)]  # not to pid
+    assert d.held.held() == []
+
+
+def test_a_held_key_posted_to_the_app_is_released_to_the_app():
+    d, fb = _driver_real(Target(pid=7, bundle="com.example"), posted=True)
+    assert d.key_down(Target(pid=7), "left").ok
+    fb.calls.clear()
+    assert d.key_up(Target(pid=7), "left").ok
+    assert [c for c in fb.calls if c[0] == "key"] == [("key", 7, KEYCODES["left"], False, 0, False)]
+
+
+def test_real_typing_is_checked_before_each_character_and_says_exactly_what_it_typed():
+    d, fb = _driver_real(Target(pid=7, bundle="com.example"))
+    fb.keyed = ("", "")
+    checks = []
+
+    def key_landing(t, window=None):
+        checks.append(1)
+        return ("another app has the keyboard", "") if len(checks) == 4 else ("", "")
+
+    fb.key_landing = key_landing
+    out = d.run("type", Target(pid=7, bundle="com.example"), text="hello", only=("hid_keys",))
+    assert not out.ok and "typed 3 of 5 characters ('hel')" in out.detail and "another app" in out.detail
+    assert "".join(c[2] for c in fb.calls if c[0] == "type" and c[1] is None) == "hel"
+
+
+def _driver_real(target, posted=False):
+    """A driver whose posted keys do nothing (posted=False: only the real keyboard reaches the app)."""
+    from wingman.lanes import Driver
+
+    fb = FakeBackend(target)
+    d = Driver(fb)
+    d.watcher = SEEN
+    if not posted:
+        d.avoid[("com.example", "key_down")] = {"pid_keys"}
+        d.avoid[("com.example", "type")] = {"pid_keys"}
+    return d, fb
+
+
+def test_replacing_a_fields_text_with_the_real_keyboard_says_how_much_it_typed_when_stopped():
+    t = button(role="AXTextField", actions=(), value="old", pid=None)
+    fb = FakeBackend(t, results={"AXValue": False})
+    d = Driver(fb)
+    d.watcher = SEEN
+    checks = []
+
+    def key_landing(t, window=None):
+        checks.append(1)  # cmd+a, then one check per character
+        return ("you used the keyboard", "") if len(checks) == 3 else ("", "")
+
+    fb.key_landing = key_landing
+    out = d.set_text(t, "hello")
+    assert not out.ok and "typed 1 of 5 characters ('h')" in out.detail
