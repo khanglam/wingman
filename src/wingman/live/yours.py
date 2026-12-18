@@ -139,7 +139,7 @@ class YoursParts:
             return ""  # a window the task made (a dialog of its own window)
         bundle = self._bundle(pid)
         app = self._app_name() or "the app"
-        if not self._app_choice(bundle, app, "cloud_view", f"May I send pictures of your {app} windows to models "
+        if getattr(self.s, "cloud_pictures", "ask") != "always" and not self._app_choice(bundle, app, "cloud_view", f"May I send pictures of your {app} windows to models "
                                 f"that run off this Mac? I'll remember this for {app}."):
             return f"you have not allowed pictures of your {app} windows for models off this Mac"
         if browser and number not in ww.strip_seen:
@@ -352,6 +352,8 @@ class YoursParts:
             return SHUT
         if not self.task_active:
             return "" if self._bare_run else NO_TASK
+        if not getattr(self.s, "ask_before_changing_yours", True):
+            return ""  # his choice in the config file: changes to his windows are not asked about
         question, pid, number = self._gate_question(action, target, obs)
         if not question:
             return ""

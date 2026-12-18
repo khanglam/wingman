@@ -198,6 +198,10 @@ class Settings:
     uncover_target: str = "auto"        # a fully covered Chrome window stops updating: "auto" brings it forward
                                         # once per task, "ask" asks first, "never" only warns
     confirm: str = "risky"
+    # His choices to be asked less (both default to asking): the one question before a change to a window of his
+    # (live/yours.py), and the per-app question before pictures of his windows go to a model off this Mac.
+    ask_before_changing_yours: bool = True
+    cloud_pictures: str = "ask"         # "ask" (once per app) | "always"
     max_elements: int = 150             # elements read from an app
     step_max_controls: int = 120        # a step's prompt: controls inside the page/window, in reading order
     step_max_text: int = 40             # ... lines of static text, each shortened to step_text_chars
