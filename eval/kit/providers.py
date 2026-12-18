@@ -99,6 +99,15 @@ def provider(pid: str) -> Provider:
         raise SystemExit(f"unknown provider {pid!r}; known: {', '.join(PROVIDERS)}") from None
 
 
+def relays(model: str) -> bool:
+    """An Ollama model whose prompts leave this Mac: a cloud tag, or any model when OLLAMA_HOST is another machine."""
+    from urllib.parse import urlsplit
+
+    from wingman.config import LOCAL_HOSTS, is_cloud_tag
+
+    return is_cloud_tag(model) or urlsplit(_ollama_base()).hostname not in LOCAL_HOSTS
+
+
 def blocked_hosts() -> set[str]:
     return {h.strip().lower() for h in os.environ.get("WINGMAN_EVAL_BLOCKED_HOSTS", "").split(",") if h.strip()}
 
@@ -291,6 +300,15 @@ class Chat:
         self._pace = threading.Lock()
         self.ledger = ledger if ledger is not None else Ledger()  # no run limit: still the owner's ledger
         self.price = price_of(pid, model, price)
+        # A model the local Ollama only relays (a cloud tag) or an Ollama server on another machine: what it is sent
+        # leaves this Mac, so it is a hosted call (spend ledger, privacy check), as the product counts it.
+        self.relayed = self.p.kind == "ollama" and self.p.local and relays(model)
+        self.hosted = not self.p.local or self.relayed
+        if self.relayed:
+            self.price = price
+            if self.price is None:
+                raise Refused(f"{model} on Ollama leaves this Mac (a cloud model or a remote Ollama): pass --price "
+                              "IN,OUT (USD per 1M tokens) so the spend ledger can reserve and charge its calls")
         if self.p.kind == "mlx":
             self._mlx = None
             return
@@ -343,10 +361,19 @@ class Chat:
             return self._call_mlx(([{"text": system}] if system else []) + ([{"text": stable}] if stable else [])
                                   + parts, max_tokens, watch)
         ticket = None
-        if not self.p.local:
+        if self.hosted:
             privacy.check_hosted(parts + ([{"text": stable}] if stable else []), system)
             ticket = self.ledger.allow(self._spend_profile(max_tokens),
                                        self._request_tokens(parts + ([{"text": stable}] if stable else []), system))
+        r: dict = {"provider": self.p.id, "model": self.model}
+        try:
+            return self._send(r, ticket, parts, max_tokens, opts, watch, system, stable, prefill)
+        except BaseException as e:
+            if "cost" not in r:  # not settled yet: settle it as main's client does (models._HttpClient.stream)
+                self._meter(r, ticket, answered=r.get("status", 999) < 400 or not isinstance(e, Exception))
+            raise
+
+    def _send(self, r, ticket, parts, max_tokens, opts, watch, system, stable, prefill) -> dict:
         if self.min_interval:
             with self._pace:  # requests per minute: space the sends out (timings start after the wait)
                 wait = self._next_send - time.monotonic()
@@ -354,7 +381,6 @@ class Chat:
                     time.sleep(wait)
                 self._next_send = time.monotonic() + self.min_interval
         url, headers, body = self._request(parts, max_tokens, opts, system, stable, prefill)
-        r: dict = {"provider": self.p.id, "model": self.model}
         text = ""
         t0 = time.perf_counter()
         r["t_send"] = time.time()
@@ -375,7 +401,7 @@ class Chat:
                 r["status"] = resp.status_code
                 if resp.status_code != 200:
                     r["error"] = _redact(resp.read().decode(errors="replace"))[:300]
-                    self._meter(r, ticket, answered=False)
+                    self._meter(r, ticket, answered=resp.status_code < 400)
                     return r
                 for line in resp.iter_lines():
                     if self.p.kind == "ollama":
@@ -403,11 +429,8 @@ class Chat:
                 r["t_end"] = ms()
         except httpx.HTTPError as e:  # never include headers
             r["error"] = _redact(f"{type(e).__name__}: {str(e)[:200]}")
-            self._meter(r, ticket, answered="status" in r)  # the server took it if its headers came back
+            self._meter(r, ticket, answered=r.get("status", 999) < 400)  # its headers came back: the server took it
             return r
-        except BaseException:
-            self._meter(r, ticket, answered="status" in r)
-            raise
         r["text"] = text
         self._meter(r, ticket)
         return r
@@ -449,7 +472,7 @@ class Chat:
 
     def _spend_profile(self, max_tokens: int | None):
         """What the owner's ledger prices this call by (None: it costs nothing and is not metered)."""
-        if self.p.local or is_free(self.p.id, self.model):
+        if not self.hosted or is_free(self.p.id, self.model):
             return None
         from types import SimpleNamespace
 
@@ -515,7 +538,7 @@ class Chat:
 class CompleteClient:
     """`complete(system, text)` over a Chat, for wingman.decide.decide (the decision regression set)."""
 
-    def __init__(self, chat: Chat, max_tokens: int = 1000, origin: str = "synthetic", opts: dict | None = None):
+    def __init__(self, chat: Chat, max_tokens: int = 1000, origin: str | None = None, opts: dict | None = None):
         self.chat, self.max_tokens, self.calls, self.origin = chat, max_tokens, [], origin
         self.opts = {"temperature": 0, **(opts or {})}
 

@@ -89,8 +89,12 @@ frame generators and evidence, and only reads from `src/` (`wingman.secrets`, `w
   The result's `spend` records the run's total, its limits, and the owner's hour and day totals at the end.
 - **Privacy guard** (`eval/kit/privacy.py`): a hosted call carries only synthetic inputs or inputs recorded for the
   evaluation. Every image says where it came from; a live screen capture, or an image with no origin, is refused
-  before anything is sent. Recorded prompts from `~/.wingman/runs` are replayed on a local model only (`replay`): a
-  process that read one makes no hosted call at all. The live page test (`page`) runs local models only.
+  before anything is sent. Recorded prompts from `~/.wingman/runs` are replayed on a local model only (`replay`
+  refuses to start unless the profile its scripts use is local; kit code that reads a run log in-process goes through
+  `privacy.read_input`, after which that process makes no hosted call). The live page test (`page`) runs local models
+  only. An Ollama model that leaves the Mac (a `-cloud`/`:cloud` tag, or `OLLAMA_HOST` on another machine) counts as
+  hosted: it needs `--price` and goes through the ledger and the privacy guard. A price of `0,0` counts as no price in
+  the ledger, which charges its high default ($15 / $75 per million tokens).
 - **OpenRouter free tier**: `:free` models are paced at 20 requests a minute (`--rpm` to change); `--max-calls` stops a
   run at the daily quota.
 - **Synthetic frames**: identical on every machine (fixed seeds, system fonts); the ported generators are

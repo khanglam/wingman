@@ -259,6 +259,13 @@ def _rt_profile(model, price, max_tokens):
                            max_tokens=max_tokens or 16)
 
 
+def _rt_check(png: bytes) -> None:
+    """The privacy guard, as for every other hosted call (the frame is drawn by the kit)."""
+    from . import privacy
+
+    privacy.check_hosted([{"text": PROMPT}, image_part(png, origin="synthetic")], PROMPT)
+
+
 def _rt_tokens(png: bytes) -> int:
     from wingman.live.spend import request_tokens
 
@@ -308,6 +315,7 @@ def cmd_realtime(a):
             for i in range(a.n):
                 st = F.HOSTED_STATES[i % 4]
                 png = F.hosted_png(st, size)
+                _rt_check(png)
                 ticket = ledger.allow(_rt_profile(a.model, price, a.max_tokens), _rt_tokens(png))
                 url = "data:image/png;base64," + __import__("base64").b64encode(png).decode()
                 content = [{"type": "input_image", "image_url": url}, {"type": "input_text", "text": PROMPT}]
@@ -315,11 +323,11 @@ def cmd_realtime(a):
                      "connect_ms": t_conn if first else None}
                 first = False
                 ts = time.perf_counter()
-                await ws.send(json.dumps({"type": "response.create", "response": {
-                    "conversation": "none", "output_modalities": ["text"], "max_output_tokens": a.max_tokens, **reason,
-                    "input": [{"type": "message", "role": "user", "content": content}]}}))
                 text, settled = "", False
                 try:
+                    await ws.send(json.dumps({"type": "response.create", "response": {
+                        "conversation": "none", "output_modalities": ["text"], "max_output_tokens": a.max_tokens,
+                        **reason, "input": [{"type": "message", "role": "user", "content": content}]}}))
                     while True:
                         ev = json.loads(await ws.recv())
                         t = ev["type"]
@@ -332,7 +340,7 @@ def cmd_realtime(a):
                             r["ttfb"] = (time.perf_counter() - ts) * 1000
                         elif t == "error":
                             r["error"] = json.dumps(ev.get("error"))[:300]
-                            r["cost"] = ledger.charge(ticket, None, answered=False)
+                            r["cost"] = ledger.charge(ticket, None, answered="ttfb" in r)  # taken once created
                             settled = True
                             break
                         elif t == "response.done":
@@ -393,15 +401,16 @@ def cmd_realtime_sim(a):
 
     async def decide_rt(ws, st):
         png = F.hosted_png(st, a.size)
+        _rt_check(png)
         ticket = ledger.allow(_rt_profile(a.model, price, a.max_tokens), _rt_tokens(png))
         url = "data:image/png;base64," + base64.b64encode(png).decode()
         content = [{"type": "input_image", "image_url": url}, {"type": "input_text", "text": PROMPT}]
         ts = time.perf_counter()
-        await ws.send(json.dumps({"type": "response.create", "response": {
-            "conversation": "none", "output_modalities": ["text"], "max_output_tokens": a.max_tokens, **reason,
-            "input": [{"type": "message", "role": "user", "content": content}]}}))
-        text, t_click, cost, settled = "", None, 0.0, False
+        text, t_click, cost, settled, created = "", None, 0.0, False, False
         try:
+            await ws.send(json.dumps({"type": "response.create", "response": {
+                "conversation": "none", "output_modalities": ["text"], "max_output_tokens": a.max_tokens, **reason,
+                "input": [{"type": "message", "role": "user", "content": content}]}}))
             while True:
                 ev = json.loads(await ws.recv())
                 if ev["type"] == "response.output_text.delta":
@@ -412,8 +421,10 @@ def cmd_realtime_sim(a):
                     cost = ledger.charge(ticket, _rt_usage(ev["response"].get("usage")))
                     settled = True
                     break
+                elif ev["type"] == "response.created":
+                    created = True
                 elif ev["type"] == "error":
-                    ledger.charge(ticket, None, answered=False)
+                    ledger.charge(ticket, None, answered=created)  # the server had taken it once created
                     settled = True
                     raise RuntimeError(json.dumps(ev.get("error"))[:200])
         finally:

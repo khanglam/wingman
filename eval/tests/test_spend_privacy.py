@@ -189,3 +189,43 @@ def test_the_page_test_never_runs_a_hosted_model(monkeypatch, tmp_path):
     wrappers.cmd_page(a)
     notes = json.loads((tmp_path / "r.json").read_text())["notes"]
     assert any("live screen captures" in n for n in notes)
+
+
+def _ollama_answer(request):
+    lines = [{"message": {"content": "ok"}}, {"done": True, "prompt_eval_count": 1000, "eval_count": 10}]
+    return httpx.Response(200, content="\n".join(json.dumps(x) for x in lines).encode())
+
+
+@pytest.mark.parametrize("model,host", [("qwen3-vl:235b-cloud", "127.0.0.1:11434"), ("local-model", "10.0.0.7:11434")])
+def test_an_ollama_model_that_leaves_the_mac_is_a_hosted_call(monkeypatch, model, host):
+    monkeypatch.setenv("OLLAMA_HOST", host)
+    http = httpx.Client(transport=httpx.MockTransport(_ollama_answer))
+    with pytest.raises(P.Refused, match="--price"):
+        P.Chat("ollama", model, http=http)
+    chat = P.Chat("ollama", model, price=(1.0, 2.0), http=http, ledger=Ledger(1.0))
+    with pytest.raises(privacy.PrivateInput):
+        chat.call([{"text": "x"}, {"image": PNG, "mime": "image/png", "origin": "screen"}], 2)
+    r = chat.call([{"text": "x"}], 16)
+    assert r["cost"] == pytest.approx(1000 * 1.0 / 1e6 + 10 * 2.0 / 1e6) and spend.ledger().calls == 1
+
+
+def test_a_call_interrupted_before_any_answer_still_releases_or_charges(monkeypatch):
+    def boom(request):
+        raise KeyboardInterrupt
+
+    chat = P.Chat("openai", "gpt-4.1-mini", ledger=Ledger(1.0), tls_check=lambda h: False,
+                  http=httpx.Client(transport=httpx.MockTransport(boom)))
+    with pytest.raises(KeyboardInterrupt):
+        chat.call([{"text": "x"}], 2)
+    # as main's client: an interrupt (not an error) is charged its estimate; nothing stays reserved
+    assert spend.ledger().reserved() == 0.0 and chat.ledger.pending == pytest.approx(0.0)
+    assert spend.ledger().calls == 1
+
+
+def test_a_client_error_status_is_charged_as_answered_only_below_400():
+    for status, charged in ((302, 1), (429, 0)):
+        spend.use(spend.Spend())
+        chat = P.Chat("openai", "gpt-4.1-mini", ledger=Ledger(1.0), tls_check=lambda h: False,
+                      http=httpx.Client(transport=httpx.MockTransport(lambda r, s=status: httpx.Response(s))))
+        chat.call([{"text": "x"}], 2)
+        assert spend.ledger().calls == charged and spend.ledger().reserved() == 0.0

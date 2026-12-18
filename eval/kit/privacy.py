@@ -5,8 +5,10 @@ Every image the kit attaches says where it came from (`origin`): "synthetic" (dr
 origin, an image with none, and a live screen capture ("screen"), before anything is sent.
 
 Recorded prompts in Wingman's run logs (<home>/runs, ~/.wingman/runs) hold what was on the owner's screen. The kit
-may replay them on a local model only: reading any file there through `read_input` marks the process, and from then
-on every hosted call in it is refused, whatever its parts say. A text or image part that names a path in the run
+may replay them on a local model only. Kit code that reads a run log in-process must use `read_input`, which marks
+the process: from then on every hosted call in it is refused, whatever its parts say. (Today the only replays are the
+`replay` wrappers, whose scripts read the logs in child processes on a profile checked to be local; they mark this
+process too.) A text or image part that names a path in the run
 logs is refused too.
 """
 

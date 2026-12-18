@@ -2,8 +2,9 @@
 
 The prompts are real ones from Wingman's run logs (~/.wingman/runs), so they hold what was on the owner's screen.
 They are replayed on a LOCAL model only, never sent to a hosted one, and never copied into the repository: the
-selected prompts and the replies go to a scratch folder outside it (--dir). This process is marked as holding
-private inputs (privacy.py), so nothing in it can make a hosted call afterwards.
+selected prompts and the replies go to a scratch folder outside it (--dir). The scripts read the run logs in child
+processes; what keeps them local is the check below (the profile they use must be local). This process is also
+marked as holding private inputs (privacy.py), so nothing later in it can make a hosted call.
 
   select    pick the prompt set from the run logs into DIR/prompts.json (round 1 of UAT: the "what app is in front"
             passes and 15 evenly spaced Calculator passes, the TextEdit run left out, prompts with a screenshot left
