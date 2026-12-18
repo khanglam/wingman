@@ -487,7 +487,7 @@ class FramesLoop:
                      f"(${self.spend.last_hour():.2f} in the last hour). Say resume to carry on.")
 
     def _protect_for_task(self, pid: int | None) -> None:
-        """Every engine task: the app's other windows (your own pages and tabs) are kept out (_guard), not only
+        """A Reactive run of a task: the app's other windows (your own pages and tabs) are kept out (_guard), as
         while a task sets itself up."""
         if self.windows is None or pid is None:
             return

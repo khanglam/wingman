@@ -1021,21 +1021,25 @@ class WebPage(FakeApp):
     def observe(self, vision, pid=None):
         self.windows.front = "Mail - Google Chrome"
         obs = super().observe(vision, pid)
-        obs.page, obs.content = True, len(obs.elements)
+        obs.page, obs.content = True, getattr(self, "content", None) or len(obs.elements)
         return obs
 
 
-def test_the_guard_on_your_pages_refuses_a_text_brain_click_on_one_of_them(tmp_path):
+def test_a_text_brain_task_with_two_chrome_windows_may_click_a_tab(tmp_path):
+    """No guard is armed for an ordinary text-brain task (only during a setup, or for a hosted Reactive run): with two
+    Chrome windows a click on a tab runs (armed for every task, every tab click was refused)."""
     from fakes import live_session, run_until_idle
 
     windows = TwoWindows()
     app = WebPage(windows)
-    sess, brain, logs = live_session(tmp_path, [[{"action": "click", "element": 1}]], app)
+    app.add("AXTab", "Reaction")  # the browser's own tab strip: past the page's content
+    app.content = 1
+    sess, brain, logs = live_session(tmp_path, [[{"action": "click", "element": 2}]], app)
     sess.windows = windows
-    sess.submit_text("press the button on the reaction page")
+    sess.submit_text("switch to the reaction tab")
     run_until_idle(sess)
-    assert app.log == []
-    assert any("that is the user's own page" in line and "Mail" in line for line in logs)
+    assert ("click", "Reaction", None) in app.log
+    assert not any("🛡" in line for line in logs)
 
 
 def test_the_guard_on_your_pages_refuses_a_reactive_click_on_one_of_them(tmp_path):
