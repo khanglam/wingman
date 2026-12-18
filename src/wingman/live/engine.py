@@ -34,7 +34,7 @@ import numpy as np
 from wingman.actions import Action
 from wingman.config import Settings
 from wingman.control import Control
-from wingman.live import instant
+from wingman.live import engine_parts, instant
 from wingman.live import events as ev
 from wingman.live.brains import Brain, BrainEvent, Frame, Observation, RequestBrain  # noqa: F401 - the interface
 from wingman.live.demonstration import Demonstration
@@ -180,14 +180,15 @@ class Engine(Inputs, FramesLoop, LooksLoop, TaskSession):
                  deliberate=None, coder=None, foreground=None, uncover=None, pixels=None, triager=None,
                  verifier=None, coder_deep=None, windows=None,
                  on_event: Callable[[dict], None] | None = None, advisor=None, *, reactive=None, knobs=None,
-                 read=None, frames_for=None, key_window=None, sink: ev.Sink | None = None):
+                 read=None, frames_for=None, key_window=None, sink: ev.Sink | None = None, secure_input_pid=None):
         """brain: the text brain's model client (a brains.ClientBrain). reactive: a Reactive model (fast), used for
         every task when settings.brain is "fast". foreground / uncover: etiquette.ForegroundPolicy / UncoverPolicy
         (how it shares the cursor with you, and what it does about a covered Chrome window); pixels: a
         world.WindowPixelSource for skills that read pixels. on_event: every run-log record as it happens (the
         legacy timeline), plus a few for the panel only. sink: every typed event (events.py). read(pid): the
         window's elements for a Reactive model (default: the observer); frames_for(pid, title, fps): a started
-        frame source; key_window(pid): the title of the app's focused window, where a posted key goes."""
+        frame source; key_window(pid): the title of the app's focused window, where a posted key goes;
+        secure_input_pid(): the process holding secure keyboard input (default: the login session's)."""
         self.ears = ears  # speech-to-text (live/ears.py)
         # The app Wingman is working in. It keeps working there (reading it through Accessibility and capturing
         # its window) even if you switch to another app meanwhile.
@@ -303,6 +304,7 @@ class Engine(Inputs, FramesLoop, LooksLoop, TaskSession):
         self.read = read or (lambda pid: self.observer.observe(vision=False, pid=pid))
         self.frames_for = frames_for or (lambda pid, title, fps: WindowFrames(pid, title, fps).start())
         self.key_window = key_window or _focused_title
+        self.secure_input_pid: Callable[[], int | None] = secure_input_pid or engine_parts._secure_input_pid
         self.spend = Spend(None, clock)  # a cloud Reactive model's cost, for the whole session (task_total per task)
         self.guidance, self.guidance_version = "", 0
         self._guidance_lock = threading.Lock()

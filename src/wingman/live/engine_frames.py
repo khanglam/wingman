@@ -13,7 +13,7 @@ from wingman.live import events as ev
 from wingman.live.brains import BrainEvent, Frame, Observation
 from wingman.live.engine_parts import (AUTH_FAILURE, CURSOR_QUIET_S, ERRORS_BACKOFF, ERRORS_STOP, GATING_HEARTBEAT_S,
                                        IDLE_AFTER_S, SETTLE_S, TIMED_WINDOW_S, TYPED_QUIET_S, _cause, _pct, _said,
-                                       _secure_input_pid, _split, _TaskState, _window_name)
+                                       _split, _TaskState, _window_name)
 from wingman.live.frames import Shot, pad, view_of
 from wingman.perception import Observation as Read
 from wingman.runner import succeeded
@@ -150,7 +150,7 @@ class FramesLoop:
         typed = getattr(self.control, "last_typed", None)
         if elements is None or not fresh:
             why = "cannot read the window it captures to black out password fields"
-        elif st.pid is not None and _secure_input_pid() == st.pid:
+        elif st.pid is not None and self.secure_input_pid() == st.pid:
             why = "this app is taking a password (secure input is on in it)"
         elif typed is not None and time.monotonic() - typed < TYPED_QUIET_S:
             why = "you are typing"

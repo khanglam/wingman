@@ -1,10 +1,8 @@
 """The reactive-model engine (live/engine.py) and its brains (live/reactive.py), with fakes only: no screen, no
 network, no model."""
 
-import tempfile
 import threading
 import time
-from pathlib import Path
 from types import SimpleNamespace
 
 import numpy as np
@@ -92,7 +90,7 @@ def engine(brain, app=None, knobs=None, control=None, read="ok", logs=None, reco
     records = records if records is not None else []
     from fakes import ScriptedBrain
 
-    s = Settings(home=Path(tempfile.mkdtemp()), brain="fast")
+    s = Settings(home=None, brain="fast")  # no run folder: nothing is written
     e = Engine(s, ScriptedBrain([]), None, app, runner, control or Control(), log=logs.append,
                on_event=records.append, reactive=brain, knobs=knobs or Knobs(fps=100, max_hz=100), read=reader,
                frames_for=lambda pid, title, fps: Frames(app=app), key_window=lambda pid: "Reaction - Google Chrome")
@@ -850,3 +848,12 @@ def test_a_stop_word_from_stop_when_ends_a_text_brain_task_instead_of_spinning()
         sess.tick(0)
     assert not sess.task_active and len(brain.calls) == 1
     assert any("page done" in line for line in logs)
+
+
+def test_a_cloud_brain_is_sent_nothing_while_the_working_app_holds_secure_input():
+    brain = cloud_brain()
+    e, app, logs, _ = engine(brain)
+    e.secure_input_pid = lambda: 42  # the watched app is taking a password
+    t = time.monotonic()
+    e.run("g", 42, title="Reaction - Google Chrome", should_stop=lambda: "t" if time.monotonic() - t > 0.3 else "")
+    assert not brain.seen and any("secure input is on in it" in line for line in logs)

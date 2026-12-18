@@ -30,3 +30,39 @@ def _no_real_handshakes(monkeypatch):
     yield
     net.forget()
     net.watch(None)
+
+
+class _FakePower:
+    """keepawake's IOKit for tests: an assertion is a number, nothing is asked of the system."""
+
+    def __init__(self):
+        self.held: set[int] = set()
+
+    def create(self, kind, reason):
+        aid = len(self.held) + 1
+        self.held.add(aid)
+        return aid
+
+    def release(self, aid):
+        self.held.discard(aid)
+        return True
+
+
+@pytest.fixture(autouse=True)
+def _no_real_system(monkeypatch):
+    """No test reads the login session or takes a power assertion: the secure-input reader says no app holds it and
+    keeping awake uses a fake IOKit, by default. caffeinate (the fallback) is never started: a test that reaches it
+    fails, even where the engine would swallow the error."""
+    from wingman.live import engine_parts, keepawake
+
+    reached: list[str] = []
+
+    def no_caffeinate(argv):
+        reached.append(" ".join(argv))
+        raise AssertionError(f"a test tried to start {argv[0]}")
+
+    monkeypatch.setattr(engine_parts, "_secure_input_pid", lambda: None)
+    monkeypatch.setattr(keepawake, "_IOKit", _FakePower)
+    monkeypatch.setattr(keepawake, "_caffeinate", no_caffeinate)
+    yield
+    assert not reached, f"a test reached the real system: {reached}"
