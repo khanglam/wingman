@@ -337,13 +337,13 @@ def obs_with_frame():
 
 def test_answers_map_to_engine_actions_and_positions_by_mode():
     o = obs_with_frame()
+    clicks = fb.offered(True)
     assert fb.parse("press", o, "space").action.keys == "space"
-    assert fb.parse("`Press enter`", o, "space").action.keys == "return"
     assert fb.parse("wait", o, "space").action.kind == "wait"
     assert fb.parse("maybe", o, "space").action.kind == "wait"
-    assert fb.parse("done", o, "space").kind == "propose_done"  # it only proposes
-    assert fb.parse("click 12", o, "space", "element").action.element == 12
-    at = fb.parse("click 500 500", o, "space", "grounding").action
+    assert fb.parse("done", o, "space", words=frozenset({"press", "wait", "done"})).kind == "propose_done"
+    assert fb.parse("click 12", o, "space", "element", clicks).action.element == 12
+    at = fb.parse("click 500 500", o, "space", "grounding", clicks).action
     assert at.kind == "click_at" and (at.x, at.y) == pytest.approx((300, 150))
     assert fb.point_of("click 3", o.frame, "pixel_mark", marks=[(3, (10.0, 20.0))]) == (10.0, 20.0)
     assert fb.point_of("click 3", o.frame, "pixel_mark") is None
@@ -372,7 +372,7 @@ def test_the_cloud_brain_acts_on_the_first_word_and_meters_the_whole_call():
 
 
 def test_the_local_brain_refuses_a_model_that_is_not_downloaded(monkeypatch):
-    monkeypatch.setattr(fb, "cached", lambda repo: False)
+    monkeypatch.setattr(fb, "local_path", lambda repo: None)
     pytest.importorskip("mlx_vlm")
     with pytest.raises(RuntimeError, match="doctor --get-reactive-model"):
         fb.LocalReactive("holo").warm()
@@ -446,7 +446,7 @@ def test_frames_come_from_the_window_on_any_display_with_points_mapped_there():
     assert geo.to_points(0, 0) == pytest.approx((-1700, -900))
     assert geo.to_points(img.width, img.height) == pytest.approx((-1300, -660))
     o = Observation("g", frame=Frame(1, img, geo, 0, 0, True, False))
-    at = fb.parse("click 500 500", o, "space", "grounding").action
+    at = fb.parse("click 500 500", o, "space", "grounding", fb.offered(True)).action
     assert (at.x, at.y) == pytest.approx((-1500, -780))  # the window's centre, on the second display
     d = FrameDiff()
     d.update(shot)
@@ -455,3 +455,167 @@ def test_frames_come_from_the_window_on_any_display_with_points_mapped_there():
     d.update(red)
     x, y, w, h = d.region(red)
     assert -1700 <= x < -1600 and -900 <= y < -850 and x + w <= -1300
+
+
+# ------------------------------------------------------------------------------- S1 review fixes (items 1-6)
+
+def test_only_what_the_prompt_offered_is_acted_on():
+    """Review item 5: "press" is always the set key; click, done and element ids are not offered without the switch;
+    a lone number is no point; OpenAI with the real-cursor switch reads "click X Y" on the 0-1000 grid."""
+    o = obs_with_frame()
+    for text in ("press cmd+q", "Press escape", "press tab", "`Press enter`"):
+        ev = fb.parse(text, o, "space")
+        assert ev.action.kind == "key" and ev.action.keys == "space"
+    for text in ("click 1", "click 500 500", "done"):
+        ev = fb.parse(text, o, "space")
+        assert ev.kind == "action" and ev.action.kind == "wait" and ev.invalid
+    lone = fb.parse("click 12", o, "space", "grounding", fb.offered(True))
+    assert lone.action.kind == "wait" and lone.invalid
+    off_grid = fb.parse("click 1500 20", o, "space", "grounding", fb.offered(True))
+    assert off_grid.action.kind == "wait" and off_grid.invalid
+    b = fb.OpenAIReactive(clicks=True)
+    assert b.pointing == "grounding" and b.tools == {"key", "click_at"}
+    assert fb.OpenAIReactive().tools == {"key"} and fb.LocalReactive("lfm").tools == {"key"}
+
+
+def test_the_engine_refuses_an_action_kind_its_brain_was_not_offered():
+    class Clicker(ColourBrain):
+        tools = frozenset({"key"})
+
+        def decide(self, obs):
+            ev = super().decide(obs)
+            ev.action = Action("click", element=1)
+            ev.kind = "action"
+            return ev
+
+    e, app, logs, records = engine(Clicker())
+    deadline = time.monotonic() + 1.0
+    e.run("g", 42, should_stop=lambda: "t" if time.monotonic() > deadline else "")
+    assert app.log == []
+    refused = [r for r in records if r.get("event") == "action"]
+    assert refused and all("not offered" in r["outcome"] for r in refused)
+
+
+def test_a_reply_from_an_earlier_run_never_acts_in_the_next_one():
+    """Review item 3: a slow answer of a stopped run arrives during the next run: dropped, not pressed."""
+    brain = ColourBrain(delay=0.4)
+    e, app, logs, records = engine(brain)
+    e.run("g", 42, should_stop=lambda: "stop" if brain.seen else "")  # stops while the call is in flight
+    assert app.log == []
+    started = time.monotonic()
+    e.run("g", 42, should_stop=lambda: "t" if time.monotonic() - started > 0.2 else "")
+    assert app.log == []  # the first run's press came during the second run and was dropped
+    end = [r for r in records if r.get("event") == "reactive" and r.get("stage") == "end"][-1]
+    assert end["actions"] == 0
+
+
+def test_old_and_out_of_order_replies_are_dropped_in_a_timed_phase():
+    """Review item 4: in a timed phase a reply about a frame older than max_age is dropped, and so is one about a
+    frame older than a frame whose reply was already handled."""
+    from wingman.live.engine import BrainEvent, Frame, _TaskState
+
+    e, app, logs, records = engine(ColourBrain(), knobs=Knobs(max_age=0.3))
+    st = _TaskState("g", 42, "Google Chrome", time.monotonic(), run=1)
+    now = time.monotonic()
+    st.last_action = now  # a timed phase
+
+    def answer(captured, decided):
+        frame = Frame(1, page(GREEN, 10, 10), None, captured, 0, True, False)
+        return BrainEvent("action", Observation("g", frame=frame, run=1), Action("key", keys="space"),
+                          decided=decided)
+
+    e._handle(st, answer(now - 1.0, now), 42, "Google Chrome", None, lambda w: False, False)
+    assert st.dropped_old == 1 and app.log == []
+    st.handled_ts = now
+    e._handle(st, answer(now - 0.1, now), 42, "Google Chrome", None, lambda w: False, False)
+    assert st.dropped_order == 1 and app.log == []
+    e._handle(st, answer(now + 0.01, now + 0.05), 42, "Google Chrome", None, lambda w: False, False)
+    assert app.log == [("key", None, "space")]
+
+
+def test_a_key_is_pressed_only_while_the_watched_window_has_the_keyboard():
+    """Review item 2: another window of the same app in front would get the key: refused, said once."""
+    e, app, logs, records = engine(ColourBrain())
+    focused = {"title": "My mail - Google Chrome"}
+    e.key_window = lambda pid: focused["title"]
+    deadline = time.monotonic() + 0.6
+    e.run("g", 42, title="Wingman bench: Reaction - Google Chrome",
+          should_stop=lambda: "t" if time.monotonic() > deadline else "")
+    assert app.log == []
+    assert sum("not pressing" in line for line in logs) == 1
+    focused["title"] = "Wingman bench: Reaction - Google Chrome"
+    e.run("g", 42, title="Wingman bench: Reaction", should_stop=lambda: "t" if app.log else "")
+    assert app.log[:1] == [("key", None, "space")]
+    focused["title"] = None  # cannot tell: no key
+    app.log.clear()
+    deadline = time.monotonic() + 0.4
+    e.run("g", 42, title="Wingman bench: Reaction", should_stop=lambda: "t" if time.monotonic() > deadline else "")
+    assert app.log == []
+
+
+def test_real_cursor_never_wins_waits_for_quiet_and_gives_back_on_any_input():
+    """Review item 6: cursor use Never wins; no click while you are active (it says it waits); no grace after a
+    click; a pause from the etiquette guard is a give-back too."""
+    from wingman.live.engine import Frame, _TaskState
+
+    control = Control()
+    e, app, logs, records = engine(ColourBrain(), knobs=Knobs(real_cursor=True), control=control)
+    st = _TaskState("g", 42, "Google Chrome", time.monotonic(), run=1)
+    read = Read("Google Chrome", [], pid=42)
+    frame = Frame(1, page(GREEN, 10, 10), None, time.monotonic(), 0, True, False)
+    e.runner.mode = "background"
+    assert "Never" in e._cursor_click(st, Action("click_at", x=5, y=5), read, frame)
+    e.runner.mode = "drive"
+    control.last_user_input = time.monotonic()  # you are using the mouse right now
+    out = e._cursor_click(st, Action("click_at", x=5, y=5), read, frame)
+    assert out.startswith("not done: waiting") and any("waiting for you" in line for line in logs)
+    control.last_user_input = time.monotonic() - 10
+    e._cursor_click(st, Action("click_at", x=5, y=5), read, frame)
+    assert st.cursor_at is not None and st.cursor_at <= time.monotonic()  # no grace period
+    control.last_user_input = time.monotonic()
+    assert e._stop_reason(st, lambda: "") == "cursor"
+    assert any(r.get("stage") == "give_back" for r in records)
+    st2 = _TaskState("g", 42, "Google Chrome", time.monotonic(), run=1)
+    st2.cursor_at = time.monotonic()
+    control.paused.set()  # etiquette paused it: your input right after a foreground action
+    assert e._stop_reason(st2, lambda: "") == "cursor"
+    assert sum(r.get("stage") == "give_back" for r in records) == 2
+
+
+def test_the_local_model_loads_from_its_cache_folder_with_no_connection(monkeypatch, tmp_path):
+    """Review item 1: offline is set before Hugging Face is imported, and the model is loaded by its folder, never
+    by its repo name (load(repo) asks huggingface.co); with sockets blocked a warm load connects nowhere."""
+    import socket
+    import sys
+    import types
+
+    def no_network(*a, **k):
+        raise AssertionError("a network connection was attempted")
+
+    monkeypatch.setattr(socket.socket, "connect", no_network)
+    monkeypatch.setattr(socket, "create_connection", no_network)
+    monkeypatch.delenv("HF_HUB_OFFLINE", raising=False)
+    folder = tmp_path / "snap"
+    folder.mkdir()
+    loaded, offline_at_import = [], []
+
+    hub = types.ModuleType("huggingface_hub")
+
+    def snapshot_download(repo, local_files_only=False):
+        assert local_files_only
+        offline_at_import.append(__import__("os").environ.get("HF_HUB_OFFLINE"))
+        return str(folder)
+
+    hub.snapshot_download = snapshot_download
+    mlx = types.ModuleType("mlx_vlm")
+
+    def load(path):
+        loaded.append(path)
+        raise RuntimeError("stop after load")  # the rest needs real weights
+
+    mlx.load = load
+    monkeypatch.setitem(sys.modules, "huggingface_hub", hub)
+    monkeypatch.setitem(sys.modules, "mlx_vlm", mlx)
+    with pytest.raises(RuntimeError, match="stop after load"):
+        fb.LocalReactive("holo").warm()
+    assert loaded == [str(folder)] and offline_at_import == ["1"]

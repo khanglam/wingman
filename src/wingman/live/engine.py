@@ -40,6 +40,7 @@ ELEMENTS_FRESH_S = 3.0    # a cloud brain is sent nothing without a read this re
 RATE_WINDOW_S = 60.0
 GATING_HEARTBEAT_S = 1.0  # with gating on, an unchanged frame is asked about again after this long
 SETTLE_S = 0.5            # after an action, frames are asked about once one differs from before it, or after this
+CURSOR_QUIET_S = 1.5      # your cursor is taken only after you have left the mouse and keyboard alone this long
 
 
 # ---------------------------------------------------------------------------------------------- the interface
@@ -67,6 +68,7 @@ class Observation:
     elements: list[Element] | None = None                # numbered elements, when the brain wants them
     said: str = ""                                       # what you said since the last observation
     sent: float = 0.0                                    # when it was handed to the brain (monotonic)
+    run: int = 0                                         # the engine run it belongs to: replies to others are dropped
 
 
 @dataclass
@@ -83,6 +85,7 @@ class BrainEvent:
     decided: float = 0.0                # monotonic
     usage: object = None                # models.Usage, for the spend meter
     error: str = ""
+    invalid: str = ""                   # the answer named something its prompt did not offer: not acted on
 
 
 class Brain(Protocol):
@@ -169,6 +172,21 @@ class RequestBrain:
     def inflight(self) -> int:
         with self._lock:
             return self._busy
+
+    def cancel_pending(self) -> None:
+        """Observations queued for the worker and not started yet are dropped (the run they belong to is over)."""
+        if self._jobs is None:
+            return
+        while True:
+            try:
+                job = self._jobs.get_nowait()
+            except queue.Empty:
+                return
+            if job is None:
+                self._jobs.put(None)
+                return
+            with self._lock:
+                self._busy -= 1
 
     def decide(self, obs: Observation) -> BrainEvent:
         raise NotImplementedError
@@ -405,12 +423,13 @@ class Knobs:
     real_cursor: bool = False
     budget_per_hour: float = 5.0
     soft_per_hour: float = 0.5
+    max_age: float = 0.3      # s: in a timed phase, a reply about a frame older than this is dropped
 
     @classmethod
     def of(cls, s) -> "Knobs":
         return cls(s.reactive_fps, s.reactive_max_hz, s.reactive_overlap, s.reactive_gating,
                    s.reactive_results, s.reactive_key, s.reactive_max_actions, s.reactive_real_cursor,
-                   s.reactive_budget_per_hour, s.reactive_soft_per_hour)
+                   s.reactive_budget_per_hour, s.reactive_soft_per_hour, s.reactive_max_age)
 
 
 class Engine:
@@ -419,9 +438,10 @@ class Engine:
     def __init__(self, brain: Brain, runner, control, knobs: Knobs, log: Callable[[str], None] = print,
                  record: Callable[[dict], None] = lambda r: None, notify: Callable[[dict], None] = lambda r: None,
                  status: Callable[[str, str], None] = lambda s, d: None, read=None, frames_for=None,
-                 clock: Callable[[], float] = time.monotonic):
+                 clock: Callable[[], float] = time.monotonic, key_window=None):
         """read(pid) -> perception.Observation (the window's elements, for password fields and numbered elements);
-        frames_for(pid, title, fps) -> a started WindowFrames-like source (tests pass fakes)."""
+        frames_for(pid, title, fps) -> a started WindowFrames-like source (tests pass fakes); key_window(pid) -> the
+        title of the app's focused window (where a posted key goes), None if it cannot be read."""
         self.brain, self.runner, self.control, self.k = brain, runner, control, knobs
         self.log, self.record, self.notify, self.status = log, record, notify, status
         self.read = read
@@ -439,6 +459,8 @@ class Engine:
         self.stop_when: Callable[[], str] = lambda: ""
         self._frames = None
         self._watch = getattr(brain, "watch", None)  # a brain's own check of every frame (see Brain)
+        self.key_window = key_window or _focused_title
+        self._run_no = 0
 
     # --- inputs from elsewhere (any thread)
 
@@ -472,6 +494,8 @@ class Engine:
         """Work on `goal` in app `pid`'s window until a stop. Returns why it stopped: "stopped", "paused", "budget",
         "cursor", "done", "actions", "window" or what should_stop / stop_when said."""
         self.open()
+        self._run_no += 1
+        self._clear_events()  # anything still queued belongs to an earlier run
         frames = self._frames = self.frames_for(pid, title, self.k.fps)
         diff = FrameDiff(self.clock)
         elements = _Elements(self.read, pid, self.clock) if self.read is not None else None
@@ -479,7 +503,8 @@ class Engine:
         before_bg = getattr(driver, "background_only", None)
         if driver is not None:
             driver.background_only = True  # ordinary actions stay on the background lane; the cursor is one switch
-        st = _TaskState(goal=goal, pid=pid, app=app, started=self.clock())
+        st = _TaskState(goal=goal, pid=pid, app=app, started=self.clock(), run=self._run_no, title=title,
+                        tools=getattr(self.brain, "tools", None))
         self.record({"event": "reactive", "stage": "start", "brain": self.brain.name, "provider": self.brain.provider,
                      "cloud": self.brain.cloud, "goal": goal, "view": self.brain.view, "px": self.brain.px,
                      "overlap": self.k.overlap, "gating": self.k.gating, "max_hz": self.k.max_hz})
@@ -529,6 +554,11 @@ class Engine:
         finally:
             self._drain(st, pid, app, elements, on_propose_done, final=True)
             frames.stop()
+            cancel = getattr(self.brain, "cancel_pending", None)
+            if cancel is not None:
+                cancel()
+            self._run_no += 1  # replies still on their way are from a run that is over
+            self._clear_events()
             if elements is not None:
                 elements.stop()
             if driver is not None and before_bg is not None:
@@ -543,6 +573,9 @@ class Engine:
         if c.killed.is_set():
             return "stopped"
         if c.paused.is_set():
+            if st.cursor_at is not None:  # your input while it used your cursor (etiquette paused it): given back
+                self._give_back(st, "you moved the mouse or pressed a key")
+                return "cursor"
             return "paused"
         if st.cursor_gone:
             return "cursor"
@@ -554,8 +587,7 @@ class Engine:
         if self.brain.cloud and self.spend.last_hour() + self.brain.inflight() * self.spend.mean_call() \
                 >= self.k.budget_per_hour:
             return "budget"
-        if st.cursor_at is not None and getattr(c, "last_user_input", 0.0) > st.cursor_at:
-            self._give_back(st, "you moved the mouse or pressed a key")
+        if self._cursor_back(st):
             return "cursor"
         return ""
 
@@ -641,7 +673,7 @@ class Engine:
         st.new_result = False
         els = elements.latest() if elements is not None and getattr(self.brain, "wants_elements", False) else None
         return Observation(st.goal, guidance, version, list(st.results[-self.k.results:]) if self.k.results else [],
-                           frame, els, sent=self.clock())
+                           frame, els, sent=self.clock(), run=st.run)
 
     def _drain(self, st, pid, app, elements, on_propose_done, final: bool = False) -> None:
         deadline = self.clock() + (2.0 if final else 0.0)
@@ -655,9 +687,21 @@ class Engine:
                 return
             self._handle(st, event, pid, app, elements, on_propose_done, final)
 
+    def _clear_events(self) -> None:
+        while True:
+            try:
+                event = self._events.get_nowait()
+            except queue.Empty:
+                return
+            if self.brain.cloud and event.usage is not None:
+                self.spend.charge(event.usage)  # a call of an earlier run is still paid for
+
     def _handle(self, st, event: BrainEvent, pid, app, elements, on_propose_done, final: bool) -> None:
         cost = self.spend.charge(event.usage) if self.brain.cloud else 0.0
         frame = event.obs.frame
+        if event.obs.run != st.run:  # a reply to an earlier (stopped, paused or replaced) run: never acted on
+            st.dropped_run += 1
+            return
         if event.kind == "usage":  # the metered end of a call whose answer came earlier
             mine = next((e for e in reversed(self.trace[-20:]) if e.get("sent") == event.obs.sent), None)
             if mine is not None:
@@ -678,9 +722,22 @@ class Engine:
                 self.log(f"❌ {self.brain.provider} reactive model failed: {event.error[:160]}")
             return
         stale = frame is not None and st.acted_at is not None and frame.ts <= st.acted_at
-        if final or stale:
-            entry["dropped"] = "stale" if stale else "stopping"
+        old = (frame is not None and not stale and self._timed(st)
+               and event.decided - frame.ts > self.k.max_age)       # too late to act on in a timed phase
+        behind = frame is not None and not stale and not old and frame.ts < st.handled_ts  # out of order
+        if final or stale or old or behind:
+            entry["dropped"] = "stale" if stale else "old" if old else "out of order" if behind else "stopping"
             st.dropped += stale
+            st.dropped_old += old
+            st.dropped_order += behind
+            return
+        if frame is not None:
+            st.handled_ts = max(st.handled_ts, frame.ts)
+        if event.invalid:
+            st.invalid += 1
+            entry["invalid"] = event.invalid
+            if st.invalid in (1, 10) or st.invalid % 100 == 0:
+                self.log(f"   (the reactive model's answer was not acted on: {event.invalid}: {event.raw[:40]!r})")
             return
         if event.kind == "say" and event.text:
             self.log(f"💬 {event.text}")
@@ -695,13 +752,31 @@ class Engine:
         a = event.action
         if a is None or a.kind == "wait":
             return
+        if st.cursor_gone or self._cursor_back(st):  # input of yours since a click with your cursor: no more
+            entry["dropped"] = "cursor"
+            return
         self._act(st, a, event, entry, pid, app, elements)
+
+    def _timed(self, st) -> bool:
+        return st.last_action is not None and self.clock() - st.last_action <= TIMED_WINDOW_S
+
+    def _cursor_back(self, st) -> bool:
+        """You moved the mouse or pressed a key since a click with your cursor: it is given back at once."""
+        if st.cursor_at is not None and getattr(self.control, "last_user_input", 0.0) > st.cursor_at:
+            self._give_back(st, "you moved the mouse or pressed a key")
+            return True
+        return False
 
     def _act(self, st, a: Action, event: BrainEvent, entry: dict, pid: int, app: str, elements) -> None:
         read = (elements.latest_read() if elements is not None else None) or Read(app=app, elements=[], pid=pid)
         frame = event.obs.frame
-        if a.kind == "click_at" or (a.kind == "click" and a.element is None):
+        kind = "click_at" if a.kind == "click" and a.element is None else a.kind
+        if st.tools is not None and kind not in st.tools:  # only what its prompt offered, in code
+            outcome = f"not done: {a.kind} was not offered to the reactive model"
+        elif kind == "click_at":
             outcome = self._cursor_click(st, a, read, frame)
+        elif a.kind == "key" and (why := self._not_key_window(st, pid)):
+            outcome = f"not done: {why}"
         else:
             if a.kind == "key" and not a.keys:
                 a.keys = self.k.key
@@ -709,6 +784,12 @@ class Engine:
             acting = self.clock()
             outcome = self.runner.run(a, read)
             entry["acting"], entry["acted"] = acting, self.clock()
+        if outcome.startswith("not done"):
+            entry["outcome"] = outcome
+            self.runner.detail(f"▶ {a.describe()} (reactive model, frame {frame.id if frame else '?'}) → {outcome}")
+            self.record({"event": "action", "said": _said(a, self.k.key), "action": a.to_dict(), "outcome": outcome,
+                         "brain": self.brain.name, "cloud": self.brain.cloud, "raw": event.raw})
+            return
         entry.setdefault("acted", self.clock())
         entry["outcome"] = outcome
         st.acted_at = entry["acted"]
@@ -728,11 +809,34 @@ class Engine:
         del st.results[:-10]
         st.new_result = True
 
+    def _not_key_window(self, st, pid: int) -> str:
+        """A posted key goes to the app's focused window, which may not be the one being watched (two Chrome
+        windows): why not to press it now, or "". Said once per run."""
+        want = _window_name(st.title)
+        if not want:
+            return ""
+        try:
+            have = self.key_window(pid)
+        except Exception:  # noqa: BLE001 - cannot read it: cannot tell where the key would go
+            have = None
+        if have is not None and _window_name(have) == want:
+            st.key_refused = ""
+            return ""
+        why = (f'keys would go to "{_window_name(have)}", not the window I am watching ("{want}")' if have
+               else f'cannot tell which window of the app would get the key; I am watching "{want}"')
+        if st.key_refused != why:
+            st.key_refused = why
+            self.log(f"⌨️  not pressing: {why}")
+        return why
+
     # --- the real cursor: one switch, one place
 
     def _cursor_click(self, st, a: Action, read: Read, frame: Frame | None) -> str:
         """A click with no element to press (a canvas, a game): only with the real-cursor switch on, said once, and
         given back the moment you move the mouse or press a key (it never takes it again until you say resume)."""
+        mode = getattr(self.runner, "mode", "drive")
+        if mode == "background":  # cursor use "Never" in Settings wins over the reactive model's switch
+            return "not done: it needs your cursor, and cursor use is set to Never in Settings"
         if not self.k.real_cursor:
             return "not done: that needs your real cursor, and the reactive model's real-cursor switch is off"
         if self.cursor_revoked:
@@ -741,7 +845,15 @@ class Engine:
             if frame is None or a.x is None:
                 return "not done: no point to click"
             a = Action("click_at", x=a.x, y=a.y)
-        if st.cursor_at is None:
+        quiet = getattr(self.control, "user_quiet_for", None)
+        if mode != "dry_run" and quiet is not None and quiet() < CURSOR_QUIET_S:  # never while you are using it
+            if not st.cursor_waiting:
+                st.cursor_waiting = True
+                self.log("🖱 waiting for you to stop using the mouse and keyboard before I use your cursor")
+                self.status("waiting", "for you to stop using the mouse")
+            return "not done: waiting for you to stop using the mouse and keyboard"
+        st.cursor_waiting = False
+        if st.cursor_at is None and mode != "dry_run":
             self.log(f"🖱 Using your cursor for clicks in {read.app or 'this window'}: move the mouse or press a key "
                      "to take it back")
             self.record({"event": "cursor", "stage": "take", "app": read.app})
@@ -753,7 +865,8 @@ class Engine:
         finally:
             if driver is not None:
                 driver.background_only = True
-        st.cursor_at = self.clock() + 0.3  # input from before this click and its own events are not you
+        if mode != "dry_run":
+            st.cursor_at = self.clock()  # Wingman's own events are tagged: anything after this is you
         return outcome
 
     def _give_back(self, st, why: str) -> None:
@@ -783,7 +896,9 @@ class Engine:
         lat = sorted(st.latencies)
         rec = {"event": "reactive", "stage": "end", "reason": reason, "seconds": round(elapsed, 2),
                "frames": st.frames, "frames_changed": diff.changes, "asked": st.asked, "answered": st.answered,
-               "actions": st.actions, "dropped_stale": st.dropped, "errors": st.errors,
+               "actions": st.actions, "dropped_stale": st.dropped, "dropped_old": st.dropped_old,
+               "dropped_out_of_order": st.dropped_order, "dropped_other_run": st.dropped_run,
+               "invalid": st.invalid, "errors": st.errors,
                "frames_per_s": round(st.frames / elapsed, 2), "answered_per_s": round(st.answered / elapsed, 2),
                "latency_p50": _pct(lat, 0.5), "latency_p90": _pct(lat, 0.9), **self.badge()}
         if self.brain.cloud:
@@ -824,7 +939,17 @@ class _TaskState:
     settling: bool = False
     cursor_at: float | None = None
     cursor_gone: bool = False
+    cursor_waiting: bool = False
     panel_at: float = -1e9
+    run: int = 0
+    title: str = ""
+    tools: frozenset | None = None   # the action kinds its prompt offered (None: not limited)
+    handled_ts: float = -1e9         # capture time of the newest frame whose reply was handled
+    dropped_old: int = 0
+    dropped_order: int = 0
+    dropped_run: int = 0
+    invalid: int = 0
+    key_refused: str = ""
 
     def latency(self) -> float:
         recent = self.latencies[-10:]
@@ -871,6 +996,21 @@ class _Elements:
 
     def stop(self) -> None:
         self._stop.set()
+
+
+def _window_name(title: str | None) -> str:
+    """A window's own name: "Page - Google Chrome" (Accessibility) and "Page" (Quartz) are the same window."""
+    return (title or "").rsplit(" - ", 1)[0].strip()
+
+
+def _focused_title(pid: int) -> str | None:
+    """The title of the app's focused window (where a posted key goes), None if it has none or cannot be read."""
+    from ApplicationServices import AXUIElementCreateApplication
+
+    from wingman.perception import _ax
+
+    window = _ax(AXUIElementCreateApplication(pid), "AXFocusedWindow")
+    return None if window is None else str(_ax(window, "AXTitle") or "")
 
 
 def _said(a: Action, key: str) -> str:

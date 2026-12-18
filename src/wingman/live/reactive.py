@@ -56,42 +56,63 @@ POINTING = ("element", "pixel_mark", "grounding")  # how an answer names a place
 def point_of(text: str, frame: Frame | None, mode: str = "grounding",
              marks: list | None = None) -> tuple[float, float] | int | None:
     """Where an answer says to click, the one place that reads it. Modes:
-    - "element": a numbered Accessibility element's id ("click 12", "click [12]"): returned as the int id.
+    - "element": a numbered Accessibility element's id ("click 12", "click [12]"): returned as the int id. Only for a
+      prompt that shows numbered elements (none does yet).
     - "pixel_mark": the id of a candidate mark found in the pixels (`marks`: [(id, (x, y) screen points)]); behind
       its own switch, off by default, and no detector is built yet (S1 leaves the seam).
     - "grounding": a point on a 0-1000 grid of the frame ("click 512 300", "(512, 300)", a tool call's
-      {"x": 512, "y": 300}), as screen points (a grounding model: Holo, Offstage).
-    A lone number in grounding mode is taken as an element id. None: no position."""
+      {"x": 512, "y": 300}), as screen points (a grounding model: Holo, Offstage). A lone number is no point.
+    None: no position."""
     nums = [float(n) for n in re.findall(r"-?\d+(?:\.\d+)?", text)]
     if mode == "pixel_mark":
         if nums and nums[0].is_integer():
             return next((pt for mid, pt in marks or [] if mid == int(nums[0])), None)
         return None
-    if nums and nums[0].is_integer() and (mode == "element" or len(nums) == 1):
-        return int(nums[0])
+    if mode == "element":
+        return int(nums[0]) if nums and nums[0].is_integer() else None
     if mode == "grounding" and len(nums) >= 2 and frame is not None:
+        if not all(0 <= n <= 1000 for n in nums[:2]):
+            return None
         g = frame.geometry
         return g.to_points(nums[0] * g.image_w / 1000.0, nums[1] * g.image_h / 1000.0)
     return None
 
 
-def parse(text: str, obs: Observation, key: str, pointing: str = "grounding") -> BrainEvent:
-    """The answer as an event. Anything that is not an action word is a wait (kept in `raw`)."""
+def offered(clicks: bool) -> frozenset[str]:
+    """The answer words the instruction offers (instruction()): only these are ever acted on."""
+    return frozenset({"press", "wait", "click"} if clicks else {"press", "wait"})
+
+
+def tools(clicks: bool) -> frozenset[str]:
+    """The action kinds a Reactive model may cause, the same offer in the engine's terms."""
+    return frozenset({"key", "click_at"} if clicks else {"key"})
+
+
+def parse(text: str, obs: Observation, key: str, pointing: str = "grounding",
+          words: frozenset[str] = frozenset({"press", "wait"})) -> BrainEvent:
+    """The answer as an event. Only the words the instruction offered (`words`) count: "press" is always the set key
+    (whatever follows it), "click" needs a point in the offered pointing mode. Anything else is a wait, marked
+    invalid when it named something not offered (kept in `raw`)."""
     raw = text
     t = text.strip().strip("`'\".,!:").lower()
     now = time.monotonic()
-    if t.startswith("press"):
-        rest = t[5:].strip(" `'\".,").split()
-        keys = rest[0] if rest and rest[0] in KEY_WORDS else key
-        return BrainEvent("action", obs, Action("key", keys="return" if keys == "enter" else keys), raw=raw, decided=now)
-    if t.startswith("click"):
+    word = (re.match(r"[a-z]+", t) or [""])[0]
+
+    def invalid(why: str) -> BrainEvent:
+        return BrainEvent("action", obs, Action("wait"), raw=raw, decided=now, invalid=why)
+
+    if word in ("press", "click", "done") and word not in words:
+        return invalid(f"\"{word}\" was not offered")
+    if word == "press":
+        return BrainEvent("action", obs, Action("key", keys=key), raw=raw, decided=now)
+    if word == "click":
         where = point_of(t[5:], obs.frame, pointing)
         if isinstance(where, int):
             return BrainEvent("action", obs, Action("click", element=where), raw=raw, decided=now)
         if where is not None:
             return BrainEvent("action", obs, Action("click_at", x=where[0], y=where[1]), raw=raw, decided=now)
-        return BrainEvent("action", obs, Action("click"), raw=raw, decided=now)
-    if t.startswith("done"):
+        return invalid("a click with no point on the 0-1000 grid")
+    if word == "done":
         return BrainEvent("propose_done", obs, text=t[4:].strip(), raw=raw, decided=now)
     return BrainEvent("action", obs, Action("wait"), raw=raw, decided=now)
 
@@ -119,12 +140,13 @@ class OpenAIReactive(RequestBrain):
     max_inflight = 3
     view = "region"
     px = 128
-    pointing = "element"  # it cannot give coordinates (the pointing track: 0.23-0.33 hits); ids of marks it can
+    pointing = "grounding"  # told "click X Y" on a 0-1000 grid when the real-cursor switch is on
 
     def __init__(self, key: str = "space", clicks: bool = False, allowed_inspected: list | tuple = (),
                  overlap: int = 1, client=None, tls_inspected=None, max_tokens: int = 2):
         super().__init__()
         self.key, self.clicks = key, clicks
+        self.words, self.tools = offered(clicks), tools(clicks)
         self.allowed_inspected = set(allowed_inspected)
         self.warm_connections = max(1, overlap)
         self.profile = ModelProfile(name="fast-openai", provider="openai", model="gpt-4.1-mini",
@@ -194,11 +216,11 @@ class OpenAIReactive(RequestBrain):
             got += delta
             if not sent and decided(got) and not self.clicks:
                 sent = True
-                early = parse(got, obs, self.key, self.pointing)
+                early = parse(got, obs, self.key, self.pointing, self.words)
                 early.first_token = first
                 self._emit(early)
         if not sent:
-            event = parse(got, obs, self.key, self.pointing)
+            event = parse(got, obs, self.key, self.pointing, self.words)
             event.first_token = first
             self._emit(event)
         return BrainEvent("usage", obs, usage=client.last_usage, raw=got, decided=time.monotonic())
@@ -222,6 +244,7 @@ class LocalReactive(RequestBrain):
         self.repo = repo or LOCAL_MODELS.get(which, which)
         self.name = self.repo.split("/")[-1].removesuffix("-4bit").removesuffix("-8bit")
         self.key, self.clicks = key, clicks
+        self.words, self.tools = offered(clicks), tools(clicks)
         self.max_tokens = 16 if clicks else max_tokens
         self.model = self.processor = self.tok = None
         self._prefix: tuple | None = None   # (prefix token ids, cache)
@@ -231,17 +254,19 @@ class LocalReactive(RequestBrain):
         from PIL import Image
 
         t = time.monotonic()
+        # Offline before anything of Hugging Face is imported (it reads the switch at import), and the model loaded
+        # from its folder in the cache, never by its repo name: load(repo) asks huggingface.co about the repo.
+        os.environ["HF_HUB_OFFLINE"] = "1"
+        os.environ["TRANSFORMERS_OFFLINE"] = "1"
         try:
-            from mlx_vlm import load  # noqa: F401
+            from mlx_vlm import load
         except ImportError as e:
             raise RuntimeError("the local reactive model needs mlx-vlm: uv sync --extra fast-local") from e
-        if not cached(self.repo):
+        path = local_path(self.repo)
+        if path is None:
             raise RuntimeError(f"{self.repo} is not downloaded yet: run `wingman doctor --get-reactive-model "
                                f"{self.repo}` once (it downloads the model; the brain itself never goes online)")
-        os.environ["HF_HUB_OFFLINE"] = "1"  # loading must not reach the network
-        from mlx_vlm import load
-
-        self.model, self.processor = load(self.repo)
+        self.model, self.processor = load(path)
         self.tok = getattr(self.processor, "tokenizer", self.processor)
         self._eos = _eos_ids(self.tok)
         blank = Image.new("RGB", (256, 160), (200, 200, 200))
@@ -251,7 +276,7 @@ class LocalReactive(RequestBrain):
 
     def decide(self, obs: Observation) -> BrainEvent:
         text, first = self._generate(instruction(obs.goal, self.key, self.clicks), context(obs), obs.frame.image)
-        event = parse(text, obs, self.key, self.pointing)
+        event = parse(text, obs, self.key, self.pointing, self.words)
         event.first_token = first
         return event
 
@@ -359,15 +384,21 @@ def _eos_ids(tok) -> set[int]:
     return out
 
 
-def cached(repo: str) -> bool:
-    """The model's files are in the Hugging Face cache (no network asked)."""
+def local_path(repo: str) -> str | None:
+    """The model's folder in the Hugging Face cache, or None when it is not there (no network asked)."""
+    if os.path.isdir(repo):
+        return repo
     try:
         from huggingface_hub import snapshot_download
 
-        snapshot_download(repo, local_files_only=True)
-        return True
+        return snapshot_download(repo, local_files_only=True)
     except Exception:  # noqa: BLE001 - not there (or no huggingface_hub)
-        return False
+        return None
+
+
+def cached(repo: str) -> bool:
+    """The model's files are in the Hugging Face cache (no network asked)."""
+    return local_path(repo) is not None
 
 
 def download(name: str, log=print) -> str:

@@ -231,6 +231,7 @@ class Settings:
     reactive_budget_per_hour: float = 5.00  # hard cap (USD in any hour) for a cloud reactive model: it pauses there
     reactive_soft_per_hour: float = 0.50    # above this rate it sends fewer requests
     reactive_inspected_ok: list = field(default_factory=list)  # hosts you allowed although HTTPS is inspected
+    reactive_max_age: float = 0.3       # s: in a timed phase, a reply whose frame is older than this is dropped
     home: Path = DEFAULT_HOME
     voice_model: str = "mlx-community/whisper-large-v3-turbo"
     models: dict[str, ModelProfile] = field(default_factory=dict)
