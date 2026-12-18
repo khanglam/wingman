@@ -492,6 +492,17 @@ class PlaceParts(YoursParts):
 
         if pid is not None and not self._is_browser(pid):
             pid = None
+        if pid is None and url:  # another app in front: the browser the address goes to, if it is running (D8)
+            from wingman.perception import Observation as Read
+
+            pid = self._url_browser(Action("open_url", url=url), Read("", [], pid=None))
+            if pid is not None:
+                self.target_pid = pid
+                self._withhold_window(pid)
+                try:
+                    self.working.start_windows.setdefault(pid, {w.number for w in self.desktop.windows(pid)})
+                except Exception:  # noqa: BLE001
+                    pass
         if pid is not None:
             self._own_place_in(pid)
             if self.working.withheld or self.working.pid != pid or not self.task_active:
@@ -539,8 +550,12 @@ class PlaceParts(YoursParts):
             handlers = browsers.handlers(action.url or "") if browsers is not None else []
         except Exception:  # noqa: BLE001 - cannot tell
             handlers = []
-        running = {p for _, p in (self.windows.running() if self.windows is not None else [])}
-        return next((p for p in handlers if p in running and self._is_browser(p)), None)
+        running = [p for _, p in (self.windows.running() if self.windows is not None else [])]
+        found = next((p for p in handlers if p in running and self._is_browser(p)), None)
+        if found is None and browsers is None:  # where addresses go cannot be asked: the one browser running
+            alone = [p for p in running if self._is_browser(p)]
+            found = alone[0] if len(alone) == 1 else None
+        return found
 
     def _window_for_url(self, action, obs) -> str:
         """Before an open_url (any brain, mid-task): its page must land in a window of the task's. In a running
@@ -793,6 +808,24 @@ class PlaceParts(YoursParts):
             self._adopt(number)
             self.working.pointed.add(number)  # he showed it there: pointing (D4)
         self._announce_target(why)
+
+    @staticmethod
+    def window_context(pid: int) -> tuple[str, str, str]:
+        from wingman.perception import window_context
+
+        return window_context(pid)
+
+    def _front_place(self, pid: int) -> tuple[str, str]:
+        """(app, site) of the app's window in front, for a lesson: from its name, its title and (a browser) its page's
+        address, never a read of what the window holds (D8)."""
+        from wingman.lessons import host_of, site_of
+
+        app = next((n for n, p in (self.windows.running() if self.windows is not None else []) if p == pid), "") \
+            or self._app_name()
+        if self._is_browser(pid):
+            return app, host_of(self.window_context(pid)[2])
+        titles = self.windows.titles(pid)[:1] if self.windows is not None else []
+        return app, site_of(None, titles[0] if titles else "")
 
     def _read_front(self, pid: int):
         """A read of the app's focused window, not the pinned one: for what he points at by being there ("remember

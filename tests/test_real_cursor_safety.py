@@ -1803,3 +1803,42 @@ def test_the_executor_has_no_raw_input_around_the_drivers_checks():
 
     for name in ("click", "move", "scroll", "key", "type_text", "_post"):
         assert not hasattr(MacExecutor, name), name
+
+
+def test_posted_keys_go_only_when_main_and_focused_window_are_both_the_task_window_a_sheet_counting_as_it(
+        monkeypatch):
+    """Surviving mutants E1 (main OR focused would do) and E2 (one unreadable would do); D8: a sheet attached to the
+    task's window (its own number, now AXFocusedWindow) does not block keys meant for that window's task."""
+    from wingman import executor, perception
+    from wingman.executor import MacBackend
+    from wingman.lanes import Target
+
+    ax = {"AXMainWindow": "main", "AXFocusedWindow": "focused"}
+    roles, parents = {}, {}
+    numbers = {"main": 10, "focused": 10, "sheet": 55, "other": 11}
+
+    def fake_ax(el, attr):
+        if el == "app":
+            return ax.get(attr)
+        if attr == "AXRole":
+            return roles.get(el)
+        if attr == "AXParent":
+            return parents.get(el)
+        return None
+
+    monkeypatch.setattr(executor, "AXApp", lambda pid: "app")
+    monkeypatch.setattr(executor, "_ax", fake_ax)
+    monkeypatch.setattr(perception, "window_number", lambda w: numbers.get(w))
+    b, t = MacBackend(), Target(pid=7)
+    assert b.pid_key_landing(t, 10) == ""
+    ax["AXFocusedWindow"] = "other"  # main is the task's, focused is another: no keys (E1)
+    assert "another window of the app has the keyboard" in b.pid_key_landing(t, 10)
+    ax["AXFocusedWindow"], ax["AXMainWindow"] = "focused", "other"
+    assert "another window of the app has the keyboard" in b.pid_key_landing(t, 10)
+    ax["AXMainWindow"] = None  # one of them unreadable: no keys (E2)
+    assert "cannot tell" in b.pid_key_landing(t, 10)
+    ax["AXMainWindow"], ax["AXFocusedWindow"] = "main", "sheet"
+    roles["sheet"], parents["sheet"] = "AXSheet", "main"  # a Save sheet on the task's window
+    assert b.pid_key_landing(t, 10) == ""
+    parents["sheet"] = "other"  # a sheet of another window is not the task's
+    assert "another window of the app has the keyboard" in b.pid_key_landing(t, 10)

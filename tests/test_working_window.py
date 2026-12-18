@@ -1392,7 +1392,9 @@ def test_remember_files_the_lesson_for_the_window_in_front_not_the_last_tasks(tm
     noted = []
     sess.skills._noted = lambda app_, site, lesson, text, *a: noted.append((app_, site))
     assert sess.skills.remember("remember to use headings")
-    assert noted == [("TextEdit", "*.md")] and app.reads[-1] == 2
+    reads = list(app.reads)
+    assert sess.skills.remember("remember to use headings")
+    assert noted[-1] == ("TextEdit", "*.md") and app.reads == reads  # D8: its title only, no read of it
 
 
 def test_his_page_is_taken_as_in_front_when_the_focused_window_cannot_be_told(tmp_path):

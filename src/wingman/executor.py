@@ -496,13 +496,17 @@ class MacBackend:
 
     def pid_key_landing(self, t: Target, window: int) -> str:
         """Why keys posted to app t.pid with no element made main first would not reach the task's window `window`,
-        "" if they would: they land in the app's main window (docs/experiments.md), and the focused one must agree.
-        Anything unreadable refuses."""
+        "" if they would: they land in the app's main window (docs/experiments.md), and the focused one must agree
+        (a sheet attached to the task's window, with its own number, counts as that window). Anything unreadable
+        refuses."""
         from wingman.perception import window_number
 
         try:
             app = AXApp(t.pid)
-            numbers = {window_number(_ax(app, "AXMainWindow")), window_number(_ax(app, "AXFocusedWindow"))}
+            focused = _ax(app, "AXFocusedWindow")
+            if focused is not None and _ax(focused, "AXRole") == "AXSheet":  # a sheet of a window is that window's
+                focused = _ax(focused, "AXParent")
+            numbers = {window_number(_ax(app, "AXMainWindow")), window_number(focused)}
         except Exception:  # noqa: BLE001 - cannot tell: no keys
             numbers = {None}
         if None in numbers:

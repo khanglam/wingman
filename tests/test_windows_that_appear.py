@@ -118,3 +118,21 @@ def test_a_tab_he_opens_later_in_its_window_is_his_and_never_read(tmp_path):
     run(sess, "press Start on the reaction page")
     assert all("Bank" not in c["prompt"] for c in brain.calls)
     assert len(sess.working.his_tabs) == 1 and sess.working.is_his_tab(1, app.wins[1]["tabs"][1])
+
+
+def test_an_address_with_another_app_in_front_gets_its_own_browser_window_first(tmp_path):
+    """D8 (the reviewer's test_gap): TextEdit in front, Chrome running with his tabs: the page opens in a new window
+    of the task's, never as a tab in his window."""
+    from test_working_window import _his_chrome, multi_session
+
+    textedit = Windows(name="TextEdit", pid=9, browser=False)
+    textedit.window(1, "Secret plan.txt", page=[("AXTextArea", "", "the plan")], kind="document")
+    chrome = _his_chrome()
+    chrome.opens_tab = True
+    sess, brain, logs = multi_session(tmp_path, [[{"action": "look"}]], textedit, chrome)
+    run(sess, "go to example.com and find the price")
+    keys = [(k, v) for k, _, v in chrome.log]
+    assert keys[:2] == [("key", "cmd+n"), ("open_url", "https://example.com")]
+    assert [t.title for t in chrome.wins[1]["tabs"]] == ["Inbox - Gmail", "Bank - Statement"]
+    assert sess.working.pid == chrome.pid and sess.working.number == 2 and 2 in sess.working.made
+    assert 1 not in chrome.reads and textedit.reads == []
