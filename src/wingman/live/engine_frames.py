@@ -9,7 +9,7 @@ import time
 from contextlib import nullcontext
 
 from wingman.actions import Action
-from wingman.live import change
+from wingman.live import change, engine_parts
 from wingman.live import events as ev
 from wingman.live import own_windows
 from wingman.live.brains import BrainEvent, Frame, Observation
@@ -400,24 +400,43 @@ class FramesLoop:
 
     def _not_key_window(self, st, pid: int) -> str:
         """A posted key goes to the app's focused window, which may not be the one being watched (two Chrome
-        windows): why not to press it now, or "". An unknown target never gets keys. Said once per run."""
+        windows, even two with the same title): why not to press it now, or "". The windows are matched by
+        identity, the focused window's number against the captured window's (both of app `pid`); only when either
+        number is unknown, by title. An unknown target never gets keys. Said once per run."""
         want = _window_name(st.title)
-        if not want:
+        watched = getattr(st.frames, "window_id", None)
+        if not want and watched is None:
             why = "I do not know which window I am working in, so no key is sent"
         else:
             try:
-                have = self.key_window(pid)
-            except Exception:  # noqa: BLE001 - cannot read it: cannot tell where the key would go
-                have = None
-            if have is not None and _window_name(have) == want:
-                st.key_refused = ""
-                return ""
-            why = (f'keys would go to "{_window_name(have)}", not the window I am watching ("{want}")' if have
-                   else f'cannot tell which window of the app would get the key; I am watching "{want}"')
+                have_id = self.focused_window_id(pid) if watched is not None else None
+            except Exception:  # noqa: BLE001 - cannot read it: fall back to the title
+                have_id = None
+            if have_id is not None:
+                if have_id == watched:
+                    st.key_refused = ""
+                    return ""
+                why = f'keys would go to another window of the app, not the window I am watching ("{want}")'
+            elif not want:
+                why = "I do not know which window I am working in, so no key is sent"
+            else:
+                try:
+                    have = self.key_window(pid)
+                except Exception:  # noqa: BLE001 - cannot read it: cannot tell where the key would go
+                    have = None
+                if have is not None and _window_name(have) == want:
+                    st.key_refused = ""
+                    return ""
+                why = (f'keys would go to "{_window_name(have)}", not the window I am watching ("{want}")' if have
+                       else f'cannot tell which window of the app would get the key; I am watching "{want}"')
         if st.key_refused != why:
             st.key_refused = why
             self.log(f"⌨️  not pressing: {why}")
         return why
+
+    def focused_window_id(self, pid: int) -> int | None:
+        """The number of app `pid`'s focused window (engine_parts._focused_window_id); a seam for tests."""
+        return engine_parts._focused_window_id(pid)
 
     # --- the real cursor: one switch, one place
 

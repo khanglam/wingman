@@ -256,3 +256,62 @@ def test_the_bench_puts_dropped_presses_next_to_false_starts(tmp_path):
     finally:
         server.stop()
     assert res.metrics["dropped_presses"] == 3 and "false_starts" in res.metrics
+
+
+# --- gap 5: keys go only to the watched window, matched by identity
+
+
+def _key_state(e, window_id):
+    from types import SimpleNamespace
+
+    st = _TaskState("g", 42, "Google Chrome", time.monotonic(), run=1, title="Reaction - Google Chrome")
+    st.frames = SimpleNamespace(window_id=window_id)
+    return st
+
+
+def test_a_key_is_refused_for_another_window_with_the_same_title():
+    e, app, logs, records = engine(ColourBrain())
+    e.key_window = lambda pid: "Reaction - Google Chrome"  # both windows show the same page
+    e.focused_window_id = lambda pid: 11
+    st = _key_state(e, 10)
+    assert "another window" in e._not_key_window(st, 42)
+    assert "another window" in e._not_key_window(st, 42)
+    assert sum("not pressing" in line for line in logs) == 1
+    e.focused_window_id = lambda pid: 10
+    assert e._not_key_window(st, 42) == ""
+
+
+def test_the_same_window_gets_the_key_even_when_its_title_changed():
+    e, app, logs, records = engine(ColourBrain())
+    e.key_window = lambda pid: "Results - Google Chrome"
+    e.focused_window_id = lambda pid: 10
+    assert e._not_key_window(_key_state(e, 10), 42) == ""
+
+
+def test_with_either_number_unknown_the_title_decides_as_before():
+    e, app, logs, records = engine(ColourBrain())
+    e.key_window = lambda pid: "My mail - Google Chrome"
+    e.focused_window_id = lambda pid: None  # Accessibility gave no number
+    assert "My mail" in e._not_key_window(_key_state(e, 10), 42)
+    e.key_window = lambda pid: "Reaction - Google Chrome"
+    assert e._not_key_window(_key_state(e, 10), 42) == ""
+    e.focused_window_id = lambda pid: 11
+    assert e._not_key_window(_key_state(e, None), 42) == ""  # the captured window's number unknown: title
+
+
+def test_a_press_for_a_same_titled_other_window_is_not_posted():
+    from test_engine import _reply
+
+    e, app, logs, records = engine(ColourBrain())
+    e.focused_window_id = lambda pid: 11
+    now = time.monotonic()
+    go = Shot(page(GREEN, 200, 120), 0, 0, 200, 120, now - 0.1, 0)
+    st = _first_decision_state([go])
+    from types import SimpleNamespace
+
+    st.frames = SimpleNamespace(window_id=10)
+    e._handle(st, _reply(st, go, 0.05), lambda w: False, False)
+    assert app.log == []
+    st.frames = SimpleNamespace(window_id=11)
+    e._handle(st, _reply(st, go, 0.06), lambda w: False, False)
+    assert app.log == [("key", None, "space")]

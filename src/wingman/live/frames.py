@@ -67,6 +67,11 @@ class WindowFrames:
             self._cond.notify_all()
         return shot.image, wf.w, wf.h
 
+    @property
+    def window_id(self) -> int | None:
+        """The window number (CGWindowID) of the window last captured: the window being watched."""
+        return getattr(self.pixels, "_wid", None)
+
     def wake(self) -> None:
         """An event came from the brain: the engine stops waiting for a frame and handles it now."""
         with self._cond:

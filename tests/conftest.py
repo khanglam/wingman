@@ -3,11 +3,13 @@ import pytest
 
 @pytest.fixture(autouse=True)
 def _no_real_window_list(monkeypatch):
-    """No test reads the window server for the real-cursor checks: no Wingman window is under any click point, by
-    default (a test that needs one sets it on its engine)."""
-    from wingman.live import own_windows
+    """No test reads the window server or Accessibility for the real-cursor and key-target checks: no Wingman
+    window is under any click point and the focused window's number is unknown, by default (a test that needs
+    either sets it on its engine)."""
+    from wingman.live import engine_parts, own_windows
 
     monkeypatch.setattr(own_windows, "own_window_at", lambda point: "")
+    monkeypatch.setattr(engine_parts, "_focused_window_id", lambda pid: None)  # unknown: keys matched by title
     yield
 
 
