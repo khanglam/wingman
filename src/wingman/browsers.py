@@ -68,15 +68,15 @@ class MacBrowsers:
 
     def handlers(self, url: str) -> list[int]:
         """The running processes of the app macOS opens `url` with (the default browser), oldest first."""
-        from AppKit import NSURL, NSBundle, NSRunningApplication, NSWorkspace
+        from AppKit import NSURL, NSBundle, NSWorkspace
+
+        from wingman.perception import pids_of_bundle
 
         target = NSURL.URLWithString_(url)
         app_url = NSWorkspace.sharedWorkspace().URLForApplicationToOpenURL_(target) if target is not None else None
         bundle = NSBundle.bundleWithURL_(app_url).bundleIdentifier() if app_url is not None else None
-        if not bundle:
-            return []
-        return sorted(int(a.processIdentifier()) for a in
-                      NSRunningApplication.runningApplicationsWithBundleIdentifier_(bundle) if not a.isTerminated())
+        # the same process listing as perception's, current from any thread
+        return pids_of_bundle(str(bundle)) if bundle else []
 
     def send(self, pid: int, url: str) -> None:
         """Hand `url` to this process only (kAEGetURL addressed by process id). Raises with the reason in words."""

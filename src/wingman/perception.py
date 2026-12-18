@@ -609,15 +609,15 @@ def _url_of(web_area) -> str:
 
 
 def frontmost_app() -> tuple[str, int | None]:
-    from AppKit import NSDate, NSRunLoop, NSWorkspace
-
-    # NSWorkspace only learns about app switches by processing notifications on the run loop. A CLI has no
-    # running run loop, so without this pump the answer stays frozen at whatever was in front at startup.
-    NSRunLoop.currentRunLoop().runUntilDate_(NSDate.dateWithTimeIntervalSinceNow_(0.01))
-    app = NSWorkspace.sharedWorkspace().frontmostApplication()
-    if app is None:
-        return "", None
-    return str(app.localizedName()), int(app.processIdentifier())
+    """The app in front: (name, pid), current from any thread. NSWorkspace's frontmostApplication is not: it learns
+    of app switches from notifications handled on the main thread's run loop, which `wingman run` and the benchmark
+    block (pumping the calling thread's run loop does not help off the main thread). LaunchServices' record of each
+    process, asked for by pid, says whether it is the active app (_regular_apps)."""
+    for pid in _all_pids():
+        app = _app_for_pid(pid)
+        if app is not None and not app.isTerminated() and app.isActive():
+            return str(app.localizedName() or ""), int(pid)
+    return "", None
 
 
 def app_name_for(pid: int) -> str:
@@ -655,6 +655,17 @@ def _regular_apps() -> list[tuple[str, int]]:
         app = _app_for_pid(pid)
         if app is not None and not app.isTerminated() and app.activationPolicy() == 0:
             out.append((str(app.localizedName() or ""), int(pid)))
+    return out
+
+
+def pids_of_bundle(bundle: str) -> list[int]:
+    """The running processes of the app with this bundle identifier, oldest first, current from any thread (as
+    _regular_apps)."""
+    out = []
+    for pid in _all_pids():
+        app = _app_for_pid(pid)
+        if app is not None and not app.isTerminated() and str(app.bundleIdentifier() or "") == bundle:
+            out.append(int(pid))
     return out
 
 
