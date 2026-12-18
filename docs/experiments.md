@@ -2164,3 +2164,84 @@ on Apple's headers in the Command Line Tools SDK, with no recording of real inpu
 Hand checks for Khang on the real Mac, not done here: (1) Fn twice starts dictation and the watch turns after-entry;
 (2) a single click, a volume key and a brightness key leave it clean; (3) what the mic key sends (a key event, key
 code 176, or something else), and whether macOS's double-press window is inside 1 s.
+
+## 2026-12-17 (night, later still): Phase 2 S1, the Reactive model (fast) on the bench reaction page, key lane
+
+One engine loop (`live/engine.py`) with the model behind one interface (`Brain`: `open(emit)`, `observe(obs)`,
+`inflight()`, `close()`, events at any time: action, say, propose_done; an optional per-frame `watch`). Frames come
+from the in-process capture of the working window only (`WindowFrames`: `pixels.window_image` by window id, at 1 px
+per point, under the capture lock), on whichever display it is on. Every action goes through `ActionRunner`. Two
+Reactive models: `LocalReactive` (mlx-vlm in Wingman's process, 256 px of the whole window, the instruction's tokens
+cached, a fresh request per frame) and `OpenAIReactive` (gpt-4.1-mini, streamed Chat Completions over one keep-alive
+client, the changed region at 128 px, acts on the first word, metered from the usage that ends the stream).
+`wingman run|live --brain fast`, `--reactive-model holo|lfm|openai`.
+
+**Setup.** `scripts/reactive_bench.py`: the bench page (`reaction.html`, which now also takes Space or Return) in a
+Chrome of its own (separate `--user-data-dir`, launched with `open -g`, closed by the pid it started), 20 trials per
+row, keys posted to that Chrome's pid (the background key lane: `via: "key"` in every trial report; his cursor was
+not touched). Window: 560 x 470 at the bottom-right corner of the secondary display, pushed past the edge with
+Accessibility so about 140 x 110 pt showed; it stayed above his Chrome there (`covered_at_start: false`) and the
+front app stayed Terminal. Chrome would not start smaller than 500 x 375 or off screen, and
+`--force-device-scale-factor` made its window capture black. Frames were live: 18.4 frames/s considered, 32-56
+changed frames per run, and the saved frames show Start, Wait, GO and a false-start message. M3 Max, the 35B not
+loaded during these rows. rt = the page's own number (keydown minus the moment the text became GO).
+
+| Reactive model | gating | in flight | rt p50 / p90 ms | false starts | misses >1.5 s | decision p50 / p95 ms | answered/s | cost |
+|---|---|---|---|---|---|---|---|---|
+| Holo-3.1-4B (local) | off | 1 | 329 / 556 | 0 | 1 | 170 / 387 | 4.2 | 0 |
+| Holo-3.1-4B | on | 1 | 233 / 385 | 0 | 0 | 169 / 434 | 1.5 | 0 |
+| LFM2.5-VL-450M (local) | off | 1 | 190 / 297 | 0 | 0 | 52 / 183 | 5.8 | 0 |
+| LFM2.5-VL-450M | on | 1 | 123 / 225 | 0 | 0 | 50 / 189 | 1.6 | 0 |
+| gpt-4.1-mini | off | 1 | 625 / 906 | 2 | 0 | 425 / 689 | 2.0 | $0.00021/trial, $0.25/h |
+| gpt-4.1-mini | off | 2 | 726 / 895 | 0 | 0 | 467 / 691 | 3.3 | $0.00035/trial, $0.42/h |
+| gpt-4.1-mini | off | 3 | 621 / 715 | 0 | 0 | 488 / 702 | 4.6 | $0.00046/trial, $0.57/h |
+
+The hosted synthetic numbers for gpt-4.1-mini were 859/1013 ms at 1 in flight and 656/778 at 3. The 3-in-flight row
+ran with the soft target raised to $2/h: at the default $0.50/h it drops to 1 in flight. Not run (the owner asked for
+no more windows on his screen): gpt-4.1-mini with gating on, with a 64 px crop, and at 3 in flight with the default
+soft target.
+
+**Where the time goes** (medians, ms): Holo, gating off: GO to the frame that is sent 122 (waiting for the running
+request, plus the frame period), capture to send 4, send to answer 171, answer to key 0.1, key to the page's handler
+2. LFM, gating off: 111 / 4 / 50 / 0.1 / 2: the 8 Hz polling cap (`reactive_max_hz`), not the model, holds it back.
+gpt-4.1-mini, 1 in flight: 194 / 4 / 427 / 0.1 / 2. Answer to key was 26-28 ms until the engine was woken by the
+model's event instead of the next frame. Gating helps because the GPU is idle when GO arrives (Holo 329 -> 233,
+LFM 190 -> 123); the reviewer saw the same on synthetic frames. Holo's decisions on real 256 x 215 frames take
+166-170 ms where synthetic frames took 111-141. With gating on, an unchanged frame is still asked about once a second:
+without that a wrong "wait" on a static GO was never revisited (2 trials in 150 s).
+
+**Cold connection.** The first OpenAI call (TLS handshake) took 0.93 s; the warm ones 0.38-0.49 s. The connections
+are warmed when the model opens, before any frame (one per request that may be in flight).
+
+**The request's wording matters, per model** (rendered and captured frames of this page). The fixed instruction is
+"Look at the screen. {request}. Reply with exactly one word: `press` or `wait`." ("`press` to press space now,
+otherwise `wait`" missed every GO on Holo.) Holo got Start, GO and Wait right with "press when the big button shows
+Start or GO; wait while it shows Wait" (Start 3/3, GO 11/11, Wait 0/30 pressed) and missed GO entirely with two other
+wordings; LFM got "press only when the big button is green (GO) or grey (Start); wait while it is red (Wait)" right
+(GO 10/11) and missed every GO with Holo's wording. gpt-4.1-mini was right with LFM's wording at 128 and 64 px
+and wrong on 3 of 8 at 96 px (one sample each: the smallest size that stays correct is not settled). The bench rows
+used each local model's own wording, and LFM's for OpenAI.
+
+**No action results by default.** A "Last: Pressed space: ok" line after the image made LFM press on red frames
+(6 of 15) and, in a real run, press twice per GO (9 false starts in 8 trials). `reactive_results` is 0; with "Already
+done: ..." wording neither model pressed on red, but Holo then missed GO on one of the two samples.
+
+**Under the 35B** (saved real frames, no window; both local models and Qwen4 35B loaded): free memory 81 % before,
+22 % with all three; Ollama kept the 35B loaded (22 GB, 100 % GPU) and a qwen4 call answered before and after.
+Decision p50 / p95 idle vs while the 35B generates: Holo 166 / 382 vs 187 / 373 ms, LFM 50 / 156 vs 60 / 139 ms.
+The other way round costs more: the 35B streamed about 10 lines a second while a Reactive model ran back to back
+(about 80 tokens/s alone).
+
+**Spend and privacy.** Every OpenAI call is metered at list price ($0.40 / $0.10 cached / $1.60 per million tokens,
+developers.openai.com/api/docs/pricing, read 2026-12-17): about 87 input tokens and 1 output token per frame at
+128 px. The TLS check (certifi's public roots vs the Mac's store) passed for api.openai.com. Password fields are
+blacked out before a frame is sent, and nothing is sent without a read of the window from the last 3 s.
+(macOS's secure-input flag is not used: Terminal's Secure Keyboard Entry keeps it on with no password field in the
+window, and it blocked every frame.) Development spend on the OpenAI key for S1: $0.023.
+
+**Other numbers.** CPU of the whole Wingman process during a run: 10-25 % of one core (capture at 20 frames/s, the
+grid print of each frame, the window read once a second). Request -> first action on the step path, unchanged
+(`scripts/e2e_first_action.py`, the base commit and S1 alternated, second runs): Calculator 1.95 / 1.96 s, form 1.70
+/ 1.67 s, Wikipedia 1.93 / 1.96 s, instant 0 / 0 s (all about 0.35 s slower than the earlier 1.6/1.4/1.55 for both:
+the 35B was loaded with a 262,144-token context). mlx-vlm 0.8.5 is an optional extra (`fast-local`): 36 more packages
+(transformers, datasets, pandas, pyarrow, opencv, fastapi, ...), +0.4 GB in the venv.

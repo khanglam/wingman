@@ -18,7 +18,7 @@ Format: **Seen** (date, run) · **Evidence** (a log line or two) · **Cause** ·
   screenshot when the target is frontmost (`session.py:1371`), the advisor's whole-screen view and change detection.
 - Fix: capture the target window; when the screen is needed, the display holding it, with that display's origin for
   clicks; change detection on that display.
-- Status: Fable put it in Phase 2 S1. Workaround: keep the working window on the menu-bar display.
+- Status: fixed for the new engine in Phase 2 S1 (frames from the working window on whichever display it is on, per-display origin and scale; fake second-display test). Real displays left of or above the main one are unverified. The old step loop (session.py) still uses the main-display grab until S2 moves it into the engine.
 
 **B2. The advisor's whole-screen view sends whatever is on the main display**
 - Seen: 2026-12-17 · `190513` (prefs `advisor_view: "screen"`)

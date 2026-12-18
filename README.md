@@ -280,6 +280,42 @@ calls. Thinking models bill their thinking as output.
 or spend cap, out of credits, an unknown model, no network. A transient failure (no connection, 408/429/5xx/529) is
 retried once. If the advisor fails, the local second opinion is asked instead.
 
+## The Reactive model (fast) (`--brain fast`, first slice)
+
+For a task that must react within a fraction of a second (a reaction test), `wingman live --brain fast` or
+`wingman run --brain fast "..."` replaces the look-think-act pass with one engine loop (`live/engine.py`): frames of
+the working window only (never the whole screen; on whichever display it is, mapped to that display's points), what
+changed in them (cells that change all the time, a video or a spinner, are masked), a reactive model that looks at each
+frame and answers with one word (`press` or `wait`), and the action through the same runner as every other action
+(confirmations, the guard on your own pages, the lanes, the etiquette). The model decides on every frame: there is
+no routine and no colour rule in the engine. It stops on "stop", Esc Esc, a new request, or when the page is done,
+and waits (asks nothing) while the window is not on screen or is fully covered.
+
+| `reactive_model` | Runs | Sent | Notes |
+|---|---|---|---|
+| `holo` (default candidate) | this Mac, `mlx-community/Holo-3.1-4B-4bit` (3.7 GB) in Wingman's own process | 256 px of the whole window | needs `uv sync --extra fast-local` (mlx-vlm 0.8.5: 36 more packages, +0.4 GB) and `wingman doctor --get-reactive-model holo` once |
+| `lfm` | this Mac, `mlx-community/LFM2.5-VL-450M-8bit` (1.1 GB) | 256 px of the whole window | fastest, but sensitive to the request's wording |
+| `openai` | OpenAI `gpt-4.1-mini` | the part of the window that changed, 128 px (the whole window at 256 px before anything changed) | your OpenAI key from Settings; metered |
+
+A local reactive model makes no network call (it loads from the Hugging Face cache offline; the download is the doctor
+action you start). A cloud reactive model: Wingman says once "Live mode: sending this window to OpenAI (gpt-4.1-mini)",
+its actions carry ☁ in the log, password fields are blacked out in every frame (as for the advisor), and nothing is
+sent without a fresh read of the window to find them. Before the first call it checks whether HTTPS to
+api.openai.com is inspected on this network (the certificate verifies only with a root installed on this Mac, not
+with the public roots) and refuses to start unless you allowed that host (`reactive_inspected_ok`). Every call is
+metered from the usage it returns at list price ($0.40 / $1.60 per million input / output tokens); the panel shows
+the running cost and rate per hour, `run.jsonl` the cost per task. Near `reactive_soft_per_hour` ($0.50) it keeps
+one request in flight, then asks less often; at `reactive_budget_per_hour` ($5.00 in any hour) it pauses with one
+plain line until you say resume.
+
+Settings: `reactive_overlap` (1-3 requests in flight, default 1; above 1 only in the seconds after an action),
+`reactive_gating` (ask only when the frame changed; off by default, with the request rate capped by
+`reactive_max_hz`), `reactive_key` (what "press" presses, default space), `reactive_results` (last action
+results shown to it, default 0: a "Last: Pressed space" line made the small model press on red), and
+`reactive_real_cursor` (off): with it on, a click where no element can be pressed (a canvas) may use your real
+cursor; it says so once, gives it back the moment you move the mouse or press a key, and only takes it again after
+you say resume. Ordinary actions stay on the background lane.
+
 ## Ways to use it
 
 ```bash
