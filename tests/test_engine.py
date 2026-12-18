@@ -857,3 +857,20 @@ def test_a_cloud_brain_is_sent_nothing_while_the_working_app_holds_secure_input(
     t = time.monotonic()
     e.run("g", 42, title="Reaction - Google Chrome", should_stop=lambda: "t" if time.monotonic() - t > 0.3 else "")
     assert not brain.seen and any("secure input is on in it" in line for line in logs)
+
+
+def test_a_look_whose_read_fails_still_writes_its_timing():
+    from test_live import session
+
+    sess, brain, ex, logs = session([[{"action": "key", "keys": "tab"}]])
+    records = []
+    sess.on_event = records.append
+    def broken(vision, pid=None):
+        raise RuntimeError("Accessibility stopped answering")
+
+    sess.observer.observe = broken
+    sess.submit_text("write a letter")
+    sess.tick(0)
+    timings = [r for r in records if r.get("event") == "pass" and "timing" in r]
+    assert [t["timing"]["pass"] for t in timings] == [1] and brain.calls == []
+    assert "total_s" in timings[0]["timing"]

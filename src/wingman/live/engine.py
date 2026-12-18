@@ -252,6 +252,7 @@ class Engine(Inputs, FramesLoop, LooksLoop, TaskSession):
         self._pass_no = 0
         self._pass_at = 0.0
         self._timing: dict = {}  # where this look's time goes (written with the pass record)
+        self._timing_due = False  # a look began and its timing is not written yet
         self._pass_record: dict | None = None
         self._reply_executed = 0
         self._fresh_read: tuple[Read, float] | None = None  # a read just made for the instant check
@@ -654,6 +655,8 @@ class Engine(Inputs, FramesLoop, LooksLoop, TaskSession):
                     # or a model switch is taken between looks, as the step loop always did
                     reason = "idle"
         finally:
+            if self._timing_due:  # the look ended early (a read failed): its timing is written all the same
+                self._write_timing(self._timing)
             if frames_brain:
                 self._drain(st, on_propose_done, final=True)
                 st.frames.stop()

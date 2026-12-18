@@ -12,12 +12,13 @@ from wingman.live import change
 from wingman.live import events as ev
 from wingman.live.brains import BrainEvent, Frame, Observation
 from wingman.live.engine_parts import (ANSWER_READ_TEXT, FRESH_READ_S, QUESTION_FOREGROUND, SAME_ACTIONS,
-                                       SCROLL_INSTEAD, _action_key, _cause, _going_in_circles, _jpeg, _scroll_key,
+                                       SCROLL_INSTEAD, _action_key, _cause, _going_in_circles, _scroll_key,
                                        _target_words, _TaskState)
 from wingman.live.protocol import Automate, Check, SkillCall
 from wingman.live.text_brain import NO_CHANGE, REJECTED, RETHINK, friendly, poor, short_text
 from wingman.live.timeline import action_line, plain, stopped_note
 from wingman.perception import Observation as Read
+from wingman.perception import to_jpeg
 from wingman.runner import resolve, succeeded
 
 
@@ -70,6 +71,7 @@ class LooksLoop:
         self._pass_no += 1
         self._pass_at = self.clock()
         self._timing = t = {"pass": self._pass_no}
+        self._timing_due = True
         self._pass_record = None
         self._reply_executed = 0
         self._notify({"event": "pass_start", "pass": self._pass_no})
@@ -94,7 +96,7 @@ class LooksLoop:
         changed = self._note_if_nothing_changed(read, seen)
         self._acted_keys = []  # what this look's reply does (the effect above was of the last reply's)
         image = self.text.picture(read, frame) if self.text.wants_picture(read, changed) else None
-        self.skills.on_look(read, _jpeg(image) if image is not None and self.skills.task is not None
+        self.skills.on_look(read, to_jpeg(image) if image is not None and self.skills.task is not None
                             and self.skills.task.ongoing is not None and not self.skills.task.ongoing.began
                             else None, read.geometry)
         self.skills.commit_batch(changed)
@@ -387,6 +389,7 @@ class LooksLoop:
     def _write_timing(self, t: dict) -> None:
         """The look's record, written once it is over (settle included) with its timing in "timing", and one ⏱
         line in agent.log (not on screen)."""
+        self._timing_due = False
         t.pop("_last_chunk", None)
         t["total_s"] = self._since_pass()
         record, self._pass_record = self._pass_record, None

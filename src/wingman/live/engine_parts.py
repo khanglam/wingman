@@ -3,7 +3,6 @@ the working window's elements for a Reactive model (_Elements), and small helper
 
 from __future__ import annotations
 
-import io
 import re
 import threading
 from collections import deque
@@ -41,8 +40,6 @@ PASSING_FAILURE = re.compile(r"cannot reach|connection|timed? ?out|refused|reset
                              r"loading|unreadable response|temporarily|try again", re.IGNORECASE)
 AUTH_FAILURE = re.compile(r"did not accept|unauthori[sz]ed|invalid api key|incorrect api key|\b401\b|\b403\b",
                           re.IGNORECASE)
-ROLE_NAMES = {"deliberate": "careful", "coder": "coder", "coder_deep": "deep coder", "triager": "triage",
-              "verifier": "checking"}
 
 
 # ---------------------------------------------------------------------------------------------- one run's state
@@ -267,12 +264,6 @@ def _pct(xs: list[float], p: float) -> float | None:
     if not xs:
         return None
     return round(xs[min(len(xs) - 1, int(p * len(xs)))] * 1000, 1)
-
-
-def _jpeg(image, quality: int = 80) -> bytes:
-    buf = io.BytesIO()
-    image.convert("RGB").save(buf, "JPEG", quality=quality)
-    return buf.getvalue()
 
 
 def _done(said: str) -> str:

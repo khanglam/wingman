@@ -26,7 +26,7 @@ from wingman.lessons import TOLD, RunFacts, Step, explicit_lesson, scope_site, s
 from wingman.live.protocol import step_elements
 from wingman.live.timeline import plain
 from wingman.models import thinking_of
-from wingman.perception import Observation
+from wingman.perception import Observation, to_jpeg
 from wingman.routines import API_DOC
 from wingman.runner import resolve, succeeded
 from wingman.skills import (Skill, SkillRunResult, SkillStore, has_specific_values, macro_targets, normalize,
@@ -339,7 +339,7 @@ class SkillDriver:
                 full, (wx, wy, ww, wh) = shot
                 img = resize_to_width(full, self._s.live_screenshot_width)
                 geometry, origin = Geometry(img.width, img.height, ww, wh, wx, wy), (wx, wy)
-                image = _jpeg(img)
+                image = to_jpeg(img)
             task.ongoing._shot = shot
             task.ongoing.track_request(text, obs, image, geometry, origin)
             task.ongoing._shot = None
@@ -1805,14 +1805,6 @@ def stoppable(client, interrupter):
     if client is None or isinstance(client, author.Interruptible):
         return client
     return author.Interruptible(client, interrupter)
-
-
-def _jpeg(image, quality: int = 80) -> bytes:
-    import io
-
-    buf = io.BytesIO()
-    image.convert("RGB").save(buf, "JPEG", quality=quality)
-    return buf.getvalue()
 
 
 def run_then(run: RunFacts) -> list[tuple[str, list[str]]]:
