@@ -25,10 +25,18 @@ Reactive Model (fast, answers the current frame) · Planner Model (slow, goals, 
   - Reaction tasks: Holo alone.
   - Cannot serve: the local arrangement cannot supervise a live phase; the hosted one cannot work offline.
   - Switching: Holo to Planner about 4.3 s to its first useful step, Planner to Holo 1.1 s (warm disk).
-- [ ] The local 30B leaves out the required first check line in most Planner replies (3 to 6 of 20; the hosted copy
-      too); fix with per-model wording, measured on the real model
-- [ ] Khang's call: qwen4-35b through OpenRouter scores the same 106 at about a tenth of the price ($0.03 to $0.14
-      an hour), but requests go to third-party providers whose data handling was not examined
+- [x] Local qwen4 is out (`eval/results/2026-12-18-m5-planner-2/`): Ollama 0.40.13 refuses the pull (needs
+      0.40.21), and the registry lists 36 GB of weights against 32 GB of memory. The handoff's "about 21 GB" does
+      not match the current tag; unexplained
+- [ ] Local 30B check line: prefill the assistant turn with `{"check":` in the Ollama client for the live brain
+      (measured 60 of 60 with usable replies, against 13 of 60 unchanged; about 0.4 to 0.7 s later first action).
+      One-line wording `Line 1, always:` did as well, kept as the fallback where a server will not continue a turn
+- [ ] The local 30B's decide score stays 94 of 106 whatever the format (the same 12 misses, mostly corrections
+      such as "don't click that" not taken as teaching); decide in S3 whether that call goes to a hosted model
+- [ ] Khang's call, now concrete: qwen4-35b through OpenRouter restricted to no-retention providers
+      (`data_collection: deny`, `zdr: true`) scores 106 of 106, about 0.6 s a step, $0.03 to $0.14 an hour, with no
+      loss from the restriction; gpt-5.4-mini is one known provider at $0.50 to $1.67. Until he says, gpt-5.4-mini is
+      the default and both are measured in UAT round 2. Whether providers honour no-retention is OpenRouter's claim
 - [ ] Not measured: free OpenRouter models (rate-limited), truly cold disk loads, hosted latency on another network
 - [x] Offline reaction and pointing re-run: Holo 90 ms and 25 of 25, LFM 31 ms and 22 of 25 (clicks on "Too
       soon!"); pointing accuracy as on the M3 Max, 1.2 to 1.7 times slower (Offstage 95%, 1.9 s)
