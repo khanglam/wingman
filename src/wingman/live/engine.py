@@ -22,6 +22,7 @@ import contextlib
 import functools
 import os
 import queue
+import contextvars
 import threading
 import time
 from collections import deque
@@ -80,16 +81,22 @@ class Knobs:
                    max_age=s.reactive_max_age)
 
 
+_OVERRIDES: contextvars.ContextVar[dict] = contextvars.ContextVar("metered_roles", default={})
+
+
 class Metered:
     """A role's model client whose every call is published as an events.Call (role, model, where it ran, how long,
     the reply and any thinking). Signatures are the client's own (functools.wraps), so callers that look at them
     (author.Interruptible) see the same parameters."""
 
-    def __init__(self, inner, role: str, engine: "Engine"):
+    def __init__(self, inner, role: str, engine: "Engine", family: object | None = None):
         object.__setattr__(self, "inner", inner)
         object.__setattr__(self, "_role", role)
         object.__setattr__(self, "_engine", engine)
-        object.__setattr__(self, "_override", "")
+        # as_role's override is kept in the caller's context (_OVERRIDES), not on the object: a learner call made on
+        # its own thread during a read-back keeps its own role, and a call author.Interruptible runs on a thread of
+        # its own carries the caller's context. `family`: this client and the copies rewrapped() makes.
+        object.__setattr__(self, "_family", family if family is not None else object())
         if hasattr(inner, "complete"):
             object.__setattr__(self, "complete", _like(inner.complete, self._complete))
         if hasattr(inner, "stream"):
@@ -100,21 +107,21 @@ class Metered:
 
     def rewrapped(self, inner) -> "Metered":
         """The same wrapper around another client (author.plain_text)."""
-        return Metered(inner, self._role, self._engine)
+        return Metered(inner, self._role, self._engine, self._family)
 
     @contextlib.contextmanager
     def as_role(self, role: str):
-        """Calls started inside the block are reported under `role` ("read-back" for a demonstration's wording)."""
-        before = self._override
-        object.__setattr__(self, "_override", role)
+        """Calls this client (or a copy of it) starts in this context inside the block are reported under `role`
+        ("read-back" for a demonstration's wording)."""
+        token = _OVERRIDES.set({**_OVERRIDES.get(), id(self._family): role})
         try:
             yield self
         finally:
-            object.__setattr__(self, "_override", before)
+            _OVERRIDES.reset(token)
 
     @property
     def role(self) -> str:
-        return self._override or self._role
+        return _OVERRIDES.get().get(id(self._family)) or self._role
 
     def __setattr__(self, name, value):
         setattr(self.inner, name, value)

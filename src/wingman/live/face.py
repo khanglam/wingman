@@ -24,8 +24,8 @@ other renderer of the same events (log_text.py).
 Everything shown comes from an event: nothing here guesses what the engine did not say. Text is never cut here (the
 view wraps it). Each event carries its task's number: one stamped with another task's number (the next task's
 folder, announced before that task starts) never lands on this task's card, and a call box needs its start seen on
-this card. The engine stamps an event with the task current when it is published, so learning that finishes after
-the next task has started is stamped with that task (docs/events.md has no way to say otherwise). Growth is
+this card. The engine stamps an event with the task current when it is published, and background learning with the
+task it was submitted for, so learning that finishes after the next task has started stays on its own card. Growth is
 bounded: the last LIVE_ROWS rows stay as rows; older ones fold into one summary per checkpoint stretch (the full
 detail is in the log). Times are the events' own wall-clock `ts`, so a run.jsonl read back gives the same rows.
 """

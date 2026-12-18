@@ -279,3 +279,71 @@ def test_the_engines_own_lines_are_published_as_notices_and_still_said():
     assert notices[3][1].startswith("The local model server is not answering")
     assert any(line.startswith("🖱 Gave your cursor back") for line in logs)  # said as before
     assert any(line.startswith("⏳ The local model server is not answering") for line in logs)
+
+
+# ---------------------------------------------------------------------------------------------- late learning
+
+
+def test_background_learning_is_stamped_with_the_task_it_was_submitted_for():
+    import threading
+
+    e, app, logs, _ = engine(ColourBrain())
+    got = with_task(e)
+    first = e.task_no
+    release, done = threading.Event(), threading.Event()
+
+    def learn():  # finishes after the next task has started
+        release.wait(5)
+        e.events(ev.CallStart(id=99, role="coder", model="m", cloud=False))
+        e.events(ev.Learned(lines=("Use ⌘L to reach the address bar.",)))
+        done.set()
+
+    e.skills.learner.submit("lessons", learn)
+    e.task_no += 1
+    e.events.task = e.task_no  # the next task is under way
+    release.set()
+    assert done.wait(5)
+    late = [x for x in got if isinstance(x, (ev.CallStart, ev.Learned))]
+    assert [x.task for x in late] == [first, first]
+    e.events(ev.Say(text="next"))
+    assert got[-1].task == e.task_no  # the engine's own events: the current task, as before
+    e.events.task = 0
+    e.skills.learner.submit("between tasks", lambda: e.events(ev.Learned(lines=("x",))))
+    e.events.task = 5
+    assert e.skills.learner.drain(5)
+    assert got[-1].task == 0  # submitted between tasks: no task's card
+
+
+def test_a_role_override_holds_for_its_own_callers_context_and_survives_a_rewrap():
+    import threading
+    from dataclasses import replace
+
+    from wingman.author import Interruptible, plain_text
+    from wingman.live.engine import Metered
+
+    roles, gate, inside = [], threading.Event(), threading.Event()
+
+    class Eng:
+        def call_started(self, role, profile):
+            roles.append(role)
+            return role
+
+        def call_ended(self, call, *a, **k):
+            pass
+
+    class Client:
+        profile = replace(HOSTED, json_mode=True)
+
+        def complete(self, system, text, image_jpeg=None, **kw):
+            return "ok"
+
+    client = Metered(Client(), "careful", Eng())
+    learner = threading.Thread(target=lambda: (inside.wait(5), client.complete("s", "u"), gate.set()))
+    learner.start()
+    with client.as_role("read-back"):
+        inside.set()
+        assert gate.wait(5)  # a learner call on another thread while the read-back is under way
+        Interruptible(client, lambda: (lambda: False)).complete("s", "u")  # run on a thread of its own
+        plain_text(client).complete("s", "u")  # the plain-text twin made inside the block
+    client.complete("s", "u")
+    assert roles == ["careful", "read-back", "read-back", "careful"]

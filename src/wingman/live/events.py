@@ -11,6 +11,7 @@ Reactive model (fast), Planner model (slow), text brain (the step model reading 
 
 from __future__ import annotations
 
+import contextlib
 import json
 import threading
 import time
@@ -331,9 +332,25 @@ def read_jsonl(path: Path) -> list[Event]:
 
 # --------------------------------------------------------------------------------------------- the stream
 
+_origin = threading.local()
+
+
+@contextlib.contextmanager
+def from_task(task: int):
+    """Events published on this thread inside the block belong to `task` (0: none), not to the task current when
+    they are published: background work (learning after a task) carries the task it was submitted for."""
+    before = getattr(_origin, "task", None)
+    _origin.task = int(task or 0)
+    try:
+        yield
+    finally:
+        _origin.task = before
+
+
 class Stream:
-    """One publisher for the engine: stamps the task number, hands each event to the sink (a renderer's
-    Stream.publish) and to run.jsonl. A failing sink never stops the engine."""
+    """One publisher for the engine: stamps the task number (the current task's, or the one background work on this
+    thread was submitted for: from_task), hands each event to the sink (a renderer's Stream.publish) and to
+    run.jsonl. A failing sink never stops the engine."""
 
     def __init__(self, sink: Sink | None = None, write: Callable[[dict], None] | None = None):
         self.sink = sink
@@ -348,8 +365,10 @@ class Stream:
             return self._ids
 
     def __call__(self, event: Event) -> Event:
-        if not event.task and self.task:
-            object.__setattr__(event, "task", self.task)
+        origin = getattr(_origin, "task", None)
+        task = self.task if origin is None else origin
+        if not event.task and task:
+            object.__setattr__(event, "task", task)
         if self.write is not None:
             try:
                 self.write(to_record(event))

@@ -7,7 +7,7 @@ dataclasses). The engine (`live/engine.py`) publishes every event through one `e
 finished task renders the same rows it did live.
 
 Every event has `kind` (class constant), `ts` (wall clock, `time.time()`, rounded to ms) and `task` (the task's number
-in this session, 0 between tasks). Text is plain and untruncated; renderers shorten. Nothing here is coordinates,
+in this session, 0 between tasks; background learning's events carry the task it was submitted for, `events.from_task`). Text is plain and untruncated; renderers shorten. Nothing here is coordinates,
 element ids or JSON meant for a person, except `Call.conclusion` (an acting model's reply is a few JSON lines) and
 `ActionEnd.outcome` (the runner's own words, for `agent.log`).
 
