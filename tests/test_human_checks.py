@@ -121,3 +121,77 @@ def test_a_page_still_loading_is_judged_on_a_later_read():
     assert "took the page from humanbenchmark.com to ads.example.net" in r.notice(
         page(address="ads.example.net/x"))
     assert ex.done[-1] == "press cmd+["
+
+
+# --- the engine around the runner: a refused check ends the task once, and leaves nothing for the next request
+
+
+class _Pages:
+    """An observer whose page is whatever `self.obs` is now (a Chrome window, pid 7)."""
+
+    def __init__(self, obs):
+        self.obs = obs
+
+    def observe(self, vision=False, pid=None):
+        return self.obs
+
+
+def _engine_on(obs, passes, ex=None):
+    import json
+
+    from wingman.config import ModelProfile, Settings
+    from wingman.control import Control
+    from wingman.live.engine import Engine
+
+    class Brain:
+        profile = ModelProfile(name="brain", provider="ollama", model="m", vision=False)
+
+        def __init__(self):
+            self.passes, self.calls = list(passes), []
+
+        def stream(self, system, prompt, image, cancel, *, stable=""):
+            self.calls.append(prompt)
+            for line in (self.passes.pop(0) if self.passes else []):
+                yield json.dumps(line) + "\n"
+
+    ex = ex or Ex()
+    runner = ActionRunner(ex, lambda d, why: True, "risky", None, log=lambda *_: None)
+    runner.frame_url = lambda el: ""
+    events, logs = [], []
+    pages = _Pages(obs)
+    e = Engine(Settings(home=None), Brain(), None, pages, runner, Control(), log=logs.append, sink=events.append)
+    e._frontmost = lambda: ("Google Chrome", 7)
+    e._grab_window = lambda pid: None
+    e._wait_for_change = lambda timeout: False
+    return e, ex, events, logs, pages
+
+
+def _ticks(e, n=6):
+    for _ in range(n):
+        e.tick(0)
+
+
+def test_a_refused_human_check_ends_the_task_once_and_the_next_request_starts_clean():
+    from wingman.live import events as ev
+
+    check = page(el(5, "AXCheckBox", "Verify you are human"), el(6, "AXButton", "Go"))
+    e, ex, events, logs, pages = _engine_on(check, [[{"action": "click", "element": 5},
+                                                      {"action": "click", "element": 6}],
+                                                     [{"action": "click", "element": 6}]])
+    finished, finish = [], e.skills.finish
+    e.skills.finish = lambda ok, why: finished.append(why) or finish(ok, why)
+    e.submit_text("start the reaction test")
+    _ticks(e)
+    assert len(finished) == 1
+    assert not e.task_active and ex.done == []  # neither the check nor the action after it ran
+    ends = [x for x in events if isinstance(x, ev.TaskEnd)]
+    assert len(ends) == 1 and "human-verification" in ends[0].result
+    assert e.skills.task is None  # no record of the refused click left for the next request to inherit
+    starts = [x.id for x in events if isinstance(x, ev.ActionStart)]
+    assert starts == [x.id for x in events if isinstance(x, ev.ActionEnd)]
+    pages.obs = page(el(6, "AXButton", "Go"))  # you did the check yourself
+    e.submit_text("carry on with the reaction test")
+    e.tick(0)
+    task = e.skills.task
+    assert ex.done == ["click element [6]"]
+    assert task is not None and task.actions == 1 and [(s.kind, s.target) for s in task.trace] == [("click", "Go")]

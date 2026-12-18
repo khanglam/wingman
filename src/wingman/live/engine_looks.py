@@ -198,10 +198,21 @@ class LooksLoop:
         self.control.executing.set()
         acting_at = self.clock()
         t.setdefault("first_action_s", round(acting_at - self._pass_at, 3))
+        def unfinished(outcome: str) -> None:  # every ActionStart gets its ActionEnd (docs/events.md)
+            self.events(ev.ActionEnd(id=aid, said=said, ok=False, cause=_cause(outcome), outcome=outcome,
+                                     model=self.text.name, seconds=round(self.clock() - acting_at, 3), point=point))
+
         try:
             outcome = self.runner.run(item, read, self.brain.profile.coord_scale)
+        except Exception as e:
+            unfinished(f"error: {e}")
+            raise
         finally:
             self.control.executing.clear()
+        if not self.task_active:  # the runner ended the task (a human-verification check): nothing more of it
+            unfinished(outcome)
+            event.halt, event.outcome = "ended", outcome
+            return
         self._reply_executed += 1
         done_at = self.clock()
         self._acted_keys.append(key)
@@ -248,6 +259,8 @@ class LooksLoop:
     def _after_reply(self, obs: Observation, r) -> None:
         """After a reply: what it left to do (a skill, a routine, advice, a claim the check rejected), then the check
         that a look which needed an action got one, then the wait for the screen to settle and the next look."""
+        if not self.task_active:
+            return  # the task ended during the reply (a claim confirmed, a human-verification check): nothing is left
         if r.failed_with is not None:
             self._failure("the model", r.failed_with)
             return

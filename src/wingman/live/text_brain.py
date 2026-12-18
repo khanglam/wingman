@@ -333,6 +333,9 @@ class TextBrain:
                                     first_token=checked_at)
                     if ev.halt == "paused":
                         break
+                    if ev.halt == "ended":  # the task ended in that action (a human-verification check)
+                        r.done = True
+                        break
                     done_here[same] = state(view)  # pressed again on purpose only once this has changed
                     last_target = resolve(item, read)[0]
                     r.executed += 1

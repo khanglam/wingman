@@ -684,3 +684,29 @@ def test_the_local_model_loads_from_its_cache_folder_with_no_connection(monkeypa
     with pytest.raises(RuntimeError, match="stop after load"):
         fb.LocalReactive("holo").warm()
     assert loaded == [str(folder)] and offline_at_import == ["1"]
+
+
+def test_a_reply_after_one_that_ended_the_task_is_not_acted_on():
+    """A human-verification check met by one reply ends the task inside the runner: a reply queued behind it in the
+    same drain must not act on the dead task."""
+    e, app, logs, records = engine(ColourBrain())
+    e.task_active = True
+    real_run = e.runner.run
+
+    def meets_a_check(action, read, *a):
+        e._human_check("That is a human-verification check: those are for you.")
+        return "not done: a human-verification check"
+
+    e.runner.run = meets_a_check
+    now = time.monotonic()
+    first = Shot(page(GREEN, 200, 120), 0, 0, 200, 120, now - 0.2, 0)
+    second = Shot(page(GREEN, 200, 120), 0, 0, 200, 120, now - 0.1, 0)
+    from wingman.live.engine import _TaskState
+
+    st = _TaskState("g", 42, "Google Chrome", now, run=1, diff=FrameDiff(), hosted=True, brain=e.reactive,
+                    title="Reaction - Google Chrome")
+    e._handle(st, _reply(st, first, 0.05), lambda w: False, False)
+    assert not e.task_active
+    e.runner.run = real_run
+    e._handle(st, _reply(st, second, 0.05), lambda w: False, False)
+    assert app.log == [] and st.drops == {"ended": 1}

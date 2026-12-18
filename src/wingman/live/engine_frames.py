@@ -266,6 +266,10 @@ class FramesLoop:
         a = event.action
         if a is None or a.kind == "wait":
             return
+        if st.hosted and not self.task_active:  # an earlier reply in this batch ended the task (a human check)
+            entry["dropped"] = "ended"
+            st.drops["ended"] = st.drops.get("ended", 0) + 1
+            return
         if st.cursor_gone or self._cursor_back(st):  # input of yours since a click with your cursor: no more
             entry["dropped"] = "cursor"
             return
