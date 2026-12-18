@@ -287,9 +287,10 @@ class FramesLoop:
 
     def _too_late(self, st, event: BrainEvent) -> str:
         """Why a reply must not be acted on ("" if it may): its frame is from before the last action ("stale"), its
-        frame is older than one whose reply was already handled ("out of order"), or, in a timed phase, the window
-        has visibly changed since the frame it decided on ("changed": a GO that went back to Wait) or it is older
-        than max_age() ("old"). Frame differences are used only to reject a decision, never to make one."""
+        frame is older than one whose reply was already handled ("out of order"), the window has visibly changed
+        since the frame it decided on ("changed": a GO that went back to Wait; every reply, the first of a run
+        too), or, in a timed phase, it is older than max_age() ("old"). Frame differences are used only to reject
+        a decision, never to make one."""
         frame = event.obs.frame
         if frame is None:
             return ""
@@ -297,13 +298,13 @@ class FramesLoop:
             return "stale"
         if frame.ts < st.handled_ts:
             return "out of order"
-        if not self._timed(st):
-            return ""
         diff = st.diff
         if diff is not None and event.obs.fp is not None and diff._prev is not None:
             moved = change.moving(event.obs.fp, diff._prev)
             if moved is not None and (moved & ~diff.always()).any():
                 return "changed"
+        if not self._timed(st):
+            return ""
         if event.decided - frame.ts > self.max_age():
             return "old"
         return ""

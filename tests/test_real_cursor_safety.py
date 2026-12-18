@@ -150,3 +150,44 @@ def test_the_policy_never_waits_or_goes_ahead_anyway_when_its_caller_decides():
         policy.before_foreground("click", "hid_click")  # the caller said it may: no wait of its own
     assert now[0] == 0.0
     policy.before_foreground("click", "hid_click")  # other callers keep the bounded wait (within the stretch: none)
+
+
+# --- gap 3: every decision is checked against the window now, the first of a run too
+
+
+def _first_decision_state(frames):
+    from wingman.live.engine import FrameDiff
+
+    st = _TaskState("g", 42, "Google Chrome", time.monotonic(), run=1, diff=FrameDiff(), title="Reaction - Google Chrome")
+    for shot in frames:
+        st.diff.update(shot)
+    assert st.last_action is None  # no action yet: not a timed phase
+    return st
+
+
+def test_the_first_decision_of_a_run_about_go_is_dropped_when_the_window_went_back_to_wait():
+    from test_engine import _reply
+
+    e, app, logs, records = engine(ColourBrain(), knobs=Knobs(max_age=0.3))
+    now = time.monotonic()
+    go = Shot(page(GREEN, 200, 120), 0, 0, 200, 120, now - 0.45, 0)
+    wait = Shot(page(RED, 200, 120), 0, 0, 200, 120, now - 0.1, 0)
+    st = _first_decision_state([go, wait])
+    e._handle(st, _reply(st, go, 0.45), lambda w: False, False)
+    assert app.log == [] and st.drops == {"changed": 1}  # the late press on red, reproduced in S1, is not made
+
+
+def test_a_frame_difference_only_cancels_a_first_decision_never_makes_or_ages_one():
+    from test_engine import _reply
+
+    e, app, logs, records = engine(ColourBrain(), knobs=Knobs(max_age=0.3))
+    now = time.monotonic()
+    go = Shot(page(GREEN, 200, 120), 0, 0, 200, 120, now - 2.0, 0)
+    st = _first_decision_state([go, Shot(page(GREEN, 200, 120), 0, 0, 200, 120, now - 0.1, 0)])
+    e._handle(st, _reply(st, go, 1.5), lambda w: False, False)  # slow, but the window still shows what it saw
+    assert app.log == [("key", None, "space")] and st.drops == {}
+    st = _first_decision_state([go, Shot(page(RED, 200, 120), 0, 0, 200, 120, now - 0.1, 0)])
+    wait = _reply(st, go, 0.1)
+    wait.action = Action("wait")
+    e._handle(st, wait, lambda w: False, False)
+    assert app.log == [("key", None, "space")]  # a changed window never turns a wait into a press
