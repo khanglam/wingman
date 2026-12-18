@@ -25,7 +25,7 @@ from wingman.live.screen_stream import ScreenStream
 from wingman.live.engine import Engine, attach_engine
 from wingman.memory import CapabilityStore, Memory
 from wingman.perception import MacObserver, MacWindows, host_app_pid
-from wingman.prefs import Prefs
+from wingman.prefs import Prefs, panel_mode
 from wingman.runner import ActionRunner
 from wingman.skills import SkillStore
 from wingman.world import WindowPixelSource
@@ -51,7 +51,7 @@ def run_panel_app(s: Settings, model: str | None, dry_run: bool, confirm_flag: s
     chosen = model or (prefs.live_model if prefs.live_model in s.models else None) or s.live_model
     profile = s.profile(chosen)
 
-    mode = "dry_run" if dry_run else prefs.mode
+    mode = panel_mode(s, prefs, dry_run)  # the config file's cursor use and Settings' together
     marker_on = s.marker if prefs.show_marker is None else prefs.show_marker
 
     NSApplication.sharedApplication().setActivationPolicy_(NSApplicationActivationPolicyAccessory)
@@ -206,7 +206,7 @@ def run_panel_app(s: Settings, model: str | None, dry_run: bool, confirm_flag: s
         log(f"⚙️  speak replies: {'on' if on else 'off'}")
 
     def apply_mode() -> None:
-        new = "dry_run" if dry_run else prefs.mode
+        new = panel_mode(s, prefs, dry_run)  # a "never" in the config file still holds
         runner.mode = new  # from the next action on, also mid-task
         panel.set_mode(new, locked=dry_run)
 
@@ -422,10 +422,14 @@ class SettingsActions:
             setattr(p, name, value)
             p.save(self.settings.home)
         elif name == "cursor":
-            p.cursor = value
+            p.cursor, p.unreadable = value, ""  # chosen now: what the file could not say is said
             p.save(self.settings.home)
             self.on_mode()
-            self.log(f"⚙️  use my cursor and keyboard: {'never' if value == 'never' else 'when nothing else works'}")
+            from wingman.config import cursor_source
+
+            where = cursor_source(self.settings.config_cursor or "fallback", p.cursor)
+            self.log(f"⚙️  use my cursor and keyboard: "
+                     + (f"never ({where})" if where else "when nothing else works"))
         elif name == "dry_run" and not self.dry_run_locked:
             p.dry_run = bool(value)
             p.save(self.settings.home)

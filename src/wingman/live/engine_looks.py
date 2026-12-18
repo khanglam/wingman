@@ -384,7 +384,8 @@ class LooksLoop:
                                  "tokens_est": tokens, "input_tokens": getattr(usage, "input_tokens", None),
                                  "output_tokens": getattr(usage, "output_tokens", None),
                                  "finish": getattr(usage, "finish", None), "nudged": bool(nudged),
-                                 "stable_changed": stable_changed}
+                                 "stable_changed": stable_changed,
+                                 "continued": bool(getattr(self.brain, "continued", False))}
 
     def _write_timing(self, t: dict) -> None:
         """The look's record, written once it is over (settle included) with its timing in "timing", and one ⏱

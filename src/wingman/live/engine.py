@@ -96,6 +96,10 @@ class Metered:
     def __getattr__(self, name):
         return getattr(self.inner, name)
 
+    def rewrapped(self, inner) -> "Metered":
+        """The same wrapper around another client (author.plain_text)."""
+        return Metered(inner, self._role, self._engine)
+
     @contextlib.contextmanager
     def as_role(self, role: str):
         """Calls started inside the block are reported under `role` ("read-back" for a demonstration's wording)."""
@@ -200,6 +204,8 @@ class Engine(Inputs, FramesLoop, LooksLoop, TaskSession):
         self.screen = screen
         self.observer = observer
         self.runner = runner
+        if runner.mode != "dry_run":  # cursor use, the same however the engine was started (panel, run, bench)
+            runner.mode = "background" if settings.cursor == "never" else "drive"
         self.control = control
         self._out = log
         self.log = self._log
@@ -300,6 +306,8 @@ class Engine(Inputs, FramesLoop, LooksLoop, TaskSession):
             runner.detail = self.detail  # how an action was done (method, lane) goes to agent.log, not the transcript
         if hasattr(runner, "stop"):
             runner.stop = self._human_check  # a human-verification check: the task ends and says why
+        if hasattr(getattr(runner, "executor", None), "stopped"):
+            runner.executor.stopped = self._interrupted  # a stop ends the wait for a page to show
         confirm = getattr(runner, "confirm", None)
         if callable(confirm):
             runner.confirm = self._confirm_with(confirm)

@@ -47,6 +47,20 @@ def _no_real_handshakes(monkeypatch):
     net.watch(None)
 
 
+BROWSER_METHODS = ("is_browser", "handlers", "permission", "send", "open", "shown")
+_REAL_BROWSERS: dict = {}
+
+
+@pytest.fixture
+def real_browser_code(monkeypatch):
+    """MacBrowsers' real methods back, for a test that fakes the AppKit, Foundation and Accessibility objects they
+    use (sys.modules), so their own code runs and still nothing reaches a browser."""
+    from wingman.browsers import MacBrowsers
+
+    for name, fn in _REAL_BROWSERS.items():
+        monkeypatch.setattr(MacBrowsers, name, fn)
+
+
 class _FakePower:
     """keepawake's IOKit for tests: an assertion is a number, nothing is asked of the system."""
 
@@ -93,6 +107,11 @@ def _no_real_system(monkeypatch):
     monkeypatch.setattr(runner, "_frame_url", lambda el: "")
     monkeypatch.setattr(perception, "_web_area_above", never("Accessibility (perception._web_area_above)"))
     monkeypatch.setattr(Quartz, "CGWindowListCopyWindowInfo", never("Quartz.CGWindowListCopyWindowInfo"))
+    from wingman.browsers import MacBrowsers
+
+    for name in BROWSER_METHODS:  # no test opens a page or reads a browser
+        _REAL_BROWSERS.setdefault(name, MacBrowsers.__dict__[name])
+        monkeypatch.setattr(MacBrowsers, name, never(f"the real browsers (MacBrowsers.{name})"))
     for module in (engine, engine_parts):
         monkeypatch.setattr(module, "_focused_title", never("Accessibility (the focused window's title)"))
         monkeypatch.setattr(module, "_focused_frame", never("Accessibility (the focused window's frame)"))

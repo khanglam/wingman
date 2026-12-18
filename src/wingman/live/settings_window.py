@@ -303,7 +303,12 @@ class SettingsWindow(NSObject):
         pr = a.prefs
         f.section("Behaviour")
         f.popup("Ask before", sm.CONFIRM_LABELS, a.confirm_mode, "confirm")
-        f.popup("Use my cursor and keyboard", sm.CURSOR_LABELS, pr.cursor, "cursor")
+        from wingman.prefs import cursor_shown
+
+        cursor, where = cursor_shown(a.settings, pr)  # the value in force, and a "never" from elsewhere
+        f.popup("Use my cursor and keyboard", sm.CURSOR_LABELS, cursor, "cursor")
+        if where:
+            f.note(where)
         f.note("Most actions are done without your cursor. Some (a click on a game or a canvas) need it; with "
                "“Never” those are refused and it says what it could not do. Move the mouse to take over.")
         f.checkbox("Dry run: show what it would do, do nothing", a.dry_run, "dry_run", enabled=not a.dry_run_locked)

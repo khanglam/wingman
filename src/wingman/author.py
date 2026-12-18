@@ -8,6 +8,7 @@ the exact reply format; every parser accepts the usual sloppiness (fences, <thin
 
 from __future__ import annotations
 
+import copy
 import inspect
 import json
 import re
@@ -432,6 +433,10 @@ class Interruptible:
     def __getattr__(self, name):  # profile, last_usage, ...: the client's
         return getattr(self.inner, name)
 
+    def rewrapped(self, inner) -> "Interruptible":
+        """The same wrapper around another client (plain_text)."""
+        return Interruptible(inner, self._begin, self.limits)
+
     def complete(self, system: str, text: str, image_jpeg: bytes | None = None, *, stable: str = "",
                  temperature: float | None = None) -> str:
         stopped = self._begin()
@@ -481,6 +486,22 @@ def _takes_temperature(complete) -> bool:
     except (TypeError, ValueError):
         return False
     return any(p.name == "temperature" or p.kind is p.VAR_KEYWORD for p in params)
+
+
+def plain_text(client):
+    """The same model asked for plain text. A profile in JSON mode (Ollama's "format": "json") makes the model write
+    an object whatever the prompt asks, so a call whose prompt asks for prose gets this: a copy of the client with
+    JSON mode off, inside the same wrappers (a stop, the call record). The client itself is not changed (other
+    calls on it still want JSON)."""
+    profile = getattr(client, "profile", None)
+    if client is None or not getattr(profile, "json_mode", False):
+        return client
+    rewrap = getattr(client, "rewrapped", None)
+    if callable(rewrap):  # a wrapper (Interruptible, the engine's Metered): the same one around a plain-text client
+        return rewrap(plain_text(client.inner))
+    twin = copy.copy(client)
+    twin.profile = replace(profile, json_mode=False)
+    return twin
 
 
 def complete(client, system: str, text: str, temperature: float | None = None) -> str:
@@ -561,7 +582,7 @@ def rethink(client, request: str, screen_text: str, history: list[str], check: s
         parts.append(f"WHY ITS PROGRAMS FAILED: {failures}")
     parts.append("WHAT IT TRIED (oldest first):\n" + ("\n".join(history[-20:]) or "(nothing yet)"))
     parts.append(screen_block(app, screen_text))
-    reply = client.complete(RETHINK_SYSTEM, "\n\n".join(parts))
+    reply = plain_text(client).complete(RETHINK_SYSTEM, "\n\n".join(parts))  # its prompt asks for plain text
     text = re.sub(r"<think>.*?</think>", "", reply, flags=re.DOTALL)
     text = re.sub(r"```\w*|```", "", text)
     if text.strip().startswith(("{", "[")):  # asked for plain text, got JSON: its advice, or its longest sentence
