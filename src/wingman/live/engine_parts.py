@@ -217,11 +217,23 @@ def _window_name(title: str | None) -> str:
     return (title or "").rsplit(" - ", 1)[0].strip()
 
 
-def _page_words(title: str | None) -> tuple[str, ...]:
-    """The words of a window's title that name its page: letters only, so a counter, a number or a mark that changes
-    ("(3) Inbox", "Score 12", "● notes") is not a different page, and another tab ("New Tab", another page's title)
-    is."""
-    return tuple(re.findall(r"[^\W\d_]{2,}", _window_name(title).lower()))
+COUNTER = re.compile(r"[(\[]\s*\d[\d,.]*\+?\s*[)\]]")  # "(3)", "[12]", "(1,234)", "(99+)": an unread count
+
+
+def _page_key(title: str | None, app: str = "") -> str | None:
+    """What identifies a window's page in its title, for keys: the whole title, less the app's own name at its end
+    (" - Google Chrome") and counter-like digit runs in parentheses or brackets ("(3) Inbox" is "Inbox"), whitespace
+    collapsed. Anything else that differs, in any script, is another page ("Game 1" and "Game 2", "Untitled-1" and
+    "Untitled-2", two inboxes): a false pause is the safe direction. None when the title cannot be read or is
+    empty: then no key."""
+    if not title:
+        return None
+    name = title.strip()
+    for dash in (" - ", " — ", " – "):
+        if app and name.endswith(dash + app):
+            name = name[: -len(dash + app)]
+            break
+    return " ".join(COUNTER.sub(" ", name).split()) or None
 
 
 def _focused_title(pid: int) -> str | None:

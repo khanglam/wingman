@@ -388,16 +388,25 @@ def test_a_new_tab_in_the_watched_window_gets_no_key():
     assert "another page" in e._not_key_window(st, 42) and st.window_moved
 
 
-def test_a_harmless_retitle_of_the_same_page_still_gets_the_key():
+def test_an_unread_counter_in_the_title_is_the_same_page_and_nothing_else_is():
     e, app, logs, records = engine(ColourBrain())
     e.focused_window_id = lambda pid: 10
     st = _key_state(e, 10)
-    for title in ("Reaction - Google Chrome", "(1) Reaction - Google Chrome", "Reaction 2 - Google Chrome",
-                  "● Reaction! - Google Chrome"):
+    for title in ("Reaction - Google Chrome", "(1) Reaction - Google Chrome", "Reaction  [12] - Google Chrome",
+                  "Reaction (99+) - Google Chrome", "Reaction", "  Reaction (1,234) "):
         e.key_window = lambda pid, title=title: title
-        assert e._not_key_window(st, 42) == "" and not st.window_moved
-    e.key_window = lambda pid: None  # the title cannot be read: which tab is shown cannot be told
-    assert "cannot tell which page" in e._not_key_window(st, 42) and not st.window_moved
+        assert e._not_key_window(st, 42) == "" and not st.window_moved, title
+    for pinned, other in (("Game 1", "Game 2"), ("Untitled-1", "Untitled-2"), ("Report - Q1", "Report - Q2"),
+                          ("Inbox - me@a", "Inbox - me@b"), ("2048", "4096"), ("खेल एक", "खेल दो"),
+                          ("Reaction", "Reaction 2"), ("Reaction", "● Reaction"), ("Score 12", "Score 13")):
+        st = _key_state(e, 10)
+        st.key_title = f"{pinned} - Google Chrome"
+        e.key_window = lambda pid, other=other: f"{other} - Google Chrome"
+        assert "another page" in e._not_key_window(st, 42) and st.window_moved, (pinned, other)
+    for unreadable in (None, ""):  # which page is shown cannot be told: no key, and the run pauses
+        st = _key_state(e, 10)
+        e.key_window = lambda pid, t=unreadable: t
+        assert "cannot read which page" in e._not_key_window(st, 42) and st.window_moved
 
 
 def test_matching_by_title_alone_is_said_once():
