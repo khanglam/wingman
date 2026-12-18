@@ -13,7 +13,8 @@ is never rewritten and loses no comments; `apply` merges the entries into Settin
 
 `available(kind)` lists what a provider offers from its own API, with the saved key: the local Ollama's /api/tags
 (pulled models, and the "-cloud" tags it only relays to ollama.com), ollama.com's /api/tags, Anthropic's, OpenAI's and
-OpenRouter's /models. Where the provider says whether a model reads images (Ollama's capabilities, OpenRouter's input
+OpenRouter's /models. Cloud lists are read only when he asks (List models), never when a window opens.
+`offered(prefs)` leaves out prefs.hidden_providers (also left out of the Advisor menu and doctor's checks). Where the provider says whether a model reads images (Ollama's capabilities, OpenRouter's input
 modalities, every Claude model) that is used; OpenAI's list does not say, so the person adding it does.
 """
 
@@ -58,6 +59,12 @@ KINDS: dict[str, Kind] = {k.id: k for k in (
 )}
 
 
+def offered(prefs) -> list[Kind]:
+    """The providers the Add model sheet offers: all but prefs.hidden_providers."""
+    hidden = set(getattr(prefs, "hidden_providers", []) or [])
+    return [k for k in KINDS.values() if k.id not in hidden]
+
+
 @dataclass
 class Available:
     """One model a provider offers."""
@@ -97,11 +104,13 @@ def _show(url: str, model: str) -> dict:
 
 
 def available(kind: str, base_url: str = "", get: Callable | None = None,
-              key: Callable[[str], str | None] | None = None, show: Callable | None = None) \
-        -> tuple[list[Available], str]:
+              key: Callable[[str], str | None] | None = None, show: Callable | None = None,
+              cloud_lookups: bool = False) -> tuple[list[Available], str]:
     """(the models `kind` offers, "") or ([], why not in plain words). Read-only: lists, never calls a model.
-    A cloud tag in the local Ollama stays listed after ollama.com retires its model, so each one is looked up with
-    /api/show (free, no tokens), which answers a retired model with an error saying so.
+    Every kind but "ollama" contacts the provider: only on his action (the sheet's List models button).
+    A cloud tag in the local Ollama stays listed after ollama.com retires its model; with `cloud_lookups` (his action)
+    each one is looked up with /api/show (free, no tokens), which the local Ollama relays to ollama.com and which
+    answers a retired model with an error saying so. Without it the local list contacts nothing beyond this Mac.
     `get(url, headers, timeout) -> dict`, `show(url, model) -> dict` and `key(provider)` are seams for tests."""
     from wingman import secrets
     from wingman.net import tls_problem
@@ -131,7 +140,7 @@ def available(kind: str, base_url: str = "", get: Callable | None = None,
         host = url.split("/")[2]
         return [], secrets.redact(tls_problem(e, host) or f"Could not list the models at {host}: {e}")[:300]
     found = _parse(kind, data if isinstance(data, dict) else {})
-    for m in (m for m in found if m.cloud):
+    for m in (m for m in found if m.cloud and cloud_lookups):
         try:
             error = str((show or _show)(f"{base}/api/show", m.id).get("error") or "")
         except Exception:  # noqa: BLE001 - not known to be retired

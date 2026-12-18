@@ -298,12 +298,16 @@ def advisor_options(s: Settings, prefs, current: str = "", defaults: dict[str, s
     there, so an older "provider:model" still shows."""
     defaults = advisor_defaults() if defaults is None else defaults
     hidden = set(prefs.hidden_models)
+    gone = set(getattr(prefs, "hidden_providers", []) or [])  # hidden providers: neither their models nor presets
     out = [ModelOption("", "None")]
     for name, p in sorted(s.models.items(), key=lambda kv: kv[0].lower()):
-        if name == current or (name not in hidden and not p.local and p.vision):
+        if name == current or (name not in hidden and not p.local and p.vision
+                               and (p.key_provider or p.provider) not in gone):
             out.append(ModelOption(name, option_label(name, p, []), p.key_provider or "", p))
     listed = {(o.profile.key_provider, o.profile.model) for o in out[1:]}
     for p in secrets.PROVIDERS.values():
+        if p.id in gone:
+            continue
         model = defaults.get(p.id, "")
         if (p.id, model) in listed:
             continue

@@ -1,6 +1,9 @@
 """Settings ▸ Models ▸ Add model… (and Edit…): a sheet on the Settings window.
 
-Provider, then the model: picked from what that provider lists (read in the background with the saved key) or typed.
+Provider, then the model: picked from what that provider lists or typed. A cloud provider's list is read (in the
+background, with the saved key) only when he presses List models: opening the sheet or picking a provider contacts
+nobody. The local Ollama's pulled models are read from this Mac; its cloud tags are looked up at ollama.com (retired
+or not) only on List models too. Providers in prefs.hidden_providers are not offered.
 Picking one fills in its name, whether it sees images (as the provider says) and thinking; each stays editable. For
 Ollama on this Mac a tag that is not pulled yet can be pulled from here (Pull: checked against the registry, then
 the disk space, then streamed with a progress bar; Stop ends it). What it decides comes from settings_model /
@@ -23,7 +26,7 @@ from wingman.config import ModelProfile
 from wingman.live.drawing import Flipped
 from wingman.live.settings_window import Form, text
 
-W, H = 600, 470
+W, H = 600, 500
 LABEL_W, X0 = 150, 20
 CTRL_X = X0 + LABEL_W + 10
 CTRL_W = W - CTRL_X - 30
@@ -48,7 +51,9 @@ class AddModelSheet(NSObject):
         profile = actions.settings.models.get(name) if name else None
         self.overriding = profile is not None and name not in actions.prefs.models  # a built-in or config model
         spec = model_list.editable(profile) if self.overriding else actions.prefs.models.get(name, {}) if name else {}
-        self.kind = model_list.kind_of(profile) if profile is not None else "ollama-cloud"
+        offered = [k.id for k in model_list.offered(actions.prefs)]
+        self.kind = model_list.kind_of(profile) if profile is not None else \
+            ("ollama-cloud" if "ollama-cloud" in offered else offered[0] if offered else "ollama")
         self.provider_label = profile.provider if profile is not None else ""
         self.window = NSPanel.alloc().initWithContentRect_styleMask_backing_defer_(
             NSMakeRect(0, 0, W, H), 1, NSBackingStoreBuffered, False)
@@ -66,9 +71,10 @@ class AddModelSheet(NSObject):
         f = Form(view, self)
         f.add(text("Edit model" if self.editing else "Add a model", 15, bold=True), X0, W - 2 * X0, 20)
         f.y += 30
-        self.kind_options = [(k.id, k.label) for k in model_list.KINDS.values()]
-        if self.kind not in model_list.KINDS:  # a provider the sheet does not add (a local server)
-            self.kind_options.insert(0, (self.kind, self.provider_label))
+        self.kind_options = [(k.id, k.label) for k in model_list.offered(self.actions.prefs)]
+        if self.kind not in [k for k, _ in self.kind_options]:  # a local server, or a hidden provider being edited
+            label = model_list.KINDS[self.kind].label if self.kind in model_list.KINDS else self.provider_label
+            self.kind_options.insert(0, (self.kind, label))
         self.kind_menu = self._popup(f, "Provider", self.kind_options, self.kind, "kindPicked:")
         self.kind_menu.setEnabled_(not self.editing)
         self._label(f, "Model")
@@ -86,6 +92,8 @@ class AddModelSheet(NSObject):
         self.bar.setHidden_(True)
         view.addSubview_(self.bar)
         f.y += 16
+        self.list_button = f.button("List models", "list", "listModels:", CTRL_X + CTRL_W - 110, 110)
+        f.y += 32
         self.list_note = self._note(f, "")
         self._label(f, "Name")
         self.name_field = NSTextField.alloc().initWithFrame_(NSMakeRect(0, 0, CTRL_W, 24))
@@ -180,18 +188,26 @@ class AddModelSheet(NSObject):
     # ------------------------------------------------------------------ the provider's list (background)
 
     @objc.python_method
-    def _list(self, kind: str):
+    def _list(self, kind: str, asked: bool = False):
+        """Show `kind`'s list. Read now only for the local Ollama's pulled models (this Mac), or when he asked
+        (`asked`: List models), which is the only time a provider is contacted."""
         if kind not in model_list.KINDS:
             return
-        if kind in self.found or kind in self.problem:
+        if not asked and (kind in self.found or kind in self.problem):
             self._show_list()
             return
-        self.list_note.setStringValue_(f"Reading {model_list.KINDS[kind].label.split(' (')[0]}'s model list…")
+        name = model_list.KINDS[kind].label.split(" (")[0]
+        if not asked and kind != "ollama":
+            self.model_box.removeAllItems()
+            self.list_note.setStringValue_(f"Type a model id, or press List models to read {name}'s list (that "
+                                           "contacts it, with your key).")
+            return
+        self.list_note.setStringValue_(f"Reading {name}'s model list…")
         base = next((p.base_url for p in self.actions.settings.models.values()
                      if p.provider == "ollama" and "localhost" in p.base_url), "") if kind == "ollama" else ""
 
         def work():
-            found, problem = model_list.available(kind, base)
+            found, problem = model_list.available(kind, base, cloud_lookups=asked)
             AppHelper.callAfter(self._listed, kind, found, problem)
 
         threading.Thread(target=work, name="wingman-model-list", daemon=True).start()
@@ -320,6 +336,11 @@ class AddModelSheet(NSObject):
         self._list(self.kind)
 
     # ------------------------------------------------------------------ closing
+
+    def listModels_(self, sender):
+        self.found.pop(self.kind, None)
+        self.problem.pop(self.kind, None)
+        self._list(self.kind, asked=True)
 
     def cancel_(self, sender):
         if self.pulling is not None:
