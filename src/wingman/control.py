@@ -257,7 +257,8 @@ class Control:
                 loc = Quartz.CGEventGetLocation(event)
                 moved = etype in (Quartz.kCGEventMouseMoved, Quartz.kCGEventRightMouseDragged,
                                   Quartz.kCGEventOtherMouseDragged)
-                delta = (field(event, Quartz.kCGMouseEventDeltaX), field(event, Quartz.kCGMouseEventDeltaY)) \
+                exact = Quartz.CGEventGetDoubleValueField  # a trackpad's sub-point moves are not rounded to 0
+                delta = (exact(event, Quartz.kCGMouseEventDeltaX), exact(event, Quartz.kCGMouseEventDeltaY)) \
                     if moved else None
                 self.on_pointer(moved, (loc.x, loc.y), tagged, delta)
                 right = etype == Quartz.kCGEventRightMouseDown
