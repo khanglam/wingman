@@ -310,6 +310,8 @@ class ActionRunner:
             return None
         verified = getattr(outcome, "verified", None)
         if verified is True:
+            if outcome is not None:
+                self._strikes.pop((outcome.bundle, "type", outcome.method), None)
             return None  # the executor read the field back and it holds the text
         field = None
         if self._observe is not None:
@@ -323,8 +325,13 @@ class ActionRunner:
             if field is None or " ".join(action.text.split()).lower() in " ".join(field.value.split()).lower():
                 return None  # nothing to compare (e.g. a new page), or it is there
         if outcome is not None and outcome.method and (bundle := outcome.bundle):
+            # One mismatch is not saved as "broken in this app": a field can differ for its own reasons (a suggestion
+            # it added, a page that reformats it). Saved after NO_EFFECT_STRIKES in a row, as for "no effect".
+            key = (bundle, "type", outcome.method)
+            self._strikes[key] = self._strikes.get(key, 0) + 1
             driver = getattr(self.executor, "driver", None)
-            if driver is not None:
+            if driver is not None and self._strikes[key] >= NO_EFFECT_STRIKES:
+                del self._strikes[key]
                 cap = driver.mark_failed(bundle, "type", outcome.method)
                 if self.capabilities is not None:
                     self.capabilities.merge([cap], {bundle: obs.app})

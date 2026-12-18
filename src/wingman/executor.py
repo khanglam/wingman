@@ -458,6 +458,10 @@ class MacExecutor:
         self._key_pid: int | None = None  # raw key()/type_text(): send keystrokes to this process directly
         self._key_targets: dict[int, Target] = {}
 
+    def set_foreground_hooks(self, enter, exit) -> None:
+        """enter() / exit() around every action that uses the real cursor or keyboard (lanes.Driver)."""
+        self.driver.set_foreground_hooks(enter, exit)
+
     def execute(self, action: Action, point: tuple[float, float] | None, pid: int | None = None, ref=None) -> Outcome:
         """Run `action`. Returns the Outcome (method and lane used); raises if no method could do it."""
         k = action.kind

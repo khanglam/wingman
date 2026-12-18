@@ -24,6 +24,7 @@ class FakeBackend:
         self.values = {}
         self.ignore_value_set = False  # an app that accepts AXValue but does not apply it
         self.stale_reads = False  # Chrome with a covered window: Accessibility keeps showing the old value
+        self.posted_keys_ignored = False  # keys posted to the pid do nothing to the field (only real keys reach it)
         self._selected_all = False
         # A tiny scrolling model: keys/arrows/wheel move `scroll_pos` unless the view is at its end; keys posted to
         # the pid do nothing while the window is covered (Chrome defers them).
@@ -71,6 +72,8 @@ class FakeBackend:
 
     def type_chars(self, pid, text):
         self.calls.append(("type", pid, text, self.in_foreground))
+        if pid is not None and self.posted_keys_ignored:
+            return
         ref = self.target.ref
         self.values[ref] = text if self._selected_all else (self.value(ref) or "") + text
         self._selected_all = False
@@ -80,6 +83,8 @@ class FakeBackend:
         moves = {KEYCODES["pagedown"]: -10, KEYCODES["pageup"]: 10, KEYCODES["down"]: -1, KEYCODES["up"]: 1}
         if down and code in moves and not self.at_end and not (pid is not None and self.window_covered):
             self.scroll_pos += moves[code]
+        if pid is not None and self.posted_keys_ignored:
+            return
         if down and flags & 0x100000 and code in (KEYCODES["down"], KEYCODES["a"]):
             self._selected_all = True
         elif down and code == KEYCODES["delete"] and self._selected_all:
@@ -290,6 +295,7 @@ def _select_by_typing(fb):
 def _foreground_typing(fb):
     d = Driver(fb)
     d.avoid[("com.example", "type")] = {"ax_value", "select_all_keys"}  # learned: only the real keyboard works here
+    fb.ignore_value_set = fb.posted_keys_ignored = True  # and indeed they do nothing (tried again, last)
     return d.run("type", fb.inspect(7, "field", None), text="world")
 
 
@@ -620,7 +626,7 @@ def test_ignored_value_set_falls_back_to_select_all_and_keys():
 
 def test_foreground_select_all_is_the_last_resort_and_uses_cmd_a():
     fb = FakeBackend(field(value="prefilled"))
-    fb.ignore_value_set = True
+    fb.ignore_value_set = fb.posted_keys_ignored = True
     seen = []
     d = Driver(fb, on_foreground=lambda k, m: seen.append(m))
     d.avoid[("com.example", "type")] = {"select_all_keys"}

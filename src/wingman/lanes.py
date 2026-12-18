@@ -37,6 +37,7 @@ from __future__ import annotations
 
 import threading
 import time
+from contextlib import contextmanager
 from dataclasses import asdict, dataclass, field
 from typing import Callable, Protocol
 
@@ -320,6 +321,26 @@ class Driver:
         self.avoid: dict[tuple[str, str], set[str]] = {}  # (bundle, kind) -> methods known not to work there
         self._last_typeahead: dict[int | None, float] = {}
         self.background_only = False  # Background mode: the foreground lane is off (ActionRunner.mode sets it)
+        # Called around every use of the real cursor or keyboard (set_foreground_hooks): enter just before, exit
+        # right after, also when the action raises.
+        self.on_enter_foreground: Callable[[], None] | None = None
+        self.on_exit_foreground: Callable[[], None] | None = None
+
+    def set_foreground_hooks(self, enter: Callable[[], None] | None, exit: Callable[[], None] | None) -> None:
+        """Callbacks around each foreground action (e.g. the panel letting clicks pass through while the real cursor
+        is used). exit runs after the target app and your pointer are put back, whatever happened."""
+        self.on_enter_foreground, self.on_exit_foreground = enter, exit
+
+    @contextmanager
+    def _foreground(self, t: Target):
+        if self.on_enter_foreground is not None:
+            self.on_enter_foreground()
+        try:
+            with self.b.foreground(t):
+                yield
+        finally:
+            if self.on_exit_foreground is not None:
+                self.on_exit_foreground()
 
     # --- per-app capability memory (the store lives elsewhere) ---
 
@@ -371,7 +392,7 @@ class Driver:
                 if lane == FOREGROUND:
                     self.on_foreground(kind, m)
                     activated = not t.frontmost
-                    with self.b.foreground(t):
+                    with self._foreground(t):
                         ok = self._do(m, kind, t, text, code, mods, dy, button, count)
                 else:
                     ok = self._do(m, kind, t, text, code, mods, dy, button, count)
@@ -402,12 +423,17 @@ class Driver:
             return self.run("type", t, text=text, append=True)
         body, enter = (text[:-1], True) if text.endswith("\n") else (text, False)
         known = self._learned.get((t.bundle, "type"))
-        methods = [m for m in REPLACE_METHODS if m not in self.avoid.get((t.bundle, "type"), set())]
+        methods = list(REPLACE_METHODS)
         if t.pid is None:
             methods = [m for m in methods if m != "select_all_keys"]
         if known is not None and known.method in methods and lane_of(known.method) == BACKGROUND:
             methods.remove(known.method)
             methods.insert(0, known.method)
+        # A method once seen not to work in this app is tried after the others, never dropped: each one is checked by
+        # reading the field back, and with all of them dropped typing had nothing left ("no method applies").
+        # Background methods, avoided or not, still come before your keyboard.
+        avoid = self.avoid.get((t.bundle, "type"), set())
+        methods = sorted(methods, key=lambda m: (lane_of(m) == FOREGROUND, m in avoid))
         withheld = [m for m in methods if lane_of(m) == FOREGROUND] if self.background_only else []
         methods = [m for m in methods if m not in withheld]
         tried: list[str] = []
@@ -421,17 +447,16 @@ class Driver:
                             tried.append(f"{m}: the field cannot be focused")  # don't take the screen for nothing
                             continue
                         self.on_foreground("type", m)
-                        with self.b.foreground(t):
-                            ok = self._replace(m, t, body, enter)
+                        with self._foreground(t):
+                            ok, verified = self._replace_checked(m, t, body, enter)
                 else:
-                    ok = self._replace(m, t, body, enter)
+                    ok, verified = self._replace_checked(m, t, body, enter)
             except Exception as e:  # noqa: BLE001 - try the next method
                 tried.append(f"{m}: {e}")
                 continue
             if not ok:
                 tried.append(f"{m}: not possible here")
                 continue
-            verified = self._verify(t, body)
             done = Outcome(True, "type", m, lane, lane == FOREGROUND and not t.frontmost, "; ".join(tried), t.bundle,
                            verified)
             if verified is False:
@@ -447,22 +472,38 @@ class Driver:
             return self._needs_cursor("type", t, withheld[0], tried)
         return Outcome(False, "type", detail="; ".join(tried) or "no method applies", bundle=t.bundle)
 
-    def _replace(self, m: str, t: Target, body: str, enter: bool) -> bool:
+    def _replace_checked(self, m: str, t: Target, body: str, enter: bool) -> tuple[bool, bool | None]:
+        """Set the content with `m`, read it back, and only then press Return: Return first would navigate to whatever
+        the field shows (Chrome's address field adds its own suggestion after the typed text) and the read-back would
+        then see the page's address instead of what was typed."""
+        if not self._replace(m, t, body):
+            return False, None
+        verified = self._verify(t, body, m)
+        if enter and verified is not False:
+            self._key(m, t, "return")
+        return True, verified
+
+    def _key(self, m: str, t: Target, name: str) -> None:
+        """One key for the field `m` just filled: to the app's process through key_target (background methods), or
+        through the real keyboard inside the foreground lane."""
+        from wingman.executor import KEYCODES
+
+        code = KEYCODES[name]
+        if lane_of(m) == FOREGROUND or t.pid is None:
+            self.b.key_event(None, code, True, 0)
+            self.b.key_event(None, code, False, 0)
+            return
+        with self.b.key_target(t):
+            self.b.key_event(t.pid, code, True, 0)
+            self.b.key_event(t.pid, code, False, 0)
+
+    def _replace(self, m: str, t: Target, body: str) -> bool:
         from wingman.executor import KEYCODES, MODIFIER_FLAGS
 
         b = self.b
         pid = t.pid if m == "select_all_keys" else None
         if m == "ax_value":
-            if not b.set_attr(t.ref, "AXValue", body):
-                return False
-            if enter and t.pid is not None:
-                with b.key_target(t):
-                    b.key_event(t.pid, KEYCODES["return"], True, 0)
-                    b.key_event(t.pid, KEYCODES["return"], False, 0)
-            elif enter:
-                b.key_event(None, KEYCODES["return"], True, 0)
-                b.key_event(None, KEYCODES["return"], False, 0)
-            return True
+            return b.set_attr(t.ref, "AXValue", body)
         with b.key_target(t) as focused:
             if not focused:
                 return False  # the keys would land in whatever else has focus, even in the foreground
@@ -482,19 +523,25 @@ class Driver:
             else:
                 b.key_event(pid, KEYCODES["delete"], True, 0)
                 b.key_event(pid, KEYCODES["delete"], False, 0)
-            if enter:
-                b.key_event(pid, KEYCODES["return"], True, 0)
-                b.key_event(pid, KEYCODES["return"], False, 0)
         return True
 
-    def _verify(self, t: Target, body: str) -> bool | None:
+    def _verify(self, t: Target, body: str, m: str = "") -> bool | None:
         """Read the field back. In a web page a mismatch is 'unknown': Chrome stops updating Accessibility values
-        of a covered window although the page has the new value (docs/experiments.md)."""
+        of a covered window although the page has the new value (docs/experiments.md). The typed text followed by more
+        is an inline suggestion (Chrome's address field completes "humanbenchmark.com/reaction" to ".../reaction/test",
+        the added part selected): Delete removes it, once, and the field is read again. Not a failure of the method."""
         deadline = time.monotonic() + VERIFY_S
+        dropped = False
         while True:
             value = self.b.value(t.ref)
             if value == body:
                 return True
+            if (body and not dropped and value is not None and len(value) > len(body)
+                    and value.lower().startswith(body.lower())):
+                dropped = True
+                self._key(m or "ax_value", t, "delete")
+                deadline = time.monotonic() + VERIFY_S
+                continue
             if time.monotonic() >= deadline:
                 return None if t.web or value is None else False
             time.sleep(0.02)
@@ -538,7 +585,7 @@ class Driver:
             try:
                 if lane == FOREGROUND:
                     self.on_foreground("scroll", m)
-                    with self.b.foreground(t):
+                    with self._foreground(t):
                         # watch from here: a window that was covered reports stale positions until it is in front
                         fg_probe = self.b.scroll_probe(t)
                         fg_before = fg_probe()
