@@ -109,7 +109,10 @@ answered as a new turn. The text picks up mid-object (` "screen shows ...", "com
 prompt grows by 4 tokens. Results:
 - Check line first: 60 of 60.
 - Usable: 60 of 60, with no bad lines and no off-page labels, against 50 of 60 usable and 12 bad lines for base.
-- Picks the cheapest nonstop in 53 of 60 picking replies (88%), against base's 34 of 38 (89%): no worse.
+- Picks the cheapest nonstop in 53 of 60 picking replies (88%), against base's 34 of 38 (89%): no worse. An
+  independent review of the scorer found that the table's pick column also counts clicks the session would never
+  run, because they come after a refused action. Counted the session's way, base is 29 of 33 (88%), and prefill and
+  w_line1 stay at 53 of 60.
 - The rambles and "say" claims are gone. 58 of 60 replies are a check line and one action, against base, where 10 of 60 replies ran to 3 to 8
   actions and 4 ended in a "say".
 
@@ -227,6 +230,13 @@ no OpenAI calls.
   - It still misses the check line 2 or 3 times in 20.
 
 ## Unverified / limits
+
+- The scorer (`common2.score`) is stricter than the session in one way: lines that parse to nothing count as bad,
+  where the session skips them. It is more lenient in two: it matches labels by substring, and it lists actions
+  past a stop point, such as a refused action, a second check or a look. The independent review found these
+  affect only base and the w_end_* rows (about 10 usable flags and 7 picks), not prefill or w_line1. Its `acts`
+  and `agree` fields count non-action lines too; neither is used for a conclusion.
+- The local calls send `think: false`; the live client sends no `think` field for this profile.
 
 - The registry sizes are not checked against a download. The tag was not pulled (the 412 stops it), so the 36.08 GB
   and "56.4B" are the registry's numbers.
