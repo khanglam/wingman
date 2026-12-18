@@ -136,8 +136,6 @@ class Inputs:
             # where it works is settled before anything of a window that was there before the task is read
             place = self._settle_start(text) if self.desktop is not None and self.pin_target is None else None
             self._announce_target()
-            if self.pin_target is not None:
-                self.pin_task_window(None)  # the announced window may be another process's
             self.events(ev.TaskStart(request=text, app=self._app_name(), window=self.target_title))
             self._announce_model("--brain fast" if self.picked is self.reactive else "default")
             if place is not None:  # its own place: launched, a new window or tab, or it says why not and waits

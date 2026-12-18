@@ -377,6 +377,7 @@ class WorkingWindowParts:
             ww.his_tabs = [] if opened else None  # None: his tabs are the ones at its first read
             ww.task_tab, ww.his_tab_in_front = None, False
         self.record_event({"event": "working_window", "why": why, "pid": pid, "number": number, "title": ww.title})
+        self._sync_task_window()
         return True
 
     def _is_his_window(self, pid: int, number: int) -> bool:
@@ -390,6 +391,22 @@ class WorkingWindowParts:
         if ww.pid != pid or ww.number is not None:
             ww.his_tabs = ww.task_tab = None
         ww.pid, ww.number, ww.title, ww.withheld = pid, None, "", True
+        self._sync_task_window()
+
+    def _sync_task_window(self) -> None:
+        """The input driver's task window (lanes.Driver.set_task_window: where every real click, key and wheel step
+        must go) is always the working window's number: set whenever it is pinned or moves to a window of the task's
+        (a dialog, a new window) and back; withheld while no window is settled (no real input at all); cleared when
+        the task ends. Without a desktop there are no window numbers: not known (the driver's rules for that)."""
+        ww = self.working
+        number, withheld = None, False
+        if self.task_active and self.desktop is not None:
+            # another app than the one whose window is pinned has no window settled either
+            withheld = ww.withheld or ww.pid != self.target_pid or ww.number is None
+            number = None if withheld else ww.number
+        driver = getattr(getattr(self.runner, "executor", None), "driver", None)
+        if driver is not None and hasattr(driver, "set_task_window"):
+            driver.set_task_window(number, withheld=withheld)
 
     def _task_requests(self) -> list[str]:
         """What he asked in this task (the request, then corrections), not earlier tasks of the session."""
@@ -489,6 +506,21 @@ class WorkingWindowParts:
         if ww.number is not None and read.window is not None and read.window != ww.number:
             return
         ww.his_tabs = [(i, e.ref) for i, e in enumerate(tabs_of(read)) if e.value != "1"]
+
+    def _his_tab_selected(self, pid: int, number: int) -> bool:
+        """One of his tabs (R5: by identity, unless his request names it) is the selected tab of window `number`
+        now, read from the tab strip; a strip that cannot be read while he has tabs there counts as his (R6)."""
+        ww = self.working
+        if self.desktop is None or not ww.his_tabs or pid != ww.pid or number != ww.number:
+            return False
+        try:
+            tabs = self.desktop.tabs(pid, number)
+        except Exception:  # noqa: BLE001 - cannot tell: his
+            tabs = None
+        front = next(((i, t) for i, t in enumerate(tabs or []) if t.selected), None)
+        if front is None:
+            return True
+        return ww.is_his_tab(front[0], front[1].ref) and not named(front[1].title, self._names_said())
 
     def _back_to_task_tab(self) -> bool:
         """One of his tabs is in front of the working window (he switched to it): said once, nothing of it read, and

@@ -1286,24 +1286,78 @@ def test_with_the_task_window_unknown_two_of_the_apps_windows_at_the_point_refus
     assert why == "" and "not checked" in unchecked  # only window 10 is there: the click goes, and that is said
 
 
-def test_the_engine_pins_the_task_window_on_the_driver_for_every_path_and_lets_go_at_the_end():
-    from test_lanes import button
+class _Desk:
+    """working_window.MacDesktop for the task window's tests: app 7's windows by number, one focused."""
 
-    from wingman.perception import Element
+    def __init__(self, numbers, focus):
+        from wingman.live.working_window import WindowInfo
+
+        self.info = lambda n: WindowInfo(n, f"W{n}", (0, 0, 800, 600), True)
+        self.numbers, self.focus = list(numbers), focus
+
+    def windows(self, pid):
+        return [self.info(n) for n in self.numbers] if pid == 7 else []
+
+    def focused(self, pid):
+        return self.focus
+
+
+def _task_window_engine(numbers=(10, 20), focus=20):
+    """An engine with a desktop: app 7 with windows `numbers`, `focus` focused (his document when it is 20)."""
+    from test_lanes import button
 
     e, st, frame, fb, logs, records = cursor_engine()
     fb.target = button(role="AXGroup", actions=(), size=(800, 600))
-    e.focused_window_id = lambda pid: 10  # the target app's focused window, when the target is announced
+    e.desktop = _Desk(numbers, focus)
+    e.focused_window_id = lambda pid: e.desktop.focus
     e.target_pid, e.task_active = 7, True
+    return e, fb, logs
+
+
+def test_the_engine_pins_the_task_window_on_the_driver_for_every_path_and_lets_go_at_the_end():
+    from wingman.perception import Element
+
+    e, fb, logs = _task_window_engine()
+    e._resolved_number = 10  # the working window settled for the task (place.py), while his window 20 is focused
     e._announce_target()
     driver = e.runner.executor.driver
-    assert e.task_window == 10 and driver.task_window == 10
+    assert e.working.number == 10 and driver.task_window == 10 and not driver.window_withheld
     obs = Read("Game", [Element(1, "AXGroup", "board", "", 0, 0, 800, 600, ref="btn")], pid=7)
     assert e.runner.run(Action("click_at", x=50, y=50), obs).startswith("ok")  # a skill's click_at
     assert e.runner.run(Action("click", element=1), obs).startswith("ok")  # the text brain's click
-    assert {c[2] for c in fb.calls if c[0] == "landing"} == {10}  # checked against the task's window, both
+    assert {c[2] for c in fb.calls if c[0] == "landing"} == {10}  # checked against the working window, both
     e._end_task("✅ done")
-    assert driver.task_window is None
+    assert driver.task_window is None and not driver.window_withheld
+
+
+def test_the_task_window_follows_the_working_window_into_a_window_the_task_opened_and_back():
+    e, fb, logs = _task_window_engine(numbers=(10, 20), focus=20)
+    e._resolved_number = 10
+    e._announce_target()
+    driver = e.runner.executor.driver
+    e.desktop.numbers.append(11)  # a Save dialog of the task's, in front
+    e.working.mine.add(11)
+    e.working.came_from.append((10, "W10"))
+    e._resolved_number = 11
+    e._announce_target("a window it opened", opened=True)
+    assert e.working.number == 11 and driver.task_window == 11  # real input into the task's own new window
+    e.desktop.numbers.remove(11)  # it closed: back to the window it came from
+    assert e._working_gone() == ""
+    assert e.working.number == 10 and driver.task_window == 10
+
+
+def test_his_focused_window_is_never_the_task_window_and_a_withheld_task_gets_no_real_input():
+    from wingman.lanes import NO_WINDOW
+    from wingman.perception import Element
+
+    e, fb, logs = _task_window_engine(numbers=(10, 20), focus=20)  # his document 20 focused, nothing settled
+    e._announce_target()
+    driver = e.runner.executor.driver
+    assert e.working.withheld and driver.window_withheld and driver.task_window is None
+    obs = Read("Game", [Element(1, "AXGroup", "board", "", 0, 0, 800, 600, ref="btn")], pid=7)
+    out = e.runner.run(Action("click_at", x=50, y=50), obs)
+    assert out.startswith("not done") and NO_WINDOW.split(",")[0] in out
+    assert not any(c[0] in ("hid_click", "landing", "landing_before") for c in fb.calls)
 
 
 # --- real keys and the real wheel get the same check as a real click, just before each is posted
@@ -1605,3 +1659,51 @@ def test_a_watcher_that_stays_off_after_a_cursor_click_says_so_and_to_restart():
     assert e._stop_reason(st, lambda: "") == "cursor"
     line = next(x for x in logs if "Gave your cursor back" in x)
     assert "did not come back" in line and "Restart Wingman" in line and "for a moment" not in line
+
+
+def test_a_reactive_click_uses_the_working_window_and_frames_of_another_window_restart_the_run():
+    e, fb, logs = _task_window_engine(numbers=(10, 11), focus=10)
+    e._resolved_number = 10
+    e._announce_target()
+    st = _TaskState("g", 7, "Game", time.monotonic(), run=1)
+    frame = Frame(1, page(GREEN, 10, 10), None, time.monotonic(), 0, True, False)
+    st.frames = SimpleNamespace(window_id=10, next=lambda after, timeout: None)
+    read = Read("Game", [], pid=7)
+    assert e._cursor_click(st, Action("click_at", x=50, y=50), read, frame).startswith("ok")
+    assert {c[2] for c in fb.calls if c[0] == "landing"} == {10}
+    assert e._stop_reason(st, lambda: "") == ""
+    e.desktop.numbers.append(12)  # the task's own dialog becomes the working window
+    e.working.mine.add(12)
+    e._resolved_number = 12
+    e._announce_target("a window it opened", opened=True)
+    fb.calls.clear()
+    out = e._cursor_click(st, Action("click_at", x=50, y=50), read, frame)
+    assert out.startswith("not done") and "not the window I am working in" in out and clicked(fb) == []
+    assert e._stop_reason(st, lambda: "") == "retarget"  # the next run watches window 12
+    assert e.runner.executor.driver.task_window == 12
+
+
+def test_reactive_keys_agree_with_the_working_window_his_same_titled_tab_and_another_working_window_get_none():
+    from wingman.live.working_window import Tab
+
+    e, app, logs, records = engine(ColourBrain())
+    mine, his = object(), object()
+    selected = {"tab": mine}
+
+    class Desk(_Desk):
+        def tabs(self, pid, number):
+            return [Tab(his, selected["tab"] is his, "Reaction"), Tab(mine, selected["tab"] is mine, "Reaction")]
+
+    e.desktop = Desk((10,), 10)
+    e.task_active = True
+    e.working.pid, e.working.number, e.working.his_tabs = 42, 10, [(0, his)]
+    e.focused_window_id = lambda pid: 10
+    e.key_window = lambda pid: "Reaction - Google Chrome"  # his tab has the same title as the task's
+    st = _key_state(e, 10)
+    assert e._not_key_window(st, 42) == ""
+    selected["tab"] = his
+    why = e._not_key_window(_key_state(e, 10), 42)
+    assert "one of your own tabs" in why
+    selected["tab"] = mine
+    e.working.number = 11  # the working window moved (a window of the task's): the watched one gets no key
+    assert "not the window I am working in" in e._not_key_window(_key_state(e, 10), 42)

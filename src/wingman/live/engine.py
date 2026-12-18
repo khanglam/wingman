@@ -292,7 +292,6 @@ class Engine(Inputs, FramesLoop, LooksLoop, TaskSession, WorkingWindowParts, Pla
         self.windows = windows
         self.foreground = foreground
         self.target_title = ""  # the target's focused window, as last announced
-        self.task_window: int | None = None  # its number, pinned when announced (pin_task_window)
         self._refusal = ""  # the request named a window that is not there: say so instead of acting
         # (pid, window titles) of the user's own pages when a task had to set itself up: kept out of (_guard)
         self._user_pages: tuple[int, set[str]] | None = None
@@ -639,7 +638,7 @@ class Engine(Inputs, FramesLoop, LooksLoop, TaskSession, WorkingWindowParts, Pla
         stop_when ends the task with it (left alone, the next tick would run again and stop at once, forever). "done"
         is the Reactive model's proposal; the text brain claims "done" in its looks, so from its run it is a stop
         word."""
-        if why in ("idle", "paused", "new input", "stopped", "ended", "watching"):
+        if why in ("idle", "paused", "new input", "stopped", "ended", "watching", "retarget"):
             return  # the next look, the pause, the new instruction or Esc Esc is handled by the next tick
         if why in ("budget", "cursor", "errors", "watcher", "window", "stalled"):
             self.control.paused.set()  # paused with one plain line (already logged); resume carries on
@@ -666,7 +665,7 @@ class Engine(Inputs, FramesLoop, LooksLoop, TaskSession, WorkingWindowParts, Pla
         tasks). Each turn: why to stop, the brain's events, the next observation (a frame of the window for a
         Reactive model; a look of the app, once the last reply has settled, for the text brain), the brain asked.
         Returns why it stopped: "stopped", "paused", "new input", "ended", "idle", "watching", "budget", "cursor",
-        "done", "actions", "errors", "auth", "watcher", "window", "stalled" or what should_stop / stop_when said."""
+        "done", "actions", "errors", "auth", "watcher", "window", "stalled", "retarget" or what should_stop / stop_when said."""
         brain = brain if brain is not None else self.picked
         frames_brain = getattr(brain, "source", "frames") == "frames"
         self._open_brain(brain)
@@ -768,6 +767,8 @@ class Engine(Inputs, FramesLoop, LooksLoop, TaskSession, WorkingWindowParts, Pla
             return "window"
         if st.stall_paused:
             return "stalled"
+        if self._watching_another_window(st):
+            return "retarget"
         why = should_stop() or self.stop_when()
         if why:
             return why
@@ -785,6 +786,15 @@ class Engine(Inputs, FramesLoop, LooksLoop, TaskSession, WorkingWindowParts, Pla
         if self._cursor_back(st):
             return "cursor"
         return ""
+
+
+    def _watching_another_window(self, st: "_TaskState") -> bool:
+        """The frames watch another window than the working window now (it moved to a dialog or window of the task's,
+        back, or none is settled): the run stops, and the next one watches the working window (frames_for)."""
+        watched = getattr(st.frames, "window_id", None) if st.frames is not None else None
+        if self.desktop is None or watched is None:
+            return False
+        return self.working.withheld or self.working.number_for(st.pid) != watched
 
 
 def attach_engine(engine: Engine, settings, brain=None) -> Engine:

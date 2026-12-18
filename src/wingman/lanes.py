@@ -87,6 +87,9 @@ NOUNS = {"AXButton": "button", "AXPopUpButton": "menu", "AXMenuButton": "menu bu
 ELEMENT_KINDS = {"click", "double_click", "right_click", "type", "select", "adjust"}
 # Background mode (Driver.background_only): what only the real cursor or keyboard could do is refused, and the brain
 # is told so in these words. Nothing is tried in the foreground lane.
+# The task has no working window settled yet (docs/working-window.md R1: withheld): no real input at all.
+NO_WINDOW = ("I have not settled which window I am working in yet, so I do not use your cursor or keyboard; wait for "
+             "it, or say which window to work in")
 NEEDS_CURSOR = ("that needs your real cursor or keyboard ({how}), and Background mode never uses them; do it another "
                 "way, or say what you could not do (Drive mode can)")
 
@@ -122,7 +125,8 @@ class Outcome:
     # type/set_text: did the field read back equal to the text? None = could not tell (Chrome's Accessibility
     # values lag or freeze for a covered window, secure fields cannot be read, append mode has nothing to check)
     verified: bool | None = None
-    # why nothing was tried: "disabled", "read-only", "dialog", "foreground", "active", "watcher" or "covered"
+    # why nothing was tried: "disabled", "read-only", "dialog", "foreground", "active", "watcher", "covered" or
+    # "window" (no working window settled: Driver.window_withheld)
     refused: str = ""
 
     @property
@@ -351,9 +355,10 @@ class Driver:
         # not be used now ("" if it may), asked before the foreground lane is entered and again just before each
         # mouse-down is posted. A reason calls the action off (a refused Outcome, "active").
         self.last_moment: Callable[..., str] | None = None
-        # The window the task works in, by number (set_task_window): a real click must land in it. It comes from the
-        # task (the engine's target window, the Reactive model's watched window), never from the point clicked.
+        # The window the task works in, by number (set_task_window): every real click, key and wheel step must reach
+        # it. It is the task's working window (docs/working-window.md), never the window found at the point.
         self.task_window: int | None = None
+        self.window_withheld = False  # no working window is settled (withheld): no real input at all
         self.on_note: Callable[[str], None] = lambda line: None  # what a real click's check could not check
         # Why his input cannot be seen for a foreground action that began at the given time (the input watcher:
         # control.Control.unobserved), "" if it can. Asked before the foreground lane is entered and again just before
@@ -369,10 +374,13 @@ class Driver:
         self._covered_until = 0.0  # no real-cursor action before this (clock), after COVERED_ROW of them
         self._covered_why = ""
 
-    def set_task_window(self, number: int | None) -> None:
-        """The window the task works in (CGWindowID), from the task: every real click must land in it (Backend.landing).
-        None: not known; then a click into an app with more than one window at the point is refused."""
+    def set_task_window(self, number: int | None, withheld: bool = False) -> None:
+        """The window the task works in (CGWindowID): its working window (Engine._sync_task_window). Every real click
+        must land in it (Backend.landing), every real key go to it (Backend.key_landing). None: not known; then a click
+        into an app with more than one window at the point, or a key to an app with more than one window, is refused.
+        withheld: the task has no window settled: the foreground lane refuses everything (NO_WINDOW)."""
         self.task_window = None if number is None else int(number)
+        self.window_withheld = bool(withheld)
 
     def set_foreground_hooks(self, enter: Callable[[], None] | None, exit: Callable[[], None] | None) -> None:
         """Callbacks around each foreground action (e.g. the panel letting clicks pass through while the real cursor
@@ -400,6 +408,7 @@ class Driver:
         always-on-top window, the app's element there in another window than the task's), so a click refused anyway
         does not switch his front app first. Raises Yielded; returns when the action began."""
         since = time.monotonic()
+        self._settled()
         if self.last_moment is not None and (why := self.last_moment()):
             raise Yielded(why)
         self._watch(since)
@@ -418,6 +427,12 @@ class Driver:
         if self._covered_row >= COVERED_ROW:
             wait = min(COVERED_BACKOFF_S * 2 ** (self._covered_row - COVERED_ROW), COVERED_BACKOFF_MAX_S)
             self._covered_until = self.clock() + wait
+
+    def _settled(self) -> None:
+        """Yielded ("window") while the task has no working window settled: nothing goes with the real cursor or
+        keyboard, wherever it would land."""
+        if self.window_withheld:
+            raise Yielded(NO_WINDOW, "window")
 
     def _watch(self, since: float | None = None) -> None:
         """Yielded ("watcher") when his input cannot be seen now, or was not seen at some moment since `since`."""
@@ -440,6 +455,7 @@ class Driver:
         """Just before the real keyboard posts a press, the same check as a real click's: the caller's rule
         (last_moment: he is using the mouse or keyboard), his input can be seen, and the task's window is the one
         with the keyboard (Backend.key_landing: the target app in front, its focused window the task's window)."""
+        self._settled()
         if self.last_moment is not None and (why := self.last_moment("press")):
             raise Yielded(why)
         self._watch(self._since)
@@ -453,6 +469,7 @@ class Driver:
         """Just before each real wheel step (it moves his pointer to the point first), the same check as a real
         click's: the caller's rule, his input can be seen, and the task's window is the topmost window at the point
         (Backend.landing)."""
+        self._settled()
         if self.last_moment is not None and (why := self.last_moment("press")):
             raise Yielded(why)
         self._watch(self._since)
@@ -883,6 +900,7 @@ class Driver:
         noted = []
 
         def check(stage: str) -> None:
+            self._settled()
             if self.last_moment is not None and (why := self.last_moment(stage)):
                 raise Yielded(why)
             self._watch(self._since)

@@ -576,8 +576,13 @@ class FramesLoop:
         window's number against the captured window's (both of app `pid`), and its page by title: its title less
         an unread counter in brackets (_page_key) must be the title pinned for the run; anything else differing is
         another page. Another page there, or a title that cannot be read, stops the keys and pauses the run with one
-        line; resume re-establishes the target (announced), and the next run pins its title. Only when either number is unknown are windows
-        matched by title alone (said once). An unknown target never gets keys. Said once per run."""
+        line; resume re-establishes the target (announced), and the next run pins its title. Only when either number
+        is unknown are windows matched by title alone (said once). An unknown target never gets keys. Said once per
+        run. With a desktop it agrees with the working window's rules (docs/working-window.md): the watched window
+        must be the working window, and one of his tabs selected there (R5, by identity, a same-titled one too) gets
+        no key. The title rule is stricter than R5 on purpose: the task's own tab navigating to another page pauses
+        the Reactive keys (a key at reaction rate into a page the model was not shown), where the text brain may
+        carry on there."""
         want = _window_name(st.title)
         watched = getattr(st.frames, "window_id", None)
         pause = False
@@ -596,6 +601,12 @@ class FramesLoop:
                 pinned = st.key_title or st.title or have or ""
                 if have_id != watched:
                     why = f'keys would go to another window of the app, not the window I am watching ("{want}")'
+                elif self.desktop is not None and self.working.number_for(pid) != watched:
+                    why = "the window I am watching is not the window I am working in now, so no key is sent"
+                elif self.desktop is not None and self._his_tab_selected(pid, watched):
+                    why = ("one of your own tabs is in front in the window I am watching, so no key is sent; paused: "
+                           "switch back to my tab and say resume")
+                    pause = True
                 elif _page_key(have, st.app) is None or _page_key(pinned, st.app) is None:
                     why = ("cannot read which page the window I am watching shows now, so no key is sent; paused: say "
                            "resume to carry on there")
@@ -696,19 +707,24 @@ class FramesLoop:
                     return "the window changed since the frame I decided on, so I did not click"
             return ""
 
+        task_window, withheld = driver.task_window, getattr(driver, "window_withheld", False)
+        watched = getattr(st.frames, "window_id", None)
+        if self.desktop is not None:  # the driver's task window is the working window (_sync_task_window)
+            if watched is not None and watched != task_window and not withheld:
+                return ("not done: the window I am watching is not the window I am working in now; I will watch "
+                        "that one and decide again")
         driver.background_only = False
         driver.last_moment = blocked
-        task_window = driver.task_window
-        watched = getattr(st.frames, "window_id", None)
-        if watched is not None:
-            driver.set_task_window(watched)  # the watched window is the task's window for its clicks
+        if self.desktop is None and watched is not None:
+            driver.set_task_window(watched)  # no working window to follow: the watched window is the task's
         try:
             with self.foreground.only_if(blocked) if self.foreground is not None else nullcontext():
                 outcome = self.runner.run(a, read)
         finally:
             driver.background_only = True
             driver.last_moment = None
-            driver.set_task_window(task_window)
+            if self.desktop is None:
+                driver.set_task_window(task_window, withheld=withheld)
         st.cursor_at = checked  # Wingman's own events are tagged: any input of yours after the check is you
         return outcome
 
