@@ -81,6 +81,7 @@ ADVICE = 'DIAGNOSIS: It keeps pressing "Nothing", which does nothing.\nPLAN:\n1.
 def wired(tmp_path, passes, cloud, prefs=None, deliberate=None, asked=None, **settings):
     app, count = counter_app()
     sess, brain, logs = live_session(tmp_path, passes, app, deliberate=deliberate, **settings)
+    sess.pin_target = app.pid  # the harness's window (pointed): only the advisor's question is asked here
     shots = []
     sess.skills.advisor = adv.Advisor(sess.s, factory=lambda p: cloud, capture=fake_capture(shots),
                                       has_key=lambda p: True, prefs=(lambda: prefs) if prefs is not None else None)

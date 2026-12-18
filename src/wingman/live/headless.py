@@ -166,6 +166,15 @@ class HeadlessAgent:
         sess, driver = self.session, self.session.skills
         if not self._wait(lambda: not sess.task_active and sess.inputs.empty(), STOP_GRACE):
             raise HeadlessError("the previous task is still running")
+        pinned = sess.pin_target
+        if app:  # the harness put this app's window in front for the run: it is pinned there (pointed, G1c)
+            sess.pin_target = self._frontmost()[1]
+        try:
+            return self._run_pinned(request, timeout, sess, driver)
+        finally:
+            sess.pin_target = pinned
+
+    def _run_pinned(self, request: str, timeout: float, sess, driver) -> dict:
         sess.new_conversation()
         store = driver.skills
         before_skills = {s.name for s in store.all()} if store is not None else set()

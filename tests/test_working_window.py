@@ -860,6 +860,7 @@ def test_a_cloud_reactive_brains_frame_is_masked_from_a_read_taken_with_it_a_loc
     sess._panel = lambda st, force=False: None
     sess._may_ask = lambda st: True
     sess._private_ok = lambda st, fresh: True
+    sess._cloud_shot = lambda st, shot: shot  # the window rule itself: tests/test_cloud_pictures.py
     sess._observation = lambda st, shot, masked: "obs"
     sess.k.gating = False
     assert sess._next_frame(_frame_state(True, frames, els)) == "obs" and with_capture == [1] and snapshots == []
@@ -893,15 +894,15 @@ MEANT = [
     ("what does it say here?", "front", "", ()),
     ("fill in the form on the current page", "front", "", ()),
     ("In TextEdit, add a line to this document", "front", "TextEdit", ()),
-    ("type this text: hello", "ask", "", ()),                   # "this text" before a colon: what to type; no place
+    ("type this text: hello", "front", "", ()),                 # "this text" before a colon: what to type (G5b)
     ("write this note: buy milk", "ask", "", ()),
-    ("put this one at the top", "ask", "", ()),                 # D1: no window noun, no UI verb
+    ("put this one at the top", "front", "", ()),               # makes nothing, names no app (G5b)
     ("type 'this page is great' in the box", "front", "", ()),  # quoted: what to type
     ("reply to this email saying I agree with this page", "front", "", ()),
     ("open a new tab", "front", "", ()),                        # "new" is never a name
     ("go to the next page of the article", "front", "", ()),    # nor "next"
-    ("look up the weather", "ask", "", ()),                     # an installed app only as its name is written
-    ("check the weather", "ask", "", ()),
+    ("look up the weather", "front", "", ()),                   # an installed app only as its name is written
+    ("check the weather", "front", "", ()),
     ("make a new note saying hi", "ask", "", ()),               # D1: making, no app: asked
     ("Open TextEdit and write a two-line note saying hello from Wingman.", "own", "TextEdit", ()),
     ("Open TextEdit and write a note about this weekend", "own", "TextEdit", ()),  # "this weekend": no window noun
@@ -919,7 +920,7 @@ MEANT = [
     ('press Start in the "Reaction" window', "named", "", ("Reaction",)),
     ("In TextEdit, in my notes.txt, add a line saying hi", "named", "TextEdit", ("notes.txt",)),
     ("open the budget.xlsx file", "named", "", ("budget.xlsx",)),
-    ("search for 'my YouTube tab'", "ask", "", ()),             # a quote searched for is not a name
+    ("search for 'my YouTube tab'", "front", "", ()),           # a quote searched for is not a name
 ]
 
 
@@ -1131,7 +1132,13 @@ def test_what_he_said_about_an_app_is_remembered_shown_and_forgotten(tmp_path):
         sess, brain, logs = multi_session(tmp_path, [], app)
         sess.s.home = tmp_path
         asked = []
-        sess.runner.confirm = lambda d, r: asked.append(d) or True
+
+        def confirm(d, r):  # his own answer on the panel: remembered (G7)
+            asked.append(d)
+            return True
+
+        confirm.asks_him = True
+        sess.runner.confirm = confirm
         run(sess, "In Scrivener, write hello")
         assert len(asked) == expect_asked and sess.working.number == 1  # asked the first time only
     assert "Scrivener: works: -; you said: may use its window: yes" in memory_report(tmp_path)

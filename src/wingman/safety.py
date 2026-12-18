@@ -88,12 +88,18 @@ def needs_confirmation(action: Action, target: Element | None, mode: str) -> str
     return None
 
 
-def ask_dialog(description: str, reason: str, timeout: int = 60) -> bool:
-    """A native dialog that pops over whatever app is in front. Anything but 'Allow' (incl. timeout) denies."""
+def ask_dialog(description: str, reason: str, timeout: int = 60) -> bool | None:
+    """A native dialog that pops over whatever app is in front. Anything but 'Allow' denies; no answer within
+    `timeout` is None (not now: never remembered as his answer)."""
     msg = f"Wingman wants to: {description}\n\nWhy you're asked: {reason}"
     script = (
         'display dialog item 1 of argv with title "Wingman" buttons {"Deny", "Allow"} '
         f'default button "Deny" cancel button "Deny" with icon caution giving up after {timeout}'
     )
     r = subprocess.run(["osascript", "-e", f"on run argv\n{script}\nend run", msg], capture_output=True, text=True)
-    return r.returncode == 0 and "button returned:Allow" in r.stdout and "gave up:true" not in r.stdout
+    if "gave up:true" in r.stdout:
+        return None
+    return r.returncode == 0 and "button returned:Allow" in r.stdout
+
+
+ask_dialog.asks_him = True  # a person answers it: his yes or no may be remembered (place._app_choice)

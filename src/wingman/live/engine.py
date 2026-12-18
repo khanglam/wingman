@@ -330,7 +330,8 @@ class Engine(Inputs, FramesLoop, LooksLoop, TaskSession, WorkingWindowParts, Pla
             runner.check_typing_with(lambda pid: self.observer.observe(vision=False, pid=pid))
         if hasattr(runner, "guard"):
             runner.guard = self._guard
-            runner.write_gate = self._write_gate  # D4: a change to a window of his he did not point at asks first
+            runner.write_gate = self._write_gate  # a change to a window of his he did not point at asks first
+            runner.gate_question = lambda a, t, o: self._gate_question(a, t, o)[0] if self.task_active else ""
         if hasattr(runner, "detail"):
             runner.detail = self.detail  # how an action was done (method, lane) goes to agent.log, not the transcript
         if hasattr(runner, "stop"):
@@ -621,6 +622,11 @@ class Engine(Inputs, FramesLoop, LooksLoop, TaskSession, WorkingWindowParts, Pla
             self.inputs.put(("discard", None))
         else:
             self.control.killed.set()
+
+    def end_unanswered(self) -> None:
+        """Nobody can answer the question the task waits on (`wingman run` with no terminal): it ends at once, with
+        the question as its ending."""
+        self.inputs.put(("unanswered", None))
 
     def resume(self) -> None:
         """Carry on with the current request after a takeover pause."""

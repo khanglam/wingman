@@ -42,6 +42,8 @@ from wingman.live.words import (ROLE_WORDS, Marker, duration, imperative, looks_
                                 plain, readable_evidence, reason, reply_words, role_words, title_of, where_words)
 
 OK, FAILED, RUNNING, WAITING, NOTE = "ok", "failed", "running", "waiting", "note"
+CONFIRM_ARM_S = 1.0     # the confirmation card takes a key (Return) as Allow only this long after it showed
+TYPED_RECENTLY_S = 3.0  # ... and is not made the key window at all if he typed this recently (it may be in his app)
 LIVE_ROWS = 120         # rows kept as rows; older ones fold into a summary per checkpoint stretch
 MAX_SUMMARIES = 24      # summaries kept; the oldest two merge past this
 WHOLE = 100_000         # plain()'s limit for text that is never cut
@@ -248,6 +250,25 @@ class Face:
         if handler is not None:
             handler(ev, float(getattr(ev, "ts", None) or self.clock()))
             self.version += 1
+
+    @staticmethod
+    def card_question(description: str, acting: str = "") -> str:
+        """The confirmation card's question: a full question (the gate's "I'm about to type into your open document
+        in TextEdit. OK?", a per-app question) is shown as it is; an action is "Allow <it>?"."""
+        if description.rstrip().endswith("?"):
+            return description.strip()
+        return f"Allow {acting[:1].lower() + acting[1:]}?" if acting else f"Allow: {description}?"
+
+    @staticmethod
+    def confirm_key_ok(shown_at: float, now: float) -> bool:
+        """A key (Return) may answer Allow only after the card was on screen CONFIRM_ARM_S: a keystroke he was already
+        typing is never an approval."""
+        return now - shown_at >= CONFIRM_ARM_S
+
+    @staticmethod
+    def may_take_keys(typed_at: float | None, now: float) -> bool:
+        """The card's panel is made the key window only if he has not typed in the last TYPED_RECENTLY_S."""
+        return typed_at is None or now - typed_at >= TYPED_RECENTLY_S
 
     def ask(self, question: str, reason_: str = "") -> None:
         self.confirm = (question, reason_)

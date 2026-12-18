@@ -108,11 +108,16 @@ class TaskSession:
         self.events(ev.Status(state=state, detail=detail))
 
     def _confirm_with(self, ask):
-        def confirm(description: str, reason: str) -> bool:
+        """The confirmation, with its Confirm / Confirmed events. True / False as he answered; None when nobody
+        answered in time (a "not now": never remembered, place._app_choice). asks_him: whether a person answers it
+        (the panel, a dialog), not a harness or a test that says yes by itself."""
+        def confirm(description: str, reason: str) -> bool | None:
             self.events(ev.Confirm(question=description, reason=reason))
-            ok = bool(ask(description, reason))
-            self.events(ev.Confirmed(ok=ok))
+            answer = ask(description, reason)
+            ok = None if answer is None else bool(answer)
+            self.events(ev.Confirmed(ok=bool(ok)))
             return ok
+        confirm.asks_him = getattr(ask, "asks_him", False)
         return confirm
 
     def _human_check(self, line: str) -> None:
@@ -383,7 +388,8 @@ class TaskSession:
             self.record_event({"event": "refused", "action": action.describe(), "why": why})
         return why
 
-    def _announce_target(self, why: str = "start", opened: bool = False, consented: bool = False) -> bool:
+    def _announce_target(self, why: str = "start", opened: bool = False, consented: bool = False,
+                         pointed: bool = False) -> bool:
         """Say which app and window the task works in: the log, the status, the run log, the score and the event
         stream (events.Target). With a desktop the window is the one pinned (_pin_working); while none is settled
         (withheld) only the app is said: no title of a window of his is written anywhere. False: withheld."""
@@ -397,7 +403,7 @@ class TaskSession:
         if self.desktop is not None and self.working.withheld and self._resolved_number is None and not consented:
             pinned_ok = False  # nothing settled yet (its own place is being made): only the app is said
         else:
-            pinned_ok = self._pin_working(why, opened, consented)
+            pinned_ok = self._pin_working(why, opened, consented, pointed)
         if self.desktop is not None:
             self.target_title = self.working.title if pinned_ok else ""
         pinned = self._working_title_now()
@@ -724,13 +730,13 @@ class TaskSession:
             return
         self.task_active = False  # first: whatever this calls back into sees an ended task
         ww = self.working
-        if self._goal and ww.active:  # D2: a follow-up next keeps this window (or this decision, when it had none)
-            mine = ww.number is not None and (ww.number in ww.pointed | ww.confirmed | ww.made
-                                              or ww.number not in ww.start_windows.get(ww.pid, set()))
-            self._previous_place = (self._place_request or self._goal, ww.pid, None if ww.withheld else ww.number,
-                                    mine)
+        if self._goal and ww.active:  # G5f: a follow-up soon after keeps this window (or this decision)
+            number = None if ww.withheld else ww.number
+            self._previous_place = {"request": self._place_request or self._goal, "pid": ww.pid, "number": number,
+                                    "made": number is not None and number in ww.made | ww.appeared,
+                                    "ended": self.clock(), "meant": getattr(self, "_meant", None)}
         ww.active = False
-        self._place_asked = None
+        self._place_asked = self._use_it = None
         if not announced:
             head = next((m for m in ("✅ ", "🛑 ", "💬 ", "🧪 ") if message.startswith(m)), "")
             shown = head + plain(message[len(head):], 200)

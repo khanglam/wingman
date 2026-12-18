@@ -48,7 +48,7 @@ def test_answer_with_an_apps_name_works_there_and_nonsense_is_asked_again(tmp_pa
     sess, brain, logs, app = _his_textedit(tmp_path)
     run(sess, "make a new note saying hi")
     run(sess, "Flurble")
-    assert asked(logs)[-1] == "I don't know an app called “Flurble”. Say a number, or the app's name."
+    assert asked(logs)[-1] == "I don't know an app called “Flurble”. Say 1 or 2, or the app's name."
     assert app.reads == [] and sess.working.withheld
     run(sess, "text edit")
     assert app.log[0] == ("key", None, "cmd+n") and sess.working.number == 2
@@ -65,7 +65,9 @@ def test_open_an_app_that_is_not_installed_asks_instead_of_using_the_window_in_f
 def test_the_owners_wordings_that_were_taken_for_his_window_never_touch_it(tmp_path):
     for i, request in enumerate(["Please do this: open TextEdit and write hello", "Open Text Edit and write hello",
                                  "make a new note saying hi", "try again", "summarize my Slack messages",
-                                 "abre Notas y escribe hola", "check my email", "Note: buy milk"]):
+                                 "abre Notas y escribe hola", "Note: buy milk",
+                                 "Open TextEdit and write hello from here", "open TextEdit and write hello. Thanks, "
+                                 "that file was great"]):
         sess, brain, logs, app = _his_textedit(tmp_path / str(i), [[{"action": "type", "element": 1, "text": "x"}]])
         sess.apps = lambda: ["TextEdit", "Notes", "Messages", "Mail", "Slack"]
         run(sess, request)
@@ -94,3 +96,15 @@ def test_a_follow_up_keeps_the_previous_tasks_window_and_never_the_front_one(tmp
     app.focus = 1
     run(sess, "try again")
     assert app.log.count(("key", None, "cmd+n")) == 2 and sess.working.number in app.wins and 1 not in app.reads
+
+
+def test_a_request_that_creates_nothing_reads_the_window_in_front_and_asks_before_changing_it(tmp_path):
+    """G5b: "check my email" names no app and makes nothing: the window in front is read (not pointed), and the first
+    change there is asked about; a no leaves his document as it was."""
+    sess, brain, logs, app = _his_textedit(tmp_path, [[{"action": "type", "element": 1, "text": "x"}]])
+    questions = []
+    sess.runner.confirm = lambda d, r: questions.append(d) or False
+    run(sess, "check my email")
+    assert sess.working.number is None or 1 not in sess.working.pointed
+    assert questions == ["I'm about to type into your open document in TextEdit. OK?"]
+    assert app.wins[1]["els"][0].value == "his private note: call the bank"

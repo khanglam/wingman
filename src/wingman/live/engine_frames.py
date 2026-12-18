@@ -139,10 +139,34 @@ class FramesLoop:
             fresh, masked = st.elements.snapshot(window, box, number) if st.elements is not None else (False, [])
         if st.brain.cloud and not self._private_ok(st, fresh):
             return None
+        if st.brain.cloud:  # the same rule as every picture off the Mac (yours._cloud_frame_why, picture_for)
+            shot = self._cloud_shot(st, shot)
+            if shot is None:
+                return None
         obs = self._observation(st, shot, masked)
         st.diff.shown()
         st.changed_since_ask = False
         return obs
+
+    def _cloud_shot(self, st, shot: Shot) -> Shot | None:
+        """The frame for a cloud brain under the one rule for pictures that leave the Mac (yours._cloud_frame_why):
+        his window only for an app he allowed, its tab strip and bookmarks bar blacked out (or nothing sent), nothing
+        of a window the task made before its own page loaded. None (said once) when it must not go."""
+        from dataclasses import replace
+
+        from wingman.perception import Geometry
+
+        read = st.elements.latest_read() if st.elements is not None else None
+        img = shot.image.copy()
+        geo = Geometry(img.width, img.height, shot.w, shot.h, shot.x, shot.y)
+        why = self._cloud_frame_why(st.pid, read, img, geo, (shot.x, shot.y, shot.w, shot.h))
+        if why:
+            if st.private != why:
+                st.private = why
+                self.log(f"🔒 not sending this window to {st.brain.provider}: {why}")
+            time.sleep(0.05)
+            return None
+        return replace(shot, image=img)
 
     def _read_with_capture(self, st, shot: Shot, window, box, number) -> tuple[bool, list]:
         """For a frame a cloud brain may be sent: a read of the window taken now, with the capture, and a frame

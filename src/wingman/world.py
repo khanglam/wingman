@@ -13,7 +13,6 @@ from __future__ import annotations
 
 import contextlib
 import math
-import os
 import threading
 import time
 from dataclasses import dataclass, field, replace
@@ -456,7 +455,6 @@ class World:
         self._pixels = pixels
         self._last_pixels: dict[tuple, int] = {}  # region -> hash of what it showed: changed pixels are progress
         self.held: list[str] = []  # keys held down with key_down, released when the skill ends
-        self._key_pids_ok: set = set()  # apps already checked not to be Wingman's own console
         self._key_counts: dict[str, int] = {}
 
     # ------------------------------------------------------------------ seeing
@@ -625,6 +623,8 @@ class World:
         for keys in list(self.held):
             try:
                 if ex is not None and hasattr(ex, "key_up"):
+                    # straight to the executor (tests/test_no_bypass.py allows it): letting go of a key changes
+                    # nothing and must never wait for a question or a guard
                     ex.key_up(keys, pid=self.pid)
                 else:
                     self.runner.run(Action("key_up", keys=keys), self.observer.observe(vision=False, pid=self.pid))
@@ -636,35 +636,28 @@ class World:
         return getattr(self.runner, "executor", None)
 
     def _held_key(self, kind: str, keys: str) -> bool:
-        """Held keys in a game loop go straight to the executor: no Accessibility read and no runner per key (48 ms
-        that way, against 0.2 ms; measured). They target no element. Wingman's own console stays off limits,
-        checked once per app; the safety gate has nothing to ask about a held key."""
+        """Held keys in a game loop: through ActionRunner.run like every action (its guards, the write gate, which
+        asks once per window of his), but with no Accessibility read per key (48 ms that way, against well under a
+        millisecond; measured): the runner is given an empty read of the app. They target no element."""
         self.check()
-        ex = self._executor()
-        if ex is None or not hasattr(ex, kind):
-            return self._act(Action(kind, keys=keys), None)  # an executor without the fast path
-        if self.pid not in self._key_pids_ok:
-            host = getattr(self.runner, "host_pid", None)
-            if self.pid is None or self.pid in (host, os.getpid()):
-                self.trace.append(f"{kind} {keys} -> not done: no target app, or it is Wingman's own console")
-                return False
-            self._key_pids_ok.add(self.pid)
+        if self.pid is None:
+            self.trace.append(f"{kind} {keys} -> not done: no target app")
+            return False
         if self.budget.stall_actions and self._unchanged_actions >= self.budget.stall_actions:
             raise Halt(f"stalled: nothing on screen changed for {self.budget.stall_actions} actions", by_user=False)
-        try:
-            outcome = getattr(ex, kind)(keys, pid=self.pid)
-        except Exception as e:  # noqa: BLE001 - reported to the routine like any action that failed
-            self.trace.append(f"{kind} {keys} -> error: {e}")
-            return False
-        if getattr(outcome, "refused", ""):  # not sent (e.g. another window has the keyboard): said, not counted
-            self.trace.append(f"{kind} {keys} -> not done: {outcome.detail}")
+        app = self._obs.app if self._obs is not None else ""
+        outcome = self.runner.run(Action(kind, keys=keys), Observation(app, [], pid=self.pid))
+        if not succeeded(outcome):  # not sent (another window has the keyboard, he said no): said, not counted
+            self.trace.append(f"{kind} {keys} -> {outcome}")
+            if "DENIED" in outcome:
+                raise Halt("you denied an action")
             return False
         self.actions += 1
         self._unchanged_actions += 1
-        if kind == "key_down" and getattr(outcome, "ok", True):
+        if kind == "key_down":
             self.activity["keys"] += 1
         self._tally_key(kind, keys)
-        return getattr(outcome, "ok", True)
+        return True
 
     def _tally_key(self, kind: str, keys: str) -> None:
         """One trace line counting held-key events, not one line per event (a 30 Hz loop makes thousands)."""

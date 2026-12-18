@@ -152,8 +152,9 @@ class Control:
         return False
 
     def confirm_via(self, ask):
-        """Wrap a confirmation function so that answering its dialog does not count as taking over."""
-        def confirm(description: str, reason: str) -> bool:
+        """Wrap a confirmation function so that answering its dialog does not count as taking over. Its answer is
+        passed on as it is (None: no answer in time)."""
+        def confirm(description: str, reason: str) -> bool | None:
             self.dialog_open.set()
             try:
                 return ask(description, reason)
@@ -161,6 +162,7 @@ class Control:
                 self.mark_acting(ANSWERED_S)
                 self._answered_until = time.monotonic() + ANSWERED_S
                 self.dialog_open.clear()
+        confirm.asks_him = getattr(ask, "asks_him", False)
         return confirm
 
     def record_talk_key(self, done) -> None:

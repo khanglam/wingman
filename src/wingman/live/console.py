@@ -29,7 +29,10 @@ def read_lines(prompt: Callable[[], str] = input) -> "queue.Queue[str | None]":
 
 class Console:
     def __init__(self, agent, lines: "queue.Queue[str | None]", out: Callable[[str], None] = print,
-                 timeout: float = 24 * 3600.0):
+                 timeout: float = 24 * 3600.0, interactive: bool = True):
+        """interactive: a terminal is attached that can answer a question; without one, a task that asks one ends at
+        once with the question as its ending (never waiting for hours)."""
+        self.interactive = interactive
         self.agent = agent
         self.lines = lines
         self.out = out
@@ -42,13 +45,17 @@ class Console:
         worker = threading.Thread(target=lambda: result.update(self.agent.run(request, self.timeout)),
                                   name="wingman-request", daemon=True)
         worker.start()
-        reading = True
+        reading = self.interactive
+        ended = False
         while worker.is_alive():
+            if not reading and not ended and getattr(self.agent.session, "waiting_question", ""):
+                ended = True
+                self.agent.session.end_unanswered()
             try:
                 line = self.lines.get(timeout=0.1) if reading else None
             except queue.Empty:
                 continue
-            if line is None:  # no terminal (a script, a pipe): no corrections, the task goes on
+            if line is None:  # no terminal (a script, a pipe): no corrections, no answers; the task goes on
                 reading = False
                 worker.join(0.1)
                 continue

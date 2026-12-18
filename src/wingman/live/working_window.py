@@ -31,6 +31,7 @@ TAB_ROLES = {"AXRadioButton", "AXTab", "AXTabButton"}  # a browser's tabs (outsi
 KEY_KINDS = {"key", "type", "key_down", "key_up", "hold"}
 NEW_PLACE_KEYS = {"cmd+n"}  # a new window: how a task makes a place of its own (place.py, R3), browsers too
 HIS_TAB = "(one of your tabs)"  # what a read shows of a tab of his that the request does not name
+UNSURE_WINDOW = "A window opened that I can't be sure is mine — say “use it” or point me at it."
 # keys that switch tabs: a browser's next / previous tab and tab by number
 TAB_SWITCH_KEYS = re.compile(r"(?:ctrl\+(?:shift\+)?tab|cmd\+[1-9]|cmd\+opt\+(?:left|right)|opt\+cmd\+(?:left|right)|"
                              r"cmd\+shift\+[\[\]]|shift\+cmd\+[\[\]]|cmd\+[{}]|ctrl\+(?:pageup|pagedown))")
@@ -214,8 +215,11 @@ class WorkingWindow:
     names: tuple = ()              # what his request names (place.names): never refused, read when in front
     withheld: bool = False  # no window is settled (it is his and none of its own could be made): nothing is read
     his_tab_in_front: bool = False  # the last read of the working window found one of his tabs in front: withheld
-    pointed: set = field(default_factory=set)    # numbers of windows of his he pointed at or named (D4: may be changed)
-    confirmed: set = field(default_factory=set)  # numbers of windows of his he said yes to changing (D4)
+    pointed: set = field(default_factory=set)    # windows he pointed at by an act (G1): changed without asking
+    confirmed: set = field(default_factory=set)  # windows of his he said yes to changing, this task only
+    refused: set = field(default_factory=set)    # windows of his he said no to: no change, not offered again
+    appeared: set = field(default_factory=set)   # windows its own action opened (D5: in time, focused, no input)
+    unsure: set = field(default_factory=set)     # windows that opened during the task that cannot be told for its
     loaded: set = field(default_factory=set)     # numbers of windows it made where its own page has loaded (D7)
     task_tabs: list = field(default_factory=list)  # elements of the tabs that are the task's (D5)
     strip_seen: set = field(default_factory=set)   # numbers of windows whose tab strip was located (D7)
@@ -394,12 +398,13 @@ class WorkingWindowParts:
 
     # --- pinning
 
-    def _pin_working(self, why: str, opened: bool = False, consented: bool = False) -> bool:
+    def _pin_working(self, why: str, opened: bool = False, consented: bool = False, pointed: bool = False) -> bool:
         """Pin the target app's window the task now works in: the window settled for it (_resolved_number: adopted
         or its own), else the app's focused window if the task may use it: one it opened or that appeared after its
-        action, or (consented: he said resume to work in the window in front) any. A window of his that was there
-        before the task, or one that cannot be told (R6), is never pinned by itself: the window is withheld and
-        False returned. opened: the task itself opened it (a new window): none of its tabs are his."""
+        action, or (consented: he said resume to work in the window in front) any but one he said no to. A window
+        of his that was there before the task, or one that cannot be told (R6), is never pinned by itself: the
+        window is withheld and False returned. opened: the task itself opened it (a new window): none of its tabs
+        are his. pointed: a harness pinned it (pin_target): pointed at (G1c). Resuming is never pointing."""
         ww, pid = self.working, self.target_pid
         number, title = self._resolved_number, self._resolved_title
         self._resolved_number = self._resolved_title = None
@@ -413,7 +418,8 @@ class WorkingWindowParts:
                     number = self.desktop.focused(pid)
             except Exception:  # noqa: BLE001 - not known: taken as his below
                 number = None
-            if not settled and not consented and (number is None or self._is_his_window(pid, number)):
+            if not settled and (number is None or (not consented and self._is_his_window(pid, number))
+                                or number in ww.refused):
                 self._withhold_window(pid)
                 return False
         info = next((w for w in windows if w.number == number), None)
@@ -423,10 +429,12 @@ class WorkingWindowParts:
             ww.title = (info.title if info is not None else "") or (title or "")
             if number is not None and (opened or settled or consented):
                 ww.mine.add(number)
-            if number is not None and consented:
-                ww.pointed.add(number)  # he said to work in the window in front, or a harness pinned it (D4, D8)
+            if number is not None and pointed:
+                ww.pointed.add(number)  # a harness pinned it (G1c); "resume" is not pointing
         else:
             ww.title = title or ww.title
+            if pointed and pid is not None:
+                ww.pointed.add(("app", pid))  # no window list (fakes): the harness pinned the app's window
         if changed:
             ww.his_tabs = [] if opened else None  # None: his tabs are the ones at its first read
             ww.task_tab, ww.his_tab_in_front, ww.task_tabs = None, False, []
@@ -517,6 +525,7 @@ class WorkingWindowParts:
         where = f" (“{_short(self.working.title)}”)" if self.working.title else ""
         line = (f"The window I was working in{where} {why}. Bring it back and say resume, or say resume to work in "
                 "the window in front now.")
+        self._asking = line
         self.recent.append(f"the window it worked in{where} {why}: waiting for the user")
         self._window_asked = True  # a resume now means the window in front
         self.log(f"🪟 {line}")
@@ -529,6 +538,7 @@ class WorkingWindowParts:
     def _ask_for_a_window(self, line: str, status: str) -> None:
         """No window of the app may be worked in (his, and none of its own appeared): one plain line, and it waits.
         Nothing of his window is named (it is not his request's)."""
+        self._asking = line
         self.log(f"🪟 {line}")
         self.events(self._say_event(line))
         self._status("paused", status)
@@ -536,6 +546,15 @@ class WorkingWindowParts:
         self._window_asked = True
         self.control.paused.set()
         self._paused_announced = True
+
+    _asking = ""  # the last question it asked and waits on (waiting_question)
+
+    @property
+    def waiting_question(self) -> str:
+        """The question the task is paused on, waiting for his answer ("" when it is not waiting on one)."""
+        if self.task_active and self.control.paused.is_set() and self._window_asked:
+            return self._asking
+        return ""
 
     def _say_event(self, line: str):
         from wingman.live import events as ev
@@ -650,6 +669,11 @@ class WorkingWindowParts:
                 landing = focused if other else None
             if other and landing is not None and landing in ww.mine:
                 other = False  # a window the task opened, or one that appeared after its action
+            if other and landing is not None and not self._names_window(obs.pid, landing, said) and (
+                    landing in ww.unsure or landing not in ww.start_windows.get(ww.pid, {landing})):
+                self._use_it = (ww.pid, landing)  # a window that opened during the task: he may say "use it" (G9)
+                self._ask_for_a_window(UNSURE_WINDOW, "a window opened")
+                return UNSURE_WINDOW
             if other and not self._names_window(obs.pid, landing, said):
                 if keyless:
                     return ("Aim the keys at an element of my window, or wait until it is in front again: another "
@@ -747,8 +771,7 @@ class WorkingWindowParts:
         from wingman.advisor import mask_secure
 
         masked = mask_secure(img, read.elements, geo)
-        why = self._cloud_window_why(pid, read) or self._mask_his_tabs(img, read, geo, box) or \
-            self._mask_bookmarks(img, read, geo, box)
+        why = self._cloud_frame_why(pid, read, img, geo, box)
         if why:
             return self._withhold(name, why)
         said = self._pictures_said

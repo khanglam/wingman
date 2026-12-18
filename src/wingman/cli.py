@@ -140,7 +140,8 @@ def cmd_run(args) -> int:
               "with it")
     agent = _engine(s, args)
     try:
-        console = Console(agent, read_lines(lambda: input()), **({"timeout": RESUME_HOURS * 3600} if resuming else {}))
+        console = Console(agent, read_lines(lambda: input()), interactive=sys.stdin.isatty(),
+                          **({"timeout": RESUME_HOURS * 3600} if resuming else {}))
         result = console.run_one(request)
     except KeyboardInterrupt:
         agent.session.stop_task()

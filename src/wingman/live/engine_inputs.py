@@ -5,6 +5,7 @@ go through the same ActionRunner; the tabs Wingman opened in a browser."""
 from __future__ import annotations
 
 import queue
+import re
 
 from wingman.actions import Action
 from wingman.live import events as ev
@@ -14,6 +15,9 @@ from wingman.live.text_brain import friendly
 from wingman.live.words import action_line
 from wingman.perception import Observation
 from wingman.runner import resolve, succeeded
+
+USE_IT = re.compile(r"(?:yes,?\s+)?(?:use\s+(?:it|that(?:\s+(?:one|window))?|this(?:\s+(?:one|window))?)|that\s+one)",
+                    re.IGNORECASE)
 
 
 class Inputs:
@@ -50,6 +54,10 @@ class Inputs:
                 self.typed.append(payload)
                 self._new_instruction(payload)  # first: a new task opens its run folder
                 self.log(f"⌨️  {payload}")
+            elif kind == "unanswered":  # nobody can answer its question (no terminal): the task ends with it
+                question = self.waiting_question
+                if question:
+                    self._end_task(f"🛑 {question}")
             elif kind == "brain":
                 self.brain = payload
                 self.log(f"🔁 brain: {payload.profile.name}")
@@ -72,6 +80,9 @@ class Inputs:
                     if saved is not None:
                         self.resume_saved(saved)
                         continue
+                if self.task_active and self._place_asked is not None:  # resuming chooses no window (G1, G6)
+                    self._reask_where()
+                    continue
                 if self.task_active:
                     self.log("▶️  resuming" + self._took_over_note())
                     self._reestablish_target("you pressed resume", consented=self._window_asked)
@@ -95,9 +106,25 @@ class Inputs:
 
     def _new_instruction(self, text: str) -> None:
         was_active = self.task_active
-        if was_active and self._place_asked is not None:  # his answer to "where should I do this?" (D1)
-            self._answer_where(text)
+        if was_active and self._use_it is not None and USE_IT.fullmatch(instant.normalize(text).strip(" .!")):
+            self._take_answer(text)
+            pid, number, self._use_it = *self._use_it, None
+            if self._still_open(pid, number):
+                self.working.mine.add(number)
+                self.working.pointed.add(number)  # he chose it in answer to the question (G1a)
+                self.target_pid, self._resolved_number = pid, number
+                self._announce_target("you said use it")
+            else:
+                self._ask_for_a_window("That window is closed now. Point me at a window and say resume.", "which window")
             return
+        if was_active and self._place_asked is not None:  # his answer to "where should I do this?" (G6)
+            if self._answer_where(text):
+                return
+            # not an answer: a new request, which replaces the waiting one (never run in the new place)
+            self._place_asked = None
+            self._end_task("💬 Leaving that request for your new one.", speak=False)
+            self.typed = [text]
+            was_active = self.task_active
         self.taken += 1
         self._said_seen = self._said_count  # this and what queued with it; anything later stops its waits
         if not was_active or self.desktop is None:
@@ -112,6 +139,7 @@ class Inputs:
             self._goal = text
             self._cloud_of = {}  # where each model runs is read again: a tag renamed meanwhile counts from now
             self.working.__init__()  # pinned when the task's target is announced (below)
+            self._use_it = None
             self.working.active = True
             self._pictures_said = {}
             self.task_no += 1
@@ -147,7 +175,8 @@ class Inputs:
             # (a resumed long task continues in the place it had: resume_saved finds it, or asks)
             place = (self._settle_start(text) if self.desktop is not None and self.pin_target is None
                      and self._resume_saved is None else None)
-            self._announce_target(consented=self.pin_target is not None)  # a harness's pin is pointing (D8)
+            pinned = self.pin_target is not None
+            self._announce_target(consented=pinned, pointed=pinned)  # a harness's pin is pointing (G1c)
             self.events(ev.TaskStart(request=text, app=self._app_name(), window=self.target_title))
             self._announce_model("--brain fast" if self.picked is self.reactive else "default")
             if place is not None:  # its own place: launched, a new window or tab, or it says why not and waits
@@ -193,6 +222,8 @@ class Inputs:
             self._pause_began()
             self.log("⏸  paused: say or type resume to carry on")
             self._status("paused", "you asked")
+        elif self._place_asked is not None:  # "continue" to the where-question chooses no window (G1, G6)
+            self._reask_where()
         else:
             self.control.reset()
             self._paused_announced = False

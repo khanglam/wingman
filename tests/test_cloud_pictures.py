@@ -13,7 +13,13 @@ def _his_browser(tmp_path, allow=True):
                selected="Lo-fi beats")
     sess, brain, logs = session(tmp_path, [], app)
     asked = []
-    sess.runner.confirm = lambda d, r: asked.append(d) or allow
+
+    def confirm(d, r):  # his own answer (the panel): remembered
+        asked.append(d)
+        return allow
+
+    confirm.asks_him = True
+    sess.runner.confirm = confirm
     sess.s.home = tmp_path
     sess.target_pid = app.pid
     sess._adopt(1)
@@ -98,3 +104,58 @@ def test_nothing_goes_when_the_browsers_own_bar_is_not_in_the_read(tmp_path):
     chrome.tab_elements = lambda n: []  # this read came without any of the browser's own bar
     assert sess.picture_for(CLOUD) is None
     assert any("your bookmarks could not be blacked out" in line for line in logs)
+
+
+# ---------------------------------------------------------------- G4: the Reactive frames, under the same rule
+
+
+def _frame_state(sess, app):
+    from types import SimpleNamespace
+
+    from PIL import Image
+
+    from wingman.live.frames import Shot
+
+    read = sess.observer.observe(False, app.pid)
+    st = SimpleNamespace(elements=SimpleNamespace(latest_read=lambda: read), pid=app.pid, private="",
+                         brain=SimpleNamespace(provider="openai"))
+    return st, Shot(Image.new("RGB", (800, 600), (250, 250, 250)), 0, 0, 800, 600, 1.0, 1.0, number=1)
+
+
+def test_a_cloud_reactive_frame_of_his_window_goes_only_for_an_app_he_allowed(tmp_path):
+    sess, app, logs, asked = _his_browser(tmp_path, allow=False)
+    st, shot = _frame_state(sess, app)
+    assert sess._cloud_shot(st, shot) is None
+    assert any("you have not allowed pictures of your Google Chrome windows" in line for line in logs)
+
+
+def test_a_cloud_reactive_frame_has_his_tab_strip_blacked_out(tmp_path):
+    sess, app, logs, asked = _his_browser(tmp_path)
+    st, shot = _frame_state(sess, app)
+    out = sess._cloud_shot(st, shot)
+    assert out is not None and out.image.getpixel((150, 15)) == (0, 0, 0)  # the strip
+    assert out.image.getpixel((400, 300)) != (0, 0, 0) and shot.image.getpixel((150, 15)) != (0, 0, 0)
+    app.tab_elements = lambda n: [Element(0, "AXButton", "Menu", "", 700, 5, 40, 20)]  # no strip in this read
+    st, shot = _frame_state(sess, app)
+    assert sess._cloud_shot(st, shot) is None
+
+
+def test_a_cloud_reactive_frame_of_its_new_window_waits_for_its_own_page(tmp_path):
+    chrome = Windows()
+    chrome.window(1, "Inbox - Gmail", page=[("AXStaticText", "mail", "")], tabs=["Inbox - Gmail"],
+                  selected="Inbox - Gmail")
+    sess, brain, logs = session(tmp_path, [], chrome)
+    run(sess, "open Chrome and search for cats")
+    assert 2 in sess.working.made and 2 not in sess.working.loaded
+    st, shot = _frame_state(sess, chrome)
+    assert sess._cloud_shot(st, shot) is None
+    assert any("has not loaded my page yet" in line for line in logs)
+
+
+def test_the_frames_and_the_pictures_share_one_rule():
+    import inspect
+
+    from wingman.live import engine_frames, working_window
+
+    assert "_cloud_frame_why" in inspect.getsource(engine_frames.FramesLoop._cloud_shot)
+    assert "_cloud_frame_why" in inspect.getsource(working_window.WorkingWindowParts.picture_for)

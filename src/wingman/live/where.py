@@ -1,11 +1,22 @@
-"""Which window a request means (docs/working-window.md, D1-D3). Words only: no window is read here.
+"""Which window a request means (docs/working-window.md). Words only: no window is read here.
 
-meant() fails toward asking. It answers "front" (the window in front when he asked) only on positive evidence that
-he means it: a pointing word with a window noun ("this page", "the current document", "here"), an on-screen question
-("what does this say", "what's on my screen"), or a direct UI instruction with no app, site or making in it ("click
-Save", "scroll down", "close this", "type hi in the search box"). A window, tab or file he names: "named". A web
-address or a site: "url". An app it can resolve: "own" (a place of the task's own there). With a previous request, a
-follow-up ("try again", "now make it bold"): "again" (the previous task's window). Everything else: "ask".
+The words decide only where a task starts; they never make a window "pointed" (exempt from asking before a change,
+yours.py). That comes only from acts: his answer to the where-question, "watch me", a harness's pin, or a window
+whose title is a name he gave in quotes or as a file name (Meant.exact), and then only that window.
+
+meant() answers one of:
+- "none": a question that needs no window ("what time is it in Tokyo"): answered without adopting or reading any.
+- "front": the window in front, read freely, every change confirmed first: a question about what is on screen, a
+  request that points at it ("this page", "here"), one that creates nothing and names no app or site, or names the
+  app that is in front.
+- "named": a window, tab or file he names ("my YouTube tab", "notes.txt", a quote).
+- "url": a web address or a site: a window of the task's own in the browser.
+- "own": an app named that is not the one in front, or creation intent in a named app ("open TextEdit and write
+  hello"): a place of the task's own there (creates: a new document or window; else its main window).
+- "again": a genuine follow-up ("try again", "now make it bold") of the previous task, which the engine passes only
+  within FOLLOW_UP_S of its end and while the same app is in front: that task's place (never its pointed or yes).
+- "ask": creation intent with no app it can resolve, an app it does not know, a bare "try again" with nothing to
+  follow up.
 
 app_in() is the one function that tells which app a request names, for every caller (place, engine, instant table).
 """
@@ -16,22 +27,24 @@ import re
 from dataclasses import dataclass
 
 
+FOLLOW_UP_S = 120.0  # a follow-up keeps the previous task's place only this soon after that task ended
+
+
 @dataclass(frozen=True)
 class Meant:
-    kind: str               # "front" | "named" | "url" | "own" | "again" | "ask"
+    kind: str               # "none" | "front" | "named" | "url" | "own" | "again" | "ask"
     app: str = ""           # the app the request names ("" for none)
     names: tuple = ()       # the windows, tabs and files it names
+    exact: tuple = ()       # of those, the ones he gave in quotes or as a file name: a window titled so is pointed
     url: str = ""           # kind "url": the address
-    this_tab: bool = False  # "in this tab": a web address may be opened in the tab in front
-    why: str = ""           # the evidence: "pointing", "screen", "ui", "name", "address", "site", "app", "follow-up",
-    #                         or for "ask": "unknown app", "making", "follow-up", "two apps", "" (nothing to go on)
+    this_tab: bool = False  # "in this tab": a web address meant for the tab in front
+    why: str = ""           # the evidence: "question", "screen", "pointing", "ui", "plain", "front app", "name",
+    #                         "address", "site", "app", "making", "quit", "follow-up"; for "ask": "unknown app",
+    #                         "making", "follow-up"
     wanted: str = ""        # kind "ask", why "unknown app": the app word it could not resolve
     making: str = ""        # what the request makes, when it says ("note", "spreadsheet")
-
-    @property
-    def pointed(self) -> bool:
-        """He pointed at the window itself (a window noun, "here", a name): changing it needs no confirmation (D4)."""
-        return self.kind == "named" or (self.kind == "front" and self.why in ("pointing", "name"))
+    creates: bool = False   # creation intent: a new document, note, message... (its own place is a new one)
+    ui: bool = False        # a direct instruction on what is on screen ("click Save", "close this")
 
 
 # --- words
@@ -59,7 +72,8 @@ TYPING_BEFORE_COLON = re.compile(
     r"[^.!?:]*|\bthis\s+[\w-]+\s*|\bthe\s+following\s*)$", re.IGNORECASE)
 TYPING_VERB = re.compile(r"\b(?:type|write|enter|paste|say|search(?:\s+for)?|find|look\s+up|call\s+it|name\s+it|"
                          r"titled|rename\s+it\s+to)\s*$", re.IGNORECASE)
-POLITE = re.compile(r"^(?:(?:please|pls|hey(?:\s+wingman)?|wingman|ok(?:ay)?|so)[,\s]+|"
+POLITE = re.compile(r"^(?:(?:please|pls|hey(?:\s+wingman)?|wingman|ok(?:ay)?|so|um+|uh+|like)[,\s]+|"
+                    r"what\s+i\s+(?:want|need)\s+(?:is\s+)?(?:for\s+you\s+)?to\s+|"
                     r"(?:can|could|would|will)\s+you(?:\s+please)?\s+|i\s+(?:want|need)\s+you\s+to\s+)+",
                     re.IGNORECASE)
 
@@ -70,7 +84,8 @@ CALLED = re.compile(rf"\b{WINDOW_NOUNS}\s+(?:called|named|titled)\s+([\w.'&-]+(?
 NOT_A_NAME = {"new", "next", "previous", "prev", "last", "first", "second", "third", "other", "another", "same",
               "current", "front", "frontmost", "open", "opened", "blank", "empty", "this", "that", "a", "an", "the",
               "my", "our", "your", "active", "main", "old", "own", "whole", "entire", "top", "bottom", "left", "right",
-              "one", "only", "start", "home", "web", "untitled", "browser", "app", "settings", "following"}
+              "one", "only", "start", "home", "web", "untitled", "browser", "app", "settings", "following", "selected",
+              "highlighted", "usual", "favourite", "favorite"}
 FILE_EXT = (r"txt|md|rtf|rtfd|doc|docx|pdf|pages|numbers|key|xls|xlsx|csv|ppt|pptx|py|js|ts|json|html|css|swift|"
             r"png|jpe?g|gif|heic|mov|mp4|zip|log|xml|yaml|yml|toml|sh|app")
 FILE_NAME = re.compile(rf"(?<![\w/.@])([\w-]+(?:\s[\w-]+){{0,4}}\.(?:{FILE_EXT}))(?![\w.])", re.IGNORECASE)
@@ -108,14 +123,44 @@ TYPE_INTO = re.compile(r"^(?:type|enter|write|paste|put|fill)\b.*\b(?:in|into|on
 ON_SCREEN_THING = re.compile(
     r"\b(?:the|this|that)\s+(?:[\w-]+\s+){0,3}(?:button|link|field|box|checkbox|check\s+box|menu|dropdown|icon|"
     r"toggle|slider|address\s+bar|search\s+bar|search\s+box|text\s+box|popup|pop-up)s?\b", re.IGNORECASE)
-NOT_UI = re.compile(r"\ball\s+(?:the\s+|my\s+|of\s+my\s+)?(?:windows|tabs|apps|documents)\b|\bthere\b", re.IGNORECASE)
-MAKING = re.compile(rf"\b(?:make|create|start|write|draft|compose|add|jot|take|new)\b.{{0,30}}?"
+MAKING = re.compile(rf"\b(?:make|create|start|write|draft|compose|add|jot|take|new|send)\b.{{0,30}}?"
                     rf"\b(?:a|an|new|another)\s+(?:new\s+)?(?:[\w-]+\s+)?({WINDOW_NOUNS}|letter|poem|story|event|"
                     rf"reminder|text|memo|essay)\b", re.IGNORECASE)
-# a follow-up: with a previous request it means that request's window (D2); with none, it is asked about
-FOLLOW_UP = re.compile(r"\b(?:again|retry|redo|undo|one\s+more|same\s+(?:thing|way)|keep\s+going|continue|"
-                       r"carry\s+on|instead|it|that|them|those|previous|last\s+time|earlier|another)\b|^(?:now|then)\b",
-                       re.IGNORECASE)
+# a genuine follow-up of the previous request (G5f): a dummy "it" or a short request is not one
+FOLLOW_UP = re.compile(
+    r"^(?:(?:and|ok(?:ay)?|so)[,\s]+)?(?:(?:try|do\s+(?:it|that|this))\s+(?:it\s+)?again|again|retry|redo|"
+    r"(?:one|once)\s+more(?:\s+time)?|undo\s+(?:that|it|this|the\s+last\b)|now\b|also\b|then\b|instead\b|"
+    r"(?:do\s+)?the\s+same\s+(?:thing\s+)?(?:for|with|in|on|to)\b|same\s+(?:for|with|again)\b)|"
+    r"\b(?:again|instead)\W*$", re.IGNORECASE)
+# with nothing to follow up, these mean nothing on their own: asked about
+BARE_AGAIN = re.compile(r"^(?:(?:try|do\s+(?:it|that|this))\s+(?:it\s+)?again|again|retry|redo|"
+                        r"(?:one|once)\s+more(?:\s+time)?|resume|continue|keep\s+going|go\s+on|carry\s+on)\W*$",
+                        re.IGNORECASE)
+# a question that needs no window (G5a): a question word or a question mark, and nothing of the screen or of his
+QUESTION = re.compile(r"^(?:what|what's|whats|who|who's|when|where|where's|why|how|which|tell\s+me)\b|"
+                      r"^(?:is|are|was|were|does|do|did|will|would|should|can|could)\s+(?:i|you|we|they|there|he|"
+                      r"she|anyone)\b|^(?:is|was|will|does|did)\s+it\b|\?\s*$", re.IGNORECASE)
+SCREEN_WORDS = re.compile(r"\b(?:this|that|these|those|here|screen|in\s+front|front|window|tab|page|"
+                          r"selected|highlighted|showing|shown|displayed|looking)\b", re.IGNORECASE)
+HIS = re.compile(r"\b(?:my|mine|our|i'?ve|i\s+have|me\s+my)\b", re.IGNORECASE)
+CHAT = re.compile(r"^(?:thanks?(?:\s+you)?(?:\s+so\s+much)?|thx|ty|hi|hello|hey|good\s+(?:job|morning|night)|"
+                  r"great|cool|nice|ok(?:ay)?|got\s+it|never\s*mind)\W*$", re.IGNORECASE)
+# creation intent (G5c): a new thing is made; with an app named, a writing verb is enough ("open TextEdit and write")
+WRITING = re.compile(r"\b(?:write|type|draft|compose|jot|note\s+down|enter|paste|put|insert|[ée]cris|[ée]crire|"
+                     r"schreib\w*|escrib\w*|scriv\w*|viết)\b", re.IGNORECASE)
+NOTE_TAKING = re.compile(r"^(?:note|memo|reminder)\s*:|\b(?:take|make)\s+(?:a\s+)?note\b|\bremind\s+me\b|"
+                         r"\b(?:write|make|add|create)\s+(?:this|the\s+following)\s+(?:note|memo|reminder|list)\b|"
+                         r"\b(?:jot|note)\s+down\b",
+                         re.IGNORECASE)
+# writing into a window that is already there ("in the open TextEdit document", "at the end of my draft"): no new one
+WRITE_INTO = re.compile(rf"\b(?:in|into|to|onto|on|at\s+the\s+(?:end|top|bottom|start)\s+of)\s+(?:the\s+open|"
+                        rf"the\s+current|the\s+front|this|that|my|our)\s+(?:[\w-]+\s+)?(?:{WINDOW_NOUNS}|essays?|"
+                        rf"letters?|stor(?:y|ies)|poems?|notes)\b", re.IGNORECASE)
+NEW_PLACE = re.compile(rf"\b(?:in|into|on|to)\s+(?:a\s+)?new\s+(?:[\w-]+\s+)?{WINDOW_NOUNS}\b", re.IGNORECASE)
+QUIT = re.compile(r"^(?:quit|close|exit|hide|minimi[sz]e|force\s+quit)\b", re.IGNORECASE)
+# "search for X": X is what is searched for, never an app
+SEARCHED = re.compile(r"\b(?:search(?:\s+(?:google|the\s+web|online))?\s+for|look\s+up|google)\s+.*$",
+                      re.IGNORECASE)
 
 
 def normalize(request: str) -> str:
@@ -179,7 +224,8 @@ ALIASES = {"vs code": "Visual Studio Code", "vscode": "Visual Studio Code", "sys
 VENDORS = {"google", "microsoft", "apple", "adobe", "mozilla", "jetbrains"}
 SUFFIXES = {"browser", "app", "desktop"}
 OPEN_VERB = r"(?:open|launch|start|run|use|using|abre|abrir|mở|ouvre|ouvrir|öffne|öffnen|apri)"
-PLACE_BEFORE = re.compile(rf"(?:\b(?:{OPEN_VERB[3:-1]}|in|on|with|into|to|from|via|switch\s+to|go\s+to)\s+|^\s*)"
+PLACE_BEFORE = re.compile(rf"(?:\b(?:(?:{OPEN_VERB[3:-1]})(?:\s+up)?|in|on|with|into|to|from|via|switch\s+to|go\s+to|"
+                          r"fire\s+up|pop\s+open)\s+|^\s*)"
                           r"((?:the|my)\s+)?$", re.IGNORECASE)
 
 
@@ -269,7 +315,12 @@ def app_named(word: str, running, installed=()) -> str:
 
 
 def _app_text(request: str) -> str:
-    """The request as app names are looked for in it: _plain_text without web addresses."""
+    """The request as app names are looked for in it: _plain_text without web addresses, nor what it searches for
+    ("search for Notes app tips" names no app)."""
+    return SEARCHED.sub(" ", URL.sub(" ", _plain_text(request)))
+
+
+def _site_text(request: str) -> str:
     return URL.sub(" ", _plain_text(request))
 
 
@@ -281,7 +332,7 @@ def wanted_app(request: str) -> str:
     if m is None:
         return ""
     word = re.sub(r"\s+(?:app|application)$", "", m.group(1), flags=re.IGNORECASE)
-    if word.lower() in NOT_A_NAME | {"it", "them", "up", "to", "file", "link", "folder", "tab", "window", "page"}:
+    if word.lower() in NOT_A_NAME | {"it", "them", "up", "to", "link"} or re.fullmatch(WINDOW_NOUNS, word, re.I):
         return ""
     return word
 
@@ -300,44 +351,76 @@ def _address(rest: str) -> str:
     return f"{'http' if local else 'https'}://{address}"
 
 
-def meant(request: str, running, installed=(), previous: str = "") -> Meant:
-    """Which window the request means (D1-D3). previous: the request before, when no task is running (D2)."""
+def exact_names(request: str) -> list[str]:
+    """The names he gave in quotes or as a file name (not the text to type): a window titled so is pointed (G1d)."""
+    said = names(request)
+    text = normalize(request)
+    quoted = {(m.group(1) or m.group(2)).strip() for m in QUOTE.finditer(text)}
+    files = {f.strip() for f in FILE_NAME.findall(EMAIL.sub(" ", text))}
+    return [n for n in said if n in quoted or n in files or any(n == " ".join(_after_cut(f.split())) for f in files)]
+
+
+def meant(request: str, running, installed=(), previous: str = "", front_app: str = "") -> Meant:
+    """Which window the request means. previous: the request before, passed by the engine only within FOLLOW_UP_S of
+    its end and while the same app is in front; front_app: the app in front when he asked ("" when not known)."""
     text = normalize(request)
     head = _pointing_text(request)
     apps = apps_in(request, running, installed)
     app = apps[0] if apps else ""
-    said = tuple(names(request))
-    this_tab = bool(THIS_TAB.search(head))
-    making = MAKING.search(head)
-    making = making.group(1).lower().rstrip("s") if making else ""
-    if POINTING.search(head) or HERE.search(head):
-        return Meant("front", app, said, this_tab=this_tab, why="pointing")
-    if SCREEN.search(head):
-        return Meant("front", app, said, why="screen")
-    if said:
-        return Meant("named", app, said, why="name")
-    rest = _app_text(request)
+    said, exact = tuple(names(request)), tuple(exact_names(request))
     plain = _plain_text(request)
-    if previous and not apps and not URL.search(plain) and not SITE.search(rest) and (
-            FOLLOW_UP.search(text) or len(text.split()) <= 4):
-        return Meant("again", why="follow-up")
-    if TYPE_INTO.search(head) and not apps:
-        return Meant("front", "", said, why="ui")
     address = _address(plain)
+    site = SITE.search(_site_text(request))
+    making_m = MAKING.search(head)
+    making = making_m.group(1).lower().rstrip("s") if making_m else ""
+    into_his = bool(WRITE_INTO.search(head))
+    creates = (bool(making_m) or bool(NOTE_TAKING.search(head)) or bool(NEW_PLACE.search(head))
+               or bool(app and WRITING.search(head) and not into_his))
+    ui = bool(UI_VERB.search(head) or EDIT_ON_THIS.search(head) or ON_SCREEN_THING.search(head)
+              or TYPE_INTO.search(head))
+    front = front_app.lower()
+    in_front = bool(front) and any(a.lower() == front for a in apps)
+    here_only = bool(HERE.search(head)) and not POINTING.search(head) and not EDIT_ON_THIS.search(head)
+    pointing = bool(POINTING.search(head) or HERE.search(head) or EDIT_ON_THIS.search(head)
+                    or re.search(r"\b(?:copy|cut|paste|forward|share|send|print|save)\s+(?:this|that)\b", head, re.I))
+    screen = bool(SCREEN.search(head)) or (bool(QUESTION.search(head)) and bool(SCREEN_WORDS.search(head)))
+    common = dict(names=said, exact=exact, making=making, creates=creates, ui=ui,
+                  this_tab=bool(THIS_TAB.search(head)))
+    source = next((a for a in apps if re.search(rf"\bfrom\s+(?:the\s+|my\s+)?{re.escape(a)}\b", _app_text(request),
+                                                 re.IGNORECASE)), "")
+    # a genuine follow-up of the previous task (the engine passes `previous` only when that may be meant)
+    if previous and FOLLOW_UP.search(text) and not apps and not address and site is None and not said:
+        return Meant("again", why="follow-up", **common)
+    # a question that needs no window, or a pleasantry
+    if CHAT.search(text) or (QUESTION.search(head) and not screen and not pointing and not HIS.search(head)
+                             and not apps and not address and site is None and not said and not creates
+                             and not UI_VERB.search(head)):
+        return Meant("none", why="question", **common)
+    # creation intent in a named app: its own place there, even when that app is in front ("write hello from here")
+    if creates and app and (in_front or here_only or not (pointing or screen)):
+        return Meant("own", app, why="making", **common)
+    # what is on screen, or what he points at: the window in front (the source when another app is named too)
+    if pointing or screen:
+        if source and front and source.lower() != front:  # "copy this from Safari into Notes", Safari not in front
+            return Meant("own", source, why="app", **common)
+        return Meant("front", app, why="screen" if screen else "pointing", **common)
+    if said:
+        return Meant("named", app, why="name", **common)
     if address:
-        return Meant("url", app, said, url=address, why="address")
-    site = SITE.search(rest)
+        return Meant("url", app, url=address, why="address", **common)
     if site is not None:
-        return Meant("url", app, said, url=SITES[site.group(0).lower()], why="site")
+        return Meant("url", app, url=SITES[site.group(0).lower()], why="site", **common)
     if app:
-        return Meant("own", app, said, why="app")
-    if FOLLOW_UP.search(text) and re.search(r"\b(?:again|retry|redo|undo|it|that|them|instead|now)\b", text, re.I) \
-            and not EDIT_ON_THIS.search(head) and not UI_VERB.search(head):
-        return Meant("ask", why="follow-up")
+        if QUIT.search(head):
+            return Meant("own", app, why="quit", **common)  # its own window: never a new one made first
+        if in_front and not creates:
+            return Meant("front", app, why="front app", **common)
+        return Meant("own", app, why="making" if creates else "app", **common)
+    if creates:
+        return Meant("ask", why="making", **common)
     wanted = wanted_app(request)
     if wanted:
-        return Meant("ask", why="unknown app", wanted=wanted, making=making)
-    if not making and not NOT_UI.search(head) and (UI_VERB.search(head) or EDIT_ON_THIS.search(head)
-                                                   or ON_SCREEN_THING.search(head)):
-        return Meant("front", "", said, why="ui")
-    return Meant("ask", why="making" if making else "", making=making)
+        return Meant("ask", why="unknown app", wanted=wanted, **common)
+    if BARE_AGAIN.search(text):
+        return Meant("ask", why="follow-up", **common)
+    return Meant("front", why="ui" if ui else "plain", **common)

@@ -97,7 +97,9 @@ def run_panel_app(s: Settings, model: str | None, dry_run: bool, confirm_flag: s
 
     foreground = ForegroundPolicy(control)
     executor = DryRunExecutor(log) if dry_run else mac_executor(control, foreground)
+    panel.last_typed = lambda: getattr(control, "last_typed", None)  # the card does not take a keystroke of his
     confirm = control.confirm_via(panel.ask_confirm)
+    confirm.asks_him = True  # he answers the panel's card: his yes or no may be remembered (place._app_choice)
     click_through = ClickThrough(panel.set_click_through)  # Wingman's windows let its real-cursor actions through
     if hasattr(executor, "set_foreground_hooks"):  # the dry-run executor never uses the real cursor
         executor.set_foreground_hooks(click_through.engage, click_through.release)

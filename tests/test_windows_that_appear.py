@@ -136,3 +136,97 @@ def test_an_address_with_another_app_in_front_gets_its_own_browser_window_first(
     assert [t.title for t in chrome.wins[1]["tabs"]] == ["Inbox - Gmail", "Bank - Statement"]
     assert sess.working.pid == chrome.pid and sess.working.number == 2 and 2 in sess.working.made
     assert 1 not in chrome.reads and textedit.reads == []
+
+
+def _late(sess, app, number, after):
+    """Window `number` shows in the window list only `after` seconds after it was made (a dialog's animation)."""
+    windows, made = sess.desktop.windows, {}
+
+    def listed(pid):
+        out = windows(pid)
+        for w in out:
+            if w.number == number and number not in made:
+                made[number] = sess.clock()
+        return [w for w in out if w.number != number or sess.clock() - made[number] >= after]
+
+    sess.desktop.windows = listed
+
+
+def test_a_dialog_300_ms_after_its_own_click_is_the_tasks_and_changed_without_asking(tmp_path):
+    """G9: after any action of the task's the app's windows are polled up to the bound: a dialog that shows 300 ms
+    after its click is adopted (it is the task's: typing there asks nothing), not taken for his."""
+    passes = [[{"action": "click", "label": "Save"}], [{"action": "type", "element": 1, "text": "my name"}],
+              [{"action": "done", "summary": "ok", "success": True}]]
+    app = Windows(name="TextEdit", pid=9, browser=False)
+    app.window(1, "Draft", page=[("AXButton", "Save", ""), ("AXTextArea", "", "")], kind="document")
+    real = app.execute
+
+    def execute(action, point, pid=None, ref=None):
+        out = real(action, point, pid, ref)
+        if action.kind == "click" and getattr(ref, "label", "") == "Save" and 7 not in app.wins:
+            app.window(7, "Save", x=100, page=[("AXTextField", "Save As", "")], kind="document")
+            app.focus = 7
+        return out
+
+    app.execute = execute
+    sess, brain, logs = session(tmp_path, passes, app)
+    asked = []
+    sess.runner.confirm = lambda d, r: asked.append(d) or True
+    _late(sess, app, 7, 0.3)
+    sess.pin_target = 9  # his draft is pointed at by the harness: only the dialog's own status is in question
+    run(sess, "save this document")
+    assert 7 in sess.working.appeared and sess.working.number == 7
+    assert asked == [] and app.wins[7]["els"][0].value == "my name"
+
+
+def test_a_window_that_shows_after_the_bound_is_said_truly_and_use_it_adopts_it(tmp_path):
+    """G9: a window that opens later (or unfocused) is not the task's; a key meant for it says one true line, not
+    "another of your windows has the keyboard", and "use it" adopts it."""
+    app = Windows(name="TextEdit", pid=9, browser=False)
+    app.window(1, "Draft", page=[("AXButton", "Save", ""), ("AXTextArea", "", "")], kind="document")
+    sess, brain, logs = session(tmp_path, [[{"action": "wait", "seconds": 0.1}]], app)
+    run(sess, "summarise this document")
+    from wingman.actions import Action
+
+    sess.task_active = True
+    sess.skills._task()
+    app.window(7, "Export", x=100, page=[("AXTextField", "Name", "")], kind="document")
+    app.focus = 7  # it opened after the bound: which action (or he) opened it is not known
+    out = sess.runner.run(Action("key", keys="return"), app.observe(False, app.pid, window=1))
+    line = "A window opened that I can't be sure is mine — say “use it” or point me at it."
+    assert line in out and any(line in entry for entry in logs)
+    assert not any("another of your windows has the keyboard" in entry for entry in logs)
+    run(sess, "use it")
+    assert sess.working.number == 7 and 7 in sess.working.pointed
+
+
+def _tab_case(tmp_path, his_input=False, long_action=False):
+    from test_working_window import TabRef
+    from wingman.actions import Action
+
+    app = Windows()
+    app.window(1, "Reaction", page=[("AXButton", "Start", "")], tabs=["Reaction"], selected="Reaction")
+    sess, brain, logs = session(tmp_path, [], app)
+    run(sess, 'press Start in the "Reaction" window')
+    sess.task_active = True
+    sess.observer.observe(False, app.pid)  # its first read
+    before = sess._before_action(Action("key", keys="cmd+t"))
+    w = app.wins[1]
+    w["tabs"].append(TabRef("New Tab"))
+    w["selected"] = w["tabs"][-1]
+    if his_input:
+        sess.control.last_user_input = time.monotonic() + 1
+    if long_action:
+        sess.clock.now += 5.0
+    sess._after_action(Action("key", keys="cmd+t"), "ok", before)
+    return sess, app, w["tabs"][-1]
+
+
+def test_a_tab_that_appears_after_its_action_is_the_tasks_only_without_his_input_and_in_time(tmp_path):
+    """D5f: a new tab is the task's only if it came within the bound and he gave no input meanwhile."""
+    sess, app, tab = _tab_case(tmp_path / "ok")
+    assert sess.working.is_task_tab(1, tab)
+    sess, app, tab = _tab_case(tmp_path / "his", his_input=True)
+    assert not sess.working.is_task_tab(1, tab)
+    sess, app, tab = _tab_case(tmp_path / "long", long_action=True)
+    assert not sess.working.is_task_tab(1, tab)

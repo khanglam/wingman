@@ -172,7 +172,7 @@ def test_a_task_that_times_out_inside_a_model_call_is_stopped_and_the_next_reque
         assert first["timed_out"] and first["stopped"] is True and not first["success"]
         assert time.monotonic() - started < 3.0
         a.session.brain.passes[:] = [[{"action": "click", "element": 1}], DONE]
-        second = a.run("press Add once", timeout=10)
+        second = a.run("press Add once", timeout=10, app="Counter")  # the harness's window: pinned
         assert second["success"] and not second["timed_out"] and app.elements[1].label == "Count 1"
     finally:
         coder.release.set()

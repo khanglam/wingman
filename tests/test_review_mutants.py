@@ -32,7 +32,8 @@ def test_p31_a_main_window_app_with_several_windows_and_none_focused_is_asked_ab
     sess, brain, logs = multi_session(tmp_path, [], app)
     run(sess, "In Notes, add milk")
     assert sess.working.withheld and app.reads == []
-    assert any("shows no window I can work in" in line for line in logs)
+    assert any("shows no window I can work in" in line or "I could not tell which Notes window is in front" in line
+               for line in logs)
 
 
 def test_p32_p36_a_new_tab_is_told_by_its_element_never_by_the_count_and_an_old_window_is_not_new(tmp_path):

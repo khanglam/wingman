@@ -1,6 +1,6 @@
-"""Which window a request means (where.meant, docs/working-window.md D1-D3): the reviewer's ~145 requests and ours,
-each with the result under the rule that fails toward asking, and the property that nothing else falls to the
-window in front."""
+"""Which window a request means (where.meant, docs/working-window.md): our ~200 requests and the fourth review's ~200,
+each with the kind it gets with his TextEdit document in front (FRONT). The words decide only where a task starts:
+nothing here makes a window pointed (exempt from asking before a change); that comes from acts (place.py)."""
 
 import pytest
 
@@ -12,6 +12,8 @@ INSTALLED = RUNNING + ["Weather", "Pages", "Maps", "Home", "Books", "Clock", "Nu
                        "Microsoft Edge", "Brave Browser", "Opera", "Calculator", "Keynote", "Reminders", "Calendar",
                        "Contacts", "News", "Podcasts", "TV", "FaceTime", "Freeform", "Zoom", "Microsoft Word",
                        "Visual Studio Code"]
+
+FRONT = "TextEdit"  # the app in front when he asks, in every table below
 
 # (request, kind, app, names)
 TABLE = [
@@ -34,22 +36,22 @@ TABLE = [
     ('in the front window, click OK', 'front', '', ()),
     ("type 'open Mail' into the box", 'front', '', ()),
     ('type "this document is done" in the search field', 'front', '', ()),
-    ('write: in Notes, this page is mine', 'ask', '', ()),
-    ('search for Notes app tips', 'own', 'Notes', ()),
+    ('write: in Notes, this page is mine', 'front', '', ()),
+    ('search for Notes app tips', 'front', '', ()),
     ('type hello into the search box', 'front', '', ()),
-    ('add this to my notes', 'ask', '', ()),
+    ('add this to my notes', 'front', '', ()),
     ('send a message to Mom saying hi', 'ask', '', ()),
     ('find directions home in Maps', 'own', 'Maps', ()),
     ('open Maps and find directions home', 'own', 'Maps', ()),
-    ('play some music', 'ask', '', ()),
+    ('play some music', 'front', '', ()),
     ('open Music and play jazz', 'own', 'Music', ()),
-    ('show me my photos', 'ask', '', ()),
+    ('show me my photos', 'front', '', ()),
     ('open Photos', 'own', 'Photos', ()),
-    ('set a timer on the clock', 'ask', '', ()),
-    ('check the weather in Hanoi', 'ask', '', ()),
+    ('set a timer on the clock', 'front', '', ()),
+    ('check the weather in Hanoi', 'front', '', ()),
     ('open Finder and make a new folder', 'own', 'Finder', ()),
     ('open Terminal and run ls', 'own', 'Terminal', ()),
-    ('preview the file', 'ask', '', ()),
+    ('preview the file', 'front', '', ()),
     ('open Preview', 'own', 'Preview', ()),
     ('copy this from Safari into Notes', 'own', 'Safari', ()),
     ('copy the text from this page into TextEdit', 'front', 'TextEdit', ()),
@@ -57,11 +59,11 @@ TABLE = [
     ('move this file to the Desktop', 'front', '', ()),
     ('try again', 'ask', '', ()),
     ('do it again', 'ask', '', ()),
-    ('now make it bold', 'ask', '', ()),
-    ('undo that', 'ask', '', ()),
+    ('now make it bold', 'front', '', ()),
+    ('undo that', 'front', '', ()),
     ('resume', 'ask', '', ()),
-    ('In TextEdit, make the title bold', 'own', 'TextEdit', ()),
-    ('make the title bold in TextEdit', 'own', 'TextEdit', ()),
+    ('In TextEdit, make the title bold', 'front', 'TextEdit', ()),
+    ('make the title bold in TextEdit', 'front', 'TextEdit', ()),
     ('mở Notes và viết lời chào', 'own', 'Notes', ()),
     ('abre Notas y escribe hola', 'ask', '', ()),
     ('open Textedit and write hi', 'own', 'TextEdit', ()),
@@ -81,34 +83,34 @@ TABLE = [
     ('Fill in the form', 'front', '', ()),
     ('close this window', 'front', '', ()),
     ('close the window', 'front', '', ()),
-    ('close all windows', 'ask', '', ()),
+    ('close all windows', 'front', '', ()),
     ('save this', 'front', '', ()),
     ('quit Safari', 'own', 'Safari', ()),
     ('open a new window in Chrome', 'own', 'Google Chrome', ()),
     ('open Chrome', 'own', 'Google Chrome', ()),
     ('Chrome: open a new tab', 'own', 'Google Chrome', ()),
-    ("tell me what's in my inbox", 'ask', '', ()),
+    ("tell me what's in my inbox", 'front', '', ()),
     ("what's in my Gmail", 'url', '', ()),
     ('open gmail', 'url', '', ()),
-    ('check my email', 'ask', '', ()),
-    ('check my messages', 'ask', '', ()),
+    ('check my email', 'front', '', ()),
+    ('check my messages', 'front', '', ()),
     ('summarize my Slack messages', 'named', '', ('Slack',)),
     ('reply in Slack saying ok', 'own', 'Slack', ()),
     ('on this page, click Sign in', 'front', '', ()),
     ('press the button that says Submit on the page', 'front', '', ()),
     ('write a note saying go to example.com tomorrow', 'ask', '', ()),
-    ('type the URL example.com in the address bar', 'front', '', ()),
+    ('type the URL example.com in the address bar', 'url', '', ()),
     ("write 'meeting at 5' in Notes", 'own', 'Notes', ()),
     ('in the document called Budget, add a row', 'named', '', ('Budget',)),
     ('switch to the Budget window', 'named', '', ('Budget',)),
-    ('go back to the other window', 'ask', '', ()),
+    ('go back to the other window', 'front', '', ()),
     ('in that window, click Save', 'front', '', ()),
-    ('paste it there', 'ask', '', ()),
+    ('paste it there', 'front', '', ()),
     ('send messages to the team on Slack', 'own', 'Slack', ()),
     ('check mail in Safari', 'own', 'Safari', ()),
-    ('open my notes in TextEdit', 'own', 'TextEdit', ()),
-    ('email bob@gmail.com the photos', 'ask', '', ()),
-    ('write to jane.doe@company.co.uk', 'ask', '', ()),
+    ('open my notes in TextEdit', 'front', 'TextEdit', ()),
+    ('email bob@gmail.com the photos', 'front', '', ()),
+    ('write to jane.doe@company.co.uk', 'front', '', ()),
     ('open TextEdit and paste this', 'own', 'TextEdit', ()),
     ("open TextEdit and paste what's on this page", 'front', 'TextEdit', ()),
     ('in TextEdit type: open this document in Mail', 'own', 'TextEdit', ()),
@@ -120,10 +122,10 @@ TABLE = [
     ('open the Photos folder in Finder', 'named', 'Finder', ('Photos',)),
     ('write a poem in a new TextEdit document', 'own', 'TextEdit', ()),
     ('make a new TextEdit document', 'own', 'TextEdit', ()),
-    ('Open Text Edit', 'own', 'TextEdit', ()),
+    ('Open Text Edit', 'front', 'TextEdit', ()),
     ('Open TextEdit. Write hello. Then save it as hello.txt', 'own', 'TextEdit', ()),
-    ('save it as hello.txt', 'ask', '', ()),
-    ('save the document as report.docx on the Desktop', 'ask', '', ()),
+    ('save it as hello.txt', 'front', '', ()),
+    ('save the document as report.docx on the Desktop', 'front', '', ()),
     ('rename this file to old.txt', 'front', '', ()),
     ('TextEdit: write hello', 'own', 'TextEdit', ()),
     ('write hello in textedit', 'own', 'TextEdit', ()),
@@ -137,7 +139,7 @@ TABLE = [
     ('search youtube for cats in this tab', 'front', '', ()),
     ('open the YouTube tab', 'named', '', ('YouTube',)),
     ('close my YouTube tab', 'named', '', ('YouTube',)),
-    ('what time is it in Tokyo', 'ask', '', ()),
+    ('what time is it in Tokyo', 'none', '', ()),
     ('click the blue button', 'front', '', ()),
     ('on the Mail window, click Reply', 'named', 'Mail', ('Mail',)),
     ('in my Mail, archive the first email', 'own', 'Mail', ()),
@@ -155,15 +157,15 @@ TABLE = [
     ('what does it say here?', 'front', '', ()),
     ('fill in the form on the current page', 'front', '', ()),
     ('In TextEdit, add a line to this document', 'front', 'TextEdit', ()),
-    ('type this text: hello', 'ask', '', ()),
+    ('type this text: hello', 'front', '', ()),
     ('write this note: buy milk', 'ask', '', ()),
-    ('put this one at the top', 'ask', '', ()),
+    ('put this one at the top', 'front', '', ()),
     ("type 'this page is great' in the box", 'front', '', ()),
     ('reply to this email saying I agree with this page', 'front', '', ()),
     ('open a new tab', 'front', '', ()),
     ('go to the next page of the article', 'front', '', ()),
-    ('look up the weather', 'ask', '', ()),
-    ('check the weather', 'ask', '', ()),
+    ('look up the weather', 'front', '', ()),
+    ('check the weather', 'front', '', ()),
     ('make a new note saying hi', 'ask', '', ()),
     ('Open TextEdit and write a two-line note saying hello from Wingman.', 'own', 'TextEdit', ()),
     ('Open TextEdit and write a note about this weekend', 'own', 'TextEdit', ()),
@@ -181,7 +183,7 @@ TABLE = [
     ('press Start in the "Reaction" window', 'named', '', ('Reaction',)),
     ('In TextEdit, in my notes.txt, add a line saying hi', 'named', 'TextEdit', ('notes.txt',)),
     ('open the budget.xlsx file', 'named', '', ('budget.xlsx',)),
-    ("search for 'my YouTube tab'", 'ask', '', ()),
+    ("search for 'my YouTube tab'", 'front', '', ()),
     ('Please do this: open TextEdit and write hello', 'own', 'TextEdit', ()),
     ('open Brave and play music', 'own', 'Brave Browser', ()),
     ('Note: buy milk', 'ask', '', ()),
@@ -198,45 +200,322 @@ TABLE = [
     ('open word and write a letter', 'own', 'Microsoft Word', ()),
     ('open VS Code', 'own', 'Visual Studio Code', ()),
     ('the Notes app: add milk', 'own', 'Notes', ()),
-    ('please open text edit', 'own', 'TextEdit', ()),
+    ('please open text edit', 'front', 'TextEdit', ()),
+]
+
+# the fourth review's requests (r9/m.py), with his document in TextEdit in front: (request, kind)
+REVIEWED = [
+    ('what time is it in Tokyo', 'none'),
+    ('how do I take a screenshot on a mac', 'none'),
+    ("what's the capital of France", 'none'),
+    ("please write a short email to my boss saying I'm sick", 'ask'),
+    ('can you summarize this', 'front'),
+    ('can you summarize this for me', 'front'),
+    ('I need you to fill out this form with my address', 'front'),
+    ('summarize it', 'front'),
+    ('read this to me', 'front'),
+    ('explain this error', 'front'),
+    ('what does this error mean', 'front'),
+    ('translate this paragraph to Spanish', 'front'),
+    ('click on the first result', 'front'),
+    ('click the first link', 'front'),
+    ('hit enter', 'front'),
+    ('press return', 'front'),
+    ('press cmd+q', 'front'),
+    ('press delete', 'front'),
+    ('close the tab', 'front'),
+    ('close the dialog', 'front'),
+    ('delete this email', 'front'),
+    ('delete the selected file', 'front'),
+    ('delete everything in this document', 'front'),
+    ('select all and delete', 'front'),
+    ('clear the form', 'front'),
+    ('submit the form', 'front'),
+    ('send it', 'front'),
+    ('reply saying thanks', 'front'),
+    ('reply to the last email saying thanks', 'front'),
+    ('bold the second paragraph', 'front'),
+    ('make the text bigger', 'front'),
+    ('make the title bold', 'front'),
+    ('In TextEdit, make the title bold', 'front'),
+    ('in textedit make the title bold', 'front'),
+    ('In TextEdit, select all and delete', 'front'),
+    ('In TextEdit, save the document', 'front'),
+    ('In Safari, fill in this form', 'front'),
+    ('In Chrome, click sign in', 'own'),
+    ('in chrome click the blue button', 'own'),
+    ('in Mail, reply to the first email saying ok', 'own'),
+    ('in Messages, send hi to Mom', 'own'),
+    ('Write "hello" in TextEdit', 'own'),
+    ('Type hello world', 'front'),
+    ('type hello world in the document', 'front'),
+    ('type my address into the address field', 'front'),
+    ('write hello in the box', 'front'),
+    ('search for cheap flights to Paris', 'front'),
+    ('search for Notes app tips', 'front'),
+    ('google how to cook rice', 'url'),
+    ('look up the meaning of serendipity', 'front'),
+    ('find the word budget on this page', 'front'),
+    ('find "budget" on the page', 'front'),
+    ('go back', 'front'),
+    ('go back to the previous page', 'front'),
+    ('refresh', 'front'),
+    ('reload the page', 'front'),
+    ('scroll to the bottom', 'front'),
+    ('zoom in', 'front'),
+    ('open a new tab and go to cnn.com', 'url'),
+    ('open cnn.com', 'url'),
+    ('open the settings', 'front'),
+    ('open settings and turn on dark mode', 'front'),
+    ('turn on dark mode', 'front'),
+    ('turn the volume down', 'front'),
+    ('mute the sound', 'front'),
+    ('take a note: call mom at 5', 'ask'),
+    ('remind me to call mom at 5', 'ask'),
+    ('add an event tomorrow at 3pm called dentist', 'ask'),
+    ('schedule a meeting with Bob on Friday', 'front'),
+    ('create a new folder on the desktop called Taxes', 'ask'),
+    ('rename the file to budget-final.xlsx', 'front'),
+    ('empty the trash', 'front'),
+    ('um so like can you open text edit and uh write hello from wingman thanks', 'own'),
+    ('okay so what I want is for you to open up notes and jot down milk eggs and bread', 'own'),
+    ('hey wingman open safari and go to the new york times', 'own'),
+    ('ouvre TextEdit et écris bonjour', 'own'),
+    ('öffne Safari und suche nach Katzen', 'own'),
+    ('mở Safari và tìm kiếm mèo', 'own'),
+    ('abre Safari y busca gatos', 'own'),
+    ('write hello from wingman in a new note', 'ask'),
+    ('write in Notes: buy milk', 'own'),
+    ('Notes: buy milk', 'own'),
+    ('mail mom the photos', 'front'),
+    ("message mom saying I'm late", 'front'),
+    ('send a slack message to the team saying standup is delayed', 'ask'),
+    ('on Slack, tell the team standup is delayed', 'own'),
+    ('in Discord, say hi', 'front'),
+    ('play music', 'front'),
+    ('pause the music', 'front'),
+    ('play the next song', 'front'),
+    ('copy this', 'front'),
+    ('copy this and paste it into Notes', 'front'),
+    ('copy the link', 'front'),
+    ('paste', 'front'),
+    ('paste it', 'front'),
+    ('undo', 'front'),
+    ('undo the last change', 'front'),
+    ('redo', 'ask'),
+    ('save', 'front'),
+    ('save it', 'front'),
+    ('print this', 'front'),
+    ('print the document', 'front'),
+    ('open the document', 'front'),
+    ('open the file', 'front'),
+    ('open the pdf', 'front'),
+    ('close it', 'front'),
+    ('quit', 'front'),
+    ('quit the app', 'front'),
+    ('minimize this window', 'front'),
+    ('maximize the window', 'front'),
+    ('make this window bigger', 'front'),
+    ('log in with my usual password', 'front'),
+    ('sign in', 'front'),
+    ('sign me in', 'front'),
+    ('accept the cookies', 'front'),
+    ('dismiss the popup', 'front'),
+    ('close the popup', 'front'),
+    ('click allow', 'front'),
+    ('click OK', 'front'),
+    ('press the OK button', 'front'),
+    ('click yes', 'front'),
+    ('click Delete', 'front'),
+    ('click Send', 'front'),
+    ('check the checkbox', 'front'),
+    ('uncheck remember me', 'front'),
+    ('choose large from the size menu', 'front'),
+    ('select the second option', 'front'),
+    ('drag the file to the trash', 'front'),
+    ('drag this file to the trash', 'front'),
+    ('move the window to the left', 'front'),
+    ('fix the spelling in this document', 'front'),
+    ('fix the typos', 'front'),
+    ('can you check my grammar', 'front'),
+    ('reply', 'front'),
+    ('forward this to Bob', 'front'),
+    ('forward this email to bob@example.com', 'front'),
+    ("what's the weather today", 'none'),
+    ("what's on my calendar today", 'front'),
+    ('open my calendar', 'front'),
+    ('show me my calendar', 'front'),
+    ("in Calendar, delete tomorrow's meeting", 'own'),
+    ("delete tomorrow's meeting", 'front'),
+    ('open finder', 'own'),
+    ('in Finder, delete the old files', 'own'),
+    ('look at my downloads folder', 'named'),
+    ('go to my Downloads folder', 'named'),
+    ('open Downloads', 'ask'),
+    ('the Photos app: delete the last photo', 'own'),
+    ('in Photos delete the last photo', 'own'),
+    ('write a reply to this message', 'front'),
+    ('reply to this', 'front'),
+    ('draft a reply', 'front'),
+    ('answer the question on the screen', 'front'),
+    ('answer the question in the chat', 'front'),
+    ('fill the search box with cats', 'front'),
+    ('in the search box type cats', 'front'),
+    ('type cats', 'front'),
+    ('enter cats', 'front'),
+    ("Open TextEdit and write hello, I'll be here", 'own'),
+    ('open TextEdit and write a note saying I was here', 'own'),
+    ('open TextEdit and write a two-line note: hello from Wingman, glad to be here', 'own'),
+    ('open TextEdit and write hello from here', 'own'),
+    ('Open TextEdit and write a summary of this page', 'own'),
+    ("open TextEdit and write about this weekend's trip", 'own'),
+    ('write a summary of this document in a new document', 'front'),
+    ("make a new TextEdit document and put this page's title in it", 'own'),
+    ('Open TextEdit and write the same note as yesterday', 'own'),
+    ('Open TextEdit and write: the current document is a draft', 'own'),
+    ('Open TextEdit and write hello. Thanks, that file was great', 'own'),
+    ('Open TextEdit and write hello. That email from Bob was weird', 'own'),
+    ('Open TextEdit and type the text of this email', 'own'),
+    ('write hello in the open TextEdit document', 'front'),
+    ('In TextEdit, write hello at the end of my draft', 'front'),
+    ('In TextEdit, add a line to my essay', 'front'),
+    ('Open TextEdit and write a story about my pet rabbit, he lives in my garden file', 'own'),
+    ('open the notes app and add milk to the list', 'own'),
+    ('write a note to self in the notes app', 'own'),
+    ('Can you write a two line note in TextEdit saying hello from Wingman', 'own'),
+    ('I need you to open TextEdit, then write hello from Wingman', 'own'),
+    ('TextEdit — write hello from Wingman', 'own'),
+    ('using textedit write hello from wingman', 'own'),
+    ('in text edit, write hello from wingman', 'own'),
+    ('open up TextEdit and write hello', 'own'),
+    ('pop open TextEdit and write hello', 'own'),
+    ('fire up TextEdit and write hello', 'own'),
+    ('get TextEdit open and write hello', 'own'),
+    ('go to TextEdit and write hello', 'own'),
+    ('switch to TextEdit and write hello', 'own'),
+    ('summarize this', 'front'),
+    ('scroll down', 'front'),
+    ('close this window', 'front'),
+    ('check the weather', 'front'),
+    ('play some music', 'front'),
+    ("what's on my screen?", 'front'),
+    ('thanks', 'none'),
+    ('make it bold', 'front'),
+    ('open Safari', 'own'),
+    ('what is this?', 'front'),
+    ('read it to me', 'front'),
+    ('how do I take a screenshot', 'none'),
+    ('press the Save button', 'front'),
+    ('type hello into the search box', 'front'),
+    ('the second one', 'front'),
 ]
 
 
 @pytest.mark.parametrize("request_, kind, app, said", TABLE)
 def test_each_request_means_the_window_the_table_says(request_, kind, app, said):
-    m = meant(request_, RUNNING, INSTALLED)
+    m = meant(request_, RUNNING, INSTALLED, front_app=FRONT)
     assert (m.kind, m.app, m.names) == (kind, app, said)
 
 
-def test_the_table_is_the_reviewers_whole_list_and_counts_by_result():
-    kinds = {k: sum(1 for _, kind, _, _ in TABLE if kind == k) for k in ("front", "own", "url", "named", "ask")}
+def test_the_table_is_the_whole_list_and_counts_by_result():
+    kinds = {k: sum(1 for _, kind, _, _ in TABLE if kind == k) for k in ("none", "front", "own", "url", "named",
+                                                                         "ask")}
     assert len(TABLE) >= 145 and sum(kinds.values()) == len(TABLE)
 
 
 FRONT_EVIDENCE = {"pointing", "screen", "ui"}
 
 
-@pytest.mark.parametrize("request_", [r for r, *_ in TABLE] + [
+FRONT_EVIDENCE = {"screen", "pointing", "ui", "plain", "front app"}
+
+
+@pytest.mark.parametrize("request_", [r for r, *_ in TABLE] + [r for r, _ in REVIEWED] + [
     "", "hello", "do the thing", "Note: buy milk", "Please do this: write hello", "open Flurble", "abre Notas",
     "make it nicer", "summarize everything", "check my email", "what time is it in Tokyo", "write a poem",
     "open Text Edit", "now make it bold", "try again", "delete everything", "send it", "reply to him", "do it",
     "tidy up my desktop", "fix the typo", "translate it to French", "sort by date", "book a table"])
-def test_anything_that_is_not_front_on_evidence_nor_own_url_or_named_is_asked(request_):
-    m = meant(request_, RUNNING, INSTALLED)
+def test_every_result_is_one_of_the_kinds_with_what_it_needs(request_):
+    m = meant(request_, RUNNING, INSTALLED, front_app=FRONT)
+    assert m.kind in ("none", "front", "named", "url", "own", "ask")
+    assert not hasattr(m, "pointed")  # words never exempt a window from asking (G1)
     if m.kind == "front":
         assert m.why in FRONT_EVIDENCE
-    else:
-        assert m.kind in ("own", "url", "named", "ask")
-        if m.kind == "own":
-            assert m.app
-        if m.kind == "url":
-            assert m.url.startswith(("http://", "https://"))
+    if m.kind == "own":
+        assert m.app
+    if m.kind == "url":
+        assert m.url.startswith(("http://", "https://"))
+    if m.kind == "none":
+        assert not m.app and not m.url and not m.names
+
+
+@pytest.mark.parametrize("request_, kind", REVIEWED)
+def test_each_reviewed_request_gets_its_kind(request_, kind):
+    assert meant(request_, RUNNING, INSTALLED, front_app=FRONT).kind == kind
+
+
+def test_far_fewer_ordinary_requests_are_asked_where():
+    """G5: with the gate strict, he is asked where only for creation with no app, an app it does not know, or a bare
+    "try again" with nothing to follow (the first change anywhere of his is confirmed by the gate instead)."""
+    kinds = {}
+    for _, kind in REVIEWED:
+        kinds[kind] = kinds.get(kind, 0) + 1
+    assert len(REVIEWED) >= 200 and kinds == {"front": 136, "own": 47, "ask": 9, "none": 6, "url": 3, "named": 2}
+    assert kinds["ask"] / len(REVIEWED) < 0.05
+
+
+@pytest.mark.parametrize("request_", ["what time is it in Tokyo", "what's the capital of France",
+                                      "how do I take a screenshot", "how do I take a screenshot on a mac", "thanks"])
+def test_a_question_that_needs_no_window_adopts_none(request_):
+    assert meant(request_, RUNNING, INSTALLED, front_app=FRONT).kind == "none"
+
+
+@pytest.mark.parametrize("request_", ["what does this error mean", "what app is in front", "what is this?",
+                                      "what's on my screen?", "what does it say here?"])
+def test_a_question_about_the_screen_is_the_front_window(request_):
+    assert meant(request_, RUNNING, INSTALLED, front_app=FRONT).kind == "front"
+
+
+def test_creation_in_the_app_in_front_is_a_place_of_its_own_and_otherwise_the_front_window():
+    assert meant("Open TextEdit and write hello from here", RUNNING, INSTALLED, front_app="TextEdit").kind == "own"
+    assert meant("In TextEdit, make the title bold", RUNNING, INSTALLED, front_app="TextEdit").kind == "front"
+    assert meant("In TextEdit, make the title bold", RUNNING, INSTALLED, front_app="Safari").kind == "own"
+    assert meant("make a new note saying hi", RUNNING, INSTALLED, front_app=FRONT).kind == "ask"
+
+
+def test_two_apps_the_one_holding_what_he_points_at_is_the_source():
+    m = meant("copy this from Safari into Notes", RUNNING, INSTALLED, front_app="Safari")
+    assert (m.kind, m.app) == ("front", "Safari")
+    m = meant("copy this from Safari into Notes", RUNNING, INSTALLED, front_app="TextEdit")
+    assert (m.kind, m.app) == ("own", "Safari")
+    m = meant("copy this page into TextEdit", RUNNING, INSTALLED, front_app="Google Chrome")
+    assert m.kind == "front"
+    assert meant("quit Safari", RUNNING, INSTALLED, front_app=FRONT).why == "quit"  # never a new window first
+    assert meant("search for Notes app tips", RUNNING, INSTALLED, front_app=FRONT).app == ""
+
+
+def test_only_quotes_and_file_names_can_point_at_a_window():
+    m = meant('in the "Budget" window, add a row', RUNNING, INSTALLED, front_app=FRONT)
+    assert m.exact == ("Budget",)
+    assert meant("in notes.txt, add a line", RUNNING, INSTALLED, front_app=FRONT).exact == ("notes.txt",)
+    for request_ in ("switch to my YouTube tab", "in the document called Budget, add a row", "this document"):
+        assert meant(request_, RUNNING, INSTALLED, front_app=FRONT).exact == ()
 
 
 @pytest.mark.parametrize("request_", ["try again", "do it again", "now make it bold", "undo that", "again",
-                                      "one more time", "make it bigger", "paste it there"])
-def test_a_follow_up_keeps_the_previous_tasks_place_and_with_none_is_asked(request_):
+                                      "one more time", "also make it red", "the same for the next one",
+                                      "make it blue instead"])
+def test_a_genuine_follow_up_keeps_the_previous_tasks_place(request_):
     assert meant(request_, RUNNING, INSTALLED, previous="Open TextEdit and write hello").kind == "again"
+
+
+@pytest.mark.parametrize("request_", ["make it bigger", "paste it there", "send it", "do it", "save it",
+                                      "close it"])
+def test_a_dummy_it_or_a_short_request_is_not_a_follow_up(request_):
+    assert meant(request_, RUNNING, INSTALLED, previous="Open TextEdit and write hello").kind != "again"
+
+
+@pytest.mark.parametrize("request_", ["try again", "do it again", "again", "one more time", "redo"])
+def test_a_bare_try_again_with_nothing_to_follow_is_asked_about(request_):
     assert meant(request_, RUNNING, INSTALLED).kind == "ask"
 
 
@@ -252,7 +531,8 @@ def test_a_follow_up_that_points_names_or_opens_is_not_taken_for_one():
     ("Please do this: open TextEdit and write hello", "own"),   # a colon at the start is not a payload
     ("Note: open Notes and add milk", "own"),
     ("type here: hello", "front"),
-    ("type: open this document in Mail", "ask"),                # after a typing verb it is
+    ("type: open this document in Mail", "front"),              # after a typing verb it is: no app named
+    ("open Notes: buy milk", "own"),
     ("in TextEdit type: open this document in Mail", "own"),
     ("write this note: buy milk", "ask"),
 ])
@@ -294,7 +574,7 @@ def test_the_same_function_names_the_app_for_the_engine_the_place_and_the_instan
 
 
 def test_file_names_and_email_addresses_are_not_apps_or_sites():
-    assert meant("email bob@gmail.com the photos", RUNNING, INSTALLED).kind == "ask"
+    assert meant("email bob@gmail.com the photos", RUNNING, INSTALLED).app == ""
     assert meant("open Wingman.app", RUNNING, INSTALLED).kind == "named"
     assert apps_in("open notes.txt in TextEdit", RUNNING, INSTALLED) == ["TextEdit"]
     assert apps_in("open the Pages backup.txt file", RUNNING, INSTALLED) == []  # words of a file name

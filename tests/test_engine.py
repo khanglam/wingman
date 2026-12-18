@@ -459,7 +459,7 @@ def test_brain_fast_runs_a_task_end_to_end_in_the_live_session(tmp_path):
     a.session.engine.key_window = lambda pid: "Reaction - Google Chrome"
     a.session.engine.k.fps = a.session.engine.k.max_hz = 100
     try:
-        result = a.run("Reaction test: press when it is green", timeout=10)
+        result = a.run("Reaction test: press when it is green", timeout=10, app="Google Chrome")  # pinned
     finally:
         a.close()
     assert not result["timed_out"]

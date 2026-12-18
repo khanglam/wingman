@@ -78,6 +78,8 @@ class ActionRunner:
         # After the guard, for an action that is carried out: why it must not go ("" when it may). The live session
         # asks him once before the first change to a window of his his request did not point at (live/yours.py).
         self.write_gate: Callable[[Action, Element | None, Observation], str] | None = None
+        # The question the write gate would ask about an action, without asking ("" for none): a dry run says it.
+        self.gate_question: Callable[[Action, Element | None, Observation], str] | None = None
         self._mode = "drive"
         self._reactive = False      # a Reactive run is on: ordinary actions stay on the background lane
         self._real_cursor = False   # the engine is making one click with the real cursor now
@@ -167,7 +169,11 @@ class ActionRunner:
 
         reason = needs_confirmation(action, target, self.confirm_mode)
         if self._mode == "dry_run":  # every check above ran; nothing is carried out, so there is nothing to allow
-            ask = f"; it would ask you first ({reason})" if reason else ""
+            gate = self.gate_question(action, target, obs) if self.gate_question is not None else ""
+            if gate == "refused":
+                gate = "you said no to changes in that window"
+            ask = f"; it would ask you first: {gate}" if gate else ""
+            ask += f"; it would ask you first ({reason})" if reason else ""
             self.log(f"    🧪 dry run: would {action.describe()}" + (f" on {target.line()}" if target else "") + ask)
             self.last = None
             return DRY_RUN[:-1] + ask + ")"

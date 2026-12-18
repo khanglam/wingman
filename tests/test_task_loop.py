@@ -375,7 +375,7 @@ def test_a_headless_run_keeps_its_log_run_log_and_routine_attempts(tmp_path):
                           frontmost=lambda: ("Google Chrome", 42), poll=0.005)
     agent.session._grab_window = lambda pid: None  # no window capture in tests
     try:
-        info = agent.run("count to three", timeout=10, keep=tmp_path / "keep")
+        info = agent.run("count to three", timeout=10, keep=tmp_path / "keep", app="Google Chrome")
     finally:
         agent.close()
     keep = tmp_path / "keep"
