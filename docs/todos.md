@@ -17,7 +17,7 @@ Reactive Model (fast, answers the current frame) · Planner Model (slow, goals, 
 - [~] Re-run the offline reaction and pointing tests; results in `eval/results/`
 - [ ] Live reaction page per Reactive Model, background keys (Holo, LFM, hosted); cost recorded
 - [ ] Try OpenRouter's free and cheap vision models (connection is not inspected here)
-- [!] Chrome Automation permission for the terminal (Khang clicks Allow once)
+- [x] Chrome Automation permission for the terminal (granted 2026-12-17)
 
 ## 1. S2: one engine
 
@@ -101,6 +101,18 @@ gating were on. Real cursor only after section 1 stage 3 is reviewed.
 - [ ] App bundle (`wip/app-bundle`)
 - [ ] E3 live streaming model · E4 fast yes/no model · E5 six timings per action
 
+## UAT: ordinary requests, as a user would type them
+
+Run after each stage lands (first round after S2 stage 1 and section 0). `wingman run` for most scenarios, the live
+panel driven by keystrokes and screenshots for panel behaviour. Harmless tasks only: no logins, purchases or messages.
+Results in `eval/results/<date>-uat/`; each failure becomes a bug below with its run folder.
+
+- [ ] Write the scenario list, easy to hard (screen question, open app and site, public demo form, two-app task,
+      question about itself, stop and "try again", a human-verification refusal, a long task, the reaction page)
+- [ ] Round 1 after S2 stage 1
+- [ ] Round 2 after S2 stages 2 and 3 and the panel
+- [ ] Round 3 after S3
+
 ## Open bugs
 
 - [ ] B1 Two monitors: displays left of or above the main one unverified
@@ -112,6 +124,7 @@ gating were on. Real cursor only after section 1 stage 3 is reviewed.
 - [ ] B9 Coordinate clicks without a screenshot waste a pass
 - [ ] B10 Junk lessons from text that was always on screen
 - [ ] B11 Rotating ads count as page changes
+- [ ] The test suite takes real display-awake holds from macOS ("Wingman is working on a task"); tests must fake them
 - [ ] From run `163031`: the `look` loop (61 looks); Finder or Terminal left in front
 - [x] B3 Chrome autocomplete saved typing methods as broken (Track C)
 - [x] B6 Clicked an unlabeled link, then a Cloudflare check (Track C)
