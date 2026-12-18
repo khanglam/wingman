@@ -26,6 +26,16 @@ from wingman.perception import Observation as Read
 from wingman.runner import succeeded
 
 
+def _secure_why(secure_input_pid) -> str:
+    """Why nothing may leave the Mac for secure input ("" when none is on): any process holding it, or it cannot be
+    told."""
+    try:
+        holder = secure_input_pid()
+    except Exception:  # noqa: BLE001 - cannot tell: nothing is sent
+        return "cannot tell whether a password is being typed"
+    return "secure input is on (a password is being typed, or an app such as Terminal keeps it on)" if holder else ""
+
+
 def sorted_keys(combo: str) -> tuple[int, tuple[str, ...]]:
     code, mods = parse_keys(combo)
     return code, tuple(sorted(mods))
@@ -87,6 +97,10 @@ class FramesLoop:
         under the request rate and the overlap, and (a cloud brain) private."""
         shot = st.frames.next(st.last_shot, 0.05)
         if shot is None:
+            gone = self._working_gone() if st.hosted else ""
+            if gone:  # closed or minimised: said, and it waits (paused); never another window by itself
+                self._ask_about_window(gone)
+                return None
             if not getattr(st.frames, "visible", True):
                 self._idle(st, "the window is not on screen")
             return None
@@ -107,19 +121,71 @@ class FramesLoop:
                 return None
         st.settling = False
         self._panel(st)
+        if self.working.his_tab_in_front and st.hosted:  # the last read found one of his tabs in front: not shown
+            if not self._back_to_task_tab():
+                return None
+            self._idle(st, "one of your own tabs was in front: back to my tab")
+            return None
         if not self._may_ask(st):
             return None
         # the window as it is in this capture (its title may have changed since the task began); a frame source that
         # cannot name it is taken to show the run's window
         window = shot.window if shot.window is not None else _window_name(st.title)
         box = (shot.x, shot.y, shot.w, shot.h)
-        fresh, masked = st.elements.snapshot(window, box) if st.elements is not None else (False, [])
+        number = getattr(shot, "number", None)
+        if st.brain.cloud and st.elements is not None:
+            fresh, masked = self._read_with_capture(st, shot, window, box, number)
+        else:
+            fresh, masked = st.elements.snapshot(window, box, number) if st.elements is not None else (False, [])
         if st.brain.cloud and not self._private_ok(st, fresh):
             return None
+        if st.brain.cloud:  # the same rule as every picture off the Mac (yours._cloud_frame_why, picture_for)
+            shot = self._cloud_shot(st, shot)
+            if shot is None:
+                return None
         obs = self._observation(st, shot, masked)
         st.diff.shown()
         st.changed_since_ask = False
         return obs
+
+    def _cloud_shot(self, st, shot: Shot) -> Shot | None:
+        """The frame for a cloud brain under the one rule for pictures that leave the Mac (yours._cloud_frame_why):
+        his window only for an app he allowed, its tab strip and bookmarks bar blacked out (or nothing sent), nothing
+        of a window the task made before its own page loaded. None (said once) when it must not go."""
+        from dataclasses import replace
+
+        from wingman.perception import Geometry
+
+        read = st.elements.latest_read() if st.elements is not None else None
+        img = shot.image.copy()
+        geo = Geometry(img.width, img.height, shot.w, shot.h, shot.x, shot.y)
+        why = self._cloud_frame_why(st.pid, read, img, geo, (shot.x, shot.y, shot.w, shot.h))
+        if why:
+            if st.private != why:
+                st.private = why
+                self.log(f"🔒 not sending this window to {st.brain.provider}: {why}")
+            time.sleep(0.05)
+            return None
+        return replace(shot, image=img)
+
+    def _read_with_capture(self, st, shot: Shot, window, box, number) -> tuple[bool, list]:
+        """For a frame a cloud brain may be sent: a read of the window taken now, with the capture, and a frame
+        captured after that read showing the same pixels, so the read's password fields are where the picture shows
+        them (a read seconds old may be of a page since scrolled). (fresh, mask) as _Elements.snapshot; not fresh
+        when the read fails or the window changed while it was read."""
+        try:
+            read = st.elements.read_now()
+        except Exception:  # noqa: BLE001 - nothing it could be masked from
+            return False, []
+        if getattr(read, "cut_short", False):  # it ran out of time: a password field may be missing
+            return False, []
+        after = st.frames.next(time.monotonic(), 0.5)
+        if after is None:
+            return False, []
+        moved = change.moving(change.fingerprint(shot.image), change.fingerprint(after.image))
+        if moved is None or moved.any() or (after.x, after.y, after.w, after.h) != box:
+            return False, []
+        return st.elements.snapshot(window, box, number)
 
     def _idle(self, st: "_TaskState", why: str) -> None:
         if st.idle != why:
@@ -181,17 +247,17 @@ class FramesLoop:
 
     def _private_ok(self, st: "_TaskState", fresh: bool) -> bool:
         """A cloud brain is sent a frame only when nothing private can be in it: a fresh, whole read of the window
-        it captures (to black out password fields; `fresh` is taken with the mask, _Elements.snapshot), the working
-        app not holding secure input, and none of your typing in the last TYPED_QUIET_S (a password being typed may
-        not be in a field it can find). macOS's global secure-input flag is not the test: Terminal's Secure Keyboard
-        Entry keeps it on with no password field."""
+        it captures (to black out password fields; `fresh` is taken with the mask, _Elements.snapshot), no process
+        holding secure input (a password is being typed somewhere; Terminal's Secure Keyboard Entry also keeps it on,
+        and then nothing is sent either), and none of your typing in the last TYPED_QUIET_S (a password being typed
+        may not be in a field it can find)."""
         why = ""
         elements = st.elements
         typed = getattr(self.control, "last_typed", None)
         if elements is None or not fresh:
             why = "cannot read the window it captures to black out password fields"
-        elif st.pid is not None and self.secure_input_pid() == st.pid:
-            why = "this app is taking a password (secure input is on in it)"
+        elif (secure := _secure_why(self.secure_input_pid)):
+            why = secure
         elif typed is not None and time.monotonic() - typed < TYPED_QUIET_S:
             why = "you are typing"
         if why:
@@ -481,6 +547,15 @@ class FramesLoop:
             return True
         return False
 
+    def _run_decision(self, st, a: Action, read: Read) -> str:
+        """A decision acted on through the runner. A run with no task (st.hosted False: only tests drive one; src
+        runs the loop inside a task) is the one path the gate does not refuse for having no task (yours.py)."""
+        bare, self._bare_run = self._bare_run, not st.hosted
+        try:
+            return self.runner.run(a, read)
+        finally:
+            self._bare_run = bare
+
     def _act(self, st, a: Action, event: BrainEvent, entry: dict) -> None:
         pid, app, brain = st.pid, st.app, st.brain or self.reactive
         read = (st.elements.latest_read() if st.elements is not None else None) or Read(app=app, elements=[], pid=pid)
@@ -503,7 +578,7 @@ class FramesLoop:
                 if a.kind == "key" and not a.keys:
                     a.keys = self._task_key(st)
                 read.geometry = frame.geometry if frame is not None else None
-                outcome = self.runner.run(a, read)
+                outcome = self._run_decision(st, a, read)
                 entry["acting"], entry["acted"] = acting, self.clock()
         except BaseException as e:  # every ActionStart gets its ActionEnd (docs/events.md): a Halt too
             outcome = f"error: {e}"
@@ -546,8 +621,13 @@ class FramesLoop:
         window's number against the captured window's (both of app `pid`), and its page by title: its title less
         an unread counter in brackets (_page_key) must be the title pinned for the run; anything else differing is
         another page. Another page there, or a title that cannot be read, stops the keys and pauses the run with one
-        line; resume re-establishes the target (announced), and the next run pins its title. Only when either number is unknown are windows
-        matched by title alone (said once). An unknown target never gets keys. Said once per run."""
+        line; resume re-establishes the target (announced), and the next run pins its title. Only when either number
+        is unknown are windows matched by title alone (said once). An unknown target never gets keys. Said once per
+        run. With a desktop it agrees with the working window's rules (docs/working-window.md): the watched window
+        must be the working window, and one of his tabs selected there (R5, by identity, a same-titled one too) gets
+        no key. The title rule is stricter than R5 on purpose: the task's own tab navigating to another page pauses
+        the Reactive keys (a key at reaction rate into a page the model was not shown), where the text brain may
+        carry on there."""
         want = _window_name(st.title)
         watched = getattr(st.frames, "window_id", None)
         pause = False
@@ -566,6 +646,12 @@ class FramesLoop:
                 pinned = st.key_title or st.title or have or ""
                 if have_id != watched:
                     why = f'keys would go to another window of the app, not the window I am watching ("{want}")'
+                elif self.desktop is not None and self.working.number_for(pid) != watched:
+                    why = "the window I am watching is not the window I am working in now, so no key is sent"
+                elif self.desktop is not None and self._his_tab_selected(pid, watched):
+                    why = ("one of your own tabs is in front in the window I am watching, so no key is sent; paused: "
+                           "switch back to my tab and say resume")
+                    pause = True
                 elif _page_key(have, st.app) is None or _page_key(pinned, st.app) is None:
                     why = ("cannot read which page the window I am watching shows now, so no key is sent; paused: say "
                            "resume to carry on there")
@@ -624,7 +710,7 @@ class FramesLoop:
                 return "not done: no point to click"
             a = Action("click_at", x=a.x, y=a.y)
         if mode == "dry_run":
-            return self.runner.run(a, read)
+            return self._run_decision(st, a, read)
         driver = getattr(self.runner.executor, "driver", None)
         if driver is None or not hasattr(driver, "set_task_window"):  # nothing would check where the click lands
             return "not done: this executor cannot check where a click with your cursor would land"
@@ -666,19 +752,24 @@ class FramesLoop:
                     return "the window changed since the frame I decided on, so I did not click"
             return ""
 
+        task_window, withheld = driver.task_window, getattr(driver, "window_withheld", False)
+        watched = getattr(st.frames, "window_id", None)
+        if self.desktop is not None:  # the driver's task window is the working window (_sync_task_window)
+            if watched is not None and watched != task_window and not withheld:
+                return ("not done: the window I am watching is not the window I am working in now; I will watch "
+                        "that one and decide again")
         self.runner.real_cursor_lane(True)
         driver.last_moment = blocked
-        task_window = driver.task_window
-        watched = getattr(st.frames, "window_id", None)
-        if watched is not None:
-            driver.set_task_window(watched)  # the watched window is the task's window for its clicks
+        if self.desktop is None and watched is not None:
+            driver.set_task_window(watched)  # no working window to follow: the watched window is the task's
         try:
             with self.foreground.only_if(blocked) if self.foreground is not None else nullcontext():
-                outcome = self.runner.run(a, read)
+                outcome = self._run_decision(st, a, read)
         finally:
             self.runner.real_cursor_lane(False)
             driver.last_moment = None
-            driver.set_task_window(task_window)
+            if self.desktop is None:
+                driver.set_task_window(task_window, withheld=withheld)
         st.cursor_at = checked  # Wingman's own events are tagged: any input of yours after the check is you
         return outcome
 
@@ -731,12 +822,13 @@ class FramesLoop:
 
     def _protect_for_task(self, pid: int | None) -> None:
         """A Reactive run of a task: the app's other windows (your own pages and tabs) are kept out (_guard), as
-        while a task sets itself up."""
-        if self.windows is None or pid is None:
+        while a task sets itself up. With a desktop they already are, by identity (_guard_pages: every task, both
+        brains); titles are matched only without one."""
+        if self.desktop is not None or self.windows is None or pid is None:
             return
         try:
             titles = set(self.windows.titles(pid)) - {self.target_title}
         except Exception:  # noqa: BLE001
             titles = set()
         if titles and self._user_pages is None:
-            self._user_pages = (pid, titles)
+            self._user_pages = (pid, titles, None)

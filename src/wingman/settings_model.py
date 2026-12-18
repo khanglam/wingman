@@ -401,8 +401,7 @@ def leaves_the_mac(enabled: bool, when: str, view: str, option: ModelOption | No
     if not enabled or when == "never" or option is None or not option.value:
         return "The advisor is off." + (roles or " Nothing is sent anywhere.")
     who = secrets.PROVIDERS[option.key_provider].label if option.key_provider else "the provider"
-    seen = "a screenshot of your whole screen" if view == "screen" else \
-        "a screenshot of only the window it is working in"
+    seen = "a screenshot of only the window it is working in"  # never the whole screen: the advisor is a cloud model
     ask = " It asks you before each time." if when == "ask" else ""
     return (f"When it is used, {seen}, the text of the window it works in, your request, what was tried and the "
             f"lessons for that page are sent to {who}. It may also drive a few steps itself or write a program, "
@@ -553,7 +552,11 @@ def reset_place(home: Path, app: str, site: str) -> int:
     from wingman import strategy  # noqa: PLC0415
     from wingman.lessons import LessonStore  # noqa: PLC0415
 
+    from wingman.memory import CapabilityStore  # noqa: PLC0415
+
     n = LessonStore(home).forget_scope(app, site)
+    if not site:  # what he said about the app (its window, pictures of it off this Mac) is forgotten with it
+        n += CapabilityStore(home).forget_choices(app)
     return n + strategy.StrategyBook(home).reset(" · ".join(p for p in (app, site) if p))
 
 

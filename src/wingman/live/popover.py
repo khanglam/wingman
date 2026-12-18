@@ -250,6 +250,8 @@ class Popover(NSObject):
         self._ask_timer = None
         self._confirm_event: threading.Event | None = None
         self._confirm_answer = False
+        self._confirm_shown_at = 0.0
+        self.last_typed = lambda: None  # when he last typed (control.last_typed), set by the app
         self._recording_key = False
         self._is_key = False
         self._live = False
@@ -1265,7 +1267,8 @@ class Popover(NSObject):
             return
         text = str(self.input.stringValue()).strip()
         if not text and self._confirm_event is not None:
-            self._answer(True)
+            if self.face.confirm_key_ok(self._confirm_shown_at, time.monotonic()):
+                self._answer(True)  # Return, pressed on purpose after the card had armed
         elif text:
             self.input.setStringValue_("")
             self._layout_ask()
@@ -1442,28 +1445,33 @@ class Popover(NSObject):
             self.marker.set_click_through(on)
 
     @objc.python_method
-    def ask_confirm(self, description: str, reason: str, timeout: float = 60.0) -> bool:
-        """The card asks with Deny / Allow (the panel opens if it was closed) and waits. No answer within `timeout`
-        means Deny."""
+    def ask_confirm(self, description: str, reason: str, timeout: float = 60.0) -> bool | None:
+        """The card asks with Deny / Allow (the panel opens if it was closed) and waits. It shows the question as
+        asked (the gate's own sentence). It never turns a keystroke he was typing into an approval: the panel is not
+        made key if he typed in the last few seconds, and Return counts only after a short arming delay. No answer
+        within `timeout` is None: Deny for now, never remembered as his answer."""
         ev = threading.Event()
         self._confirm_event, self._confirm_answer = ev, False
+        self._confirm_shown_at = time.monotonic()
 
         def show():
             acting = next((r for r in reversed(self.face.rows) if r.kind == "action" and r.state == RUNNING), None)
-            question = f"Allow {acting.text[:1].lower() + acting.text[1:]}?" if acting is not None else \
-                f"Allow: {description}?"
-            self.face.ask(question, reason)
+            self.face.ask(self.face.card_question(description, acting.text if acting is not None else ""), reason)
             self.render(force=True)
+            self._confirm_shown_at = time.monotonic()
             if self._live:
                 if not self.window.isVisible():
                     self._open()
-                self.window.makeKeyAndOrderFront_(None)  # so Return = Allow
+                if self.face.may_take_keys(self.last_typed(), time.monotonic()):
+                    self.window.makeKeyAndOrderFront_(None)  # Return = Allow, once armed
+                else:
+                    self.window.orderFront_(None)  # he is typing elsewhere: a click answers it
 
         AppHelper.callAfter(show)
-        ev.wait(timeout)
-        answer = self._confirm_answer
+        answered = ev.wait(timeout)
+        answer = self._confirm_answer if answered else None
         self._confirm_event = None
-        AppHelper.callAfter(lambda: (self.face.answered(answer), self.render(force=True)))
+        AppHelper.callAfter(lambda: (self.face.answered(bool(answer)), self.render(force=True)))
         return answer
 
     @objc.python_method

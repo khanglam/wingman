@@ -87,7 +87,12 @@ NOUNS = {"AXButton": "button", "AXPopUpButton": "menu", "AXMenuButton": "menu bu
 ELEMENT_KINDS = {"click", "double_click", "right_click", "type", "select", "adjust"}
 # Background mode (Driver.background_only): what only the real cursor or keyboard could do is refused, and the brain
 # is told so in these words. Nothing is tried in the foreground lane.
+# The task has no working window settled yet (docs/working-window.md R1: withheld): no real input at all.
 # What to do comes first: the model's history keeps only the start of each line (protocol.RECENT_CHARS).
+NO_WINDOW = ("Wait, or say which window to work in: I have not settled which window I am working in yet, so I do not "
+             "use your cursor or keyboard")
+NO_WINDOW_KEYS = ("Wait, or say which window to work in: I have not settled which window I am working in yet, so I "
+                  "send no keys")
 NEEDS_CURSOR = ("Background mode never uses your real cursor or keyboard: do it another way, or say what you could not "
                 "do (that needed them: {how}; Drive mode can)")
 
@@ -123,7 +128,8 @@ class Outcome:
     # type/set_text: did the field read back equal to the text? None = could not tell (Chrome's Accessibility
     # values lag or freeze for a covered window, secure fields cannot be read, append mode has nothing to check)
     verified: bool | None = None
-    # why nothing was tried: "disabled", "read-only", "dialog", "foreground", "active", "watcher" or "covered"
+    # why nothing was tried: "disabled", "read-only", "dialog", "foreground", "active", "watcher", "covered" or
+    # "window" (no working window settled: Driver.window_withheld)
     refused: str = ""
 
     @property
@@ -147,12 +153,13 @@ class Yielded(Exception):
     keyboard: refused "active"; your input cannot be seen, the input watcher is off or was switched off meanwhile:
     "watcher"; the click would not land in the target window: "covered"): the driver returns a refused Outcome
     instead of trying another method. pressed: presses already posted (a double click stopped after its first), set
-    by the backend."""
+    by the backend. typed: what real typing had typed before it stopped (Driver._type_chars)."""
 
     def __init__(self, why: str, refused: str = "active"):
         super().__init__(why)
         self.refused = refused
         self.pressed = 0
+        self.typed: tuple[str, str] | None = None  # (typed, the whole text): real typing stopped part-way
 
 
 @dataclass
@@ -193,6 +200,7 @@ class Backend(Protocol):
     def landing(self, point: tuple[float, float], t: Target, window: int | None = None) -> tuple[str, str]: ...
     def landing_before(self, point: tuple[float, float], t: Target, window: int | None = None) -> str: ...
     def key_landing(self, t: Target, window: int | None = None) -> tuple[str, str]: ...
+    def pid_key_landing(self, t: Target, window: int) -> str: ...
     def hid_wheel(self, point: tuple[float, float] | None, dy: int) -> None: ...
     def foreground(self, t: Target): ...  # context manager: activate, then restore cursor and front app
     def popup_items(self, ref, wait: float = 1.0) -> list[tuple[str, object]]: ...
@@ -352,9 +360,10 @@ class Driver:
         # not be used now ("" if it may), asked before the foreground lane is entered and again just before each
         # mouse-down is posted. A reason calls the action off (a refused Outcome, "active").
         self.last_moment: Callable[..., str] | None = None
-        # The window the task works in, by number (set_task_window): a real click must land in it. It comes from the
-        # task (the engine's target window, the Reactive model's watched window), never from the point clicked.
+        # The window the task works in, by number (set_task_window): every real click, key and wheel step must reach
+        # it. It is the task's working window (docs/working-window.md), never the window found at the point.
         self.task_window: int | None = None
+        self.window_withheld = False  # no working window is settled (withheld): no real input at all
         self.on_note: Callable[[str], None] = lambda line: None  # what a real click's check could not check
         # Why his input cannot be seen for a foreground action that began at the given time (the input watcher:
         # control.Control.unobserved), "" if it can. Asked before the foreground lane is entered and again just before
@@ -370,10 +379,17 @@ class Driver:
         self._covered_until = 0.0  # no real-cursor action before this (clock), after COVERED_ROW of them
         self._covered_why = ""
 
-    def set_task_window(self, number: int | None) -> None:
-        """The window the task works in (CGWindowID), from the task: every real click must land in it (Backend.landing).
-        None: not known; then a click into an app with more than one window at the point is refused."""
+    def set_task_window(self, number: int | None, withheld: bool = False) -> None:
+        """The window the task works in (CGWindowID): its working window (Engine._sync_task_window). Every real click
+        must land in it (Backend.landing), every real key go to it (Backend.key_landing). None: not known; then a click
+        into an app with more than one window at the point, or a key to an app with more than one window, is refused.
+        withheld: the task has no window settled: the foreground lane refuses everything (NO_WINDOW)."""
         self.task_window = None if number is None else int(number)
+        self.window_withheld = bool(withheld)
+
+    def new_task(self) -> None:
+        """A task begins: the back-off after "covered" refusals of the last task does not carry over."""
+        self._covered_row, self._covered_until, self._covered_why = 0, 0.0, ""
 
     def set_foreground_hooks(self, enter: Callable[[], None] | None, exit: Callable[[], None] | None) -> None:
         """Callbacks around each foreground action (e.g. the panel letting clicks pass through while the real cursor
@@ -401,6 +417,7 @@ class Driver:
         always-on-top window, the app's element there in another window than the task's), so a click refused anyway
         does not switch his front app first. Raises Yielded; returns when the action began."""
         since = time.monotonic()
+        self._settled()
         if self.last_moment is not None and (why := self.last_moment()):
             raise Yielded(why)
         self._watch(since)
@@ -420,6 +437,22 @@ class Driver:
             wait = min(COVERED_BACKOFF_S * 2 ** (self._covered_row - COVERED_ROW), COVERED_BACKOFF_MAX_S)
             self._covered_until = self.clock() + wait
 
+    def _settled(self) -> None:
+        """Yielded ("window") while the task has no working window settled: nothing goes with the real cursor or
+        keyboard, wherever it would land."""
+        if self.window_withheld:
+            raise Yielded(NO_WINDOW, "window")
+
+    def _pid_keys_check(self, t: Target) -> None:
+        """Before keys are posted to the app's process with no element to make main first: they land in whichever of
+        its windows has the keyboard, so that must be the task's window (Backend.pid_key_landing); none settled
+        (withheld): no keys. Yielded ("window"). With the task's window not known (no window numbers), unchecked.
+        Releases are never checked: a key pressed must be let go where it went."""
+        if self.window_withheld:
+            raise Yielded(NO_WINDOW_KEYS, "window")
+        if self.task_window is not None and (why := self.b.pid_key_landing(t, self.task_window)):
+            raise Yielded(why, "window")
+
     def _watch(self, since: float | None = None) -> None:
         """Yielded ("watcher") when his input cannot be seen now, or was not seen at some moment since `since`."""
         if self.watcher is not None and (why := self.watcher(time.monotonic() if since is None else since)):
@@ -433,14 +466,25 @@ class Driver:
         self.b.key_event(pid, code, down, flags)
 
     def _type_chars(self, pid: int | None, text: str) -> None:
-        if pid is None:
-            self._before_key()
-        self.b.type_chars(pid, text)
+        """Text to the app's process at once, or through the real keyboard one character at a time, each checked
+        just before it is posted (_before_key): a focus change, his input or the watcher lost stops it part-way, and
+        the Yielded says how much was typed."""
+        if pid is not None:
+            self.b.type_chars(pid, text)
+            return
+        for i, ch in enumerate(text):
+            try:
+                self._before_key()
+            except Yielded as e:
+                e.typed = (text[:i], text)
+                raise
+            self.b.type_chars(None, ch)
 
     def _before_key(self) -> None:
         """Just before the real keyboard posts a press, the same check as a real click's: the caller's rule
         (last_moment: he is using the mouse or keyboard), his input can be seen, and the task's window is the one
         with the keyboard (Backend.key_landing: the target app in front, its focused window the task's window)."""
+        self._settled()
         if self.last_moment is not None and (why := self.last_moment("press")):
             raise Yielded(why)
         self._watch(self._since)
@@ -454,6 +498,7 @@ class Driver:
         """Just before each real wheel step (it moves his pointer to the point first), the same check as a real
         click's: the caller's rule, his input can be seen, and the task's window is the topmost window at the point
         (Backend.landing)."""
+        self._settled()
         if self.last_moment is not None and (why := self.last_moment("press")):
             raise Yielded(why)
         self._watch(self._since)
@@ -494,6 +539,8 @@ class Driver:
             return refused
         if kind == "scroll":
             return self.scroll(t, dy)
+        if kind == "key_up" and (released := self._release(t, keys)) is not None:
+            return released
         if kind == "type" and not append and replaceable(t, text):
             return self.set_text(t, text)
         mods: tuple[str, ...] = ()
@@ -528,6 +575,8 @@ class Driver:
                 if e.pressed:
                     return Outcome(False, kind, m, lane, activated,
                                    f"pressed {e.pressed} of {count} times, then stopped: {e}", t.bundle)
+                if e.typed is not None and e.typed[0]:
+                    return Outcome(False, kind, m, lane, activated, _typed_part(e), t.bundle)
                 return Outcome(False, kind, detail=str(e), bundle=t.bundle, refused=e.refused)
             except Exception as e:  # noqa: BLE001 - try the next method, report the last error
                 tried.append(f"{m}: {e}")
@@ -587,6 +636,9 @@ class Driver:
                     ok, verified = self._replace_checked(m, t, body, enter)
             except Yielded as e:  # called off: not a method that failed
                 self._called_off(e)
+                if e.typed is not None and e.typed[0]:
+                    return Outcome(False, "type", m, lane, lane == FOREGROUND and not t.frontmost, _typed_part(e),
+                                   t.bundle)
                 return Outcome(False, "type", detail=str(e), bundle=t.bundle, refused=e.refused)
             except Exception as e:  # noqa: BLE001 - try the next method
                 tried.append(f"{m}: {e}")
@@ -793,6 +845,8 @@ class Driver:
             arrow = arrows[0] if dy > 0 else arrows[1]
             return all(b.perform(arrow, "AXPress") for _ in range(min(abs(dy), MAX_SCROLL_STEPS)))
         if m == "pid_scroll_keys":
+            if t.ref is None:  # the page of the app's main window: it must be the task's window
+                self._pid_keys_check(t)
             el = b.scroll_focus(t)
             if el is None:
                 return False
@@ -836,7 +890,9 @@ class Driver:
             return b.set_attr(t.ref, "AXValue", text)
         if m == "ax_selected_text":
             return b.set_attr(t.ref, "AXSelectedText", text)
-        if m == "ax_menu":
+        if m == "ax_menu":  # a menu's shortcut acts on the app's key window: it must be the task's (when known)
+            if self.task_window is not None and (why := self.b.pid_key_landing(t, self.task_window)):
+                raise Yielded(why, "window")
             item = b.menu_item(t.pid, _menu_char(code), [x for x in mods if x != "Command"])
             return item is not None and b.perform(item, "AXPress")
         if m in ("pid_keys", "hid_keys"):
@@ -847,6 +903,8 @@ class Driver:
                         return False  # the keys would land in whatever window is main instead
                     self._type_chars(pid, text)
                 return True
+            if m == "pid_keys" and (kind == "key_down" or t.ref is None and kind in ("type", "key")):
+                self._pid_keys_check(t)  # no element made main first: they go to whichever window has the keyboard
             if kind == "type":
                 if m == "hid_keys" and t.point is not None:
                     b.hid_click(t.point, "left", 1, check=self._click_check(t))
@@ -884,6 +942,7 @@ class Driver:
         noted = []
 
         def check(stage: str) -> None:
+            self._settled()
             if self.last_moment is not None and (why := self.last_moment(stage)):
                 raise Yielded(why)
             self._watch(self._since)
@@ -897,6 +956,22 @@ class Driver:
 
     def key_down(self, t: Target, keys: str) -> Outcome:
         return self.run("key_down", t, keys=keys)
+
+    def _release(self, t: Target, keys: str) -> Outcome | None:
+        """A held key is let go at once, where it was pressed (the app's process, or the real keyboard), with no
+        check: a release held back left the key down until HeldKeys let it go up to MAX_HOLD_S later, perhaps with
+        another app in front by then. None when the key is not held (nothing to let go of: the usual plan runs)."""
+        from wingman.executor import parse_keys
+
+        code, mods = parse_keys(keys)
+        where = [pid for pid, c in self.held.held() if c == code]
+        if not where:
+            return None
+        for pid in where:
+            self.held.up(pid, code)
+            self.b.key_event(pid, code, False, _flags(mods))
+        lane = FOREGROUND if None in where else BACKGROUND
+        return Outcome(True, "key_up", "hid_keys" if lane == FOREGROUND else "pid_keys", lane, bundle=t.bundle)
 
     def key_up(self, t: Target, keys: str) -> Outcome:
         return self.run("key_up", t, keys=keys)
@@ -962,6 +1037,13 @@ class Driver:
             return Outcome(False, "adjust", detail=f"element has no {action}", bundle=t.bundle)
         ok = all(self.b.perform(t.ref, action) for _ in range(min(abs(steps), MAX_SCROLL_STEPS)))
         return Outcome(ok, "adjust", "ax_increment", BACKGROUND, bundle=t.bundle)
+
+
+def _typed_part(e: Yielded) -> str:
+    """What real typing stopped part-way typed, exactly, for the model: so it neither types it again nor thinks it
+    is all there."""
+    done, whole = e.typed
+    return f"typed {len(done)} of {len(whole)} characters ({done!r}), then stopped: {e}"
 
 
 def _flags(mods) -> int:

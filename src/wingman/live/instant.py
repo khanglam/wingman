@@ -38,8 +38,6 @@ DOMAIN = re.compile(r"^(?:https?://)?((?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.)+[a-z
 PRESSABLE = {"AXButton", "AXLink", "AXCheckBox", "AXRadioButton", "AXMenuButton", "AXMenuItem", "AXTab",
              "AXTabButton", "AXDisclosureTriangle", "AXPopUpButton"}
 LABEL_WORDS = 5  # a bare label longer than this is a request, not a name
-APP_ALIASES = {"chrome": "Google Chrome", "settings": "System Settings", "vs code": "Visual Studio Code",
-               "vscode": "Visual Studio Code"}
 
 
 @dataclass(frozen=True)
@@ -203,8 +201,9 @@ def _installed(name: str, apps: Callable[[], Iterable[str]]) -> str:
     """The installed app a name means (any case, a few common short names), or ""."""
     if not _short_name(name):
         return ""
-    want = APP_ALIASES.get(name.lower(), name).lower()
-    return next((a for a in apps() if a.lower() == want), "")
+    from wingman.live.where import app_named
+
+    return app_named(name, [], list(apps()))
 
 
 APP_FOLDERS = ("/Applications", "/System/Applications", "/System/Applications/Utilities",

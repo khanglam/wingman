@@ -140,7 +140,8 @@ def cmd_run(args) -> int:
               "with it")
     agent = _engine(s, args)
     try:
-        console = Console(agent, read_lines(lambda: input()), **({"timeout": RESUME_HOURS * 3600} if resuming else {}))
+        console = Console(agent, read_lines(lambda: input()), interactive=sys.stdin.isatty(),
+                          **({"timeout": RESUME_HOURS * 3600} if resuming else {}))
         result = console.run_one(request)
     except KeyboardInterrupt:
         agent.session.stop_task()
@@ -154,6 +155,8 @@ def cmd_run(args) -> int:
     folder = getattr(agent.session, "run_dir", None)
     if not result.get("success") and folder is not None:
         print(f"run log: {folder}")
+    if getattr(agent.session, "unanswered", False) is True:
+        return 2  # it ended on a question nobody could answer: not a failure of the task
     return 0 if result.get("success") else 1
 
 
@@ -298,8 +301,13 @@ def memory_report(home: Path, include_all: bool = False) -> str:
     for bundle, entry in sorted(caps.items(), key=lambda kv: (kv[1].get("name") or kv[0]).lower()):
         works = sorted({f"{c['kind']}: {c['method']}" for c in entry.get("capabilities", []) if c.get("ok")})
         fails = sorted({f"{c['kind']}: {c['method']}" for c in entry.get("capabilities", []) if not c.get("ok")})
+        said = entry.get("choices", {}) or {}
+        told = [f"{what}: {'yes' if said[key] else 'no'}" for key, what in
+                (("use_window", "may use its window"), ("cloud_view", "may send its windows to models off this Mac"))
+                if isinstance(said.get(key), bool)]
         lines.append(f"  {entry.get('name') or bundle}: works: {', '.join(works) or '-'}"
-                     + (f"; does nothing there: {', '.join(fails)}" if fails else ""))
+                     + (f"; does nothing there: {', '.join(fails)}" if fails else "")
+                     + (f"; you said: {', '.join(told)}" if told else ""))
     if caps:
         parts.append("\n".join(lines))
     notebook = describe(home)

@@ -45,6 +45,7 @@ from wingman.live.engine_looks import LooksLoop
 from wingman.live.engine_parts import (ERRORS_STOP, TRACE_KEEP, _Elements, _focused_frame,  # noqa: F401
                                        _focused_title, _going_in_circles, _TaskState)
 from wingman.live.engine_task import TaskSession
+from wingman.live.place import PlaceParts
 from wingman.live.frames import FrameDiff, Shot, WindowFrames, pad, view_of  # noqa: F401 - re-exported
 from wingman.live.keepawake import KeepAwake
 from wingman.live.screen_stream import ScreenStream
@@ -53,6 +54,7 @@ from wingman.live.skill_driver import SkillDriver
 from wingman.live import spend as ledgers
 from wingman.live.spend import CapReached, Spend  # noqa: F401 - Spend re-exported
 from wingman.live.text_brain import TextBrain
+from wingman.live.working_window import PinnedObserver, WorkingWindow, WorkingWindowParts
 from wingman.runner import ActionRunner
 from wingman.world import Halt
 
@@ -185,7 +187,7 @@ class _Call:
     started: float
 
 
-class Engine(Inputs, FramesLoop, LooksLoop, TaskSession):
+class Engine(Inputs, FramesLoop, LooksLoop, TaskSession, WorkingWindowParts, PlaceParts):
     def __init__(self, settings: Settings, brain, screen: ScreenStream | None, observer, runner: ActionRunner,
                  control: Control, log: Callable[[str], None] = print, say: Callable[[str], None] | None = None,
                  run_log=None, clock: Callable[[], float] = time.monotonic,
@@ -194,7 +196,7 @@ class Engine(Inputs, FramesLoop, LooksLoop, TaskSession):
                  verifier=None, coder_deep=None, windows=None,
                  on_event: Callable[[dict], None] | None = None, advisor=None, *, reactive=None, knobs=None,
                  read=None, frames_for=None, key_window=None, sink: ev.Sink | None = None, secure_input_pid=None,
-                 window_frame=None):
+                 window_frame=None, desktop=None):
         """brain: the text brain's model client (a brains.ClientBrain). reactive: a Reactive model (fast), used for
         every task when settings.brain is "fast". foreground / uncover: etiquette.ForegroundPolicy / UncoverPolicy
         (how it shares the cursor with you, and what it does about a covered Chrome window); pixels: a
@@ -203,7 +205,10 @@ class Engine(Inputs, FramesLoop, LooksLoop, TaskSession):
         window's elements for a Reactive model (default: the observer); frames_for(pid, title, fps): a started
         frame source; key_window(pid): the title of the app's focused window, where a posted key goes;
         window_frame(pid): that window's (x, y, w, h), to tell an untitled window the reader read from another;
-        secure_input_pid(): the process holding secure keyboard input (default: the login session's)."""
+        secure_input_pid(): the process holding secure keyboard input (default: the login session's). desktop: the
+        app's windows by number (working_window.MacDesktop): with it each task pins its working window, and the
+        observer and every capture of the target app are of that window; without it (tests with one fake window)
+        the observer's own window and _grab_window are used as they are."""
         self.ears = ears  # speech-to-text (live/ears.py)
         # The app Wingman is working in. It keeps working there (reading it through Accessibility and capturing
         # its window) even if you switch to another app meanwhile.
@@ -211,7 +216,19 @@ class Engine(Inputs, FramesLoop, LooksLoop, TaskSession):
         self.s = settings
         self._brain = brain
         self.screen = screen
-        self.observer = observer
+        # The task's working window, pinned by number (working_window.py): reads and captures of the target app are
+        # of that window, never whichever of its windows is focused
+        self.working = WorkingWindow()
+        self.desktop = desktop
+        self._resolved_number: int | None = None  # the window _resolve_target chose, pinned when it is announced
+        self._resolved_title: str | None = None
+        self._pictures_said: dict = {}  # model -> why the last picture was withheld (said once)
+        self._meant = None  # which window the task's request means (place.meant)
+        self._front: tuple = (None, None)  # the app and window in front as he asked: what "this" points at
+        self._window_asked = False  # it said it waits for a window: a resume now means the window in front
+        self._read_reused = False  # the look's read was the instant table's (older than the look's print)
+        self._before_open: dict | None = None  # the windows and tabs before an open_app / open_url (_retarget)
+        self.observer = PinnedObserver(observer, self.working) if desktop is not None else observer
         self.runner = runner
         if runner.mode != "dry_run":  # cursor use, the same however the engine was started (panel, run, bench)
             runner.mode = "background" if settings.cursor == "never" else "drive"
@@ -229,8 +246,7 @@ class Engine(Inputs, FramesLoop, LooksLoop, TaskSession):
         self.on_event = on_event or (lambda record: None)
         self.on_detail: Callable[[str], None] = lambda line: None  # detail lines as they are written (tests)
         self.events = ev.Stream(sink, write=self._write_event)  # the typed stream for renderers (docs/events.md)
-        self.local_models: list = []  # the local Ollama's /api/tags, when the host has read it (where a model runs)
-        self._cloud_of: dict = {}
+        self._cloud_of: dict = {}  # where each model runs (leaves_mac), worked out again for every task
 
         self.inputs: queue.Queue = queue.Queue()  # what you typed or said, and the panel's buttons
         self.cancel = threading.Event()
@@ -249,6 +265,8 @@ class Engine(Inputs, FramesLoop, LooksLoop, TaskSession):
         self._empty_passes = 0  # looks in a row that needed an action and got none
         self._instant_text: str | None = None  # a new request, tried against the instant table before anything else
         self.apps: Callable[[], list[str]] = instant.installed_apps  # app names for "open <app>" (a seam for tests)
+        self._said_count = self._said_seen = 0  # what he typed or said: queued, and taken by the instruction now
+        self._settling_url = False  # a window of the task's own is being made for an open_url (_window_for_url)
         self._tabs_opened: dict[int, int] = {}  # browser pid -> tabs Wingman opened there (cmd+t, cmd+n, open_url)
         self._own_titles: dict[int, set[str]] = {}  # ... the user's window titles before it opened the first
         self._tab_titles: dict[int, set[str]] = {}  # ... and the titles its own tab showed (it opened or acted there)
@@ -274,6 +292,8 @@ class Engine(Inputs, FramesLoop, LooksLoop, TaskSession):
         self._reply_executed = 0
         self._fresh_read: tuple[Read, float] | None = None  # a read just made for the instant check
         self.pixels = pixels
+        if desktop is not None and hasattr(pixels, "pinned"):  # skills' pixels: the working window by number only
+            pixels.pinned = lambda pid: None if self.working.withheld else self.working.number_for(pid)
         self.uncover = uncover
         self._last_app = ""
         self.task_no = 0
@@ -289,7 +309,6 @@ class Engine(Inputs, FramesLoop, LooksLoop, TaskSession):
         self.windows = windows
         self.foreground = foreground
         self.target_title = ""  # the target's focused window, as last announced
-        self.task_window: int | None = None  # its number, pinned when announced (pin_task_window)
         self._refusal = ""  # the request named a window that is not there: say so instead of acting
         # (pid, window titles) of the user's own pages when a task had to set itself up: kept out of (_guard)
         self._user_pages: tuple[int, set[str]] | None = None
@@ -311,6 +330,8 @@ class Engine(Inputs, FramesLoop, LooksLoop, TaskSession):
             runner.check_typing_with(lambda pid: self.observer.observe(vision=False, pid=pid))
         if hasattr(runner, "guard"):
             runner.guard = self._guard
+            runner.write_gate = self._write_gate  # a change to a window of his he did not point at asks first
+            runner.gate_question = lambda a, t, o: self._gate_question(a, t, o)[0] if self.task_active else ""
         if hasattr(runner, "detail"):
             runner.detail = self.detail  # how an action was done (method, lane) goes to agent.log, not the transcript
         if hasattr(runner, "stop"):
@@ -327,7 +348,8 @@ class Engine(Inputs, FramesLoop, LooksLoop, TaskSession):
         self.reactive = None
         self.k = knobs or Knobs.of(settings)
         self.read = read or (lambda pid: self.observer.observe(vision=False, pid=pid))
-        self.frames_for = frames_for or (lambda pid, title, fps: WindowFrames(pid, title, fps).start())
+        self.frames_for = frames_for or (lambda pid, title, fps: WindowFrames(
+            pid, title, fps, number=self.working.number_for(pid)).start())
         self.key_window = key_window or _focused_title
         self.window_frame = window_frame or _focused_frame
         self.secure_input_pid: Callable[[], int | None] = secure_input_pid or engine_parts._secure_input_pid
@@ -359,6 +381,9 @@ class Engine(Inputs, FramesLoop, LooksLoop, TaskSession):
         # record, for the Planner side to act on.
         self.on_stall: Callable[[dict], None] = lambda stall: None
         self.pin_target: int | None = None   # a caller that knows the window's process (the bench) pins it
+        self._stopped_by = "you pressed Esc twice"  # what ended the task when it is killed (the panel's Stop says so)
+        self.can_ask = True       # someone can answer a question (`wingman run` piped: no; console.Console sets it)
+        self.unanswered = False   # the task ended on a question nobody could answer (`wingman run` exits 2)
         self._goal = ""
         self._model_said: tuple | None = None
         if reactive is not None:
@@ -396,19 +421,32 @@ class Engine(Inputs, FramesLoop, LooksLoop, TaskSession):
         self._announced = False
 
     def leaves_mac(self, profile) -> bool:
-        """Whether what this model is sent leaves the Mac (settings_model.leaves_mac), once per profile."""
+        """Whether what this model is sent leaves the Mac, once per profile and task. Fails closed: a model is local
+        only when its profile says so (settings_model.leaves_mac) and, for a model on this Mac's Ollama, that Ollama's
+        tag list shows the tag on disk and not as a cloud tag (`ollama cp glm-4.6:cloud myglm` keeps the cloud
+        relay under a local-looking name). A list that cannot be read, a tag that is not there, or a profile that
+        cannot say (none given): it leaves the Mac."""
         if profile is None:
-            return False
+            return True
         key = (getattr(profile, "name", ""), getattr(profile, "provider", ""), getattr(profile, "base_url", ""),
                getattr(profile, "model", ""))
         if key not in self._cloud_of:
-            try:
-                from wingman.settings_model import leaves_mac
-
-                self._cloud_of[key] = bool(leaves_mac(profile, self.local_models))
-            except Exception:  # noqa: BLE001 - a profile that cannot say: by its provider
-                self._cloud_of[key] = getattr(profile, "provider", "ollama") not in ("ollama", "mlx", "local")
+            self._cloud_of[key] = self._leaves(profile)
         return self._cloud_of[key]
+
+    @staticmethod
+    def _leaves(profile) -> bool:
+        try:
+            from wingman.settings_model import leaves_mac
+
+            if leaves_mac(profile):
+                return True
+            if profile.provider != "ollama":  # another server on a localhost URL may relay to a cloud API: local
+                return not getattr(profile, "on_this_mac", False)  # only when its profile is marked so
+            tag = engine_parts.ollama_tag(profile.base_url, profile.model)
+        except Exception:  # noqa: BLE001 - cannot tell where it runs
+            return True
+        return tag is None or bool(tag.cloud)
 
     def set_roles(self, deliberate, coder, triager, verifier) -> None:
         """Settings changed the Careful brain, Coder or checkers: metered here, made stoppable by the skills side
@@ -564,9 +602,11 @@ class Engine(Inputs, FramesLoop, LooksLoop, TaskSession):
         self.cancel.set()  # barge-in: stop the stream and any remaining actions now
 
     def on_speech_end(self, audio: np.ndarray) -> None:
+        self._said_count += 1  # something he said: a wait of the engine's own stops for it (place._input_waiting)
         self.inputs.put(("speech", audio))
 
     def submit_text(self, text: str) -> None:
+        self._said_count += 1
         self.cancel.set()
         self.inputs.put(("text", text))
 
@@ -584,7 +624,13 @@ class Engine(Inputs, FramesLoop, LooksLoop, TaskSession):
         if self.demo.active:
             self.inputs.put(("discard", None))
         else:
+            self._stopped_by = "you pressed Stop"
             self.control.killed.set()
+
+    def end_unanswered(self) -> None:
+        """Nobody can answer the question the task waits on (`wingman run` with no terminal): it ends at once, with
+        the question as its ending."""
+        self.inputs.put(("unanswered", None))
 
     def resume(self) -> None:
         """Carry on with the current request after a takeover pause."""
@@ -701,7 +747,8 @@ class Engine(Inputs, FramesLoop, LooksLoop, TaskSession):
             if self.demo.active:  # Esc is common in apps: it ends watching, and what was shown is kept
                 self.demo.finish("you pressed Esc twice", esc_end=True)
                 return
-            self._end_task("stopped: you pressed Esc twice")
+            by, self._stopped_by = self._stopped_by, "you pressed Esc twice"
+            self._end_task("💬 OK, I won't do that." if self._place_asked is not None else f"stopped: {by}")
             return
         try:
             self._working = True
@@ -745,6 +792,8 @@ class Engine(Inputs, FramesLoop, LooksLoop, TaskSession):
         if self.target_pid is None:
             self._end_task("🛑 no window to work in")
             return
+        if self.desktop is not None and self.working.withheld:  # no window settled: no frames of any
+            return
         from wingman.perception import app_name_for
 
         self.cursor_revoked = False  # you said resume (or asked again): the cursor may be used again
@@ -764,7 +813,7 @@ class Engine(Inputs, FramesLoop, LooksLoop, TaskSession):
         stop_when ends the task with it (left alone, the next tick would run again and stop at once, forever). "done"
         is the Reactive model's proposal; the text brain claims "done" in its looks, so from its run it is a stop
         word."""
-        if why in ("idle", "paused", "new input", "stopped", "ended", "watching"):
+        if why in ("idle", "paused", "new input", "stopped", "ended", "watching", "retarget"):
             return  # the next look, the pause, the new instruction or Esc Esc is handled by the next tick
         if why in ("budget", "cursor", "errors", "watcher", "window", "stalled"):
             self.control.paused.set()  # paused with one plain line (already logged); resume carries on
@@ -791,7 +840,7 @@ class Engine(Inputs, FramesLoop, LooksLoop, TaskSession):
         tasks). Each turn: why to stop, the brain's events, the next observation (a frame of the window for a
         Reactive model; a look of the app, once the last reply has settled, for the text brain), the brain asked.
         Returns why it stopped: "stopped", "paused", "new input", "ended", "idle", "watching", "budget", "cursor",
-        "done", "actions", "errors", "auth", "watcher", "window", "stalled" or what should_stop / stop_when said."""
+        "done", "actions", "errors", "auth", "watcher", "window", "stalled", "retarget" or what should_stop / stop_when said."""
         brain = brain if brain is not None else self.picked
         frames_brain = getattr(brain, "source", "frames") == "frames"
         self._open_brain(brain)
@@ -895,6 +944,8 @@ class Engine(Inputs, FramesLoop, LooksLoop, TaskSession):
             return "window"
         if st.stall_paused:
             return "stalled"
+        if self._watching_another_window(st):
+            return "retarget"
         why = should_stop() or self.stop_when()
         if why:
             return why
@@ -912,6 +963,15 @@ class Engine(Inputs, FramesLoop, LooksLoop, TaskSession):
         if self._cursor_back(st):
             return "cursor"
         return ""
+
+
+    def _watching_another_window(self, st: "_TaskState") -> bool:
+        """The frames watch another window than the working window now (it moved to a dialog or window of the task's,
+        back, or none is settled): the run stops, and the next one watches the working window (frames_for)."""
+        watched = getattr(st.frames, "window_id", None) if st.frames is not None else None
+        if self.desktop is None or watched is None:
+            return False
+        return self.working.withheld or self.working.number_for(st.pid) != watched
 
 
 def attach_engine(engine: Engine, settings, brain=None) -> Engine:

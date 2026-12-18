@@ -487,12 +487,35 @@ class MacBackend:
                             "keys"), ""
                 return "", ""
             if own_windows.windows_of(t.pid) > 1:
-                return ("the app has more than one window and I do not know which one I am working in, so I did not "
-                        "press keys"), ""
+                return (f"{own_windows.SEVERAL_WINDOWS_INSTEAD}: the app has more than one window and I do not know "
+                        "which one I am working in, so I did not press keys"), ""
             return "", ("whether the keys go to the window the task works in was not checked (its number is not "
                         "known); the app has one window")
         except Exception:  # noqa: BLE001 - cannot tell: no keys
             return "I cannot tell which window has the keyboard, so I did not press keys", ""
+
+    def pid_key_landing(self, t: Target, window: int) -> str:
+        """Why keys posted to app t.pid with no element made main first would not reach the task's window `window`,
+        "" if they would: they land in the app's main window (docs/experiments.md), and the focused one must agree
+        (a sheet attached to the task's window, with its own number, counts as that window). Anything unreadable
+        refuses."""
+        from wingman.perception import window_number
+
+        try:
+            app = AXApp(t.pid)
+            focused = _ax(app, "AXFocusedWindow")
+            if focused is not None and _ax(focused, "AXRole") == "AXSheet":  # a sheet of a window is that window's
+                focused = _ax(focused, "AXParent")
+            numbers = {window_number(_ax(app, "AXMainWindow")), window_number(focused)}
+        except Exception:  # noqa: BLE001 - cannot tell: no keys
+            numbers = {None}
+        if None in numbers:
+            return ("Aim the keys at an element of the window I am working in: I cannot tell which of the app's "
+                    "windows would get them, so I sent none")
+        if numbers != {int(window)}:
+            return ("Aim the keys at an element of my window, or wait until it is in front again: another window of "
+                    "the app has the keyboard, not the window I am working in, so I sent no keys")
+        return ""
 
     def hid_wheel(self, point: tuple[float, float] | None, dy: int) -> None:
         """A real scroll wheel event of dy lines (negative = down). Sent in pixels (WHEEL_PX_PER_LINE per line):
@@ -578,7 +601,6 @@ class MacExecutor:
         """on_foreground(kind, method) is called just before the foreground lane takes the real cursor/keyboard.
         watcher(since): why his input cannot be seen (control.Control.unobserved), asked before and during every use
         of the real cursor or keyboard; without one, none is made (NO_WATCHER)."""
-        self.restore_cursor = restore_cursor
         self.backend = backend or MacBackend(on_acting, restore_cursor, restore_focus)
         self.driver = Driver(self.backend, on_foreground)
         self.driver.watcher = watcher or (lambda since: NO_WATCHER)
@@ -593,7 +615,6 @@ class MacExecutor:
         self.request = lambda: ""  # what he asked for this task: open_url opens a non-web address only if named there
         self._late: dict = {}  # pages sent that showed no new tab in time (browsers.open_in)
         self.last_outcome: Outcome | None = None
-        self._key_pid: int | None = None  # raw key()/type_text(): send keystrokes to this process directly
         self._key_targets: dict[int, Target] = {}
 
     def forget_task(self) -> None:
@@ -695,39 +716,6 @@ class MacExecutor:
 
     def load_capabilities(self, caps: list[Capability]) -> None:
         self.driver.load(caps)
-
-    # --- raw HID / pid input, kept for callers that drive it directly ---
-
-    def _post(self, event, keyboard: bool = False) -> None:
-        self.backend._post(event, self._key_pid if keyboard else None)
-
-    def move(self, x: float, y: float) -> None:
-        self.backend.hid_move((x, y))
-
-    def click(self, x: float, y: float, button: str = "left", count: int = 1) -> None:
-        import Quartz
-
-        home = Quartz.CGEventGetLocation(Quartz.CGEventCreate(None))
-        self.backend.hid_click((x, y), button, count)
-        if self.restore_cursor:
-            self.backend._on_acting(FOREGROUND_ACTING_S, (home.x, home.y))
-            Quartz.CGWarpMouseCursorPosition((home.x, home.y))  # your pointer goes back where you left it
-            Quartz.CGAssociateMouseAndMouseCursorPosition(True)
-
-    def scroll(self, dy: int) -> None:
-        self.backend.hid_wheel(None, dy)
-
-    def key(self, combo: str) -> None:
-        code, mods = parse_keys(combo)
-        flags = 0
-        for m in mods:
-            flags |= MODIFIER_FLAGS[m]
-        self.backend.key_event(self._key_pid, code, True, flags)
-        time.sleep(0.02)
-        self.backend.key_event(self._key_pid, code, False, flags)
-
-    def type_text(self, text: str) -> None:
-        self.backend.type_chars(self._key_pid, text)
 
 
 def element_at(app, point: tuple[float, float], budget_s: float = 0.4):

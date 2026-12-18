@@ -45,7 +45,8 @@ class Prefs:
     advisor_enabled: bool = True
     advisor_model: str = ""              # "provider:model" (or a bare provider id = its default); "" = none
     advisor_when: str = "auto"           # "auto" (when stuck) | "ask" (ask me first) | "never"
-    advisor_view: str = "screen"         # "screen" (whole screen) | "window" (only the window being worked in)
+    advisor_view: str = "window"         # "window" (only the window being worked in) | "screen" (whole screen:
+                                         # never for a model that leaves the Mac, so never for a cloud advisor)
     # Spend caps in USD (config.Settings spend_*; live/spend.py); None: the config file's.
     spend_hourly_cap: float | None = None
     spend_soft_target: float | None = None

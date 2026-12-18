@@ -58,6 +58,7 @@ def test_a_session_transcript_shows_reasoning_actions_and_a_plain_result(tmp_pat
                                               {"action": "click", "element": 1}, {"action": "wait", "seconds": 1}],
                                              [{"action": "done", "summary": EVIDENCE}]], app)
     transcript, detail = split(sess)
+    sess.pin_target = app.pid  # the harness's window (pointed): no question before the click
     sess.submit_text("set the bot to medium")
     run_until_idle(sess)
     assert transcript[0].startswith("🎯 working in")

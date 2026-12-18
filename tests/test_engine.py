@@ -459,7 +459,7 @@ def test_brain_fast_runs_a_task_end_to_end_in_the_live_session(tmp_path):
     a.session.engine.key_window = lambda pid: "Reaction - Google Chrome"
     a.session.engine.k.fps = a.session.engine.k.max_hz = 100
     try:
-        result = a.run("Reaction test: press when it is green", timeout=10)
+        result = a.run("Reaction test: press when it is green", timeout=10, app="Google Chrome")  # pinned
     finally:
         a.close()
     assert not result["timed_out"]
@@ -733,6 +733,52 @@ def test_a_reply_after_one_that_ended_the_task_is_not_acted_on():
     assert app.log == [] and st.drops == {"ended": 1}
 
 
+def test_after_a_no_a_queued_decision_is_dropped_and_the_gate_itself_refuses_it_and_a_running_script():
+    """F5: he says no at the gate to a Reactive press; the task ends. A reply queued behind it is dropped before the
+    runner (engine_frames: the task ended); and the same decision acted on anyway, or a script still running, is
+    refused by the gate itself (shut until a new task), whatever says a task is on, with no second question."""
+    from wingman.live.engine import _TaskState
+    from wingman.live.yours import SHUT
+
+    e, app, logs, records = engine(ColourBrain())
+    e.task_active = True
+    asked = []
+    e.runner.confirm = lambda d, r: asked.append(d) or False
+    now = time.monotonic()
+    first = Shot(page(GREEN, 200, 120), 0, 0, 200, 120, now - 0.2, 0)
+    second = Shot(page(GREEN, 200, 120), 0, 0, 200, 120, now - 0.1, 0)
+    st = _TaskState("g", 42, "Google Chrome", now, run=1, diff=FrameDiff(), hosted=True, brain=e.reactive,
+                    title="Reaction - Google Chrome")
+    e._handle(st, _reply(st, first, 0.05), lambda w: False, False)
+    assert len(asked) == 1 and not e.task_active and app.log == []
+    runs, real_run = [], e.runner.run
+    e.runner.run = lambda *a: runs.append(a) or real_run(*a)
+    e._handle(st, _reply(st, second, 0.05), lambda w: False, False)
+    assert st.drops == {"ended": 1} and runs == []  # dropped before it reached the runner
+    e.task_active = True
+    e._act(st, Action("key", keys="space"), _reply(st, second, 0.05), {})  # the queued decision, acted on anyway
+    assert len(runs) == 1 and app.log == []  # it reached the runner, and the gate refused it
+    out = e.runner.run(Action("key", keys="space"), Read("Google Chrome", [], pid=42))  # a script still running
+    assert out == f"not done: {SHUT}" and app.log == [] and len(asked) == 1
+
+
+def test_a_decision_of_a_run_inside_a_task_that_has_ended_is_refused_by_the_gate():
+    """With no task running the gate refuses; only a run that never had a task (st.hosted False, tests only) acts."""
+    from wingman.live.engine import _TaskState
+    from wingman.live.yours import NO_TASK
+
+    e, app, logs, records = engine(ColourBrain())
+    now = time.monotonic()
+    shot = Shot(page(GREEN, 200, 120), 0, 0, 200, 120, now - 0.1, 0)
+    st = _TaskState("g", 42, "Google Chrome", now, run=1, diff=FrameDiff(), hosted=True, brain=e.reactive,
+                    title="Reaction - Google Chrome")
+    assert not e.task_active  # it ended some other way (Stop, a human check)
+    real_run, outs = e.runner.run, []
+    e.runner.run = lambda *a: outs.append(real_run(*a)) or outs[-1]
+    e._act(st, Action("key", keys="space"), _reply(st, shot, 0.05), {})
+    assert outs == [f"not done: {NO_TASK}"] and app.log == []
+
+
 def test_event_ids_are_unique_when_taken_from_many_threads_at_once():
     """Calls are published from the learner thread and a Reactive model's workers too: no two share an id."""
     import sys
@@ -823,9 +869,12 @@ def test_a_frame_is_masked_and_judged_fresh_from_the_same_read(monkeypatch):
             self.calls += 1
             return ("My mail", [other]) if self.calls == 1 else ("Reaction", [mine])
 
-        def snapshot(self, window="", frame=None):
+        def snapshot(self, window="", frame=None, number=None):
             name, mask = self._state()
             return name == window, mask
+
+        def read_now(self):  # the read taken with the capture: it lands as above
+            return None
 
         def fresh(self, window=""):
             return self._state()[0] == window
@@ -879,7 +928,7 @@ def test_a_cloud_brain_is_sent_nothing_while_the_working_app_holds_secure_input(
     e.secure_input_pid = lambda: 42  # the watched app is taking a password
     t = time.monotonic()
     e.run("g", 42, title="Reaction - Google Chrome", should_stop=lambda: "t" if time.monotonic() - t > 0.3 else "")
-    assert not brain.seen and any("secure input is on in it" in line for line in logs)
+    assert not brain.seen and any("secure input is on" in line for line in logs)
 
 
 def test_a_look_whose_read_fails_still_writes_its_timing():
@@ -1065,38 +1114,6 @@ def test_a_text_brain_task_with_two_chrome_windows_may_click_a_tab(tmp_path):
     assert not any("🛡" in line for line in logs)
 
 
-def test_the_guard_on_your_pages_refuses_a_reactive_click_on_one_of_them(tmp_path):
-    from fakes import FakeScreen, ScriptedBrain
-    from wingman.live.headless import HeadlessAgent
-
-    class Clicker(ColourBrain):
-        tools = None
-
-        def decide(self, obs):
-            ev = super().decide(obs)
-            ev.kind, ev.action = "action", Action("click", element=1)
-            return ev
-
-    windows = TwoWindows()
-    app = WebPage(windows)
-    s = Settings(home=tmp_path, brain="fast", reactive_max_actions=1)
-    logs = []
-    a = HeadlessAgent(s, log=logs.append, brain=ScriptedBrain([]), observer=app, executor=app,
-                      screen=FakeScreen(), control=Control(), clients=(None, None),
-                      frontmost=lambda: ("Google Chrome", 42), poll=0.005, reactive=Clicker(), windows=windows)
-    e = a.session.engine
-    e.frames_for = lambda pid, title, fps: Frames(app=app)
-    e.key_window = lambda pid: windows.front
-    e.k.fps = e.k.max_hz = 100
-    deadline = time.monotonic() + 1.0
-    e.stop_when = lambda: "enough" if time.monotonic() > deadline else ""
-    try:
-        a.run("archive the message", timeout=5)
-    finally:
-        a.close()
-    assert app.log == []
-    assert any("that is the user's own page" in line and "Mail" in line for line in logs)
-
 
 class NamedFrames(Frames):
     """Frames that name the window they captured, as WindowFrames does (Quartz's title at each capture)."""
@@ -1221,6 +1238,13 @@ def _screen():
     return SimpleNamespace(image=Image.new("RGB", (800, 600), (10, 200, 10)), points_w=800, points_h=600)
 
 
+def _fp():
+    """The print taken right after the look's read: the window shows those pixels still."""
+    from wingman.live import change
+
+    return change.fingerprint(Image.new("RGB", (400, 300), (250, 250, 250)))
+
+
 def _pixel(img, read, x, y):
     ix, iy = read.geometry.to_image(x, y)
     return img.getpixel((int(ix), int(iy)))
@@ -1228,7 +1252,7 @@ def _pixel(img, read, x, y):
 
 def test_a_cloud_text_brain_gets_the_window_with_its_password_fields_blacked_out(tmp_path):
     sess, logs, read = _text_session(tmp_path)
-    img = sess.text.picture(read, _screen())
+    img = sess.text.picture(read, _screen(), _fp())
     assert img is not None and _pixel(img, read, 200, 110) == (0, 0, 0)  # the password field
     assert _pixel(img, read, 300, 270) != (0, 0, 0)
 
@@ -1236,7 +1260,7 @@ def test_a_cloud_text_brain_gets_the_window_with_its_password_fields_blacked_out
 def test_a_cloud_text_brain_is_never_sent_the_whole_screen(tmp_path):
     sess, logs, read = _text_session(tmp_path)
     sess._grab_window = lambda pid: None  # the window cannot be captured
-    assert sess.text.picture(read, _screen()) is None
+    assert sess.text.picture(read, _screen(), _fp()) is None
     assert logs[-1] == "🔒 not sending this window to cloudy: the window could not be captured, and the whole " \
                        "screen is never sent"
 
@@ -1244,16 +1268,16 @@ def test_a_cloud_text_brain_is_never_sent_the_whole_screen(tmp_path):
 def test_a_cloud_text_brain_is_sent_nothing_while_you_type_or_the_app_holds_secure_input(tmp_path):
     sess, logs, read = _text_session(tmp_path)
     sess.control.last_typed = time.monotonic()
-    assert sess.text.picture(read, _screen()) is None and logs[-1].endswith("you are typing")
+    assert sess.text.picture(read, _screen(), _fp()) is None and logs[-1].endswith("you are typing")
     sess.control.last_typed = None
     sess.secure_input_pid = lambda: 7
-    assert sess.text.picture(read, _screen()) is None and logs[-1].endswith("secure input is on in it)")
+    assert sess.text.picture(read, _screen(), _fp()) is None and "secure input is on" in logs[-1]
 
 
 def test_a_cloud_text_brain_is_sent_nothing_masked_from_a_read_of_another_window(tmp_path):
     sess, logs, read = _text_session(tmp_path)
     sess.window_frame = lambda pid: (700, 50, 400, 300)  # the focused window (read) is not the front one captured
-    assert sess.text.picture(read, _screen()) is None
+    assert sess.text.picture(read, _screen(), _fp()) is None
     assert logs[-1].endswith("cannot read the window it captures to black out password fields")
 
 

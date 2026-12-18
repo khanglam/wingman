@@ -17,7 +17,7 @@ element ids or JSON meant for a person, except `Call.conclusion` (an acting mode
 | `task_end` | outcome, result, learned, cost, spend, day_cost | outcome: `done` · `answered` · `already_done` · `failed` · `stopped` · `waiting` · `dry_run`; result: one sentence, untruncated; learned: lines (may be empty); cost: the task's hosted spend (USD, list prices; 0 for a local-only task); spend: the same by role and model, items `{role, model, cost, calls, estimated}` (estimated: calls whose usage came back incomplete, filled with a high estimate); day_cost: today's hosted spend after it |
 | `learned` | lines | background learning finished for the last task (skills saved, lessons kept) |
 | `status` | state, detail | idle · listening · thinking · loading · acting · watching · waiting · confirm · paused · error · done · stopped · observing |
-| `target` | app, window, pid, why | the window a task works in: set, changed (it opened an app or a page), re-established after a take-over or resume |
+| `target` | app, window, pid, why | the window a task works in (its working window, pinned by window number: `live/working_window.py`): set, changed (it opened an app, a page or its own new window, because the one open was his), re-established after a take-over or resume |
 | `run_dir` | path | the task's folder (the card's "Open log") |
 | `model` | role, name, where, reason | the acting model (header chip): at every task start and on every switch. role: `text brain` or `reactive model`; where: `local` or `cloud` (from `settings_model.leaves_mac`); reason: `default`, `--brain fast`, `you picked it`, `the advisor takes over`, `the advisor hands back` |
 | `call_start` | id, role, model, cloud | a model call began (live timer) |
@@ -40,7 +40,8 @@ Rules the engine keeps:
   refusal before input is an `action_end` with `ok: false` and its cause).
 - `model` before the first `call` or action of a task; again on a switch, with the reason.
 - `call` for every model call the engine or the Planner side (`live/skill_driver.py` today) makes; the cloud flag
-  is computed once per model from its profile (a localhost server counts as local).
+  is computed once per model and task from its profile and, for an Ollama model, this Mac's Ollama tag list (a
+  localhost server counts as local; a list that cannot be read, or a tag not there, counts as cloud).
 - A hard cap's line is said once per task (again after you say resume), however its amounts move; `budget` carries
   the state for the panel to show, `task_end` the task's own share.
 - Records from parts that do not publish yet (long-task checkpoints, demonstrations, the ladder's advice) are

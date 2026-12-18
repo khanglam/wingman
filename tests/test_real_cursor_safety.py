@@ -6,6 +6,7 @@ no window server, no input events, no model."""
 import time
 from types import SimpleNamespace
 
+import numpy as np
 from PIL import Image
 from test_engine import GREEN, RED, ColourBrain, clicked, engine, page, real_lane
 
@@ -1286,24 +1287,78 @@ def test_with_the_task_window_unknown_two_of_the_apps_windows_at_the_point_refus
     assert why == "" and "not checked" in unchecked  # only window 10 is there: the click goes, and that is said
 
 
-def test_the_engine_pins_the_task_window_on_the_driver_for_every_path_and_lets_go_at_the_end():
-    from test_lanes import button
+class _Desk:
+    """working_window.MacDesktop for the task window's tests: app 7's windows by number, one focused."""
 
-    from wingman.perception import Element
+    def __init__(self, numbers, focus):
+        from wingman.live.working_window import WindowInfo
+
+        self.info = lambda n: WindowInfo(n, f"W{n}", (0, 0, 800, 600), True)
+        self.numbers, self.focus = list(numbers), focus
+
+    def windows(self, pid):
+        return [self.info(n) for n in self.numbers] if pid == 7 else []
+
+    def focused(self, pid):
+        return self.focus
+
+
+def _task_window_engine(numbers=(10, 20), focus=20):
+    """An engine with a desktop: app 7 with windows `numbers`, `focus` focused (his document when it is 20)."""
+    from test_lanes import button
 
     e, st, frame, fb, logs, records = cursor_engine()
     fb.target = button(role="AXGroup", actions=(), size=(800, 600))
-    e.focused_window_id = lambda pid: 10  # the target app's focused window, when the target is announced
+    e.desktop = _Desk(numbers, focus)
+    e.focused_window_id = lambda pid: e.desktop.focus
     e.target_pid, e.task_active = 7, True
+    return e, fb, logs
+
+
+def test_the_engine_pins_the_task_window_on_the_driver_for_every_path_and_lets_go_at_the_end():
+    from wingman.perception import Element
+
+    e, fb, logs = _task_window_engine()
+    e._resolved_number = 10  # the working window settled for the task (place.py), while his window 20 is focused
     e._announce_target()
     driver = e.runner.executor.driver
-    assert e.task_window == 10 and driver.task_window == 10
+    assert e.working.number == 10 and driver.task_window == 10 and not driver.window_withheld
     obs = Read("Game", [Element(1, "AXGroup", "board", "", 0, 0, 800, 600, ref="btn")], pid=7)
     assert e.runner.run(Action("click_at", x=50, y=50), obs).startswith("ok")  # a skill's click_at
     assert e.runner.run(Action("click", element=1), obs).startswith("ok")  # the text brain's click
-    assert {c[2] for c in fb.calls if c[0] == "landing"} == {10}  # checked against the task's window, both
+    assert {c[2] for c in fb.calls if c[0] == "landing"} == {10}  # checked against the working window, both
     e._end_task("✅ done")
-    assert driver.task_window is None
+    assert driver.task_window is None and not driver.window_withheld
+
+
+def test_the_task_window_follows_the_working_window_into_a_window_the_task_opened_and_back():
+    e, fb, logs = _task_window_engine(numbers=(10, 20), focus=20)
+    e._resolved_number = 10
+    e._announce_target()
+    driver = e.runner.executor.driver
+    e.desktop.numbers.append(11)  # a Save dialog of the task's, in front
+    e.working.mine.add(11)
+    e.working.came_from.append((10, "W10"))
+    e._resolved_number = 11
+    e._announce_target("a window it opened", opened=True)
+    assert e.working.number == 11 and driver.task_window == 11  # real input into the task's own new window
+    e.desktop.numbers.remove(11)  # it closed: back to the window it came from
+    assert e._working_gone() == ""
+    assert e.working.number == 10 and driver.task_window == 10
+
+
+def test_his_focused_window_is_never_the_task_window_and_a_withheld_task_gets_no_real_input():
+    from wingman.lanes import NO_WINDOW
+    from wingman.perception import Element
+
+    e, fb, logs = _task_window_engine(numbers=(10, 20), focus=20)  # his document 20 focused, nothing settled
+    e._announce_target()
+    driver = e.runner.executor.driver
+    assert e.working.withheld and driver.window_withheld and driver.task_window is None
+    obs = Read("Game", [Element(1, "AXGroup", "board", "", 0, 0, 800, 600, ref="btn")], pid=7)
+    out = e.runner.run(Action("click_at", x=50, y=50), obs)
+    assert out.startswith("not done") and NO_WINDOW.split(",")[0] in out
+    assert not any(c[0] in ("hid_click", "landing", "landing_before") for c in fb.calls)
 
 
 # --- real keys and the real wheel get the same check as a real click, just before each is posted
@@ -1605,3 +1660,185 @@ def test_a_watcher_that_stays_off_after_a_cursor_click_says_so_and_to_restart():
     assert e._stop_reason(st, lambda: "") == "cursor"
     line = next(x for x in logs if "Gave your cursor back" in x)
     assert "did not come back" in line and "Restart Wingman" in line and "for a moment" not in line
+
+
+def test_a_reactive_click_uses_the_working_window_and_frames_of_another_window_restart_the_run():
+    e, fb, logs = _task_window_engine(numbers=(10, 11), focus=10)
+    e._resolved_number = 10
+    e._announce_target()
+    st = _TaskState("g", 7, "Game", time.monotonic(), run=1)
+    frame = Frame(1, page(GREEN, 10, 10), None, time.monotonic(), 0, True, False)
+    st.frames = SimpleNamespace(window_id=10, next=lambda after, timeout: None)
+    read = Read("Game", [], pid=7)
+    assert e._cursor_click(st, Action("click_at", x=50, y=50), read, frame).startswith("ok")
+    assert {c[2] for c in fb.calls if c[0] == "landing"} == {10}
+    assert e._stop_reason(st, lambda: "") == ""
+    e.desktop.numbers.append(12)  # the task's own dialog becomes the working window
+    e.working.mine.add(12)
+    e._resolved_number = 12
+    e._announce_target("a window it opened", opened=True)
+    fb.calls.clear()
+    out = e._cursor_click(st, Action("click_at", x=50, y=50), read, frame)
+    assert out.startswith("not done") and "not the window I am working in" in out and clicked(fb) == []
+    assert e._stop_reason(st, lambda: "") == "retarget"  # the next run watches window 12
+    assert e.runner.executor.driver.task_window == 12
+
+
+def test_reactive_keys_agree_with_the_working_window_his_same_titled_tab_and_another_working_window_get_none():
+    from wingman.live.working_window import Tab
+
+    e, app, logs, records = engine(ColourBrain())
+    mine, his = object(), object()
+    selected = {"tab": mine}
+
+    class Desk(_Desk):
+        def tabs(self, pid, number):
+            return [Tab(his, selected["tab"] is his, "Reaction"), Tab(mine, selected["tab"] is mine, "Reaction")]
+
+    e.desktop = Desk((10,), 10)
+    e.task_active = True
+    e.working.pid, e.working.number, e.working.his_tabs = 42, 10, [(0, his)]
+    e.focused_window_id = lambda pid: 10
+    e.key_window = lambda pid: "Reaction - Google Chrome"  # his tab has the same title as the task's
+    st = _key_state(e, 10)
+    assert e._not_key_window(st, 42) == ""
+    selected["tab"] = his
+    why = e._not_key_window(_key_state(e, 10), 42)
+    assert "one of your own tabs" in why
+    selected["tab"] = mine
+    e.working.number = 11  # the working window moved (a window of the task's): the watched one gets no key
+    assert "not the window I am working in" in e._not_key_window(_key_state(e, 10), 42)
+
+
+# --- refusals the model sees say what to do instead
+
+
+def test_the_watcher_off_line_is_said_once_per_task_and_says_what_to_do_instead():
+    from test_lanes import button
+
+    from wingman.perception import Element
+
+    canvas = button(role="AXGroup", actions=(), size=(800, 600))
+    runner, fb, logs, waited = _wired_runner(canvas, Control())  # no Input Monitoring
+    obs = Read("Game", [Element(1, "AXGroup", "board", "", 0, 0, 800, 600, ref="btn")], pid=7)
+    first = runner.run(Action("click_at", x=50, y=50), obs)
+    assert "restart Wingman" in first and "keys in the background" in first and "ask the user" in first
+    again = runner.run(Action("click_at", x=60, y=50), obs)
+    assert "said above" in again and "restart Wingman" not in again and "keys in the background" in again
+    assert sum("restart Wingman" in line for line in logs) == 1
+    runner.new_task()
+    assert "restart Wingman" in runner.run(Action("click_at", x=50, y=50), obs)
+
+
+def test_a_menu_of_the_target_app_over_the_point_refuses_with_what_to_do_instead():
+    me, chrome = 9, 42
+    menu = win(30, chrome, 0, 0, 300, 200, kCGWindowLayer=101)  # an open select's list, above the page
+    target = win(10, chrome, 0, 0, 800, 600)
+    for window in (10, None):
+        why, _ = own_windows.landing_in([menu, target], (10, 10), me, window=window, pid=chrome)
+        assert "menu, pop-up or suggestion list" in why and "keys in the background" in why, window
+    assert own_windows.landing_in([menu, target], (10, 300), me, window=10, pid=chrome) == ("", "")
+
+
+def test_several_windows_and_no_working_window_says_what_to_do_instead():
+    me, chrome = 9, 42
+    a, b = win(10, chrome, 0, 0, 800, 600), win(11, chrome, 0, 0, 800, 600)
+    why, _ = own_windows.landing_in([a, b], (10, 10), me, pid=chrome)
+    assert "more than one window" in why and "background" in why and "ask the user" in why
+
+
+def test_the_startup_line_without_input_monitoring_says_real_cursor_and_keys_are_off(tmp_path, monkeypatch):
+    from fakes import FakeApp, FakeScreen, ScriptedBrain
+
+    from wingman.config import Settings
+    from wingman.live.headless import HeadlessAgent
+
+    monkeypatch.setattr(Control, "start", lambda self: False)
+    app, logs = FakeApp(name="Google Chrome", pid=42), []
+    a = HeadlessAgent(Settings(home=tmp_path), log=logs.append, brain=ScriptedBrain([]), observer=app, executor=app,
+                      screen=FakeScreen(), clients=(None, None), frontmost=lambda: ("Google Chrome", 42))
+    try:
+        line = next(line for line in logs if "Input Monitoring is off" in line)
+    finally:
+        a.close()
+    assert "real cursor and keys are not used" in line and "restart Wingman" in line
+
+
+def test_a_clocks_small_ticks_below_the_change_tolerance_still_make_its_cell_noise():
+    """A clock's digit at a cell's edge moves the cell by less than the change tolerance at most ticks and by more at
+    some: the small ticks (a third of the tolerance and up) count toward noise, so the one big tick after the
+    decision does not cancel it; below a third they do not, and a lamp that flipped once still cancels."""
+    from wingman.live import change
+    from wingman.live.engine import FrameDiff
+
+    def frame(ts, clock=100.0, lamp=100.0):
+        img = np.full((change.ROWS * 10, change.COLS * 10, 3), 100, dtype=np.uint8)
+        img[0:10, 0:10] = clock  # the clock's cell, top left
+        img[100:110, 200:210] = lamp  # a status lamp, far from it
+        return Shot(Image.fromarray(img), 0, 0, 320, 200, ts, 0)
+
+    for tick, noise in ((4.0, True), (1.0, False)):  # 4 is above a third of the tolerance (2) and below it (6)
+        d = FrameDiff(lambda: 0.0)
+        for i, ts in enumerate((1.0, 1.5, 2.0, 2.5)):
+            d.update(frame(ts, clock=100.0 + tick * (i % 2)))
+        noisy = d.noisy(2.5, (change.ROWS, change.COLS))
+        assert bool(noisy[0, 0]) is noise, tick
+        assert not noisy[10, 20]  # the lamp's cell is not noise
+
+
+def test_the_covered_back_off_does_not_carry_over_into_the_next_task():
+    e, st, frame, fb, logs, _ = cursor_engine()
+    fb.landed = ("another window is on top at that point (Slack), so I did not click", "")
+    read = Read("Google Chrome", [], pid=42)
+    for _ in range(3):
+        e._cursor_click(st, Action("click_at", x=50, y=50), read, frame)
+    fb.landed = ("", "")
+    assert e._cursor_click(st, Action("click_at", x=50, y=50), read, frame).startswith("not done")  # backing off
+    e.runner.new_task()
+    assert e._cursor_click(st, Action("click_at", x=50, y=50), read, frame).startswith("ok")
+
+
+def test_the_executor_has_no_raw_input_around_the_drivers_checks():
+    from wingman.executor import MacExecutor
+
+    for name in ("click", "move", "scroll", "key", "type_text", "_post"):
+        assert not hasattr(MacExecutor, name), name
+
+
+def test_posted_keys_go_only_when_main_and_focused_window_are_both_the_task_window_a_sheet_counting_as_it(
+        monkeypatch):
+    """Surviving mutants E1 (main OR focused would do) and E2 (one unreadable would do); D8: a sheet attached to the
+    task's window (its own number, now AXFocusedWindow) does not block keys meant for that window's task."""
+    from wingman import executor, perception
+    from wingman.executor import MacBackend
+    from wingman.lanes import Target
+
+    ax = {"AXMainWindow": "main", "AXFocusedWindow": "focused"}
+    roles, parents = {}, {}
+    numbers = {"main": 10, "focused": 10, "sheet": 55, "other": 11}
+
+    def fake_ax(el, attr):
+        if el == "app":
+            return ax.get(attr)
+        if attr == "AXRole":
+            return roles.get(el)
+        if attr == "AXParent":
+            return parents.get(el)
+        return None
+
+    monkeypatch.setattr(executor, "AXApp", lambda pid: "app")
+    monkeypatch.setattr(executor, "_ax", fake_ax)
+    monkeypatch.setattr(perception, "window_number", lambda w: numbers.get(w))
+    b, t = MacBackend(), Target(pid=7)
+    assert b.pid_key_landing(t, 10) == ""
+    ax["AXFocusedWindow"] = "other"  # main is the task's, focused is another: no keys (E1)
+    assert "another window of the app has the keyboard" in b.pid_key_landing(t, 10)
+    ax["AXFocusedWindow"], ax["AXMainWindow"] = "focused", "other"
+    assert "another window of the app has the keyboard" in b.pid_key_landing(t, 10)
+    ax["AXMainWindow"] = None  # one of them unreadable: no keys (E2)
+    assert "cannot tell" in b.pid_key_landing(t, 10)
+    ax["AXMainWindow"], ax["AXFocusedWindow"] = "main", "sheet"
+    roles["sheet"], parents["sheet"] = "AXSheet", "main"  # a Save sheet on the task's window
+    assert b.pid_key_landing(t, 10) == ""
+    parents["sheet"] = "other"  # a sheet of another window is not the task's
+    assert "another window of the app has the keyboard" in b.pid_key_landing(t, 10)

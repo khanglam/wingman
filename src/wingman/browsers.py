@@ -90,15 +90,19 @@ RUNS = {".app", ".command", ".sh", ".bash", ".zsh", ".csh", ".tool", ".scpt", ".
 
 
 def check_address(url: str, request: str | None) -> None:
-    """Refuse, in one plain line (RuntimeError), an address Wingman must not open: only http, https and pages inside
-    the task's browser always; mailto:, tel:, facetime:, sms: and file: only when `request` (what he asked) contains
-    that address or path; never a file: that is an app, a script, an installer or another program; no other scheme
-    (an app's own, shortcuts:, x-apple-...) at all."""
+    """Refuse, in one plain line (RuntimeError), an address Wingman must not open: only http, https and about:blank
+    always (never the browser's own pages: chrome://settings, about:config, edge://, arc://, an extension's);
+    mailto:, tel:, facetime:, sms: and file: only when `request` (what he asked) contains that address or path; never
+    a file: that is an app, a script, an installer or another program; no other scheme (an app's own, shortcuts:,
+    x-apple-...) at all."""
     from urllib.parse import unquote
 
     scheme = urlsplit(url).scheme.lower()
-    if scheme in ("http", "https") or scheme in BROWSER_PAGES:
+    if scheme in ("http", "https") or url.strip().lower() == "about:blank":
         return
+    if scheme in BROWSER_PAGES or scheme.endswith("-extension"):
+        raise RuntimeError(f"I do not open {url}: it is one of the browser's own pages (settings, history, "
+                           "extensions), which hold your things; I open web pages (http and https) and about:blank")
     asked = " ".join(unquote(str(request or "")).split()).lower()
     if scheme == "file":
         import os

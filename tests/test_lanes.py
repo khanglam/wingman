@@ -132,6 +132,12 @@ class FakeBackend:
         self.calls.append(("key_landing", t.pid, window))
         return self.keyed
 
+    pid_keyed = ""  # why keys posted to the app with no element would not reach the task's window
+
+    def pid_key_landing(self, t, window):
+        self.calls.append(("pid_key_landing", t.pid, window))
+        return self.pid_keyed
+
     def hid_wheel(self, point, dy):
         self.calls.append(("hid_wheel", point, dy, self.in_foreground))
         if not self.at_end:
@@ -266,7 +272,8 @@ def test_keys_are_not_posted_when_the_target_window_cannot_be_made_main():
     fb = FakeBackend(button(role="AXTextField", value="old", web=True), results={"key_target": False})
     o = Driver(fb).run("type", fb.inspect(7, "field", None), text="hi", append=True)
     assert o.method == "hid_keys" and o.lane == FOREGROUND
-    assert ("type", 7, "hi", False) not in fb.calls and ("type", None, "hi", True) in fb.calls
+    real = "".join(c[2] for c in fb.calls if c[0] == "type" and c[1] is None and c[3])  # one character at a time
+    assert ("type", 7, "hi", False) not in fb.calls and real == "hi"
 
 
 def test_plain_key_goes_to_the_pid_and_shortcut_to_its_menu_item():
@@ -822,3 +829,135 @@ def test_key_target_puts_your_main_window_back_unless_you_chose_another(monkeypa
             app.main = user_picks
         app.raised.clear()
     assert app.main == main_after and app.raised == raised
+
+
+# --- keys posted to the app's process reach only the task's window
+
+
+def _keys_driver(target=None, window=10, withheld=False):
+    from wingman.lanes import Driver
+
+    fb = FakeBackend(target or Target(pid=7, bundle="com.example"))
+    d = Driver(fb)
+    d.watcher = SEEN
+    d.background_only = True
+    d.set_task_window(None if withheld else window, withheld=withheld)
+    return d, fb
+
+
+def _posted(fb):
+    return [c for c in fb.calls if c[0] in ("key", "type") and c[1] is not None]
+
+
+def test_keys_posted_with_no_element_go_only_while_the_task_window_has_the_keyboard():
+    d, fb = _keys_driver()
+    assert d.run("key", d.b.target, keys="down").ok and len(_posted(fb)) == 2
+    assert ("pid_key_landing", 7, 10) in fb.calls
+    fb.calls.clear()
+    fb.pid_keyed = "another window of the app has the keyboard, not the window I am working in, so I sent no keys"
+    for kind, kw in (("key", {"keys": "down"}), ("type", {"text": "hi"}), ("key_down", {"keys": "left"})):
+        out = d.run(kind, Target(pid=7, bundle="com.example"), **kw)
+        assert not out.ok and out.refused == "window" and "another window" in out.detail, kind
+    assert _posted(fb) == []
+    assert d.run("key_up", Target(pid=7), keys="left").ok and len(_posted(fb)) == 1  # a release always goes
+
+
+def test_keys_aimed_at_an_element_are_made_main_first_and_not_checked_but_a_held_key_is():
+    d, fb = _keys_driver(button(role="AXTextField", actions=()))
+    fb.pid_keyed = "another window has the keyboard"
+    assert d.run("key", button(role="AXTextField", actions=()), keys="return").ok  # key_target: its window main
+    out = d.key_down(button(role="AXTextField", actions=()), "left")  # posted with no window made main
+    assert out.refused == "window"
+
+
+def test_with_no_working_window_settled_no_key_is_posted_and_a_scroll_with_no_element_neither():
+    from wingman.lanes import NO_WINDOW_KEYS
+
+    d, fb = _keys_driver(withheld=True)
+    out = d.run("key", Target(pid=7, bundle="com.example"), keys="space")
+    assert out.refused == "window" and out.detail == NO_WINDOW_KEYS and _posted(fb) == []
+    out = d.scroll(Target(pid=7, web=True), -5)
+    assert out.refused == "window" and _posted(fb) == []
+    d2, fb2 = _keys_driver()
+    fb2.pid_keyed = "another window has the keyboard"
+    assert d2.scroll(Target(pid=7, web=True), -5).refused == "window" and _posted(fb2) == []
+    fb2.pid_keyed = ""
+    assert d2.scroll(Target(pid=7, web=True), -5).ok
+
+
+# --- releases go at once to where the press went; real typing is checked per character
+
+
+def test_a_held_real_key_is_released_at_once_even_when_the_foreground_lane_would_refuse():
+    d, fb = _driver_real(Target(pid=7, bundle="com.example"))
+    assert d.key_down(Target(pid=7, bundle="com.example"), "left").ok  # posting to the app did not work: real key
+    assert d.held.held() == [(None, KEYCODES["left"])]
+    d.last_moment = lambda stage="": "you used the mouse or keyboard"  # anything that would refuse a press now
+    d.set_task_window(None, withheld=True)
+    fb.calls.clear()
+    out = d.key_up(Target(pid=7, bundle="com.example"), "left")
+    assert out.ok and out.lane == FOREGROUND
+    assert [c for c in fb.calls if c[0] == "key"] == [("key", None, KEYCODES["left"], False, 0, False)]  # not to pid
+    assert d.held.held() == []
+
+
+def test_a_held_key_posted_to_the_app_is_released_to_the_app():
+    d, fb = _driver_real(Target(pid=7, bundle="com.example"), posted=True)
+    assert d.key_down(Target(pid=7), "left").ok
+    fb.calls.clear()
+    assert d.key_up(Target(pid=7), "left").ok
+    assert [c for c in fb.calls if c[0] == "key"] == [("key", 7, KEYCODES["left"], False, 0, False)]
+
+
+def test_real_typing_is_checked_before_each_character_and_says_exactly_what_it_typed():
+    d, fb = _driver_real(Target(pid=7, bundle="com.example"))
+    fb.keyed = ("", "")
+    checks = []
+
+    def key_landing(t, window=None):
+        checks.append(1)
+        return ("another app has the keyboard", "") if len(checks) == 4 else ("", "")
+
+    fb.key_landing = key_landing
+    out = d.run("type", Target(pid=7, bundle="com.example"), text="hello", only=("hid_keys",))
+    assert not out.ok and "typed 3 of 5 characters ('hel')" in out.detail and "another app" in out.detail
+    assert "".join(c[2] for c in fb.calls if c[0] == "type" and c[1] is None) == "hel"
+
+
+def _driver_real(target, posted=False):
+    """A driver whose posted keys do nothing (posted=False: only the real keyboard reaches the app)."""
+    from wingman.lanes import Driver
+
+    fb = FakeBackend(target)
+    d = Driver(fb)
+    d.watcher = SEEN
+    if not posted:
+        d.avoid[("com.example", "key_down")] = {"pid_keys"}
+        d.avoid[("com.example", "type")] = {"pid_keys"}
+    return d, fb
+
+
+def test_replacing_a_fields_text_with_the_real_keyboard_says_how_much_it_typed_when_stopped():
+    t = button(role="AXTextField", actions=(), value="old", pid=None)
+    fb = FakeBackend(t, results={"AXValue": False})
+    d = Driver(fb)
+    d.watcher = SEEN
+    checks = []
+
+    def key_landing(t, window=None):
+        checks.append(1)  # cmd+a, then one check per character
+        return ("you used the keyboard", "") if len(checks) == 3 else ("", "")
+
+    fb.key_landing = key_landing
+    out = d.set_text(t, "hello")
+    assert not out.ok and "typed 1 of 5 characters ('h')" in out.detail
+
+
+def test_a_menu_shortcut_goes_only_while_the_task_window_has_the_keyboard():
+    d, fb = _keys_driver()
+    fb.menu = "item"
+    assert d.run("key", Target(pid=7, bundle="com.example"), keys="cmd+w").ok  # File ▸ Close of the task's window
+    fb.calls.clear()
+    fb.pid_keyed = "another window of the app has the keyboard"
+    out = d.run("key", Target(pid=7, bundle="com.example"), keys="cmd+w")
+    assert out.refused == "window" and not any(c[0] == "perform" for c in fb.calls)  # his window is not closed

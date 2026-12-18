@@ -4,6 +4,8 @@ attempt is kept for diagnosis, and passes are lean (text first, stable prompt). 
 
 import json
 
+import pytest
+
 from fakes import FakeApp, FakeModel, FakeScreen, ScriptedBrain, live_session, make_world, \
     run_until_idle
 from wingman import author
@@ -373,7 +375,7 @@ def test_a_headless_run_keeps_its_log_run_log_and_routine_attempts(tmp_path):
                           frontmost=lambda: ("Google Chrome", 42), poll=0.005)
     agent.session._grab_window = lambda pid: None  # no window capture in tests
     try:
-        info = agent.run("count to three", timeout=10, keep=tmp_path / "keep")
+        info = agent.run("count to three", timeout=10, keep=tmp_path / "keep", app="Google Chrome")
     finally:
         agent.close()
     keep = tmp_path / "keep"
@@ -546,11 +548,55 @@ def test_a_task_ended_by_a_failure_ends_like_any_other(tmp_path, monkeypatch):
 
 
 def test_a_task_is_ended_once_however_many_things_end_it(tmp_path, monkeypatch):
+    """Ended three times inside the loop's work (as most endings are: in an action, a model call): one TaskEnd, one
+    count and one attempts file once the work unwinds, and none again at the next task's work."""
     sess, brain, seen = _ends(tmp_path, monkeypatch, form_app())
+
+    def ending(n):
+        if n == 1:
+            sess._end_task("✅ it is done")
+            sess._end_task("🛑 a second ending")
+            sess._end_task("stopped: you pressed Esc twice")  # a stop after the end: said, keys let go, nothing ended
+
+    brain.on_pass = ending
     sess.submit_text("fill in the form")
-    sess.tick(0)
-    assert sess.task_active
-    sess._end_task("✅ it is done")
-    sess._end_task("🛑 a second ending")
-    sess._end_task("stopped: you pressed Esc twice")  # a stop after the end: said, keys let go, nothing ended
+    run_until_idle(sess)
+    assert not sess.task_active
     assert seen == {"ends": ["done"], "released": 2, "finished": 1, "written": 1}
+    sess.submit_text("fill in the other form")
+    run_until_idle(sess)
+    assert len(seen["ends"]) == 2 and seen["finished"] == 2  # the first task's end is not published again
+
+
+def test_what_waits_for_a_tasks_end_runs_after_its_run_is_counted_and_never_in_the_next_task(tmp_path, monkeypatch):
+    """after_task_end: at once with no ending pending; else once skills.finish has counted the run. When finish
+    raises, it is dropped, not run at the next task's end."""
+    sess, brain, seen = _ends(tmp_path, monkeypatch, form_app())
+    order = []
+    sess.after_task_end(lambda: order.append("at once"))
+    assert order == ["at once"]
+    finish = sess.skills.finish
+    sess.skills.finish = lambda ok, message: order.append("counted") or finish(ok, message)
+
+    def ending(n):
+        if n == 1:
+            sess._end_task("🛑 the skill failed")
+            sess.after_task_end(lambda: order.append("repair"))
+            assert order == ["at once"]  # the end is settled after the work: not yet
+
+    brain.on_pass = ending
+    sess.submit_text("fill in the form")
+    run_until_idle(sess)
+    assert order == ["at once", "counted", "repair"]
+
+    def broken(ok, message):
+        raise RuntimeError("the score file is unreadable")
+
+    sess.skills.finish = broken
+    sess._ending, sess._then = "🛑 the skill failed again", [lambda: order.append("leaked repair")]
+    with pytest.raises(RuntimeError):
+        sess._settle_end()
+    sess.skills.finish = finish
+    sess._ending = "✅ the next task"
+    sess._settle_end()
+    assert "leaked repair" not in order

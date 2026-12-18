@@ -5,6 +5,8 @@ after the reply (the ladder, the check that a look which needed an action got on
 
 from __future__ import annotations
 
+import os
+
 import time
 
 from wingman.actions import Action
@@ -17,7 +19,7 @@ from wingman.live.engine_parts import (ANSWER_READ_TEXT, FRESH_READ_S, QUESTION_
 from wingman.live.protocol import Automate, Check, SkillCall
 from wingman.live.text_brain import NO_CHANGE, REJECTED, RETHINK, friendly, poor, short_text
 from wingman.live.words import action_line, plain, stopped_note
-from wingman.perception import Observation as Read
+from wingman.perception import WindowGone, Observation as Read
 from wingman.perception import to_jpeg
 from wingman.runner import resolve, succeeded
 
@@ -63,7 +65,27 @@ class LooksLoop:
                 return None  # it is not on screen and cannot be set up: stopped, nothing run or written
         if not self.task_active:
             return None  # triage ended it (a request to wait for something later)
-        return self._look()
+        gone = self._working_gone()
+        if gone:  # closed or minimised: said, and it waits; it never moves to another window by itself
+            self._ask_about_window(gone)
+            return None
+        if self._blind():
+            self._end_task("💬 I have no window to work in, so I stopped. Click the window you mean and ask again.")
+            return None
+        try:
+            return self._look()
+        except WindowGone as e:  # the pinned window could not be read (it closed during the look)
+            self.detail(f"(the working window could not be read: {e})")
+            self._ask_about_window("could not be read")
+            return None
+
+    def _blind(self) -> bool:
+        """The brain would be sent no real window: nothing settled, or the terminal Wingman runs in (a question that
+        needs no window is meant to be answered with none)."""
+        ww = self.working
+        if self.desktop is None or (self._meant is not None and self._meant.kind == "none"):
+            return False
+        return ww.withheld or ww.number is None or ww.pid in (self.runner.host_pid, os.getpid())
 
     def _look(self) -> Observation:
         """One look: the app's elements, whether the last actions changed anything (elements and pixels), the
@@ -80,6 +102,14 @@ class LooksLoop:
         frame = self.screen.latest() if self.screen is not None else None
         question = self.skills.task is not None and self.skills.is_question()
         read = self._read_app(full=self.text.full_next, many_texts=question)
+        if self.working.his_tab_in_front:  # he switched to one of his tabs: not read; back to the task's own tab
+            if not self._back_to_task_tab():
+                return None
+            read = self._read_app(full=self.text.full_next, many_texts=question)
+            if self.working.his_tab_in_front:
+                self._ask_for_a_window("One of your own tabs is still in front, so I am not reading it. Switch to "
+                                       "my tab and say resume.", "your own tab is in front")
+                return None
         notice = getattr(self.runner, "notice", None)
         if notice is not None:  # the site changed by itself after a click (an ad): it went back; say so
             went_back = notice(read)
@@ -87,6 +117,7 @@ class LooksLoop:
                 self.recent.append(went_back)
                 read = self._read_app(full=self.text.full_next, many_texts=question)
         t["read_s"] = self._since_pass()
+        self._note_start_tabs(read)  # its first read: the tabs that are his
         self._follow_own_tab(read.pid)
         self.current_title()
         seen = self._print(read)  # the window's pixels now: did the last actions change them?
@@ -95,10 +126,8 @@ class LooksLoop:
         self._last_app = read.app
         changed = self._note_if_nothing_changed(read, seen)
         self._acted_keys = []  # what this look's reply does (the effect above was of the last reply's)
-        image = self.text.picture(read, frame) if self.text.wants_picture(read, changed) else None
-        self.skills.on_look(read, to_jpeg(image) if image is not None and self.skills.task is not None
-                            and self.skills.task.ongoing is not None and not self.skills.task.ongoing.began
-                            else None, read.geometry)
+        image = self.text.picture(read, frame, None if self._read_reused else seen) if self.text.wants_picture(read, changed) else None
+        self.skills.on_look(read)  # a long task's tracker takes its own picture, for its own model (picture_for)
         self.skills.commit_batch(changed)
         if changed is not None:
             self.runner.effect(changed)  # an input method that keeps doing nothing in this app is dropped
@@ -188,6 +217,7 @@ class LooksLoop:
             before = self._print(read)
             self._busy, self._print_acted = change.moving(self._seen_print, before), before
         tabs = self._titles_before_new_tab(item, read)
+        windows_before = self._before_action(item)
         self._in_own_tab = self._wingman_tab_in_front(read.pid)
         at = self.clock() - self._pass_at
         said = friendly(item, read)
@@ -224,6 +254,7 @@ class LooksLoop:
                             done_at, outcome, said)
         self._acted_on_sig = self._current_sig
         self._retarget(item)
+        self._after_action(item, outcome, windows_before)
         took = getattr(how, "took_over", False)
         if took and self.skills.task is not None:
             self.skills.task.foreground_actions += 1
@@ -516,9 +547,12 @@ class LooksLoop:
     def _read_app(self, full: bool = False, many_texts: bool = False) -> Observation:
         """The target app's elements. full: without leaving out a browser's own toolbar, bookmarks and menus.
         many_texts: far more of the page's static text (for a question; the usual read keeps the first 60 lines)."""
+        self._windows_appeared()  # a window its last action opened is read, not the one it came from
         fresh, self._fresh_read = self._fresh_read, None
+        self._read_reused = False
         if (fresh is not None and not full and not many_texts and fresh[0].pid == self.target_pid
                 and self.clock() - fresh[1] <= FRESH_READ_S):
+            self._read_reused = True  # older than the look's print: never the mask of a cloud picture
             return fresh[0]
         trims = full and getattr(self.observer, "browser_trim", False)
         if trims:

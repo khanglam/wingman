@@ -64,21 +64,24 @@ class HeadlessAgent:
             brain = make_brain(reactive_profile(settings.profile(settings.live_model), settings.live_max_tokens))
         self._owns_desktop = control is None
         if control is None:
-            from wingman.control import Control
+            from wingman.control import INPUT_MONITORING_OFF, Control
 
             control = Control(moves_pause=False, takeover_pauses=False)
             if not control.start():
-                log("⚠️  Input Monitoring is off: Esc Esc won't stop a run.")
+                log("⚠️  " + INPUT_MONITORING_OFF.format(also=""))
         host_pid = None
         foreground = ForegroundPolicy(control)
         confirm = confirm or (lambda description, reason: False)
         if self._owns_desktop:
             confirm = control.confirm_via(confirm)  # answering its dialog is not you taking over
+        desktop = None  # with fakes for the desktop: their one window, as given
         if executor is None:
+            from wingman.live.working_window import MacDesktop
             from wingman.perception import MacWindows, host_app_pid
             from wingman.world import WindowPixelSource
 
             windows = windows or MacWindows()
+            desktop = MacDesktop()  # each task's working window, pinned by number
 
             executor, host_pid = mac_executor(control, foreground), host_app_pid()
             uncover = uncover or UncoverPolicy(settings.uncover_target, ask=confirm, foreground=foreground)
@@ -105,7 +108,7 @@ class HeadlessAgent:
         self.session = Engine(settings, brain, screen, observer, runner, control, log=self.log,
                               clock=clock, skills=SkillStore(settings.home),
                               memory=Memory(settings.home), deliberate=deliberate, coder=coder, coder_deep=deep,
-                              windows=windows,
+                              windows=windows, desktop=desktop,
                               foreground=foreground, uncover=uncover, pixels=pixels, triager=checkers[0],
                               verifier=checkers[1], say=Speaker(speak or settings.speak))
         if frontmost is not None:
@@ -163,6 +166,15 @@ class HeadlessAgent:
         sess, driver = self.session, self.session.skills
         if not self._wait(lambda: not sess.task_active and sess.inputs.empty(), STOP_GRACE):
             raise HeadlessError("the previous task is still running")
+        pinned = sess.pin_target
+        if app:  # the harness put this app's window in front for the run: it is pinned there (pointed, G1c)
+            sess.pin_target = self._frontmost()[1]
+        try:
+            return self._run_pinned(request, timeout, sess, driver)
+        finally:
+            sess.pin_target = pinned
+
+    def _run_pinned(self, request: str, timeout: float, sess, driver) -> dict:
         sess.new_conversation()
         store = driver.skills
         before_skills = {s.name for s in store.all()} if store is not None else set()

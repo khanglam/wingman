@@ -5,6 +5,7 @@ go through the same ActionRunner; the tabs Wingman opened in a browser."""
 from __future__ import annotations
 
 import queue
+import re
 
 from wingman.actions import Action
 from wingman.live import events as ev
@@ -14,6 +15,9 @@ from wingman.live.text_brain import friendly
 from wingman.live.words import action_line
 from wingman.perception import Observation
 from wingman.runner import resolve, succeeded
+
+USE_IT = re.compile(r"(?:yes,?\s+)?(?:use\s+(?:it|that(?:\s+(?:one|window))?|this(?:\s+(?:one|window))?)|that\s+one)",
+                    re.IGNORECASE)
 
 
 class Inputs:
@@ -50,6 +54,10 @@ class Inputs:
                 self.typed.append(payload)
                 self._new_instruction(payload)  # first: a new task opens its run folder
                 self.log(f"⌨️  {payload}")
+            elif kind == "unanswered":  # nobody can answer its question (no terminal): the task ends with it
+                question = self.waiting_question
+                if question:
+                    self._unanswerable(question)
             elif kind == "brain":
                 self.brain = payload
                 self.log(f"🔁 brain: {payload.profile.name}")
@@ -61,6 +69,9 @@ class Inputs:
                 self.demo.cancel("you pressed Stop")
                 if self.task_active:
                     self._end_task("stopped: you pressed Stop")
+            elif kind == "discard" and self.task_active:  # the panel's Stop
+                self._end_task("💬 OK, I won't do that." if self._place_asked is not None else
+                               "stopped: you pressed Stop")
             elif kind == "resume":
                 self.control.reset()
                 self._paused_announced = False
@@ -72,9 +83,12 @@ class Inputs:
                     if saved is not None:
                         self.resume_saved(saved)
                         continue
+                if self.task_active and self._place_asked is not None:  # resuming chooses no app: asked again
+                    self._answer_where("")
+                    continue
                 if self.task_active:
                     self.log("▶️  resuming" + self._took_over_note())
-                    self._reestablish_target("you pressed resume")
+                    self._reestablish_target("you pressed resume", consented=self._window_asked)
                     self._want_full = True
 
     def _transcribe(self, audio) -> str:
@@ -89,21 +103,50 @@ class Inputs:
             self._status("error", "speech-to-text failed")
             return ""
         if not text:
-            self.log("💬 I didn't catch that. Hold the talk key a little longer and try again.")
+            self.notice("not_heard", "💬 I didn't catch that. Hold the talk key a little longer and try again.")
             self._status("idle", "")
         return text
 
     def _new_instruction(self, text: str) -> None:
         was_active = self.task_active
+        if was_active and self._use_it is not None and USE_IT.fullmatch(instant.normalize(text).strip(" .!")):
+            self._take_answer(text)
+            pid, number, self._use_it = *self._use_it, None
+            if self._still_open(pid, number):
+                self.working.mine.add(number)
+                self.working.pointed.add(number)  # he chose it in answer to the question (G1a)
+                self.target_pid, self._resolved_number = pid, number
+                self._announce_target("you said use it")
+            else:
+                self._ask_for_a_window("That window is closed now. Click the window you mean, then say resume.", "which window")
+            return
+        if was_active and self._place_asked is not None:  # his answer to the where-question, never a task
+            self._answer_where(text)
+            return
         self.taken += 1
-        self.aim()  # the app you were looking at when you asked
+        self._said_seen = self._said_count  # this and what queued with it; anything later stops its waits
+        if not was_active or self.desktop is None:
+            # the app you were looking at when you asked; a correction keeps the settled working window (R4: nothing
+            # moves the task to a window of his on its own)
+            self.aim()
+        if not was_active:
+            self._front = self._front_window()  # and its window in front: what "this" points at
         self._task_actions = 0
         self.text.new_instruction()  # planned for what you said before
         if not was_active:
             self._goal = text
+            self._cloud_of = {}  # where each model runs is read again: a tag renamed meanwhile counts from now
+            self.working.__init__()  # pinned when the task's target is announced (below)
+            self._gate_shut = False  # a no closed the gate for that task only (yours.py)
+            self.unanswered = False
+            self._use_it = None
+            self.working.active = True
+            self._pictures_said = {}
             self.task_no += 1
             self.events.task = self.task_no
             self.text.new_task()
+            if hasattr(self.runner, "new_task"):
+                self.runner.new_task()  # once-per-task lines and the driver's back-off start over
             self._look_print = None
             self._dead_scrolls = set()
             self._user_pages = None
@@ -124,13 +167,20 @@ class Inputs:
             self._open_run(text)
             if self.run_log is None or self.pinned_log:  # no record of its own: the panel still hears of it
                 self._notify({"event": "task_start", "request": text})
+            self._window_asked = False
             self._resolve_target(text)
-            self._announce_target()
             if self.pin_target is not None:
                 self.target_pid = self.pin_target
-                self.pin_task_window(None)  # the announced window may be another process's
+            # where it works is settled before anything of a window that was there before the task is read
+            # (a resumed long task continues in the place it had: resume_saved finds it, or asks)
+            place = (self._settle_start(text) if self.desktop is not None and self.pin_target is None
+                     and self._resume_saved is None else None)
+            pinned = self.pin_target is not None
+            self._announce_target(consented=pinned, pointed=pinned)  # a harness's pin is pointing (G1c)
             self.events(ev.TaskStart(request=text, app=self._app_name(), window=self.target_title))
             self._announce_model("--brain fast" if self.picked is self.reactive else "default")
+            if place is not None:  # its own place: launched, a new window or tab, or it says why not and waits
+                place()
         if self.uncover is not None and not was_active:
             self.uncover.new_task()
         self.skills.begin(text, was_active)
@@ -165,19 +215,21 @@ class Inputs:
         self.record_event({"event": "instant", "intent": what, "request": text})
         if what == "stop":
             self.stops += 1  # a model call in flight ends on this
-            self._end_task("stopped: you said stop")
+            self._end_task("💬 OK, I won't do that." if self._place_asked is not None else "stopped: you said stop")
         elif what == "pause":
             self.control.paused.set()
             self._paused_announced = True
             self._pause_began()
             self.log("⏸  paused: say or type resume to carry on")
             self._status("paused", "you asked")
+        elif self._place_asked is not None:  # "continue" to the where-question chooses no app: asked again
+            self._answer_where(text)
         else:
             self.control.reset()
             self._paused_announced = False
             self._fail_streak = 0
             self.log("▶️  resuming" + self._took_over_note())
-            self._reestablish_target("you said resume")
+            self._reestablish_target("you said resume", consented=self._window_asked)
             self._want_full = True
         return True
 
@@ -210,6 +262,7 @@ class Inputs:
         outcome, said = "ok", ""
         for action in hit.actions:
             tabs = self._titles_before_new_tab(action, obs)
+            before = self._before_action(action)
             said = friendly(action, obs)
             point = resolve(action, obs)[1]
             aid = self.events.next_id()
@@ -237,6 +290,7 @@ class Inputs:
                 return True
             self._retarget(action)
             self._note_new_tab(action, obs, tabs, outcome)
+            self._after_action(action, outcome, before)
             if hit.kind == "close tab" and succeeded(outcome) and obs.pid in self._tabs_opened:
                 self._tabs_opened[obs.pid] -= 1
             self.recent.append(f"[{obs.app}] {said} -> {outcome}")

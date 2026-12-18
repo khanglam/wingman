@@ -10,7 +10,7 @@ import threading
 
 from wingman.author import checker_clients, deep_coder_client, role_clients
 from wingman.config import Settings
-from wingman.control import Control
+from wingman.control import INPUT_MONITORING_OFF, Control
 from wingman.etiquette import ForegroundPolicy, UncoverPolicy, mac_executor
 from wingman.executor import DryRunExecutor
 from wingman.live.brains import make_brain
@@ -21,6 +21,7 @@ from wingman.live import events as ev
 from wingman.live.log_text import LogFile, Renderers
 from wingman.live.words import unmarked
 from wingman.live.protocol import reactive_profile
+from wingman.live.working_window import MacDesktop
 from wingman.live.speech import Speaker
 from wingman.live.ptt import PushToTalk
 from wingman.live.screen_stream import ScreenStream
@@ -89,14 +90,16 @@ def run_panel_app(s: Settings, model: str | None, dry_run: bool, confirm_flag: s
     control = Control(moves_pause=False, takeover_pauses=False)
     control.set_talk_key(talk_key)
     if not control.start():
-        off = "⚠️  Input Monitoring is off: Esc Esc, takeover-pause and the talk key won't work."
+        off = "⚠️  " + INPUT_MONITORING_OFF.format(also=", takeover-pause and the talk key")
         renderers.publish(ev.Notice(what="input_monitoring", line=unmarked(off)))  # no engine yet: to the panel
         log(off)
     control.ui_owns = panel.ui_owns
 
     foreground = ForegroundPolicy(control)
     executor = DryRunExecutor(log) if dry_run else mac_executor(control, foreground)
+    panel.last_typed = lambda: getattr(control, "last_typed", None)  # the card does not take a keystroke of his
     confirm = control.confirm_via(panel.ask_confirm)
+    confirm.asks_him = True  # he answers the panel's card: his yes or no may be remembered (place._app_choice)
     click_through = ClickThrough(panel.set_click_through)  # Wingman's windows let its real-cursor actions through
     if hasattr(executor, "set_foreground_hooks"):  # the dry-run executor never uses the real cursor
         executor.set_foreground_hooks(click_through.engage, click_through.release)
@@ -127,7 +130,8 @@ def run_panel_app(s: Settings, model: str | None, dry_run: bool, confirm_flag: s
                          skills=SkillStore(s.home), memory=Memory(s.home), deliberate=deliberate, coder=coder,
                          coder_deep=deep_coder_client(s, log),
                          foreground=foreground, uncover=uncover, pixels=WindowPixelSource(), triager=triager,
-                         verifier=verifier, say=speaker, windows=MacWindows(), sink=renderers.publish)
+                         verifier=verifier, say=speaker, windows=MacWindows(), desktop=MacDesktop(),
+                         sink=renderers.publish)
         session.writes_agent_log = False  # agent.log is LogFile's: the events, plus the lines no event carries
         session.on_detail = log_file.note
         session_box["s"] = session

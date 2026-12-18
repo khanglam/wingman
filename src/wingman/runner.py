@@ -19,9 +19,10 @@ import time
 from typing import Callable
 
 from wingman.actions import POINTER_KINDS, Action
+from wingman.control import WATCHER_OFF
 from wingman.lanes import Outcome, Refused
 from wingman.perception import TEXT_INPUT_ROLES, Element, Observation
-from wingman.safety import human_check, needs_confirmation
+from wingman.safety import human_check, needs_confirmation, plain_question
 
 HOST_BLOCKED_KINDS = POINTER_KINDS | {"type", "key", "scroll", "select", "adjust", "key_down", "key_up", "click_at"}
 # Where "it said it worked but nothing changed" points at the method, not at a no-op target: text that did not go
@@ -42,6 +43,14 @@ UNLABELED = ("element [{id}] is a link with no label: I do not click unnamed lin
 # Actions that go somewhere on purpose. A click is not one: if the site changes after a click, that was not asked for.
 NAVIGATING_KINDS = {"open_url", "open_app"}
 BACK_KEYS = "cmd+["
+
+
+# After the watcher-off line (control.WATCHER_OFF) was said once in a task: what to do instead, and the short line.
+# What to do comes first: the model's history keeps only the start of each line (protocol.RECENT_CHARS).
+WATCHER_OFF_INSTEAD = ("Use elements (their ids) and keys in the background, which need no cursor, or ask the user to "
+                       "do this step")
+WATCHER_OFF_AGAIN = ("Use an element (its id) or keys in the background, or ask the user: the input watcher is off "
+                     "(said above), so not with the real cursor or keys")
 
 
 def succeeded(outcome: str) -> bool:
@@ -66,6 +75,12 @@ class ActionRunner:
         # A last say before an action runs: (action, its target, the read it was planned on) -> why it must not run,
         # or "". The live session uses it to keep a task that had to set itself up off the user's own page.
         self.guard: Callable[[Action, Element | None, Observation], str] | None = None
+        # After the guard, for an action that is carried out: why it must not go ("" when it may). The live session
+        # asks him once before the first change to a window of his his request did not point at (live/yours.py).
+        self.write_gate: Callable[[Action, Element | None, Observation], str] | None = None
+        # The question the write gate would ask about an action, without asking ("" for none): a dry run says it.
+        self.gate_asked = False  # the write gate asked about the action now running, and he said yes
+        self.gate_question: Callable[[Action, Element | None, Observation], str] | None = None
         self._mode = "drive"
         self._reactive = False      # a Reactive run is on: ordinary actions stay on the background lane
         self._real_cursor = False   # the engine is making one click with the real cursor now
@@ -79,6 +94,7 @@ class ActionRunner:
         self._clicked: tuple[int | None, str, str] | None = None
         self._said: str = ""  # the last refusal logged: the same line again is not repeated
         self._noted: str = ""  # the last note on what a real click's check could not check (said when it changes)
+        self._watcher_said = False  # the input watcher being off was said in this task (new_task)
         if capabilities is not None and hasattr(executor, "load_capabilities"):
             executor.load_capabilities(capabilities.load())
             self._saved = self._snapshot()
@@ -154,13 +170,21 @@ class ActionRunner:
 
         reason = needs_confirmation(action, target, self.confirm_mode)
         if self._mode == "dry_run":  # every check above ran; nothing is carried out, so there is nothing to allow
-            ask = f"; it would ask you first ({reason})" if reason else ""
+            gate = self.gate_question(action, target, obs) if self.gate_question is not None else ""
+            if gate == "refused":
+                gate = "you said no to changes in that window"
+            ask = f"; it would ask you first: {gate}" if gate else ""
+            ask += f"; it would ask you first ({reason})" if reason else ""
             self.log(f"    🧪 dry run: would {action.describe()}" + (f" on {target.line()}" if target else "") + ask)
             self.last = None
             return DRY_RUN[:-1] + ask + ")"
-        if reason:
+        self.gate_asked = False  # the write gate's card, when it asks, answers the confirmation below too
+        if self.write_gate is not None and (problem := self.write_gate(action, target, obs)):
+            self.log(f"    🛡  {problem}")
+            return f"not done: {problem}"
+        if reason and not self.gate_asked:
             self.log(f"    ✋ asking you to confirm ({reason})")
-            if not self.confirm(action.describe() + (f" on {target.line()}" if target else ""), reason):
+            if not self.confirm(plain_question(action, target, obs.app), reason):
                 self.log("    🚫 denied")
                 return "the user DENIED this action; do not retry it, choose another way or finish"
 
@@ -171,6 +195,12 @@ class ActionRunner:
             result = self._execute(action, target, point, obs.pid)
         except Refused as e:  # nothing was tried: wait or do something else, not an input method that failed
             self.last = (obs.pid, obs.app, e.outcome)
+            if e.outcome.refused == "watcher" and str(e) == WATCHER_OFF:  # the long line once per task
+                if self._watcher_said:
+                    return f"not done: {WATCHER_OFF_AGAIN}"
+                self._watcher_said = True
+                self.log(f"    ⏸  not done: {e}")
+                return f"not done: {WATCHER_OFF_INSTEAD}. {e}"
             self._say_once(f"    ⏸  not done: {e}")  # a Reactive model may be refused like this many times a second
             return f"not done: {e}"
         except Exception as e:  # noqa: BLE001 - report to the model, keep going
@@ -215,6 +245,13 @@ class ActionRunner:
         line += "; I went Back" if undone else "; going Back did not work"
         self.log(f"↩️  {line}")
         return line + ". Pick an element with a clear label on the page you meant"
+
+    def new_task(self) -> None:
+        """A task begins: what is said once per task is said again, and the input driver's back-off is over."""
+        self._watcher_said = False
+        driver = getattr(self.executor, "driver", None)
+        if driver is not None and hasattr(driver, "new_task"):
+            driver.new_task()
 
     def forget_click(self) -> None:
         """The last click is not checked against later reads (notice): the task ended, or you took over and may
