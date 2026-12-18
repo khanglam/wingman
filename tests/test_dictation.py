@@ -5,7 +5,8 @@ import numpy as np
 from wingman.live import dictation as dm
 from wingman.live.dictation import Dictation, LiveWords, settled_prefix
 from wingman.live.ptt import PushToTalk
-from wingman.live.timeline import Timeline
+from wingman.live.events import TaskStart, User
+from wingman.live.face import Face
 
 
 def test_partial_words_are_replaced_as_the_recogniser_refines_them():
@@ -51,16 +52,15 @@ def test_settled_prefix_counts_whole_unchanged_words():
     assert settled_prefix("open the human", "open the human") == len("open the human")
 
 
-def test_the_timeline_takes_the_final_transcript_and_clears_the_box_when_the_request_is_taken():
-    t = Timeline(clock=lambda: 10.0)
-    t.dictation.listen(1)
-    t.dictation.words("open notes and make a new", 2)
-    t.dictation.release(3)
-    t.event({"event": "heard", "text": "Open Notes and make a new note."}, 3.3)
-    assert (t.dictation.state, t.dictation.text) == ("final", "Open Notes and make a new note.")
-    t.event({"event": "task_start", "request": "Open Notes and make a new note."}, 3.3)
-    t.log("🗣  Open Notes and make a new note.", 3.3)
-    assert t.dictation.state == "idle" and t.card.title == "Open Notes and make a new note"
+def test_the_box_clears_when_the_request_is_taken():
+    f = Face(clock=lambda: 10.0)
+    f.dictation.listen(1)
+    f.dictation.words("open notes and make a new", 2)
+    f.dictation.release(3)
+    assert f.dictation.text == "open notes and make a new"
+    f.apply(User(text="Open Notes and make a new note.", spoken=True, ts=3.3))
+    f.apply(TaskStart(request="Open Notes and make a new note.", ts=3.3))
+    assert f.dictation.state == "idle" and f.card.title == "Open Notes and make a new note"
 
 
 def test_a_recogniser_that_cannot_start_leaves_listening_and_release_and_says_so_once():

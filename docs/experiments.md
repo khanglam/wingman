@@ -2340,3 +2340,35 @@ api.openai.com (allowed): not inspected on this network, which matches what S1 f
 Tests: 1317 → 1353 passing (1 skipped). Not checked: a real Chrome omnibox (the Delete after an inline suggestion),
 real iframe addresses for Turnstile / hCaptcha through `perception._web_area_above`, and the Settings sheet on
 screen.
+
+## 2026-12-17 (night, later still): Phase 2 Track B, the face: one event stream, two renderers
+
+The panel and `agent.log` are now two renderers of the engine's one event stream (`live/events.py`, Track A's
+schema): `live/face.py` turns events into the panel's header, task card and flow (no AppKit), `live/log_text.py`
+writes the same events to `agent.log` as readable text (with timings, the acting model, lane and method, and every
+model call's reply and reasoning), and `log_text.Renderers` fans one event out to both. `live/timeline.py` (the old
+view-model fed by log lines, status details and legacy records) is gone; its plain-word helpers are in
+`live/words.py`. The panel shows only what an event carries: the acting model chip (from `model`), Now and Next as
+written (from `thought`), actions in plain verbs with repeats grouped and causes, a box per non-acting model call
+with role, model, cloud mark, measured seconds, conclusion and reasoning, his input as bubbles, and the ending whole.
+
+**Bounded growth** (fakes): 3,000 actions over three checkpoints with 50 live rows leave 50 rows and 3 summary lines,
+and the summaries' counts plus the rows add up to 3,000; 200 checkpoints keep at most 24 summary lines.
+**Coalescing:** 51 events from another thread schedule one main-thread call, which applies all 51 and draws once
+(drawing at most every 0.1 s). **Click-through:** order on -> click -> off, also when the action raises, never for
+background-lane work (fakes of the executor's `set_foreground_hooks` bracket, Track C's commit 0769926; on this
+branch alone the live app's hook is a no-op until that lands).
+
+**Renders**, offscreen only (the window drawn into a bitmap, never ordered front; `scripts/render_panel.py`): an
+ordinary task, a stuck task with the helper's box opened, a long task after three checkpoints (detached, 520 x 860),
+a demonstration with its read-back, and a failure ending, in both themes. Fixed from the first renders: the clock was
+cut to "30:…" past ten minutes, the acting-model tag sat under the overlay scroller, and a half-scrolled row showed
+cut just under Now and Next (the flow now starts at a whole row, and rows scrolled above its top edge fade out).
+
+**Not verified:** anything on screen (dragging the header, resizing from the edges, the chip's menu, the restored
+frame on a second display, click-through with real windows); the engine's own publishing (Track A's engine attaches
+with `session.events.sink`, which app.py sets when the session has it); the demonstration read-back is tagged
+"read-back" with Track A's `as_role` (engine.Metered, not on this branch yet; a fake checks the tag). Tests: 1,318 -> 1,316 selected (the
+timeline's 28 and the old per-execute click-through test went; 16 for the face and the log, 4 for click-through,
+7 more for the panel offscreen). UI source (timeline, popover, drawing, marker -> face, log_text, words, popover,
+drawing, marker, click_through): 2,458 -> 2,835 lines, the agent.log renderer included.

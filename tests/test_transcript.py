@@ -11,7 +11,7 @@ from fakes import FakeApp, FakeModel, live_session, run_until_idle
 from test_models_streaming import OLLAMA, make_client, transport
 from test_target_window import Windows
 from wingman.lanes import FOREGROUND, Outcome
-from wingman.live import timeline as tl
+from wingman.live import words as tl
 from wingman.memory import RunLog
 from wingman.models import Usage, thinking_of
 from wingman.runner import NO_SCREENSHOT
@@ -166,12 +166,6 @@ def test_a_verdict_keeps_the_verifiers_thinking_and_says_not_done_plainly(tmp_pa
                 if '"verdict"' in line]
     assert verdicts and all(v["thinking"].startswith("I see the results page") for v in verdicts)
     assert "💭 not done yet: no results yet" in transcript
-    t = tl.Timeline()
-    for v in verdicts:
-        t.event({"event": "task_start", "request": "x"}) if t.card is None else None
-        t.status("thinking", "checking it is really done")
-        t.event(v)
-    assert t.card.rows[-1].detail.startswith("I see the results page")  # opened from the popover's row
 
 
 def test_agent_log_has_one_technical_line_per_action_and_the_screen_one_plain_line(tmp_path):

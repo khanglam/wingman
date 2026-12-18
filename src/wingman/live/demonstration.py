@@ -25,6 +25,7 @@ recorded at any other time, nor what you do in Wingman's own panel.
 
 from __future__ import annotations
 
+import contextlib
 import itertools
 import math
 import queue
@@ -1393,7 +1394,10 @@ class Demonstration:
             said = [s.text for s in steps if s.kind == "said"]
             goal = k.task.goal if self.task_running and k.task is not None else ""
             try:
-                reply = author.understand_shown(client, where_words(app, site), goal, self.before, lines(steps), said)
+                as_role = getattr(client, "as_role", None)  # engine.Metered: the panel labels this call "read-back"
+                with as_role("read-back") if as_role else contextlib.nullcontext():
+                    reply = author.understand_shown(client, where_words(app, site), goal, self.before, lines(steps),
+                                                    said)
             except (Exception, Halt) as e:  # noqa: BLE001 - the steps' own wording stands in
                 sess.detail(f"(could not word what you showed: {e})")
         u = understood(reply, steps, app, site)

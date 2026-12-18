@@ -15,7 +15,7 @@ from dataclasses import dataclass, field
 from typing import Callable
 
 from wingman import author, grounding
-from wingman.live.timeline import thought_line
+from wingman.live.words import thought_line
 from wingman.models import thinking_of, was_cut_off
 from wingman.routines import RoutineResult, drop_provided_imports, run_routine
 from wingman.skills import NOTHING_DONE

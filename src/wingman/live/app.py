@@ -14,8 +14,10 @@ from wingman.control import Control
 from wingman.etiquette import ForegroundPolicy, UncoverPolicy, mac_executor
 from wingman.executor import DryRunExecutor
 from wingman.live.brains import make_brain
+from wingman.live.click_through import ClickThrough
 from wingman.live.dictation import LiveWords
 from wingman.live.ears import Ears
+from wingman.live.log_text import LogFile, Renderers
 from wingman.live.protocol import reactive_profile
 from wingman.live.speech import Speaker
 from wingman.live.ptt import PushToTalk
@@ -30,24 +32,6 @@ from wingman.world import WindowPixelSource
 from wingman.talkkey import TALK_PRESETS, parse_talk_key
 
 
-class ClickThrough:
-    """Wraps an executor so the panel lets Wingman's clicks pass through to the app underneath. Everything else
-    (select_option, key_down, capabilities, the driver, ...) goes straight to the executor."""
-
-    def __init__(self, executor, panel):
-        self.executor, self.panel = executor, panel
-
-    def execute(self, action, point, pid=None, ref=None):
-        self.panel.set_click_through(True)
-        try:
-            return self.executor.execute(action, point, pid=pid, ref=ref)
-        finally:
-            self.panel.set_click_through(False)
-
-    def __getattr__(self, name):
-        return getattr(self.executor, name)
-
-
 def run_panel_app(s: Settings, model: str | None, dry_run: bool, confirm_flag: str | None = None,
                   say: bool = False, notes: list[str] = ()) -> int:
     """The menu-bar popover app, on settings from prefs.user_settings (Settings' models and roles already applied;
@@ -55,6 +39,7 @@ def run_panel_app(s: Settings, model: str | None, dry_run: bool, confirm_flag: s
     from AppKit import NSApplication, NSApplicationActivationPolicyAccessory
     from PyObjCTools import AppHelper
 
+    from wingman.live.drawing import TEXT_SCALE
     from wingman.live.popover import Popover
 
     prefs = Prefs.load(s.home)
@@ -72,14 +57,24 @@ def run_panel_app(s: Settings, model: str | None, dry_run: bool, confirm_flag: s
     NSApplication.sharedApplication().setActivationPolicy_(NSApplicationActivationPolicyAccessory)
     panel = Popover.alloc().initWithTalkLabel_(talk_key.label)
     panel._show_marker = marker_on
+    panel.scale = TEXT_SCALE.get(prefs.text_size, 1.0)
     panel.build(live=True)
+    panel.restore_place(prefs.panel_detached, prefs.panel_frame)
     panel.set_mode(mode, locked=dry_run)
+
+    def keep_place(detached: bool, frame) -> None:
+        prefs.panel_detached, prefs.panel_frame = detached, frame
+        prefs.save(s.home)
+
+    panel.on_place = keep_place
+    renderers = Renderers()  # the engine's one event stream -> the panel and agent.log
+    renderers.subscribe(panel.event)
+    renderers.subscribe(LogFile())
     speaker = Speaker(say or s.speak or prefs.speak_replies)
     panel._speak_replies = speaker.enabled
 
     def log(line: str) -> None:
         print(line, flush=True)
-        panel.append(line)
 
     for note in notes:
         log(f"⚙️  {note}")
@@ -96,7 +91,10 @@ def run_panel_app(s: Settings, model: str | None, dry_run: bool, confirm_flag: s
     foreground = ForegroundPolicy(control)
     executor = DryRunExecutor(log) if dry_run else mac_executor(control, foreground)
     confirm = control.confirm_via(panel.ask_confirm)
-    runner = ActionRunner(ClickThrough(executor, panel), confirm, ask_mode, host_app_pid(), log,
+    click_through = ClickThrough(panel.set_click_through)  # Wingman's windows let its real-cursor actions through
+    if hasattr(executor, "set_foreground_hooks"):  # the dry-run executor never uses the real cursor
+        executor.set_foreground_hooks(click_through.engage, click_through.release)
+    runner = ActionRunner(executor, confirm, ask_mode, host_app_pid(), log,
                           capabilities=CapabilityStore(s.home))
     runner.mode = mode
     uncover = UncoverPolicy(s.uncover_target, ask=confirm, foreground=foreground)
@@ -128,13 +126,15 @@ def run_panel_app(s: Settings, model: str | None, dry_run: bool, confirm_flag: s
                               skills=SkillStore(s.home), memory=Memory(s.home), deliberate=deliberate, coder=coder,
                               coder_deep=deep_coder_client(s, log),
                               foreground=foreground, uncover=uncover, pixels=WindowPixelSource(), triager=triager,
-                              verifier=verifier, say=speaker, windows=MacWindows(),
-                              on_event=panel.event)
+                              verifier=verifier, say=speaker, windows=MacWindows())
         session_box["s"] = session
         if s.brain == "fast":
             from wingman.live.engine import attach_engine
 
             attach_engine(session, s)
+        if hasattr(session, "events"):  # the engine's event stream (S2): its agent.log is LogFile's from here on
+            session.events.sink = renderers.publish
+            session.writes_agent_log = False
         panel.set_status("idle", "")
         log(f"Ready · brain: {profile.name} · hold {control.talk_key.label} to talk")
         from wingman.live.ongoing import load_state
@@ -261,6 +261,8 @@ def run_panel_app(s: Settings, model: str | None, dry_run: bool, confirm_flag: s
                                        for x in [session_box.get("s")] if x is not None)
     settings_window = SettingsWindow.alloc().initWithActions_(actions)
     panel.on_settings = lambda: settings_window.show()
+    panel.models = lambda: sorted(n for n in s.models if n not in prefs.hidden_models)
+    panel.on_model = lambda name: actions.set_role("reactive", name)  # the chip: the same path as Settings
     control.on_talk_key = lambda down: on_talk_press() if down else on_talk_release()
 
     threading.Thread(target=boot, name="wingman-session", daemon=True).start()
@@ -443,6 +445,10 @@ class SettingsActions:
             self.on_marker(bool(value))
         elif name == "talk_key" and value:
             self.on_talk_preset(value)
+        elif name == "text_size":
+            p.text_size = value
+            p.save(self.settings.home)
+            self.panel.set_text_size(value)
 
     def test(self, role: str) -> tuple[bool, str]:
         from wingman.settings_model import current_role, test_advisor, test_model

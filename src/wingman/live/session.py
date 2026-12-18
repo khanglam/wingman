@@ -39,7 +39,7 @@ from wingman.live.protocol import (SCREEN_REPLACING_KINDS, Automate, Check, Find
 from wingman.live.keepawake import KeepAwake
 from wingman.live.screen_stream import ScreenStream
 from wingman.live.skill_driver import SkillDriver
-from wingman.live.timeline import action_line, past, plain, stopped_note
+from wingman.live.words import action_line, past, plain, stopped_note
 from wingman.memory import RunLog
 from wingman.perception import (CHOICE_ROLES, TEXT_INPUT_ROLES, Element, Geometry, Observation, draw_marks,
                                 resize_to_width)
