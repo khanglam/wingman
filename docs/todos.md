@@ -58,8 +58,10 @@ pointer only.
 - **Fix:** capture the target window whenever the target pid is known, frontmost or not; when the screen is really
   needed, capture the display that holds the target window and map clicks with that display's origin; run change
   detection on that display.
-- **Status:** open. Workaround: keep the window Wingman works in on the display with the menu bar (or make the
-  external monitor the main display in System Settings → Displays → Arrange).
+- **Status:** open; Fable (2026-12-17) asked the building session to fix it in Phase 2 S1's capture path, since
+  every brain depends on frames of the right window on the right display. Workaround: keep the window Wingman works
+  in on the display with the menu bar (or make the external monitor the main display in System Settings → Displays
+  → Arrange).
 
 #### B2. The advisor's "whole screen" view sends whatever is on the main display
 
@@ -327,7 +329,34 @@ pointer only.
      controller, not by reasoning frame by frame.
 - **Limits:** for single-player and browser games, and apps Khang owns. Online games whose terms forbid automation
   are out of scope, and anti-detection is not a goal.
-- **Status:** open; depends on E1 and B1.
+- **Fable's design position (2026-12-17, reply to Khang's question):**
+  - New fact: the fast brain need not be a ~1 fps stream. Measured that day on this Mac (synthetic red/green
+    frames, the model deciding every frame): Holo-3.1-4B local 167–210 ms median (passed every robustness case), a
+    450M model ~80 ms (fragile), qwen4 ~430 ms (small frame, one-word answer), hosted gpt-4.1-mini 650–860 ms. Not
+    yet on the real page. A controller is for what that still cannot do: continuous control at tens of
+    milliseconds, movement and rotations, hours of repetitive play.
+  - Architecture: the routine machinery grown up, entering the new design as a Brain (observations in, actions
+    out, written by the agent rather than being a model), so there is one loop and one set of safety checks.
+    Parts: reflexes (E1), state reading (tracked numbers, template matches, region reads), the program in the
+    restricted interpreter and World API. Written by the helper (the local coder failed it in five real runs that
+    day), from watching, demonstration and trying. It runs only inside states it declares it recognises; anything
+    else (an unknown screen, a number going the wrong way, a reflex that fires and changes nothing, a stall) makes
+    it yield to the fast/careful brain, which handles it and resumes or rewrites it. The supervisor judges "is it
+    working" from engine facts (rate per minute, deaths, stalls), never from the controller's claims. Saved as a
+    skill only after a verified run, scoped to the game. Khang's acceptance rule stands: the Human Benchmark
+    reaction test is passed by the model reacting, not by a controller.
+  - Reference images: allowed, separately from demonstrations (which stay image-free). Cut by the agent from its
+    own captures of the task's window; only while no text has been entered in that window during the task and no
+    secure input is active; small regions (sprite, icon, UI art), never whole frames; stored only in that skill's
+    folder, listed and deletable via `memory show/remove` and Settings; used by the engine for matching, never put
+    in prompts or lessons.
+  - Product rules: no automation against online games or services whose terms forbid it (MapleStory Classic
+    included); no anti-detection or evasion features, ever (no input "humanising" to defeat detection, no memory
+    reading, no client modification). Target: single-player and offline games, browser games, apps Khang owns. The
+    RPG for the "golden test" should be single-player; ask Khang which game first.
+  - Order: after the Phase 2 loop (S1 fast brain → S2 text brain in the engine → S3 supervisor/Help/decision → S4
+    brain pick); E1 reflexes first, then the authored controller, then templates. Not before the freeze lifts.
+- **Status:** open; not scheduled. Depends on E1, B1 and the Phase 2 loop.
 
 ---
 
