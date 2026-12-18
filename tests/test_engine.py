@@ -232,6 +232,17 @@ def test_a_cloud_brain_is_sent_nothing_without_a_fresh_read_of_the_window():
         assert not brain.seen and any(said in line for line in logs)
 
 
+def test_a_cloud_brain_is_sent_nothing_when_the_read_was_of_another_window():
+    """The reader reads the app's focused window; masking a frame of the watched window from a read of another
+    window (two Chrome windows) would leave its password fields visible: nothing is sent."""
+    brain = cloud_brain()
+    e, app, logs, _ = engine(brain)
+    e.key_window = lambda pid: "My mail - Google Chrome"  # the focused window is not the one captured
+    t = time.monotonic()
+    e.run("g", 42, title="Reaction - Google Chrome", should_stop=lambda: "t" if time.monotonic() - t > 0.3 else "")
+    assert not brain.seen and any("cannot read the window it captures" in line for line in logs)
+
+
 def test_an_inspected_connection_is_refused_unless_allowed_for_that_host():
     with pytest.raises(fb.InspectedConnection):
         fb.OpenAIReactive(tls_inspected=lambda host: True).check_connection()
