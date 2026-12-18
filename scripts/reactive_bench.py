@@ -256,7 +256,7 @@ def main() -> int:
         shown: list = []
         if args.frames_to:
             args.frames_to.mkdir(parents=True, exist_ok=True)
-            decide = engine.brain.decide
+            decide = engine.reactive.decide
 
             def keep(obs):
                 event = decide(obs)
@@ -265,7 +265,7 @@ def main() -> int:
                     shown.append((obs.frame.id, said))
                     obs.frame.image.save(args.frames_to / f"{args.brain}-{obs.frame.id:04d}-{said.strip()[:8]}.png")
                 return event
-            engine.brain.decide = keep
+            engine.reactive.decide = keep
         if args.load35b:
             threading.Thread(target=load_35b, args=(stop_load, load_log), daemon=True).start()
             time.sleep(3.0)
@@ -317,7 +317,7 @@ def main() -> int:
             result["cost_total"] = round(spent, 5)
             result["cost_per_trial"] = round(spent / max(1, len(trials)), 6)
             result["cost_per_hour_at_this_rate"] = round(spent / wall * 3600, 3)
-            result["warm_seconds"] = getattr(engine.brain, "warm_seconds", None)
+            result["warm_seconds"] = getattr(engine.reactive, "warm_seconds", None)
         if args.frames_to:
             result["frames_saved"] = len(shown)
             result["false_start_reports"] = [r.get("wall") for r in reps if r.get("type") == "false_start"]
