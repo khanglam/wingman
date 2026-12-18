@@ -400,7 +400,7 @@ class Popover(NSObject):
         self.state_label.setAttributedStringValue_(d.styled([(word, f, p.ink2)], align=2))
         self.state_dot.setFrame_(NSMakeRect(right - ww - 6, 20.5, 7, 7))
         chip = self.face.chip
-        need = d.text_width(chip.text, self.f(11.5, MEDIUM)) + 26 if chip is not None else 0
+        need = d.text_width(chip.text, self.f(11.5, MEDIUM)) + 28 if chip is not None else 0
         room = right - ww - 14 - (PAD + 24 + tw)
         squeezed = need > room  # the chip is never cut: the name "Wingman" gives way (the mark stays)
         self.title.setHidden_(squeezed)
@@ -443,8 +443,13 @@ class Popover(NSObject):
         tint = p.hold if cloud else p.ink2
         d.fill_rounded(b, b.size.height / 2, d.with_alpha(tint, 0.14), d.with_alpha(tint, 0.35), 0.5)
         d.styled([(chip.text, self.f(11.5, MEDIUM), p.ink)]).drawInRect_(
-            NSMakeRect(9, (b.size.height - 15 * self.scale) / 2 - 1, b.size.width - 24, 17 * self.scale))
-        d.styled([("▾", self.f(9), p.ink3)]).drawInRect_(NSMakeRect(b.size.width - 14, 4, 10, 14))
+            NSMakeRect(8, (b.size.height - 15 * self.scale) / 2 - 1, b.size.width - 24, 17 * self.scale))
+        img = symbol_image("chevron.down", 6.5 * self.scale, d.ns(p.ink2), 0.4)  # the menu's mark (a "▾" read as "·")
+        if img is not None:
+            s = img.size()
+            img.drawInRect_fromRect_operation_fraction_respectFlipped_hints_(
+                NSMakeRect(b.size.width - 7 - s.width, (b.size.height - s.height) / 2, s.width, s.height),
+                NSMakeRect(0, 0, 0, 0), 2, 1.0, True, None)
 
     @objc.python_method
     def _paint_state_dot(self, view, b):
@@ -834,7 +839,7 @@ class Popover(NSObject):
     @objc.python_method
     def _build_call(self, p, doc, row, width, y) -> float:
         """A model call that is not the acting model's: a tinted box with role · model · cloud mark · duration,
-        its conclusion, and its reasoning behind "▸ full reasoning" (or "no reasoning returned")."""
+        its conclusion, and its reasoning behind "▸ Show reasoning" (nothing when it returned none)."""
         width -= SCROLLER_W
         inner = width - 20
         tint = p.cutaway if row.state == FAILED else p.accent
@@ -847,14 +852,11 @@ class Popover(NSObject):
         if row.conclusion:
             lines.append(([(row.conclusion, self.f(12.5), p.ink)], 0))
         opened = id(row) in self._open_rows
-        if row.state != RUNNING:
-            if row.reasoning:
-                lines.append(([("▾ Hide reasoning" if opened else "▸ Show reasoning", self.f(11.5, MEDIUM),
-                                p.accent)], 0))
-                if opened:
-                    lines.append(([(row.reasoning.strip(), self.f(11.5), p.ink2)], REASONING_LINES))
-            else:
-                lines.append(([("No reasoning returned", self.f(11.5), p.ink3)], 0))
+        if row.state != RUNNING and row.reasoning:
+            lines.append(([("▾ Hide reasoning" if opened else "▸ Show reasoning", self.f(11.5, MEDIUM),
+                            p.accent)], 0))
+            if opened:
+                lines.append(([(row.reasoning.strip(), self.f(11.5), p.ink2)], REASONING_LINES))
         heights = [d.text_height(parts, inner, cap) for parts, cap in lines]
         h = sum(heights) + 2 * (len(lines) - 1) + 14
         box = canvas(NSMakeRect(0, y + 2, width, h),
@@ -888,7 +890,8 @@ class Popover(NSObject):
     @objc.python_method
     def _build_ending(self, p, box, x, w, y, ending) -> float:
         """The task's end: highlighted, the result whole, then what it learned."""
-        tint = p.landed if ending.ok else {"waiting": p.hold, "stopped": p.ink3}.get(ending.outcome, p.cutaway)
+        tint = p.landed if ending.ok else {"waiting": p.hold, "your_turn": p.hold, "stopped": p.ink3}.get(
+            ending.outcome, p.cutaway)
         inner = w - 20
         lines = [[(f"{ending.mark} {ending.words}", self.f(13, BOLD), p.ink),
                   (f": {ending.result}" if ending.result else "", self.f(13), p.ink)]]

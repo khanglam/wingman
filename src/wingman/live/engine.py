@@ -335,6 +335,7 @@ class Engine(Inputs, FramesLoop, LooksLoop, TaskSession):
         self.spend = ledgers.configure(settings)
         self.spend.listen(self._spend_changed)
         self._budget_at = 0.0          # when the last Budget event was published
+        self._budget_checked = 0.0     # when a throttle or pause line was last looked at again (_budget_watch)
         self._budget_state = ""        # ... and the state it said
         self._budget_line = ""         # why a cloud Reactive model's run stopped at a cap
         self._capped_run = -1          # the run in which the ledger refused one of its calls
@@ -440,6 +441,17 @@ class Engine(Inputs, FramesLoop, LooksLoop, TaskSession):
         now = self.clock()
         state = self.spend.state()
         if state["state"] != self._budget_state or now - self._budget_at >= 2.0 or kind == "cap":
+            self._publish_budget(state, now)
+
+    def _budget_watch(self) -> None:
+        """While a throttle or pause line shows, where spend stands is looked at again every 2 s: when the hour's
+        spend falls back the line clears, though no call is charged and no task runs to say so."""
+        now = self.clock()
+        if self._budget_state not in ("throttled", "paused") or now - self._budget_checked < 2.0:
+            return
+        self._budget_checked = now
+        state = self.spend.state()
+        if state["state"] != self._budget_state:
             self._publish_budget(state, now)
 
     def _publish_budget(self, state: dict | None = None, now: float | None = None) -> None:
@@ -682,6 +694,7 @@ class Engine(Inputs, FramesLoop, LooksLoop, TaskSession):
 
     def tick(self, timeout: float = 0.1) -> None:
         self._take_inputs(timeout)
+        self._budget_watch()
         if self.control.killed.is_set():
             self.stops += 1
             self.control.reset()

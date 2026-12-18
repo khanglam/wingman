@@ -1030,7 +1030,7 @@ def test_the_read_back_call_is_tagged_read_back_for_the_panel(tmp_path):
     boxes = [r for r in face.rows if r.kind == "call"]
     assert boxes[0].role == "Read-back"
     assert boxes[0].conclusion == ""  # its words are what Wingman said, shown once: in the ending
-    assert all(b.role == "Planner Model (Slow)" for b in boxes[1:])  # naming the skill it saves (on the learner's
+    assert all(b.role == "Planner Model (Slow), second look" for b in boxes[1:])  # naming the skill it saves (on the learner's
     # thread: before or after the end), the Planner's job
     assert face.card.ending.result.startswith("You pressed ⌘L")
     assert not any(r.kind == "said" and r.text == face.card.ending.result for r in face.rows)  # said once

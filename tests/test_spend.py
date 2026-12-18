@@ -645,9 +645,18 @@ def test_the_task_line_says_the_cost_by_role_and_model_and_the_day():
     assert spend.task_line({"cost": 0, "by": [], "day": 1.234}) == "hosted spend: $0 (local models only) · today $1.23"
     line = spend.task_line({"cost": 0.0123, "day": 2.5, "by": [
         {"role": "text brain", "model": "gpt-x", "cost": 0.01, "calls": 3, "estimated": 0},
+        {"role": "careful", "model": "gpt-x", "cost": 0.001, "calls": 1, "estimated": 0},
         {"role": "advisor", "model": "claude", "cost": 0.0023, "calls": 1, "estimated": 1}]})
-    assert line == ("hosted spend: $0.012 (text brain gpt-x $0.010 ×3, advisor claude $0.0023 (estimated)) · "
-                    "today $2.50")
+    # the panel's names for the roles, never the internal ids
+    assert line == ("hosted spend: $0.012 (Planner Model (Slow) gpt-x $0.010 ×3, Planner Model (Slow), second look "
+                    "gpt-x $0.0010, Advisor claude $0.0023 (estimated)) · today $2.50")
+
+
+def test_a_soft_target_of_zero_says_so_without_an_hourly_amount():
+    line = spend.soft_line(0.02, 0.5, 0.0)
+    assert "$0.00 an hour" not in line and line.startswith("Slowing down: the spend target is $0")
+    assert spend.soft_line(0.6, 0.5, 0.5).startswith("Slowing down: hosted models are at the spend target ($0.50 an "
+                                                      "hour: $0.60 spent in the last hour)")
 
 
 # ---------------------------------------------------------------------------------------------- calls cut short

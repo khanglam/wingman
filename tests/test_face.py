@@ -193,7 +193,7 @@ def test_the_log_has_what_rows_leave_out_timings_models_and_full_reasoning():
     assert call[0] == "◆ Advisor · gpt-5 · ☁ cloud · 3.20 s:" and call[1] == "reply: Try the menu."
     assert call[2] == "reasoning: line one\nline two"
     assert lines_of(e.Call(id=2, role="checking", model="m", cloud=False, seconds=1,
-                           conclusion="ok"))[-1] == "reasoning: no reasoning returned"
+                           conclusion="ok")) == ["◆ Result check · m · local · 1.00 s:", "reply: ok"]  # no line
     assert lines_of(e.ActionStart(id=1, said="x")) == []
     block = render(e.Call(id=1, role="advisor", model="gpt-5", cloud=True, seconds=3.2, reasoning="a\nb", ts=0.5))
     assert block.split("\n")[1:] == [" " * 16 + "reasoning: a", " " * 16 + "b"]
@@ -303,7 +303,13 @@ def test_a_refused_human_check_ends_with_the_line_said_to_you():
     f = run(e.ActionStart(id=1, said="Clicking “I'm not a robot”", ts=2),
             e.ActionEnd(id=1, said="Clicking “I'm not a robot”", ok=False, cause=line, ts=2.1),
             e.TaskEnd(outcome="failed", result=line, ts=3))
-    assert f.card.ending.line == f"Couldn't finish: {line}" and not f.card.ending.evidence
+    # a hand-over, not a failure: the "needs you" look and words
+    assert f.card.ending.line == f"Your turn: {line}" and not f.card.ending.evidence
+    assert (f.card.ending.mark, f.card.ending.ok) == ("?", False)
+    assert f.header(3.5) == ("waiting", "Waiting for you") and f.marker(3.5).label == "Waiting for you"
+    assert lines_of(e.TaskEnd(outcome="failed", result=f"🛑 {line}"))[0] == f"? your turn: 🛑 {line}"
+    other = run(e.TaskEnd(outcome="failed", result="the page would not load", ts=3))
+    assert other.card.ending.line == "Couldn't finish: the page would not load"  # a real failure stays one
     assert (f.rows[-1].text, f.rows[-1].state, f.rows[-1].cause) == ("Click “I'm not a robot”", FAILED, "")  # once
 
 
@@ -521,7 +527,7 @@ def test_notices_from_a_recorded_stream_reach_the_card_the_idle_panel_and_the_lo
     assert f.idle_notice == ""
     notes = [r.text for r in f.rows if r.kind == "note"]
     assert notes == ["Using your cursor for clicks in Google Chrome: move the mouse or press a key to take it back",
-                     "the model failed (1× in a row): connection refused", "You took over for 12 s",
+                     "The model failed (1× in a row): connection refused", "You took over for 12 s",
                      "This task has no finish: working until you stop it."]
     f.apply(replay[-1])
     assert f.idle_notice.startswith("An unfinished long task: farm gold") and len(f.rows) == len(notes)

@@ -27,7 +27,7 @@ from pathlib import Path
 from typing import Callable
 
 from wingman.live import spend
-from wingman.live.face import ENDING_MARKS, budget_words, cost_words, role_words
+from wingman.live.face import ENDING_MARKS, budget_words, cost_words, role_words, shown_outcome
 from wingman.live.words import imperative, money, past, reason, where_words
 
 INDENT = " " * 16   # under the time stamp ("12:03:04.120  ")
@@ -100,7 +100,8 @@ def lines_of(ev, daily_cap: float | None = None) -> list[str]:
         out = [head + (f": error: {_one(ev.error)}" if ev.error else ":")]
         if ev.conclusion:
             out.append("reply: " + _block(ev.conclusion))
-        out.append("reasoning: " + (_block(ev.reasoning) if (ev.reasoning or "").strip() else "no reasoning returned"))
+        if (ev.reasoning or "").strip():  # none returned: no line about it
+            out.append("reasoning: " + _block(ev.reasoning))
         return out
     if kind == "user":
         return [f"💬 you {'said' if ev.spoken else 'typed'} ({ev.as_}): {_one(ev.text)}"]
@@ -134,8 +135,9 @@ def lines_of(ev, daily_cap: float | None = None) -> list[str]:
                     f"{money(float(ev.day))} of {money(float(ev.daily_cap))} today"]
         return [f"$ {''.join(words)}"]
     if kind == "task_end":
-        mark = ENDING_MARKS.get(ev.outcome, "✓")
-        out = [f"{mark} {ev.outcome.replace('_', ' ')}: {_one(ev.result)}"] + [f"learned: {_one(x)}" for x in ev.learned]
+        outcome = shown_outcome(ev.outcome, ev.result)
+        mark = ENDING_MARKS.get(outcome, "✓")
+        out = [f"{mark} {outcome.replace('_', ' ')}: {_one(ev.result)}"] + [f"learned: {_one(x)}" for x in ev.learned]
         if ev.spend or float(ev.cost or 0.0) > 0:  # a local-only task: no cost line, as in the panel
             out.append(f"$ {cost_words(float(ev.cost or 0.0), float(ev.day_cost or 0.0), daily_cap)}")
             out.append("hosted: " + ", ".join(

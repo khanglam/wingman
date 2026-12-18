@@ -634,6 +634,10 @@ def cap_of(line: str) -> str:
 
 def soft_line(hour: float, per_hour: float, soft: float) -> str:
     """The plain line for the soft target (state "throttled"): which limit, how much, and what he can do."""
+    if soft <= 0:  # a target of $0: every hosted call is past it; no "$0.00 an hour" to show
+        return ("Slowing down: the spend target is $0, so hosted models are used as little as possible: fewer "
+                "requests go out and the advisor waits. Raise “Slow down above” in Settings ▸ Behaviour, or carry on "
+                "with a local model.")
     spent = f"${hour:.2f} spent in the last hour" if hour >= soft else f"spending ${per_hour:.2f} an hour"
     return (f"Slowing down: hosted models are at the spend target (${soft:.2f} an hour: {spent}), so fewer requests "
             "go out and the advisor waits. Wait for the hour's spend to fall, raise “Slow down above” in Settings ▸ "
@@ -642,10 +646,12 @@ def soft_line(hour: float, per_hour: float, soft: float) -> str:
 
 def task_line(spent: dict) -> str:
     """A task's hosted spend in one line (`wingman run`): what it cost by role and model, and today's total."""
+    from wingman.live.words import role_words  # the panel's names for the roles, never the internal ones
+
     cost, by, day = float(spent.get("cost") or 0.0), spent.get("by") or [], float(spent.get("day") or 0.0)
     if not by:
         return f"hosted spend: $0 (local models only) · today {money(day)}"
-    parts = ", ".join(f"{b['role']} {b['model']} {money(b['cost'])}" + (f" ×{b['calls']}" if b["calls"] > 1 else "")
+    parts = ", ".join(f"{role_words(b['role'])} {b['model']} {money(b['cost'])}" + (f" ×{b['calls']}" if b["calls"] > 1 else "")
                       + (" (estimated)" if b.get("estimated") else "") for b in by)
     return f"hosted spend: {money(cost)} ({parts}) · today {money(day)}"
 

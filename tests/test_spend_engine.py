@@ -46,7 +46,8 @@ def test_a_task_end_carries_the_tasks_hosted_spend_by_role_and_model_and_the_day
     record = next(r for r in records if r.get("event") == "task_end")
     assert record["cost"] == pytest.approx(0.02) and record["day_cost"] == pytest.approx(0.021)
     assert e.last_spend["cost"] == pytest.approx(0.02)
-    assert spend.task_line(e.last_spend).startswith("hosted spend: $0.020 (text brain gpt-x $0.010, advisor gpt-x")
+    assert spend.task_line(e.last_spend).startswith(
+        "hosted spend: $0.020 (Planner Model (Slow) gpt-x $0.010, Advisor gpt-x")
 
 
 def test_a_local_only_task_ends_with_zero_hosted_spend():
@@ -217,7 +218,7 @@ def test_wingman_run_prints_the_tasks_spend_in_one_line(tmp_path, monkeypatch, c
     args = SimpleNamespace(goal=["do", "it"], dry_run=False, say=False, model=None, config=None)
     assert cli.cmd_run(args) == 0
     out = capsys.readouterr().out.splitlines()
-    assert "hosted spend: $0.012 (text brain gpt-x $0.012 ×2) · today $1.50" in out
+    assert "hosted spend: $0.012 (Planner Model (Slow) gpt-x $0.012 ×2) · today $1.50" in out
 
 
 def test_warming_a_cloud_reactive_model_at_a_cap_pauses_instead_of_failing_to_start():
@@ -347,3 +348,22 @@ def test_a_role_override_holds_for_its_own_callers_context_and_survives_a_rewrap
         plain_text(client).complete("s", "u")  # the plain-text twin made inside the block
     client.complete("s", "u")
     assert roles == ["careful", "read-back", "read-back", "careful"]
+
+
+def test_a_throttle_line_clears_when_the_hour_falls_back_with_no_task_running():
+    from wingman.live.face import Face
+
+    now = [1_000_000.0]
+    e, app, logs, _ = engine(ColourBrain())
+    ledger = spend.Spend(clock=lambda: now[0], hourly=5, soft=0.01, daily=10)
+    e.spend = ledger
+    ledger.listen(e._spend_changed)
+    e.clock = lambda: now[0]
+    face = Face(clock=lambda: now[0])
+    e.events.sink = face.apply
+    ledger.charge(Usage(input_tokens=20_000, output_tokens=0), profile=HOSTED)  # $0.02: past the soft target
+    assert face.budget.state == "throttled" and face.budget_line() is not None
+    now[0] += 3601  # an hour later: nothing charged since, no task
+    e._take_inputs = lambda timeout: None
+    e.tick(0)
+    assert face.budget.state == "ok" and face.budget_line() is None
