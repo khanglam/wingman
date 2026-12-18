@@ -90,3 +90,13 @@ def test_a_typed_key_reads_the_focus_afresh(tmp_path):
     before = sess.desktop.calls.get("focused", 0)
     sess.runner.run(Action("key", keys="space"), Observation("Google Chrome", [], pid=42))
     assert sess.desktop.calls.get("focused", 0) > before
+
+
+def test_a_reactive_runs_clicks_read_the_front_tab_at_most_every_quarter_second(tmp_path):
+    sess, app, asked = _reaction(tmp_path)
+    sess.runner.reactive_lane(True)
+    read = app.observe(False, 42, window=1)
+    for _ in range(2000):
+        sess.runner.run(Action("click", element=1), read)
+        sess.clock.now += 0.005
+    assert len(asked) == 1 and sess.desktop.calls.get("tabs", 0) <= 2000 * 0.005 / FOCUS_TTL_S + 3

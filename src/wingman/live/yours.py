@@ -172,6 +172,10 @@ class YoursParts:
 
     # --- the gate
 
+    def _fast(self, action: Action) -> bool:
+        """Held keys, and every action of a Reactive run: at a game's rate, so read at most every FOCUS_TTL_S."""
+        return action.kind in HELD_KINDS or bool(getattr(self.runner, "_reactive", False))
+
     def _landing(self, action: Action, target: Element | None, obs: Observation, pid: int | None):
         """The window `action` lands in: for a key with no element or a menu item, the window with the keyboard at
         the moment of acting (A3); else the window that was read. None: cannot be told."""
@@ -180,7 +184,7 @@ class YoursParts:
             return ("app", pid) if pid is not None else None  # no window list at all (fakes): the app's one window
         if (action.kind in KEY_KINDS and (target is None or target.ref is None)) or (
                 target is not None and target.role in MENU_ROLES):
-            return self._key_window(pid, held=action.kind in HELD_KINDS)
+            return self._key_window(pid, held=self._fast(action))
         if ww.withheld and pid == ww.pid:
             return None  # nothing settled there: his, and a yes cannot be kept for a window
         if obs.window is not None:
@@ -199,7 +203,7 @@ class YoursParts:
         number = self._landing(action, target, obs, pid)
         if number is not None and number in ww.refused:
             return "refused", pid, number
-        if number is not None and self._exempt(pid, number, held=action.kind in HELD_KINDS):
+        if number is not None and self._exempt(pid, number, held=self._fast(action)):
             return "", pid, number
         return f"I'm about to {verb} your open {self._what(pid, number)} in {self._app_of(pid, obs)}. OK?", pid, number
 

@@ -688,7 +688,7 @@ class WorkingWindowParts:
             # a key with no element goes to the app's focused window; one aimed at an element of the working
             # window's read goes there (the input lanes make its window main first)
             if not other and keyless:
-                focused = self._key_window(ww.pid, held=action.kind in ("key_down", "key_up", "hold"))
+                focused = self._key_window(ww.pid, held=self._fast(action))
                 if focused is None:
                     return NO_KEY_WINDOW
                 other = focused != ww.number
