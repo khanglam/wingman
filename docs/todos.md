@@ -14,6 +14,11 @@ Reactive Model (fast, answers the current frame) · Planner Model (slow, goals, 
 - [~] Install `mlx-vlm`; download Holo-3.1-4B and LFM2.5-VL-450M
 - [~] Restore a `qwen3-vl` profile so the roles resolve here (the config names one the code dropped)
 - [~] Measure Planner fit: qwen3-vl:30b alone, beside Holo, and one smaller candidate; choose from the numbers
+  - The design needs the Planner supervising the Reactive Model live (direction lines on stall, "done" during a
+    reactive phase, the RPG rung), so "never both loaded" only serves single-kind tasks. Before choosing: measure
+    the cold-load cost of a switch, and say per option which ladder rungs it cannot serve. No engine-side
+    switching is built until that is decided. Long-term candidates: a hosted Planner beside a local Reactive
+    Model, or a smaller Planner that coexists without swap.
 - [~] Re-run the offline reaction and pointing tests; results in `eval/results/`
 - [ ] Live reaction page per Reactive Model, background keys (Holo, LFM, hosted); cost recorded
 - [ ] Try OpenRouter's free and cheap vision models (connection is not inspected here)
