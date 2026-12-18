@@ -6,33 +6,31 @@ Khang's files or windows; short docs.
 
 ## Works (real runs on this Mac, 2026-12-18)
 
-- Calculator sum: pass; second run replays its saved skill (4 s of action).
-- New TextEdit note, three lines: pass, 11 s, local model. His open documents are left alone.
+- Calculator sums: pass; an exact repeat replays its saved skill (14 s, then 8 s, then 7 s).
+- New TextEdit notes: pass in about 10 s, local model. His open documents are left alone.
+- Told once: "end every TextEdit note with …" is filed for TextEdit and followed in a new session (22 s).
 - "What app is in front": pass, 11 s.
-- Browser in a window of its own: opens, navigates, searches (Wikipedia article reached).
+- Browser in a window of its own while he uses the Mac: opens, navigates, searches.
 - Read a page and answer: pass in 19 s with gpt-6.3-astra; the local model gets stuck.
 - Asks before changing a window of his (IntelliJ in front: asked, nothing changed).
+- A task that goes nowhere ends itself with a plain line (130 s; the fast model's run in 70 s).
 - Spend caps: the hourly cap stopped a runaway task.
 
 ## Broken (found by real runs, in priority order)
 
-1. Reaction tasks do nothing: on humanbenchmark's reaction test the fast model (Holo, 123 ms a frame) answered
-   "wait" 1,407 times in 4 minutes and never clicked to start. Nothing supervises the fast model: no instruction
-   check, no "no progress" stop. This is the S3 work and it blocks the RPG test.
-   Run: `~/.wingman/runs/20261218-122159-do-the-reaction-time-test-on-humanbenchm`.
-2. Wickvale through `wingman bench vale` ends after 10 s with nothing recorded.
-3. Local Planner (qwen3-vl 30B) is weak: cannot pick between two elements with the same label, fumbles
-   Calculator's percent key, cannot find a fact down a long page. gpt-6.3-astra did the reading task in 19 s.
-4. In Background mode a web page cannot be scrolled by wheel; only page keys work.
-5. The spend ledger prices an unlisted model (gpt-6.3-astra) at a high default, so the cap trips early; add real
-   prices for the models in use.
-6. Fixed today but only checked with fakes: two apps in one task; skills saved only from clean runs; the
-   shortcut and menu allowlist.
-7. A bad model name in a config file crashes with a traceback.
-
-Fixed today and confirmed by a real run: browser tasks while he uses the Mac; typing into an empty document;
-a line typed twice; junk lessons; page text cut too short for the result check; a task that loops without
-acting now ends (130 s, was 41 min).
+1. With cursor use "Never", Wingman cannot click a spot on a web canvas, and keys do not start a canvas game.
+   The reaction test (humanbenchmark) and the Wickvale game both stop here. The Planner now writes the fast
+   model's instruction and steps in, but its step needs a click. Needs either clicks posted to the app without
+   the real cursor, or a watched real-cursor session (19 checks in `docs/real-cursor-checklist.md`).
+   Runs: `~/.wingman/runs/20261218-124601-…`, `~/.wingman/bench/runs/20261218-124722`.
+2. `wingman bench vale` runs the slow step brain (7 s a thought), not the fast model.
+3. Local Planner (qwen3-vl 30B) is weak: names elements that are not there, cannot pick between two with the
+   same label, fumbles Calculator's percent key. gpt-6.3-astra did the reading task in 19 s.
+4. A skill is saved for the exact request only: "128 plus 256" does not help "12 times 12".
+5. The spend ledger prices an unlisted model (gpt-6.3-astra) at a high default, so the cap trips early.
+6. Fixed today but only checked with fakes: two apps in one task; the shortcut and menu allowlist.
+7. A bad model name in a config file crashes with a traceback. Lessons that only restate the screen are still
+   written after a corrected run.
 
 ## Not built or not tested
 
@@ -45,9 +43,9 @@ acting now ends (130 s, was 41 min).
 
 ## Next three
 
-1. Planner supervises the fast model (broken 1): writes its instruction, checks progress, stops it when stuck.
-2. Fix the Wickvale bench run (broken 2), then the first game run.
-3. Repeat-task learning test and "told once" recall, with a hosted Planner doing the result check.
+1. Clicks and keys into a web canvas (broken 1), then re-run the reaction test and the game with the fast model.
+2. A hosted Planner as the default beside the local fast model (broken 3 and 5).
+3. Skills that take the numbers or words of a request as inputs (broken 4).
 
 ## Khang decides
 
