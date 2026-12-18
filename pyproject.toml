@@ -32,7 +32,10 @@ fast-local = [
 wingman = "wingman.cli:main"
 
 [dependency-groups]
-dev = ["pytest>=8"]
+dev = [
+    "pytest>=8",
+    "vulture>=2.16",
+]
 
 [build-system]
 requires = ["hatchling"]
