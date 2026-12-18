@@ -292,6 +292,7 @@ class Engine(Inputs, FramesLoop, LooksLoop, TaskSession, WorkingWindowParts, Pla
         self.windows = windows
         self.foreground = foreground
         self.target_title = ""  # the target's focused window, as last announced
+        self.task_window: int | None = None  # its number, pinned when announced (pin_task_window)
         self._refusal = ""  # the request named a window that is not there: say so instead of acting
         # (pid, window titles) of the user's own pages when a task had to set itself up: kept out of (_guard)
         self._user_pages: tuple[int, set[str]] | None = None
@@ -343,6 +344,11 @@ class Engine(Inputs, FramesLoop, LooksLoop, TaskSession, WorkingWindowParts, Pla
         self._frames = None
         self._run_no = 0
         self.decisions: deque = deque(maxlen=50)  # a Reactive model's decision times (s), across runs: its max age
+        self.drop_counts: dict = {}  # a Reactive model's actions not acted on: {kind: {reason: n}}, across runs
+        self.drops_by_run: dict = {}  # ... per run they answered: {run: {kind: {reason: n}}}
+        # A Reactive run whose every decision is dropped for a sustained stretch (engine_frames._stall): the stall
+        # record, for the Planner side to act on.
+        self.on_stall: Callable[[dict], None] = lambda stall: None
         self.pin_target: int | None = None   # a caller that knows the window's process (the bench) pins it
         self._goal = ""
         self._model_said: tuple | None = None
@@ -635,11 +641,14 @@ class Engine(Inputs, FramesLoop, LooksLoop, TaskSession, WorkingWindowParts, Pla
         word."""
         if why in ("idle", "paused", "new input", "stopped", "ended", "watching"):
             return  # the next look, the pause, the new instruction or Esc Esc is handled by the next tick
-        if why in ("budget", "cursor", "errors"):
+        if why in ("budget", "cursor", "errors", "watcher", "window", "stalled"):
             self.control.paused.set()  # paused with one plain line (already logged); resume carries on
             self._paused_announced = True
             self._status("paused", {"budget": "the reactive model's spend limit", "cursor": "you took the cursor back",
-                                    "errors": "the reactive model keeps failing"}[why])
+                                    "errors": "the reactive model keeps failing",
+                                    "watcher": "the input watcher is off: no clicks with your cursor",
+                                    "window": "the watched window shows another page",
+                                    "stalled": "the reactive model's decisions keep being dropped"}[why])
             return
         if why == "auth":
             self._end_task("🛑 the reactive model's provider did not accept the key: check it in Settings ▸ API keys")
@@ -657,7 +666,7 @@ class Engine(Inputs, FramesLoop, LooksLoop, TaskSession, WorkingWindowParts, Pla
         tasks). Each turn: why to stop, the brain's events, the next observation (a frame of the window for a
         Reactive model; a look of the app, once the last reply has settled, for the text brain), the brain asked.
         Returns why it stopped: "stopped", "paused", "new input", "ended", "idle", "watching", "budget", "cursor",
-        "done", "actions", "errors", "auth" or what should_stop / stop_when said."""
+        "done", "actions", "errors", "auth", "watcher", "window", "stalled" or what should_stop / stop_when said."""
         brain = brain if brain is not None else self.picked
         frames_brain = getattr(brain, "source", "frames") == "frames"
         self._open_brain(brain)
@@ -753,6 +762,12 @@ class Engine(Inputs, FramesLoop, LooksLoop, TaskSession, WorkingWindowParts, Pla
                 return "idle"
         if st.cursor_gone:
             return "cursor"
+        if st.watcher_off:
+            return "watcher"
+        if st.window_moved:
+            return "window"
+        if st.stall_paused:
+            return "stalled"
         why = should_stop() or self.stop_when()
         if why:
             return why

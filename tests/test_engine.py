@@ -99,6 +99,24 @@ def engine(brain, app=None, knobs=None, control=None, read="ok", logs=None, reco
     return e, app, logs, records
 
 
+def real_lane(e):
+    """The engine's runner on the real executor and driver (lanes.Driver, MacExecutor) over a fake backend whose
+    window list says every click lands in the target window, as a real-cursor click needs. Returns the backend."""
+    from test_lanes import FakeBackend, button
+
+    from wingman.executor import MacExecutor
+
+    fb = FakeBackend(button())
+    e.runner.executor = MacExecutor(backend=fb, watcher=e.control.unobserved)
+    e.runner.mode = "drive"
+    return fb
+
+
+def clicked(fb) -> list:
+    """The points the fake backend clicked with the real cursor."""
+    return [c[1] for c in fb.calls if c[0] == "hid_click"]
+
+
 def run_until(e, n_actions, timeout=5.0, **kw):
     deadline = time.monotonic() + timeout
     app = kw.pop("app")
@@ -296,9 +314,10 @@ def test_a_click_with_no_element_needs_the_real_cursor_switch():
 
 def test_with_the_switch_on_it_says_so_once_and_gives_the_cursor_back_when_you_move():
     c = Control()
+    c.tap_ok = True  # the input watcher is running
     logs, records = [], []
     e, app, *_ = engine(ColourBrain(), control=c, knobs=Knobs(real_cursor=True), logs=logs, records=records)
-    app.click_at = lambda point, pid, button="left", count=1: None
+    real_lane(e)
     from wingman.live.engine import _TaskState
 
     st = _TaskState("g", 42, "Chrome", time.monotonic())
@@ -622,7 +641,9 @@ def test_real_cursor_never_wins_waits_for_quiet_and_gives_back_on_any_input():
     from wingman.live.engine import Frame, _TaskState
 
     control = Control()
+    control.tap_ok = True  # the input watcher is running
     e, app, logs, records = engine(ColourBrain(), knobs=Knobs(real_cursor=True), control=control)
+    real_lane(e)
     st = _TaskState("g", 42, "Google Chrome", time.monotonic(), run=1)
     read = Read("Google Chrome", [], pid=42)
     frame = Frame(1, page(GREEN, 10, 10), None, time.monotonic(), 0, True, False)

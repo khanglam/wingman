@@ -212,9 +212,10 @@ class Popover(NSObject):
         self.anchor.setHasShadow_(False)
         self.anchor.setCollectionBehavior_((1 << 0) | (1 << 8))
         self.anchor.orderFrontRegardless()
-        from wingman.live import screen_stream
+        from wingman.live import own_windows, screen_stream
 
         screen_stream.OWN_UI_ANCHOR = int(self.anchor.windowNumber())
+        own_windows.set_passive(self.anchor.windowNumber(), True)  # never takes a click: not in the way of one
         self.status_item = NSStatusBar.systemStatusBar().statusItemWithLength_(NSVariableStatusItemLength)
         button = self.status_item.button()
         button.setImage_(menu_bar_image())
@@ -947,7 +948,10 @@ class Popover(NSObject):
     def set_click_through(self, on: bool) -> None:
         """While Wingman clicks, its clicks pass through the panel and the marker's pill. Blocks until applied."""
         def apply():
+            from wingman.live import own_windows
+
             self.window.setIgnoresMouseEvents_(on)
+            own_windows.set_passive(self.window.windowNumber(), on)  # a real click through it reaches the window below
             if self.marker is not None:
                 self.marker.set_click_through(on)
         self._on_main(apply)

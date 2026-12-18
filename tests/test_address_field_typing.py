@@ -77,7 +77,7 @@ class Omnibox:
 
 def setup(avoid=()):
     box = Omnibox()
-    ex = MacExecutor(backend=box)
+    ex = MacExecutor(backend=box, watcher=lambda since: "")
     ex.load_capabilities([Capability("com.google.Chrome", "type", m, "background", False) for m in avoid])
     runner = ActionRunner(ex, lambda d, r: True, "risky", None, log=lambda *_: None)
     field = Element(12, "AXTextField", "Address and search bar", box.shown, 300, 20, 600, 28, ref="omnibox")

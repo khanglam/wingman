@@ -47,6 +47,7 @@ class Observation:
     sent: float = 0.0                                    # when it was handed to the brain (monotonic)
     run: int = 0                                         # the engine run it belongs to: replies to others are dropped
     fp: object = field(default=None, repr=False)         # the frame's print (change.py): never sent to the brain
+    box: tuple | None = None                             # the window's (x, y, w, h) in points that fp's cells cover
     # The text brain's look (engine.Engine._look): the app's elements read now, whether the last actions changed
     # anything (None: no action since the last look), and whether the request is a question.
     read: object = field(default=None, repr=False)       # perception.Observation

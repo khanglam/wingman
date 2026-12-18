@@ -19,6 +19,19 @@ from wingman.perception import Element, Geometry
 ROI_KEEP_S = 15.0         # a region that changed stays in the region of interest this long
 ALWAYS_FRACTION = 0.5     # a cell that changed in this share of recent frames is masked (a video, a spinner)
 ALWAYS_FRAMES = 40
+# A cell that changed in at least NOISE_CHANGES frame-to-frame differences in the NOISE_WINDOW_S before a decision's
+# frame changes on its own (a clock, a ticker, a blinking caret, an animation): a later change there does not make the
+# decision stale (engine_frames._changed). One change is not enough: it may be the very change the decision answers
+# (a lamp turning green). Two within 3 s catch anything changing at least every 1.5 s (a 1 Hz clock always shows 2 or
+# 3); a lamp that flipped twice in those 3 s is taken for noise too, the price of not starving on a clock.
+# A change counts toward that at a third of the tolerance: a clock's digits move a cell at its edge by more at some
+# ticks than at others, and a cell that crossed the tolerance only at the larger ticks would not look like noise. For
+# the same reason the cells next to a noisy cell are noise too: the print is a smoothed downscale, so a big tick
+# bleeds into the neighbouring cell (a status lamp right beside a clock is the price).
+NOISE_WINDOW_S = 3.0
+NOISE_CHANGES = 2
+NOISE_TOLERANCE = change.TOLERANCE / 3
+RECENT_KEEP_S = 30.0  # differences kept for that (a slow model decides on frames some seconds old)
 
 
 @dataclass
@@ -74,6 +87,12 @@ class WindowFrames:
             self._cond.notify_all()
         return shot.image, wf.w, wf.h
 
+    @property
+    def window_id(self) -> int | None:
+        """The window number (CGWindowID) of the window being watched: the first one captured, pinned for the run
+        (WindowPixels follow), so a same-titled window brought forward never becomes it."""
+        return getattr(self.pixels, "_wid", None)
+
     def wake(self) -> None:
         """An event came from the brain: the engine stops waiting for a frame and handles it now."""
         with self._cond:
@@ -107,6 +126,7 @@ class FrameDiff:
         self._shown = None           # print of the last frame a brain was shown
         self._history: deque = deque(maxlen=ALWAYS_FRAMES)  # changed-cell grids, frame to frame
         self._seen: np.ndarray | None = None                 # when each cell last changed (monotonic)
+        self._recent: deque = deque(maxlen=2000)             # (capture time, per-cell difference), frame to frame
         self.last_change = 0.0
         self.frames = 0
         self.changes = 0
@@ -118,8 +138,12 @@ class FrameDiff:
         moved = change.moving(self._prev, fp)
         if moved is not None:
             self._history.append(moved)
+            self._recent.append((shot.ts, np.abs(self._prev - fp).max(axis=2)))
+            while self._recent and self._recent[0][0] < shot.ts - RECENT_KEEP_S:
+                self._recent.popleft()
         elif self._prev is not None:  # the window changed size: start over
             self._history.clear()
+            self._recent.clear()
             self._seen = None
         self._prev = fp
         live = change.moving(self._shown, fp)
@@ -139,6 +163,19 @@ class FrameDiff:
     def shown(self) -> None:
         """The frame just taken was handed to a brain: later changes are measured against it."""
         self._shown = self._prev
+
+    def noisy(self, before: float, shape) -> np.ndarray:
+        """The cells that changed on their own in the frames leading up to capture time `before`: in at least
+        NOISE_CHANGES of the frame-to-frame differences of the NOISE_WINDOW_S before it (none known: no cell)."""
+        grids = [d > NOISE_TOLERANCE for ts, d in self._recent
+                 if before - NOISE_WINDOW_S < ts <= before and d.shape == tuple(shape)]
+        if not grids:
+            return np.zeros(shape, dtype=bool)
+        noisy = np.sum(np.stack(grids), axis=0) >= NOISE_CHANGES
+        padded = np.pad(noisy, 1)
+        rows, cols = noisy.shape
+        return np.any([padded[1 + dr:1 + dr + rows, 1 + dc:1 + dc + cols]
+                       for dr in (-1, 0, 1) for dc in (-1, 0, 1)], axis=0)
 
     def always(self) -> np.ndarray:
         if len(self._history) < ALWAYS_FRAMES // 2:

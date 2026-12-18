@@ -20,7 +20,17 @@ ELEMENTS_EVERY_S = 1.0    # the window is read for password fields this often wh
 ELEMENTS_FRESH_S = 3.0    # a cloud brain is sent nothing without a read this recent
 GATING_HEARTBEAT_S = 1.0  # with gating on, an unchanged frame is asked about again after this long
 SETTLE_S = 0.5            # after an action (gating on), frames are asked about once one differs, or after this
+# Every decision dropped for this long and at least this many in a row: a stall, said and published (on_stall)
+STALL_S = 10.0
+STALL_DROPS = 10
 CURSOR_QUIET_S = 1.5      # your cursor is taken only after you have left the mouse and keyboard alone this long
+# Why a reply was not acted on (engine_frames._too_late and _handle), in words for agent.log
+DROP_WORDS = {"stale": "its frame was from before the last action", "out of order": "a newer frame was handled",
+              "changed": "the window changed since the frame it decided on", "old": "it came too late",
+              "stopping": "the run was stopping", "other run": "it answered an earlier run",
+              "ended": "the task had ended", "cursor": "you took your cursor back",
+              "not the set key": "it named a key other than this task's key",
+              "covered": "another window was over the point, so the click would not land in the window"}
 TYPED_QUIET_S = 2.0       # no cloud frame this long after you pressed a printable key (a password being typed)
 MASK_KEEP_READS = 3       # password fields seen in this many recent reads stay masked
 ERRORS_BACKOFF = (0.5, 1.0, 2.0, 4.0)  # seconds between asks after 1, 2, 3, 4+ failed calls in a row
@@ -90,7 +100,18 @@ class _TaskState:
     panel_at: float = -1e9
     handled_ts: float = -1e9         # capture time of the newest frame whose reply was handled
     drops: dict = field(default_factory=dict)   # replies not acted on, by reason
+    dropped_actions: dict = field(default_factory=dict)  # ... of them, the presses and clicks, by reason
+    dropped_presses: int = 0                    # ... of them, the presses
     key_refused: str = ""
+    wrong_key_said: bool = False     # a key other than the task's was dropped (said once)
+    watcher_off: bool = False        # a click with your cursor refused: the input watcher is off (the run pauses)
+    window_moved: str = ""           # the watched window shows another page (a tab): keys stop, the run pauses
+    key_title: str = ""              # the watched window's title that keys are held to (pinned at the first key)
+    title_only_said: bool = False    # keys matched by title only (no window number): said once
+    kept_at: float | None = None     # when a decision last passed the age and change checks (None: none yet)
+    dropped_row: dict = field(default_factory=dict)  # decisions dropped since then, by reason
+    stalled: bool = False            # a stall was published for this stretch
+    stall_paused: bool = False       # ... and a cloud model's run pauses on it
 
     def latency(self) -> float:
         recent = self.latencies[-10:]
@@ -238,6 +259,25 @@ def _window_name(title: str | None) -> str:
     return (title or "").rsplit(" - ", 1)[0].strip()
 
 
+COUNTER = re.compile(r"[(\[]\s*\d[\d,.]*\+?\s*[)\]]")  # "(3)", "[12]", "(1,234)", "(99+)": an unread count
+
+
+def _page_key(title: str | None, app: str = "") -> str | None:
+    """What identifies a window's page in its title, for keys: the whole title, less the app's own name at its end
+    (" - Google Chrome") and counter-like digit runs in parentheses or brackets ("(3) Inbox" is "Inbox"), whitespace
+    collapsed. Anything else that differs, in any script, is another page ("Game 1" and "Game 2", "Untitled-1" and
+    "Untitled-2", two inboxes): a false pause is the safe direction. None when the title cannot be read or is
+    empty: then no key."""
+    if not title:
+        return None
+    name = title.strip()
+    for dash in (" - ", " — ", " – "):
+        if app and name.endswith(dash + app):
+            name = name[: -len(dash + app)]
+            break
+    return " ".join(COUNTER.sub(" ", name).split()) or None
+
+
 def _same_box(a: tuple | None, b: tuple | None) -> bool:
     """Two frames (x, y, w, h) of one window: both known and the same, to the point."""
     return a is not None and b is not None and all(abs(float(p) - float(q)) <= 1.0 for p, q in zip(a, b))
@@ -293,6 +333,19 @@ def ollama_tag(base_url: str, model: str):
             _TAGS.pop(next(iter(_TAGS)))  # the oldest read first
         _TAGS[base_url] = (time.monotonic(), tags)
     return next((m for m in tags if m.id in (model, f"{model}:latest")), None)
+
+
+def _focused_window_id(pid: int) -> int | None:
+    """The window number (CGWindowID) of the app's focused window, where a posted key goes; None if it has none or it
+    cannot be read (perception.window_number)."""
+    try:
+        from ApplicationServices import AXUIElementCreateApplication
+
+        from wingman.perception import _ax, window_number
+
+        return window_number(_ax(AXUIElementCreateApplication(pid), "AXFocusedWindow"))
+    except Exception:  # noqa: BLE001 - cannot tell: the caller falls back to the title
+        return None
 
 
 def _secure_input_pid() -> int | None:

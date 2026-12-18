@@ -392,6 +392,26 @@ def _ax(el, attr: str):
     return value if err == 0 else None
 
 
+def window_number(window) -> int | None:
+    """The window number (CGWindowID, the one Quartz and the frame capture use) of an Accessibility window element;
+    None if it cannot be read. _AXUIElementGetWindow (HIServices) is private but stable since 10.6 and used widely."""
+    if window is None:
+        return None
+    try:
+        import ctypes
+
+        lib = ctypes.cdll.LoadLibrary("/System/Library/Frameworks/ApplicationServices.framework/ApplicationServices")
+        get = lib._AXUIElementGetWindow
+        get.argtypes = [ctypes.c_void_p, ctypes.POINTER(ctypes.c_uint32)]
+        get.restype = ctypes.c_int32
+        wid = ctypes.c_uint32(0)
+        if get(window.__c_void_p__(), ctypes.byref(wid)) != 0 or not wid.value:
+            return None
+        return int(wid.value)
+    except Exception:  # noqa: BLE001 - cannot tell
+        return None
+
+
 AX_NO_VALUE = (-25205, -25212)  # kAXErrorAttributeUnsupported, kAXErrorNoValue: it has no value, not a failed read
 
 

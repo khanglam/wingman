@@ -436,7 +436,7 @@ def test_the_guard_refuses_a_reactive_click_on_another_window(tmp_path):
         def decide(self, obs):
             ev = super().decide(obs)
             app.focus = 2  # he clicked his mail window: a key now would land there
-            ev.kind, ev.action = "action", Action("key", keys="e")
+            ev.kind, ev.action = "action", Action("key", keys="space")  # the task's key (engine holds it to that)
             return ev
 
     app = Windows()
