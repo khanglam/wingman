@@ -109,6 +109,12 @@ Results in `eval/results/<date>-uat/`; each failure becomes a bug below with its
 
 - [ ] Write the scenario list, easy to hard (screen question, open app and site, public demo form, two-app task,
       question about itself, stop and "try again", a human-verification refusal, a long task, the reaction page)
+- [ ] Learning: a tough task run five times in a row with memory kept, against the same task with a fresh
+      `~/.wingman` each time; steps, time, wasted passes and passes compared from run 1 to run 5
+- [ ] Recall: the log shows which lesson or note was used and where; lessons written are true and specific (B10);
+      a wrong lesson gets corrected; something Khang told it once is applied in a later session; a lesson from one
+      task helps a similar task on the same site
+- [ ] Model table: each scenario per Planner and Reactive Model candidate (local and hosted); passes of 3, time, cost
 - [ ] Round 1 after S2 stage 1
 - [ ] Round 2 after S2 stages 2 and 3 and the panel
 - [ ] Round 3 after S3
