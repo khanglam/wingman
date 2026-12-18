@@ -241,6 +241,17 @@ class WorkingWindow:
     strip_seen: set = field(default_factory=set)   # numbers of windows whose tab strip was located (D7)
     active: bool = False  # a task is running: a read with no process named is refused (D8)
 
+    def own_tab(self, position: int, ref) -> None:
+        """The tab at `position` (element `ref`) is the task's: the one it works in, never taken for his (D5)."""
+        self.task_tab = (position, ref)
+        if ref is not None and not any(r == ref for r in self.task_tabs):
+            self.task_tabs.append(ref)
+
+    def is_task_tab(self, position: int, ref) -> bool:
+        if ref is not None:
+            return any(r == ref for r in self.task_tabs)
+        return self.task_tab is not None and self.task_tab[1] is None and self.task_tab[0] == position
+
     def number_for(self, pid: int | None) -> int | None:
         return self.number if pid is not None and pid == self.pid else None
 
@@ -294,15 +305,24 @@ class PinnedObserver:
                 ww.his_tab_in_front = True  # not known, so the page is not read
                 return Read(read.app, [], pid=read.pid, window=read.window, page=read.page)
             return read
+        ww.strip_seen.add(n)
+        front = next(((i, e) for i, e in enumerate(tabs) if e.value == "1"), None)
         if ww.his_tabs is None:  # its first read: every tab but the one in front (the page he pointed at) is his
             ww.his_tabs = [(i, e.ref) for i, e in enumerate(tabs) if e.value != "1"]
-        front = next(((i, e) for i, e in enumerate(tabs) if e.value == "1"), None)
+            if front is not None:
+                ww.own_tab(front[0], front[1].ref)
+        elif not ww.task_tabs and ww.task_tab is None:  # the first read of a window the task made: its tabs
+            for i, e in enumerate(tabs):
+                ww.own_tab(i, e.ref)
+        for i, e in enumerate(tabs):  # D5: a tab neither his at the first read nor the task's is one he opened since
+            if not ww.is_his_tab(i, e.ref) and not ww.is_task_tab(i, e.ref):
+                ww.his_tabs.append((i, e.ref))
         if front is not None and ww.is_his_tab(front[0], front[1].ref) and not named(_tab_title(front[1]), ww.names):
             ww.his_tab_in_front = True
             return Read(read.app, [], pid=read.pid, window=read.window, page=read.page)
         ww.his_tab_in_front = False
         if front is not None:
-            ww.task_tab = (front[0], front[1].ref)
+            ww.own_tab(front[0], front[1].ref)
         his = [e for i, e in enumerate(tabs) if ww.is_his_tab(i, e.ref) and not named(_tab_title(e), ww.names)]
         if his:  # his tabs' titles are his too: never in a prompt or a file; the tab itself stays (and is guarded)
             from dataclasses import replace
@@ -393,7 +413,7 @@ class WorkingWindowParts:
             ww.title = title or ww.title
         if changed:
             ww.his_tabs = [] if opened else None  # None: his tabs are the ones at its first read
-            ww.task_tab, ww.his_tab_in_front = None, False
+            ww.task_tab, ww.his_tab_in_front, ww.task_tabs = None, False, []
         self.record_event({"event": "working_window", "why": why, "pid": pid, "number": number, "title": ww.title})
         self._sync_task_window()
         return True
@@ -408,6 +428,7 @@ class WorkingWindowParts:
         ww = self.working
         if ww.pid != pid or ww.number is not None:
             ww.his_tabs = ww.task_tab = None
+            ww.task_tabs = []
         ww.pid, ww.number, ww.title, ww.withheld = pid, None, "", True
         self._sync_task_window()
 

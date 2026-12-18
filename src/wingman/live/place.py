@@ -67,6 +67,8 @@ def own_place(bundle: str, new_item_keys: str | None = None) -> str | None:
 # --- the engine's part
 
 OWN_WAIT_S = 3.0      # a new window or tab asked for shows within this, or it is said
+APPEAR_S = 1.0        # D5: a window or tab counts as the task's only if it appears this soon after its action ended
+OWN_APPEAR_S = 2.0    # ... after the explicit own-place command (cmd+n)
 LAUNCH_WAIT_S = 15.0  # an app launched shows its first window within this
 SETTLE_WINDOWS_S = 1.0  # windows it restores at launch keep appearing for about this long
 
@@ -581,9 +583,11 @@ class PlaceParts(YoursParts):
                 if found is not None or self._input_waiting():
                     break
                 self.sleep(0.1)
+            if found is not None and self._his_input_since(before):
+                found = None  # he did something meanwhile: the tab may be his (D5)
             if found is not None or number == ww.number:
                 if found is not None and found[1] is not None:
-                    ww.task_tab = found[1]  # a tab of the task's (in its own window none is his)
+                    ww.own_tab(*found[1])  # a tab of the task's (in its own window none is his)
                     self._tabs_opened[ww.pid] = self._tabs_opened.get(ww.pid, 0) + 1
                 self._resolved_number = ww.number  # the same window: never re-pinned from the focused one
                 self._announce_target("the page it opened")
@@ -607,6 +611,8 @@ class PlaceParts(YoursParts):
             windows = self.desktop.windows(pid)
         except Exception:  # noqa: BLE001
             return {}
+        import time
+
         tabs = {}
         if self._is_browser(pid):
             for w in windows if only is None else [w for w in windows if w.number == only]:
@@ -614,7 +620,11 @@ class PlaceParts(YoursParts):
                     tabs[w.number] = [t.ref for t in self.desktop.tabs(pid, w.number) or []]
                 except Exception:  # noqa: BLE001
                     tabs[w.number] = []
-        return {"windows": {w.number for w in windows}, "tabs": tabs}
+        return {"windows": {w.number for w in windows}, "tabs": tabs, "t0": time.monotonic(), "c0": self.clock()}
+
+    def _his_input_since(self, before: dict) -> bool:
+        """He typed, clicked or moved the mouse since the snapshot `before` was taken (D5)."""
+        return getattr(self.control, "last_user_input", 0.0) >= before.get("t0", float("inf"))
 
     def _new_tab_or_window(self, pid: int, before: dict, only: int | None = None) -> tuple | None:
         """(window number, its new selected tab or None): a window not there before, or a selected tab that was not
@@ -667,7 +677,7 @@ class PlaceParts(YoursParts):
         app = self._app_name() or "the app"
         found = None
         if pid is not None and succeeded(outcome):
-            deadline = self.clock() + (LAUNCH_WAIT_S if launched else OWN_WAIT_S)
+            deadline = self.clock() + (LAUNCH_WAIT_S if launched else OWN_APPEAR_S)
             while (found is None and self.clock() < deadline and self.task_active
                    and not self._input_waiting()):
                 found = self._new_tab_or_window(pid, before)
@@ -675,6 +685,11 @@ class PlaceParts(YoursParts):
                     self.sleep(0.1)
         if found is None and self._input_waiting():
             self._stopped_waiting("for my new window or tab")
+            return
+        if found is not None and self._his_input_since(before):
+            self._ask_for_a_window(f"You used the keyboard or mouse while I opened my window in {app}, so I cannot "
+                                   "tell the new window is mine and I did not use it. Say resume to work in the window "
+                                   "in front, or say which window to use.", "waiting for a window of its own")
             return
         if found is None and opened is not None and opened.number is not None and pid is not None \
                 and opened.receiver == pid and self._on_screen(pid, opened.number):
@@ -695,7 +710,8 @@ class PlaceParts(YoursParts):
         if new_window:
             ww.made.add(number)  # a window the task made: none of its tabs is ever his
         if tab is not None:
-            ww.task_tab, ww.his_tabs = tab, [] if number in ww.made else found[2]  # else every other tab is his
+            ww.his_tabs = [] if number in ww.made else found[2]  # else every other tab is his
+            ww.own_tab(*tab)
         if new_window:
             self.log(f"   (your {app} windows stay as they are: working in a new one)")
         else:
@@ -732,7 +748,7 @@ class PlaceParts(YoursParts):
         self._adopt(number)
         self.working.pointed.add(number)
         self._announce_target("the tab you named")
-        self.working.task_tab = (i, tab.ref)
+        self.working.own_tab(i, tab.ref)
         self.working.his_tabs = [(j, t.ref) for j, t in enumerate(tabs) if j != i]
 
     def _point_at_front(self, why: str) -> None:
@@ -783,28 +799,43 @@ class PlaceParts(YoursParts):
 
     def _after_action(self, action, outcome: str, before: dict | None) -> None:
         """A window of the app that appeared after the task's action is the task's (a dialog, a sheet, a compose
-        window, a new document): it may be used; if it is the focused one, it is where the task works while it is
-        open (said once), and the window it came from is kept to go back to. A tab that appeared in the working
-        window is the task's too."""
+        window, a new document) only if (D5) it appeared within APPEAR_S of the action's end (OWN_APPEAR_S after
+        cmd+n), he gave no input between the action's start and then, and it is the focused one: then it is where
+        the task works while it is open (said once), and the window it came from is kept to go back to. Any other
+        new window is his: not read, captured or acted in. A long action (typing a long text) does not widen the
+        interval: what is new when it ends may have appeared at any time during it, so it is his. A tab that
+        appeared in the working window is the task's on the same terms; else his."""
         from wingman.runner import succeeded
 
         ww = self.working
         if (before is None or "windows" not in before or not succeeded(outcome) or not self.task_active
                 or ww.pid is None):
             return
-        for _ in range(20):
+        own_cmd = action.kind == "key" and (action.keys or "").replace(" ", "").lower() == "cmd+n"
+        bound = OWN_APPEAR_S if own_cmd else APPEAR_S
+        ended = self.clock()
+        his_input = lambda: self._his_input_since(before)  # noqa: E731
+        long_action = ended - before.get("c0", ended) > bound
+        stale: set = set()
+        mine, first = None, True
+        while True:
             try:
                 windows = [w for w in self.desktop.windows(ww.pid) if w.on_screen]
             except Exception:  # noqa: BLE001
                 return
-            new = [w for w in windows if w.number not in before.get("windows", set())]
-            if new or not (action.kind == "key" and (action.keys or "").replace(" ", "").lower() == "cmd+n"):
+            new = [w for w in windows if w.number not in before.get("windows", set()) and w.number not in stale]
+            if first and long_action:
+                stale, new = {w.number for w in new}, []  # there when a long action ended: when it came is not known
+            first = False
+            if his_input():
+                return  # he did something meanwhile: what appeared may be his
+            focused = self._focused(ww.pid)
+            mine = next((w for w in new if w.number == focused), None)
+            if mine is not None or not own_cmd or self.clock() - ended >= bound:
                 break
             self.sleep(0.1)  # a window asked for by name: waited for a moment
-        ww.mine |= {w.number for w in new}
-        focused = self._focused(ww.pid)
-        mine = next((w for w in new if w.number == focused), None) or (new[0] if len(new) == 1 else None)
         if mine is not None and mine.number != ww.number:
+            ww.mine.add(mine.number)
             if ww.number is not None:
                 ww.came_from.append((ww.number, ww.title))
             self._resolved_number = mine.number
@@ -819,5 +850,5 @@ class PlaceParts(YoursParts):
                 tabs = []
             had = before["tabs"][ww.number]
             fresh = [(i, t.ref) for i, t in enumerate(tabs) if t.selected and not any(t.ref == r for r in had)]
-            if fresh:
-                ww.task_tab = fresh[0]
+            if fresh and not long_action and not his_input():
+                ww.own_tab(*fresh[0])
