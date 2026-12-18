@@ -1400,7 +1400,7 @@ def test_what_he_shows_it_is_read_from_the_window_he_is_in_and_becomes_the_worki
     assert sess.working.number == 2 and sess.target_title.startswith("Shop")
 
 
-def test_remember_files_the_lesson_for_the_window_in_front_not_the_last_tasks(tmp_path):
+def test_remember_files_the_lesson_for_the_app_it_names_not_the_window_in_front_nor_the_last_tasks(tmp_path):
     app = Windows(name="TextEdit", pid=9, browser=False)
     app.window(1, "old.txt", page=[("AXTextArea", "", "")], kind="")
     app.window(2, "plan.md", x=50, page=[("AXTextArea", "", "")], kind="")
@@ -1410,10 +1410,12 @@ def test_remember_files_the_lesson_for_the_window_in_front_not_the_last_tasks(tm
     app.focus = 2
     noted = []
     sess.skills._noted = lambda app_, site, lesson, text, *a: noted.append((app_, site))
-    assert sess.skills.remember("remember to use headings")
+    sess.apps = lambda: ["TextEdit", "Notes"]
     reads = list(app.reads)
     assert sess.skills.remember("remember to use headings")
-    assert noted[-1] == ("TextEdit", "*.md") and app.reads == reads  # D8: its title only, no read of it
+    assert noted[-1] == ("*", "") and app.reads == reads  # names no app: every app; D8: no read of the window
+    assert sess.skills.remember("remember to use headings in Notes")
+    assert noted[-1] == ("Notes", "") and app.reads == reads
 
 
 def test_his_page_is_taken_as_in_front_when_the_focused_window_cannot_be_told(tmp_path):

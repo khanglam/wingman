@@ -72,9 +72,12 @@ ADDRESS_LABEL = re.compile(r"address|search bar|url|location|smart search|enter 
 TEXT_ROLES = {"AXTextField", "AXComboBox", "AXSearchField", "AXTextArea"}
 DOC_EXT = re.compile(r"\.([A-Za-z0-9]{1,6})\b")
 # Said or typed to Wingman: always a lesson, with or without a task running ("remember the login is at the bottom").
-EXPLICIT = re.compile(r"^\s*(?:please\s+|ok(?:ay)?,?\s+|and\s+)?(?:remember(?:\s+that)?|note\s+that|make\s+a\s+note\s+that|"
+EXPLICIT = re.compile(r"^\s*(?:please\s+|ok(?:ay)?,?\s+|and\s+)?(?:remember(?:\s+that\b|\s+this(?=\s*[:;-]))?|note\s+that|make\s+a\s+note\s+that|"
                       r"next\s+time|from\s+now\s+on|in\s+future|in\s+the\s+future)\b[\s,:;-]*(?P<rest>.+)$",
                       re.IGNORECASE | re.DOTALL)
+OWNER_BLOCK = (  # heads his told lessons in a step prompt and in the result check
+    "THE OWNER'S STANDING INSTRUCTIONS (he told you these once; they are part of every request here and "
+    "must be followed: it is NOT done unless the screen shows each one that applies to this request is met):")
 TOLD = "told"               # source of a lesson you said or typed: ranked first, retired only by you
 SHOWN = "shown"             # source of a lesson from what you showed it (live/demonstration.py): ranked as TOLD
 SUPERSEDE_SIMILARITY = 0.5  # a later instruction from you this close to an earlier one in the same scope replaces it

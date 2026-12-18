@@ -374,9 +374,59 @@ def test_remember_with_no_task_running_is_saved_and_starts_no_task(tmp_path):
     sess.submit_text("remember that the login button is at the bottom")
     run_until_idle(sess)
     told = [l for l in LessonStore(tmp_path).all() if l.told]
-    assert [(l.app, l.text) for l in told] == [("Google Chrome", "The login button is at the bottom.")]
+    # it names no app: a note for every app, never for whatever happened to be in front
+    assert [(l.app, l.text) for l in told] == [("*", "The login button is at the bottom.")]
     assert brain.calls == [] and not sess.task_active
-    assert "📝 Noted for Google Chrome: The login button is at the bottom." in logs
+    assert "📝 Noted for every app: The login button is at the bottom." in logs
+    assert sess.skills.notes_only == 1
+
+
+def test_a_note_is_filed_for_the_app_or_site_it_names_never_the_process_in_front(tmp_path):
+    app = FakeApp(name="UserNotificationCenter")  # a system process happened to be in front
+    sess, _, logs = live_session(tmp_path, [], app)
+    sess.apps = lambda: ["TextEdit", "Calculator"]
+    sess.submit_text("Remember this: whenever you write a note in TextEdit, end it with a last line that says: "
+                     "written by Wingman")
+    sess.submit_text("remember that on example.com the login button is at the bottom")
+    run_until_idle(sess)
+    told = [(l.app, l.site, l.text) for l in LessonStore(tmp_path).all() if l.told]
+    assert ("TextEdit", "", "Whenever you write a note in TextEdit, end it with a last line that says: written by "
+            "Wingman.") in told
+    assert ("*", "example.com", "On example.com the login button is at the bottom.") in told
+    assert not any(a == "UserNotificationCenter" for a, _, _ in told)
+    assert any(line.startswith("📝 Noted for TextEdit: Whenever you write") for line in logs)
+
+
+def test_remember_this_drops_the_this_but_keeps_a_this_that_is_the_subject():
+    assert explicit_lesson("Remember this: press Return to send") == "Press Return to send."
+    assert explicit_lesson("remember this button is blue") == "This button is blue."
+
+
+def test_the_owners_notes_are_standing_instructions_in_the_step_prompt_and_the_result_check(tmp_path):
+    from wingman.lessons import OWNER_BLOCK
+
+    LessonStore(tmp_path).tell("TextEdit", "", "End every note with: written by Wingman.", "remember ...")
+    LessonStore(tmp_path).tell("*", "", "Never sign in for me.", "remember ...")
+    LessonStore(tmp_path).tell("Calculator", "", "Use the scientific mode.", "remember ...")
+    app = FakeApp(name="TextEdit")
+    app.add("AXTextArea", "Body")
+    seen = []
+
+    def verifier(system, text):
+        seen.append(text)
+        return '{"complete": true, "evidence": "shown"}'
+
+    sess, brain, _ = live_session(tmp_path, [[{"action": "type", "text": "buy milk", "element": 1}],
+                                             [{"check": "done", "complete": True}]], app,
+                                  deliberate=FakeModel(verifier, "checker"))
+    sess.submit_text("write a note that says buy milk")
+    run_until_idle(sess)
+    prompt = brain.calls[0]["stable"]
+    block = prompt.split(OWNER_BLOCK)[1].split("\n\n")[0]
+    assert "End every note with: written by Wingman." in block and "Never sign in for me." in block
+    assert "scientific" not in prompt
+    assert "LESSONS FROM EARLIER" not in prompt  # his notes are not shown again as optional lessons
+    assert seen and OWNER_BLOCK in seen[-1] and "written by Wingman" in seen[-1]
 
 
 # ---------------------------------------------------------------- nothing learned, nothing written

@@ -334,3 +334,77 @@ def test_a_run_reports_the_presses_dropped_in_its_own_runs_only(tmp_path):
         a.close()
     assert result["dropped_presses"] == 3
     assert result["dropped_actions"] == {"key": {"changed": 2, "old": 1}, "click_at": {"stale": 1}}
+
+
+class FollowsNotesBrain(ScriptedBrain):
+    """A model that writes the note, and adds the owner's last line only when his standing instructions say so."""
+
+    def stream(self, system, prompt, image, cancel, *, stable=""):
+        import json
+
+        from wingman.lessons import OWNER_BLOCK
+
+        self.calls.append({"system": system, "prompt": f"{stable}\n\n{prompt}", "stable": stable})
+        owner = OWNER_BLOCK in stable and "written by Wingman" in stable.split(OWNER_BLOCK)[1]
+        if len(self.calls) == 1:
+            text = "buy milk\nwritten by Wingman" if owner else "buy milk"
+            yield json.dumps({"action": "type", "text": text, "element": 1}) + "\n"
+        else:
+            yield json.dumps(COMPLETE) + "\n"
+
+
+def test_told_once_a_note_ends_the_run_cleanly_and_a_later_session_follows_it(tmp_path):
+    from queue import Queue
+
+    from wingman.lessons import OWNER_BLOCK, LessonStore
+    from wingman.live.console import Console
+
+    def checker(system, text):  # done only when the body has every line the owner asked for
+        body = app.elements[0].value
+        ok = "buy milk" in body and (OWNER_BLOCK not in text or body.endswith("written by Wingman"))
+        return '{"complete": %s, "evidence": "the note", "missing": "the last line"}' % ("true" if ok else "false")
+
+    app = FakeApp(name="TextEdit", pid=42)
+    app.add("AXTextArea", "Body")
+    first, logs = agent(tmp_path, [], app, front=("UserNotificationCenter", 99))
+    first.session.apps = lambda: ["TextEdit"]
+    lines = Queue()
+    lines.put(None)
+    try:
+        noted = Console(first, lines, interactive=False).run_one(
+            "Remember this: whenever you write a note in TextEdit, end it with a last line that says: written by "
+            "Wingman")
+    finally:
+        first.close()
+    assert noted["success"] and noted["passes"] == 0 and noted["noted"].startswith("Noted for TextEdit: Whenever")
+    assert [l.app for l in LessonStore(tmp_path).all() if l.told] == ["TextEdit"]
+    assert first.session.brain.calls == []
+
+    second, logs = agent(tmp_path, [], app, front=("TextEdit", 42), brain=FollowsNotesBrain([]),
+                         confirm=lambda what, why: True)  # he is there to say yes to his window
+    second.session.skills.verifier = FakeModel(checker, "checker")
+    second.session.apps = lambda: ["TextEdit"]
+    try:
+        done = second.run("Open TextEdit and write a note that says buy milk.", timeout=10)
+    finally:
+        second.close()
+    assert done["success"], "\n".join(logs)
+    assert app.elements[0].value == "buy milk\nwritten by Wingman"
+
+
+def test_a_saved_skill_is_not_replayed_blindly_past_the_owners_note(tmp_path):
+    from wingman.lessons import LessonStore
+    from wingman.skills import Skill
+
+    LessonStore(tmp_path).tell("TextEdit", "", "End every note with: written by Wingman.", "remember ...")
+    app = FakeApp(name="TextEdit", pid=42)
+    app.add("AXTextArea", "Body")
+    a, logs = agent(tmp_path, [], app, front=("TextEdit", 42))
+    driver = a.session.skills
+    driver.verifier = driver.deliberate = None
+    driver.fast = (Skill(name="note", kind="macro", app="TextEdit", site=""), {})
+    try:
+        assert driver.fast_ready() is False and driver.fast is None
+    finally:
+        a.close()
+    assert any("not replaying note: you gave standing instructions for TextEdit" in l for l in logs)

@@ -49,6 +49,7 @@ NO_PROGRAM = "I wrote no program for it"
 STEPPED = "this task is done step by step (a routine is only for a timed task, or when you are asked for a program)"
 NOT_RUN = "I did not run the skill {name}"
 PREVIOUS_GOAL, PREVIOUS_ENDED = 300, 120  # how much of the last request and its ending triage is shown
+OWNER_NOTES, OWNER_TOKENS = 8, 400  # the owner's standing instructions in one prompt: at most so many, tokens
 NOTES_EVERY = 3  # passes between two retrievals of notes for the same place (a checkpoint forces one)
 TRACE_CAP = 2000  # actions kept per task for learning (a long task's checkpoints learn from and trim it)
 UTTERANCES_CAP = 50
@@ -144,7 +145,8 @@ class Task:
     fast_fails: int = 0                   # failed fast-coder attempts in a row, toward the next deep attempt
     deep_off: bool = False                # the deep coder ran out of room once: no more deep attempts
     activity: str = ""                    # what the last saved routine did (keys, clicks, typing), for the verifier
-    prompt_cache: dict = field(default_factory=dict)  # app -> (lessons, skills) shown in its step prompts
+    prompt_cache: dict = field(default_factory=dict)  # app -> (lessons, skills, owner) shown in its step prompts
+    owner: list = field(default_factory=list)  # the owner's standing instructions for where this pass works
     used_skills: list = field(default_factory=list)  # saved skills that ran (not one written in this task)
     ready: bool = True                    # triage: what a routine acts on is on screen now
     setup: str = ""                       # ... if not, the goal that puts it there first (triage's words)
@@ -222,6 +224,7 @@ class SkillDriver:
         self.previous = ""  # the last request and how it ended, for reading a follow-up ("try again")
         self.last_learned: list[str] = []  # what the last finished task taught (Learned.lines), for display
         self.last_noted = ""  # "Noted for <site>: ..." for the last thing you said that became a lesson
+        self.notes_only = 0   # requests that were only a note (remember): taken up and ended with no task
 
     def set_roles(self, deliberate, coder, triager, verifier) -> None:
         """The Careful brain, Coder and checkers: at startup, and again when Settings changes them (used from their
@@ -270,21 +273,32 @@ class SkillDriver:
     # ------------------------------------------------------------------ what you say while it works
 
     def remember(self, text: str) -> bool:
-        """'remember ...', 'next time ...', 'from now on ...' with no task running: saved as a lesson for the app in
-        front (and its site), and no task starts. False if it does not start so."""
+        """'remember ...', 'next time ...', 'from now on ...' with no task running: saved as a standing instruction
+        for the app or site the note names (note_place), and no task starts. False if it does not start so."""
         lesson = explicit_lesson(text)
         if not lesson or self.memory is None:
             return False
-        self.session.aim()
-        pid = getattr(self.session, "target_pid", None)
-        app = site = ""
-        if pid is not None and pid not in self._own_pids():
-            try:
-                app, site = self.session._front_place(pid)  # its name, title and address only: no read of it
-            except Exception:  # noqa: BLE001 - an unreadable window: filed for every app
-                pass
-        self._noted(app or "*", site, lesson, text, [], None)
+        app, site = self.note_place(lesson)
+        self._noted(app, site, lesson, text, [], None)
+        self.notes_only += 1  # counted last: HeadlessAgent waits for it (a note is a request taken up and ended)
         return True
+
+    def note_place(self, lesson: str) -> tuple[str, str]:
+        """(app, site) a note is filed for: the site it names (any app), else the app it names, else ("*", "") for
+        every app. Never the app that happens to be in front (a system process, or the terminal it was typed in)."""
+        from wingman.lessons import host_of
+        from wingman.live.where import URL, apps_in
+
+        words = re.sub(r"[.,;:!?](?=\s|$)", " ", lesson)  # "on example.com." ends a sentence, not the host
+        site = next((h for m in URL.finditer(words) if (h := host_of(m.group(0)))), "")
+        if site:
+            return "*", site
+        try:
+            running, installed = self.session._app_names()
+        except Exception:  # noqa: BLE001 - no app list: only a site, or every app
+            running, installed = [], []
+        named = apps_in(lesson, running, installed)
+        return (named[0] if named else "*"), ""
 
     def _utterance(self, task: Task, text: str) -> None:
         """Something you said or typed while it worked: recorded with what it had just done, and kept as a lesson if
@@ -514,10 +528,12 @@ class SkillDriver:
         key = (app, site)
         if key not in task.prompt_cache:  # once per task, app and site: the stable part must not drift
             request = " ".join(self.session.requests[-2:] + self.session.typed) or task.goal
-            lessons, skills = [], []
+            lessons, skills, owner = [], [], []
             try:
+                owner = self.owner_notes(app, site)  # his standing instructions: apart, and whether learning or not
                 if self.memory is not None and self._learning and app:
-                    picked = self.memory.lesson_store.for_prompt(app, site, limit=4)
+                    picked = [l for l in self.memory.lesson_store.for_prompt(app, site, limit=8)
+                              if l.source != TOLD][:4]
                     task.shown_lessons.extend(l.id for l in picked if l.id not in task.shown_lessons)
                     lessons = [l.prompt_line() for l in picked]
                 if self.skills is not None and app:
@@ -525,8 +541,8 @@ class SkillDriver:
                                                     here=(site, obs is not None and obs.page is not None))
             except Exception as e:  # noqa: BLE001 - a half-written file must not stop the pass
                 self.session.log(f"(skipped lessons/skills: {e})")
-            task.prompt_cache[key] = (lessons, skills)
-        lessons, skills = task.prompt_cache[key]
+            task.prompt_cache[key] = (lessons, skills, owner)
+        lessons, skills, task.owner = task.prompt_cache[key]
         if task.advisor_stage == "driving":  # one more pass driven by the advisor, or the hand-back
             if task.takeover_left <= 0:
                 self._hand_back("its passes are used up")
@@ -538,6 +554,14 @@ class SkillDriver:
             advice = [task.advisor_advice.render(obs.geometry if obs is not None else None, scale)]
         return list(lessons), list(skills), advice
 
+    def owner_notes(self, app: str, site: str = "") -> list[str]:
+        """What the owner told it to always do here (remember ...): for this app and site, and for every app. They
+        are his standing instructions, in the step prompt and in the result check, never optional lessons."""
+        if self.memory is None or not app:
+            return []
+        picked = self.memory.lesson_store.for_prompt(app, site, budget=OWNER_TOKENS, limit=OWNER_NOTES)
+        return [l.prompt_line() if l.site else l.text for l in picked if l.source == TOLD]
+
     # ------------------------------------------------------------------ the notebook and long tasks in the prompt
 
     def extra_context(self, obs: Observation | None, app: str) -> dict:
@@ -548,6 +572,8 @@ class SkillDriver:
         out: dict = {}
         if task.shown:
             out["shown"] = task.shown
+        if task.owner:
+            out["owner"] = list(task.owner)
         ongoing = task.ongoing
         if ongoing is not None:
             out["ongoing"] = ongoing.rule()
@@ -857,7 +883,12 @@ class SkillDriver:
             sess.log(f"🧰 not replaying {skill.name}: {off}; working on it step by step")
             self.fast = None
             return False
-        ready, why, looked, found = (False, off, [], []) if off else self._on_screen(skill, obs)
+        if self.verifier is None and self.owner_notes(skill.app, skill.site or ""):  # nothing would check his notes
+            sess.log(f"🧰 not replaying {skill.name}: you gave standing instructions for {skill.app}, and no check "
+                     "would confirm the replay follows them; working on it step by step")
+            self.fast = None
+            return False
+        ready, why, looked, found =(False, off, [], []) if off else self._on_screen(skill, obs)
         setup = skill.setup
         if ready is None or (not ready and not setup):  # no way to tell from the screen, or no setup goal recorded
             verdict = self._classify(task.goal, self._triage_screen())
@@ -970,7 +1001,8 @@ class SkillDriver:
             look = self.world()
             screen, app = look.describe(), look.app()
             verdict = author.verify_completion(self.verifier, task.aim or "; ".join(sess.requests[-1:]), screen,
-                                               sess.recent[task.recent_start:], claim, app, activity, nothing_done)
+                                               sess.recent[task.recent_start:], claim, app, activity, nothing_done,
+                                               owner=self.owner_notes(app, task.site))
         except Halt:
             return {"complete": False, "evidence": "", "missing": "interrupted"}
         except Exception as e:  # noqa: BLE001 - cannot check: accept, but do not learn from it
