@@ -228,6 +228,47 @@ def test_a_steps_task_going_in_circles_gets_advice_not_a_routine_then_stops_sayi
     assert not sess.task_active and scores(tmp_path)[0]["success"] is False
 
 
+def test_finds_and_looks_that_change_nothing_get_one_second_opinion_then_stop(tmp_path):
+    """A run once looped for 41 minutes on thoughts, finds (same text, case changing) and looks, never acting."""
+    from wingman import author
+    from wingman.live.engine_looks import IDLE_PASSES
+
+    app, count = counter_app()
+    asked = []
+
+    def judge(system, text):
+        if system == author.RETHINK_SYSTEM:
+            asked.append(1)
+            return "Click Add."
+        return '{"lessons": []}'
+
+    idle = [[NOT_YET, {"action": "find", "text": "Count" if i % 4 else "count"}] if i % 2 else
+            [NOT_YET, {"action": "look"}] for i in range(40)]
+    sess, brain, logs = live_session(tmp_path, idle, app, deliberate=FakeModel(judge), rethinks=1)
+    sess.submit_text("count to five")
+    run_until_idle(sess, limit=100)
+    assert not sess.task_active and count["n"] == 0 and len(asked) == 1
+    assert len(brain.calls) <= 2 * IDLE_PASSES + 1
+    end = [l for l in logs if l.startswith("🛑")][-1]
+    assert "I'm stuck:" in end and "without an action that changed anything" in end
+
+
+def test_three_minutes_without_a_successful_action_ends_the_task_but_acting_does_not(tmp_path):
+    from wingman.live.engine_looks import IDLE_SECONDS
+
+    app, count = counter_app()
+    passes = [[NOT_YET, {"action": "click", "element": 1}], [NOT_YET, {"action": "wait", "seconds": 1}],
+              [NOT_YET, {"action": "look"}]]
+    sess, brain, logs = live_session(tmp_path, passes, app)
+    ticks = iter([0, IDLE_SECONDS - 1, IDLE_SECONDS + 1])
+    brain.on_pass = lambda n: sess.clock.sleep(next(ticks, 0))
+    sess.submit_text("count to five")
+    run_until_idle(sess)
+    assert count["n"] == 1 and not sess.task_active
+    end = [l for l in logs if l.startswith("🛑")][-1]
+    assert "I'm stuck:" in end and len(brain.calls) == 3
+
+
 def test_without_a_coder_going_in_circles_still_stops(tmp_path):
     app, count = counter_app()
     sess, brain, logs = live_session(tmp_path, [[{"action": "click", "element": 1}]] * 5, app)

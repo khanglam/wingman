@@ -263,6 +263,9 @@ class Engine(Inputs, FramesLoop, LooksLoop, TaskSession, WorkingWindowParts, Pla
         self._task_actions = 0
         self._guard_from = 0  # the loop guard only looks at `recent` from here on (moved on after advice)
         self._empty_passes = 0  # looks in a row that needed an action and got none
+        self._idle_passes = 0  # replies in a row with no successful action that changes anything (_stuck_guard)
+        self._progressed = False  # this reply ran a successful action that changes something
+        self._progress_at: float | None = None  # when the task last did (or the request came in)
         self._instant_text: str | None = None  # a new request, tried against the instant table before anything else
         self.apps: Callable[[], list[str]] = instant.installed_apps  # app names for "open <app>" (a seam for tests)
         self._said_count = self._said_seen = 0  # what he typed or said: queued, and taken by the instruction now

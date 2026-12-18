@@ -158,6 +158,7 @@ class Inputs:
         self.task_active = True
         self.steps = 0
         self._empty_passes = 0
+        self._idle_passes, self._progressed, self._progress_at = 0, False, self.clock()
         self._want_full = True
         self._instant_text = text if (text and not was_active) else None  # a correction is the brain's to read
         if not was_active:
