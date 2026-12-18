@@ -108,6 +108,8 @@ class Inputs:
             self._dead_scrolls = set()
             self._user_pages = None
             self._futile, self._acted_keys, self._refusals = {}, [], 0
+        if not was_active or self.control.paused.is_set():
+            self._forget_click()  # a new task, or a correction that resumes a pause: you may have navigated since
         self.control.reset()  # a new instruction resumes from a takeover pause
         self._paused_announced = False
         self.task_active = True

@@ -195,3 +195,32 @@ def test_a_refused_human_check_ends_the_task_once_and_the_next_request_starts_cl
     task = e.skills.task
     assert ex.done == ["click element [6]"]
     assert task is not None and task.actions == 1 and [(s.kind, s.target) for s in task.trace] == [("click", "Go")]
+
+
+def test_a_click_that_ended_a_task_never_presses_back_in_the_next_one():
+    """The last click of a task is not checked against the next task's page: you may have gone elsewhere since."""
+    home = page(el(16, "AXLink", "Docs"))
+    e, ex, *_, pages = _engine_on(home, [[{"action": "click", "element": 16}, {"action": "done", "summary": "ok"}],
+                                          [{"action": "say", "text": "hello"}]])
+    e.submit_text("summarise the release notes")
+    _ticks(e)
+    assert not e.task_active and ex.done == ["click element [16]"]
+    pages.obs = page(el(2, "AXButton", "Inbox"), address="https://mail.example.com/")  # you went to your mail
+    e.submit_text("what is on this page")
+    _ticks(e, 2)
+    assert "press cmd+[" not in ex.done
+
+
+def test_after_you_take_over_and_navigate_resuming_never_presses_back():
+    home = page(el(16, "AXLink", "Docs"))
+    e, ex, *_, pages = _engine_on(home, [[{"action": "click", "element": 16}],
+                                          [{"action": "say", "text": "hello"}]])
+    e.submit_text("summarise the release notes")
+    e.tick(0)
+    assert ex.done == ["click element [16]"] and e.task_active
+    e.control.paused.set()  # you took over
+    e.tick(0)
+    pages.obs = page(el(2, "AXButton", "Inbox"), address="https://mail.example.com/")  # and went elsewhere
+    e.resume()
+    _ticks(e, 2)
+    assert "press cmd+[" not in ex.done

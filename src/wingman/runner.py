@@ -194,6 +194,11 @@ class ActionRunner:
         self.log(f"↩️  {line}")
         return line + ". Pick an element with a clear label on the page you meant"
 
+    def forget_click(self) -> None:
+        """The last click is not checked against later reads (notice): the task ended, or you took over and may
+        have gone elsewhere since, so a site change is not that click's doing."""
+        self._clicked = None
+
     def _back(self, obs: Observation) -> bool:
         if self._mode == "dry_run":
             return False

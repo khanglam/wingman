@@ -293,8 +293,14 @@ class TaskSession:
     def _reestablish_target(self, why: str) -> None:
         """After a take-over or a pause, the task keeps its window: its title is read again (a tab may have
         navigated meanwhile) and the target is published again with the reason. Nothing is raised or switched."""
+        self._forget_click()  # a site change seen from now on may be yours, not its last click's
         self.current_title()
         self.events(ev.Target(app=self._app_name(), window=self.target_title, pid=self.target_pid, why=why))
+
+    def _forget_click(self) -> None:
+        forget = getattr(self.runner, "forget_click", None)
+        if forget is not None:
+            forget()
 
     def _failure(self, what: str, e: Exception) -> None:
         """A model call, a capture or a read failed. A failure that looks passing (no connection, a server that went
@@ -534,6 +540,7 @@ class TaskSession:
         self.text.plan = ""
         self.typed = []
         self.runner.release_keys()
+        self._forget_click()
         self.skills.finish(message.startswith("✅"), message)
         if self.keep_awake is not None:
             self.keep_awake.release()
