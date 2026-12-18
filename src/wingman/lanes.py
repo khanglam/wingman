@@ -344,9 +344,9 @@ class Driver:
         # not be used now ("" if it may), asked before the foreground lane is entered and again just before each
         # mouse-down is posted. A reason calls the action off (a refused Outcome, "active").
         self.last_moment: Callable[..., str] | None = None
-        # Set by a caller for one action that knows it (the Reactive model's watched window): the window number a
-        # real click must land in. Otherwise the window of the target's element is used (Backend.landing).
-        self.click_window: int | None = None
+        # The window the task works in, by number (set_task_window): a real click must land in it. It comes from the
+        # task (the engine's target window, the Reactive model's watched window), never from the point clicked.
+        self.task_window: int | None = None
         self.on_note: Callable[[str], None] = lambda line: None  # what a real click's check could not check
         # Why his input cannot be seen for a foreground action that began at the given time (the input watcher:
         # control.Control.unobserved), "" if it can. Asked before the foreground lane is entered and again just before
@@ -355,6 +355,11 @@ class Driver:
         # MacExecutor always sets it, refusing everything when it was given no watcher.
         self.watcher: Callable[[float], str] | None = None
         self._since: float | None = None  # when the foreground action under way began
+
+    def set_task_window(self, number: int | None) -> None:
+        """The window the task works in (CGWindowID), from the task: every real click must land in it (Backend.landing).
+        None: not known; then a click into an app with more than one window at the point is refused."""
+        self.task_window = None if number is None else int(number)
 
     def set_foreground_hooks(self, enter: Callable[[], None] | None, exit: Callable[[], None] | None) -> None:
         """Callbacks around each foreground action (e.g. the panel letting clicks pass through while the real cursor
@@ -824,7 +829,7 @@ class Driver:
             if self.last_moment is not None and (why := self.last_moment(stage)):
                 raise Yielded(why)
             self._watch(self._since)
-            why, unchecked = self.b.landing(t.point, t, self.click_window)
+            why, unchecked = self.b.landing(t.point, t, self.task_window)
             if why:
                 raise Yielded(why, "covered")
             if unchecked and not noted:

@@ -269,6 +269,7 @@ class Engine(Inputs, FramesLoop, LooksLoop, TaskSession):
         self.windows = windows
         self.foreground = foreground
         self.target_title = ""  # the target's focused window, as last announced
+        self.task_window: int | None = None  # its number, pinned when announced (pin_task_window)
         self._refusal = ""  # the request named a window that is not there: say so instead of acting
         # (pid, window titles) of the user's own pages when a task had to set itself up: kept out of (_guard)
         self._user_pages: tuple[int, set[str]] | None = None

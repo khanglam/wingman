@@ -200,7 +200,7 @@ def test_a_wingman_window_appearing_under_the_point_after_the_move_calls_the_pre
     assert out.startswith("not done") and "Wingman's own window" in out
     assert stages == [10, 10]  # checked against the watched window, before the move and before the press
     assert not any(c[0] == "hid_click" for c in fb.calls)
-    assert e.runner.executor.driver.click_window is None  # for that one click only
+    assert e.runner.executor.driver.task_window is None  # for that one click only: the engine's own is back
 
 
 def test_the_policy_never_waits_or_goes_ahead_anyway_when_its_caller_decides():
@@ -1110,3 +1110,106 @@ def test_an_executor_given_no_input_watcher_never_uses_the_real_cursor():
     fb = FakeBackend(button(role="AXGroup", actions=(), size=(800, 600)))
     out = MacExecutor(backend=fb).click_at((10, 10), pid=7)
     assert out.refused == "watcher" and "no input watcher" in out.detail and _foreground_used(fb) == []
+
+
+# --- the window a real click must land in comes from the task, not from the point
+
+
+def _fake_ax(monkeypatch, windows, quartz_windows=None):
+    """Accessibility and the window server for one app (pid 7), with fakes: `windows` are (number, x, y, w, h), front
+    to back; the element under a point is the front window's group there (the system hit test). quartz_windows: the
+    window list (CGWindowListCopyWindowInfo, front to back), None: reading it fails the test. Returns the list of
+    window-list reads."""
+    import sys
+    import types
+
+    from wingman import perception
+
+    def element(n, x, y, w, h):
+        win = {"AXRole": "AXWindow", "n": n, "AXPosition": types.SimpleNamespace(x=x, y=y), "AXSize": (w, h)}
+        group = {"AXRole": "AXGroup", "AXWindow": win, "AXParent": win, "AXPosition": win["AXPosition"],
+                 "AXSize": (w, h)}
+        win["AXChildren"] = [group]
+        return win, group
+
+    els = [element(*w) for w in windows]
+    app = {"AXRole": "AXApplication", "AXWindows": [w for w, _ in els]}
+
+    def at(app_el, x, y, _):
+        for w, g in els:
+            p, (ww, hh) = w["AXPosition"], w["AXSize"]
+            if p.x <= x <= p.x + ww and p.y <= y <= p.y + hh:
+                return 0, g
+        return -25200, None
+
+    def value(v, kind, _):
+        return True, (types.SimpleNamespace(width=v[0], height=v[1]) if isinstance(v, tuple) else v)
+
+    ax = types.SimpleNamespace(
+        AXUIElementCopyAttributeValue=lambda el, attr, _: (0, el.get(attr)) if isinstance(el, dict) else (-1, None),
+        AXUIElementCopyActionNames=lambda el, _: (0, []), AXValueGetValue=value, kAXValueCGSizeType=2,
+        kAXValueCGPointType=1, AXUIElementCreateApplication=lambda pid: app, AXUIElementCopyElementAtPosition=at,
+        AXUIElementSetMessagingTimeout=lambda el, s: None, AXUIElementIsAttributeSettable=lambda el, a, _: (0, False))
+    running = types.SimpleNamespace(bundleIdentifier=lambda: "com.google.Chrome")
+    appkit = types.SimpleNamespace(NSRunningApplication=types.SimpleNamespace(
+        runningApplicationWithProcessIdentifier_=lambda pid: running))
+    reads = []
+
+    def window_list(option, rel):
+        assert quartz_windows is not None, "the window list was read"
+        reads.append(option)
+        return list(quartz_windows)
+
+    quartz = types.SimpleNamespace(kCGWindowListOptionOnScreenOnly=1, kCGWindowListOptionAll=0, kCGNullWindowID=0,
+                                   CGWindowListCopyWindowInfo=window_list)
+    monkeypatch.setitem(sys.modules, "ApplicationServices", ax)
+    monkeypatch.setitem(sys.modules, "AppKit", appkit)
+    monkeypatch.setitem(sys.modules, "Quartz", quartz)
+    monkeypatch.setattr(perception, "frontmost_app", lambda: ("Terminal", 99))
+    monkeypatch.setattr(perception, "window_number", lambda w: w.get("n") if isinstance(w, dict) else None)
+    monkeypatch.setattr(own_windows, "landing", REAL_LANDING)
+    return reads
+
+
+def test_with_two_of_the_apps_windows_at_the_point_a_click_for_the_task_window_behind_is_refused(monkeypatch):
+    """His window 11 of the same app is in front of the task's window 10 at the point: the element found there (the
+    window foreground() would raise) is his, so the click is refused, whatever the window list says."""
+    from wingman.executor import MacBackend
+
+    reads = _fake_ax(monkeypatch, [(11, 0, 0, 400, 300), (10, 0, 0, 800, 600)])
+    b = MacBackend()
+    t = b.inspect(7, None, (50, 50))  # the real hit test and element lookup, over the fakes
+    why, _ = b.landing((50, 50), t, window=10)
+    assert "not the window I am working in" in why and reads == []
+
+
+def test_with_the_task_window_unknown_two_of_the_apps_windows_at_the_point_refuse_the_click(monkeypatch):
+    from wingman.executor import MacBackend
+
+    listed = [win(11, 7, 0, 0, 400, 300, kCGWindowLayer=0), win(10, 7, 0, 0, 800, 600, kCGWindowLayer=0)]
+    _fake_ax(monkeypatch, [(11, 0, 0, 400, 300), (10, 0, 0, 800, 600)], listed)
+    b = MacBackend()
+    why, _ = b.landing((50, 50), b.inspect(7, None, (50, 50)), window=None)
+    assert "more than one window at that point" in why
+    why, unchecked = b.landing((500, 500), b.inspect(7, None, (500, 500)), window=None)
+    assert why == "" and "not checked" in unchecked  # only window 10 is there: the click goes, and that is said
+
+
+def test_the_engine_pins_the_task_window_on_the_driver_for_every_path_and_lets_go_at_the_end():
+    from test_lanes import button
+
+    from wingman.perception import Element
+
+    e, st, frame, fb, logs, records = cursor_engine()
+    fb.target = button(role="AXGroup", actions=(), size=(800, 600))
+    e.focused_window_id = lambda pid: 10  # the target app's focused window, when the target is announced
+    e.target_pid, e.task_active = 7, True
+    e._announce_target()
+    driver = e.runner.executor.driver
+    assert e.task_window == 10 and driver.task_window == 10
+    obs = Read("Game", [Element(1, "AXGroup", "board", "", 0, 0, 800, 600, ref="btn")], pid=7)
+    assert e.runner.run(Action("click_at", x=50, y=50), obs).startswith("ok")  # a skill's click_at
+    assert e.runner.run(Action("click", element=1), obs).startswith("ok")  # the text brain's click
+    assert {c[2] for c in fb.calls if c[0] == "landing"} == {10}  # checked against the task's window, both
+    e._end_task("✅ done")
+    assert driver.task_window is None

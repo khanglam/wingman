@@ -568,7 +568,7 @@ class FramesLoop:
         using the mouse or keyboard (before it first takes the cursor it says it waits), said once, and given back
         the moment you move the mouse or press a key, also between its check and the click (it never takes it again
         until you say resume). Where it lands is the driver's one rule (lanes.Driver._click_check: the watched
-        window must be the topmost window at the point), checked with this rule just before the pointer is moved
+        window, else the task's window, must be the topmost window at the point), checked with this rule just before the pointer is moved
         and again before each mouse-down; the window is also checked for change since the decided frame (`event`)
         just before the pointer is moved, after the window reads and the activation that follow the decision."""
         mode = getattr(self.runner, "mode", "drive")
@@ -585,7 +585,7 @@ class FramesLoop:
         if mode == "dry_run":
             return self.runner.run(a, read)
         driver = getattr(self.runner.executor, "driver", None)
-        if driver is None or not hasattr(driver, "click_window"):  # nothing would check where the click lands
+        if driver is None or not hasattr(driver, "set_task_window"):  # nothing would check where the click lands
             return "not done: this executor cannot check where a click with your cursor would land"
         if not getattr(self.control, "tap_ok", False):  # he could not take it back, and Esc Esc would do nothing
             if not st.watcher_off:
@@ -625,14 +625,17 @@ class FramesLoop:
 
         driver.background_only = False
         driver.last_moment = blocked
-        driver.click_window = getattr(st.frames, "window_id", None)  # the watched window, when it is known
+        task_window = driver.task_window
+        watched = getattr(st.frames, "window_id", None)
+        if watched is not None:
+            driver.set_task_window(watched)  # the watched window is the task's window for its clicks
         try:
             with self.foreground.only_if(blocked) if self.foreground is not None else nullcontext():
                 outcome = self.runner.run(a, read)
         finally:
             driver.background_only = True
             driver.last_moment = None
-            driver.click_window = None
+            driver.set_task_window(task_window)
         st.cursor_at = checked  # Wingman's own events are tagged: any input of yours after the check is you
         return outcome
 

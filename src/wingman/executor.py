@@ -427,14 +427,19 @@ class MacBackend:
                    None, point)
 
     def landing(self, point: tuple[float, float], t: Target, window: int | None = None) -> tuple[str, str]:
-        """(why a real click at `point` would not land in the target's window, "" if it would; what was not checked).
-        window: the window number it must land in, when the caller knows it; else the window of the target's element
-        (the one foreground() raises). The rule is own_windows.landing; a window list that cannot be read refuses."""
+        """(why a real click at `point` would not land in the task's window, "" if it would; what was not checked).
+        window: the task's window number (lanes.Driver.task_window), None when it is not known. The window of the
+        app's element under the point (the one foreground() raises) must be that window: with two of the app's
+        windows overlapping, the one in front at the point may be another (his) one. The rule for the window list is
+        own_windows.landing; a window list that cannot be read refuses."""
         from wingman.live import own_windows
         from wingman.perception import window_number
 
-        if window is None and t.ref is not None:
-            window = window_number(_ax(t.ref, "AXWindow"))
+        if window is not None and t.ref is not None:
+            element_window = window_number(_ax(t.ref, "AXWindow"))
+            if element_window is not None and element_window != int(window):
+                return ("another window of the app is at that point, not the window I am working in, so I did not "
+                        "click"), ""
         try:
             return own_windows.landing(point, window, t.pid)
         except Exception:  # noqa: BLE001 - cannot tell: no click

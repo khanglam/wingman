@@ -1,10 +1,11 @@
 """Where a click with your real cursor may land. Such a click goes through the HID tap and lands on whatever window
 takes clicks at that point, so the one rule (lanes.Driver, just before the pointer is moved and again before each
 mouse-down, for every path that clicks with the real cursor) is: the topmost window at the point that takes clicks
-must be the task's target window (by window number when the caller knows it). A Wingman window there (its panel, the
-marker's pill, a dialog), a notification banner or another app's window refuses the click. When the target window
-is not known, the topmost window must still not be Wingman's and must belong to the target app, and what was not
-checked is said.
+must be the task's window, by number (lanes.Driver.task_window: from the task, never from the point). A Wingman
+window there (its panel, the marker's pill, a dialog), a notification banner or another app's window refuses the
+click. When the task's window is not known, the topmost window must still not be Wingman's and must belong to the
+target app, the app must have only one window at the point (else which one is the task's cannot be told: refused),
+and what was not checked is said.
 
 PASSIVE holds this process's windows that ignore mouse events now (the capture anchor, the marker's mark, the pill
 or the panel while they let clicks through): a click over them reaches the window underneath, so they are skipped.
@@ -72,8 +73,13 @@ def landing_in(infos, point: tuple[float, float], own_pid: int, passive=frozense
     if pid is not None:
         if top.get("kCGWindowOwnerPID") != pid:
             return f"another app's window is on top at that point ({_describe(top)}), so I did not click", ""
-        return "", ("which of the app's windows is on top at the click point was not checked (the target window's "
-                    "number is not known)")
+        mine = [i for i in infos or [] if i.get("kCGWindowOwnerPID") == pid and not i.get("kCGWindowLayer", 0)
+                and contains(i.get("kCGWindowBounds") or {}, point)]
+        if len(mine) > 1:
+            return ("the app has more than one window at that point and I do not know which one I am working in, so "
+                    "I did not click"), ""
+        return "", ("whether that is the window the task works in was not checked (its number is not known); it is "
+                    "the app's only window at that point")
     return "", "only Wingman's own windows were checked at the click point (the target app is not known)"
 
 

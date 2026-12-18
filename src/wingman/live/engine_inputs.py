@@ -128,6 +128,7 @@ class Inputs:
             self._announce_target()
             if self.pin_target is not None:
                 self.target_pid = self.pin_target
+                self.pin_task_window(None)  # the announced window may be another process's
             self.events(ev.TaskStart(request=text, app=self._app_name(), window=self.target_title))
             self._announce_model("--brain fast" if self.picked is self.reactive else "default")
         if self.uncover is not None and not was_active:
