@@ -35,7 +35,7 @@ the operator has to make sure of.
   cursor: the Reactive model's, the text brain's when only a real click works, and a skill's or controller's
   `click_at`): just before the pointer is moved, and again just before each mouse-down, the topmost window at the
   point that takes clicks must be the target window. Anything else refuses the click with one plain line (the same
-  refusal is not repeated): a Wingman window that takes clicks, a notification banner, another app's window, or
+  refusal is not repeated in a row): a Wingman window that takes clicks, a notification banner, another app's window, or
   nothing at all. Wingman's windows that let clicks through at that moment (the capture anchor, the marker's mark,
   the pill without its stop button, the panel during its click-through) are skipped; other apps' windows never are,
   transparent or not. If the window list cannot be read, the click is refused. What "the target window" is, per path:
@@ -45,9 +45,9 @@ the operator has to make sure of.
     finds under the point (the one raised for the click).
   - If no window number can be had: the topmost window must not be Wingman's and must belong to the target app;
     which of the app's windows is on top is not checked, and the log says so once.
-- **The order inside a click.** His input, the input watcher and where the click lands are checked before the
-  pointer is moved and again before each press. For the Reactive model the window is also compared with the frame it
-  decided on just before the pointer is moved (after the window reads and the activation that follow the decision;
+- **The order inside a click.** Where the click lands is checked before the pointer is moved and again before each
+  press, on every path; for the Reactive model so are his input and the input watcher, and the window is also
+  compared with the frame it decided on just before the pointer is moved (after the window reads and the activation that follow the decision;
   not after the move, where the pointer's hover would read as a change). If a click is called off, his pointer is
   only put back if it is still exactly where Wingman moved it: if he moved it, it stays where he put it. A double
   click stopped between its presses reports that it pressed once (not "did not click").
