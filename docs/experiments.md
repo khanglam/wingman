@@ -2291,3 +2291,52 @@ already handled, or from before the last action, is dropped. Frame differences a
 never to make one. The end record has `dropped` by reason (`stale`, `changed`, `old`, `out of order`, `other run`,
 `stopping`), and `scripts/reactive_bench.py` reports it next to each row's reaction numbers. The S1 bench rows above
 were measured before these rules; not rerun.
+
+## 2026-12-17 (night, later still): Phase 2 Track C, hands and network hygiene
+
+All fakes: no window shown, his cursor not used, no desktop runs. The only cloud contact was one TLS handshake with
+api.openai.com (allowed): not inspected on this network, which matches what S1 found.
+
+- *Typing into Chrome's address field* (`175909`, `180233`: "could not type: no method applies", 9 times). The field
+  completes the typed text inline ("humanbenchmark.com/reaction" reads back as ".../reaction/test"). Each read-back
+  mismatch was saved as "this method is broken in Chrome" (`runner._typed_check` → `mark_failed`): hid_select_all at
+  `175909:10`, then select_all_keys (the doubled URL at `:44`), then ax_value (`:49`). After that set_text had nothing
+  left to try. Return was also pressed before the read-back, so the completed address was the one opened. It was not
+  the key_target / main-window change. Fix: the suggestion after the typed text is removed with Delete and the field
+  read again; Return comes after the check; a method seen failing is tried last, never dropped (background before
+  his keyboard); a mismatch is saved only after two in a row. The test drives the real path, ActionRunner →
+  MacExecutor → lanes.Driver, with a fake Accessibility backend that completes inline the way the omnibox does.
+- *Human-verification checks* (`180233:100`: the brain clicked "Verify you are human"). `safety.human_check` matches
+  on the target's frame (the address of the web area it is in: challenges.cloudflare.com, hcaptcha.com,
+  google.com/recaptcha, recaptcha.net, arkoselabs.com, funcaptcha.com, captcha-delivery.com, px-cloud.net), on its
+  words ("verify you are human", "I'm not a robot", captcha) and on a checkbox about being human or a robot. The
+  runner refuses it for every brain and says one line, "That is a human-verification check (…): those are for you.
+  Please do it yourself, then tell me to carry on.", then calls `runner.stop`. The session still has to wire
+  `runner.stop` to end the task (asked of wingman-s2). Until then the brain is told to stop and ask.
+- *Leaving the site after a click.* After a click in a browser the runner remembers the site; the next read (the next
+  action, or `runner.notice(read)` if a loop calls it on every read) on another site gets one "↩️" line and Back
+  (cmd+[). The action planned on the wrong page does not run. open_url / open_app count as going there on purpose.
+  A link with no label is never clicked by its id, only by a position given on purpose.
+- *Advisor key refused.* An HTTP 401/403 (now carried as `ModelError.status`) switches the advisor off for the
+  session, with one line pointing to Settings ▸ API keys. It comes back once a different key is saved. Keys saved in
+  Settings now win over environment variables (`ModelProfile.api_key`).
+- *Cloud contact only on his action.* Add model… / Edit and picking a provider read no list; the List models button
+  does. Opening Settings reads only this Mac's Ollama tags. The per-cloud-tag `/api/show`, which the local Ollama
+  relays to ollama.com, now runs only on List models. Whisper loads from the Hugging Face cache by path with
+  HF_HUB_OFFLINE=1 once the model is cached (mlx_whisper used to ask huggingface.co at every start); doctor says the
+  cache path or that the model is not cached.
+- *Inspected connections* (this work laptop's proxy re-signs openrouter.ai and ollama.com; api.openai.com is not
+  re-signed). `net.inspection(host)`: two TLS handshakes, one against certifi's roots and one against the Mac's
+  store if the first fails, no request and no key. Done once per host per session. Doctor checks each provider in
+  use or with a saved key. Settings' key and model rows show only what the session already found and never check
+  anything themselves. The live log says it once per host before the first send. Line: "Connections to openrouter.ai
+  are inspected on this network: your key and what you send are visible to it." Tested against a TLS server on this
+  machine with fake chains (tests/data/tls: a fake proxy root, a fake public root, an untrusted one); conftest
+  refuses a test handshake with any non-local host. `doctor --get-reactive-model` now runs the check for
+  huggingface.co first, sends no token and accepts only holo / lfm.
+- *hidden_providers* (prefs.json, default empty): those providers are left out of Add model, the Advisor menu and
+  doctor's checks. His prefs.json was not edited.
+
+Tests: 1317 → 1353 passing (1 skipped). Not checked: a real Chrome omnibox (the Delete after an inline suggestion),
+real iframe addresses for Turnstile / hCaptcha through `perception._web_area_above`, and the Settings sheet on
+screen.

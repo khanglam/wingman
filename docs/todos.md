@@ -37,7 +37,12 @@ Format: **Seen** (date, run) · **Evidence** (a log line or two) · **Cause** ·
   saves the method as broken for all of Chrome, leaving `set_text` nothing to try.
 - Fix: typed text plus a suffix is autocomplete (press Delete); one mismatch must not be saved; navigate with
   open_url. Clear the two saved entries.
-- Status: open; typing in Chrome keeps failing until the entries are cleared.
+- Status: fixed in Track C (`0769926`). Two causes: each read-back mismatch saved the method as broken, so after three
+  set_text had none ("no method applies"); and Return was pressed before the read-back, opening the completed address.
+  Now the suggestion after the typed text is removed with Delete, Return comes after the check, a method seen failing
+  is tried last (background before your keyboard) rather than dropped, and a mismatch is saved only after two in a
+  row. The two old entries in `capabilities.json` no longer block typing (tried last); deleting them is still
+  tidier. open_url without a scheme (B8) is not changed.
 
 **B4. A failed window capture silently becomes the whole screen**
 - Seen: 2026-12-17 · same runs as B1
@@ -54,7 +59,11 @@ Format: **Seen** (date, run) · **Evidence** (a log line or two) · **Cause** ·
 
 **B6. Clicked an unlabeled link on an ad page, then a Cloudflare check by itself**
 - Seen: 2026-12-17 · `180233` (`▶ Clicked the empty link at its spot`; `:100-101` clicked "Verify you are human")
-- Fix: avoid unlabeled links on ad-heavy pages; stop and ask at human-verification checks. · Status: open.
+- Fix: avoid unlabeled links on ad-heavy pages; stop and ask at human-verification checks.
+- Status: fixed in Track C (`b53bf64`): human-verification checks (by frame origin, words, role) are refused in the
+  runner for every brain, with one line asking him to do it (`runner.stop` ends the task once the session wires it);
+  a link with no label is clicked only by position; a click that lands on another site is said in one line and
+  undone with Back (`runner.notice`).
 
 **B7. The same label on two elements costs a pass each time**
 - Seen: 2026-12-17 · `190513:19` `(not done: 2 elements show "Click!" ([9], [10]): add "element")`, 8 times
@@ -123,8 +132,8 @@ Format: **Seen** (date, run) · **Evidence** (a log line or two) · **Cause** ·
 - Talking to the agent; one place that decides what an utterance is (Phase 2.1, 2.2).
 - Demonstrations as one recorder; "watch me" inside a sentence; hold the key and narrate (after the freeze).
 - Detachable, resizable panel (Phase 2.5).
-- From `163031`: the `look` loop (61 looks), the advisor's 401 key retried, Finder/Terminal left in front, junk
-  lessons.
+- From `163031`: the `look` loop (61 looks), Finder/Terminal left in front, junk lessons. (The advisor's 401 key
+  retried: fixed in Track C, `a4b9c7f`: a refused key turns the advisor off for the session with one line.)
 
 ## Done
 
