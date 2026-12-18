@@ -464,3 +464,11 @@ def test_agent_log_writes_the_budget_line_on_a_change_only(tmp_path):
     assert "$ spend under the caps again: $0.40 in the last hour · $10.03 of $10.00 today" in text
     assert "$ $0.20 this task · $10.03 of $10.00 today" in text
     assert "hosted: Reactive Model (Fast) gpt-4.1-mini $0.200 ×40" in text
+
+
+def test_an_ending_that_carries_no_spend_keeps_the_running_cost():
+    f = Face(clock=lambda: 100.0)
+    f.apply(e.TaskStart(request="watch me", ts=1))
+    f.apply(budget(day=1.6, task_cost=0.02, ts=2))  # a hosted read-back
+    f.apply(e.TaskEnd(outcome="done", result="ok", ts=3))  # an older engine's ending, with no spend in it
+    assert f.cost_line() == "$0.02 this task · $1.60 of $10.00 today"

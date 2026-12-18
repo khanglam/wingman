@@ -416,7 +416,8 @@ class Face:
     def _on_task_end(self, ev, at):
         if self._live(ev):
             card = self.card
-            card.hosted, card.day = float(ev.cost or 0.0), float(ev.day_cost or 0.0)
+            if ev.spend or ev.cost or ev.day_cost:  # an ending that says no spend keeps the running figures
+                card.hosted, card.day = float(ev.cost or 0.0), float(ev.day_cost or 0.0)
             card.hosted_used = card.hosted_used or bool(ev.spend) or card.hosted > 0
             self._end(self._ending(ev), at)
 
