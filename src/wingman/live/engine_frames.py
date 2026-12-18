@@ -9,6 +9,7 @@ import time
 from contextlib import nullcontext
 
 from wingman.actions import Action
+from wingman.executor import parse_keys
 from wingman.live import change, engine_parts
 from wingman.live import events as ev
 from wingman.live import own_windows
@@ -19,6 +20,11 @@ from wingman.live.engine_parts import (AUTH_FAILURE, CURSOR_QUIET_S, DROP_WORDS,
 from wingman.live.frames import Shot, pad, view_of
 from wingman.perception import Observation as Read
 from wingman.runner import succeeded
+
+
+def sorted_keys(combo: str) -> tuple[int, tuple[str, ...]]:
+    code, mods = parse_keys(combo)
+    return code, tuple(sorted(mods))
 
 
 class FramesLoop:
@@ -274,7 +280,23 @@ class FramesLoop:
         if st.cursor_gone or self._cursor_back(st):  # input of yours since a click with your cursor: no more
             self._drop(st, event, entry, "cursor")
             return
+        if a.kind in ("key", "key_down", "key_up") and a.keys and not self._set_key(a.keys):
+            self._drop(st, event, entry, "not the set key")  # enforced here, whatever a model or parser emits
+            if not st.wrong_key_said:
+                st.wrong_key_said = True
+                self.log(f"⌨️  not pressing {a.keys}: this task's key is {self.k.key}")
+            return
         self._act(st, a, event, entry)
+
+    def _set_key(self, keys: str) -> bool:
+        """`keys` is the task's configured key (the same key and modifiers however written). With no configured key
+        there is nothing to hold it to."""
+        if not self.k.key:
+            return True
+        try:
+            return sorted_keys(keys) == sorted_keys(self.k.key)
+        except ValueError:  # not a key at all: not the set key
+            return False
 
     def _drop(self, st, event: BrainEvent, entry: dict | None, why: str) -> None:
         """A reply not acted on, counted by reason. A dropped action (a press, a click) is also written as it

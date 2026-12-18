@@ -315,3 +315,32 @@ def test_a_press_for_a_same_titled_other_window_is_not_posted():
     st.frames = SimpleNamespace(window_id=11)
     e._handle(st, _reply(st, go, 0.06), lambda w: False, False)
     assert app.log == [("key", None, "space")]
+
+
+# --- gap 6: the engine itself holds a task to its configured key
+
+
+def test_another_key_from_a_model_is_dropped_and_logged_once_and_the_set_key_still_works():
+    from test_engine import _reply
+
+    e, app, logs, records = engine(ColourBrain(), knobs=Knobs(key="space"))
+    now = time.monotonic()
+    go = Shot(page(GREEN, 200, 120), 0, 0, 200, 120, now - 0.1, 0)
+    st = _first_decision_state([go])
+    for i, keys in enumerate(("return", "cmd+q", "not a key")):
+        reply = _reply(st, go, 0.05 + i / 1000)
+        reply.action = Action("key", keys=keys)  # a future model that names its own key, past the parser
+        e._handle(st, reply, lambda w: False, False)
+    assert app.log == [] and st.drops == {"not the set key": 3} and st.dropped_presses == 3
+    assert sum("not pressing return: this task's key is space" in line for line in logs) == 1
+    assert [r["keys"] for r in records if r.get("event") == "reactive_drop"] == ["return", "cmd+q", "not a key"]
+    reply = _reply(st, go, 0.1)
+    reply.action = Action("key", keys="Space")  # the set key, however written
+    e._handle(st, reply, lambda w: False, False)
+    assert app.log == [("key", None, "Space")]
+
+
+def test_a_set_key_with_modifiers_matches_however_it_is_written_and_nothing_else():
+    e, app, logs, records = engine(ColourBrain(), knobs=Knobs(key="shift+cmd+left"))
+    assert e._set_key("cmd+shift+left") and e._set_key("SHIFT + CMD + LEFT")
+    assert not e._set_key("left") and not e._set_key("cmd+left") and not e._set_key("shift+cmd+right")

@@ -25,7 +25,8 @@ CURSOR_QUIET_S = 1.5      # your cursor is taken only after you have left the mo
 DROP_WORDS = {"stale": "its frame was from before the last action", "out of order": "a newer frame was handled",
               "changed": "the window changed since the frame it decided on", "old": "it came too late",
               "stopping": "the run was stopping", "other run": "it answered an earlier run",
-              "ended": "the task had ended", "cursor": "you took your cursor back"}
+              "ended": "the task had ended", "cursor": "you took your cursor back",
+              "not the set key": "it named a key other than this task's key"}
 TYPED_QUIET_S = 2.0       # no cloud frame this long after you pressed a printable key (a password being typed)
 MASK_KEEP_READS = 3       # password fields seen in this many recent reads stay masked
 ERRORS_BACKOFF = (0.5, 1.0, 2.0, 4.0)  # seconds between asks after 1, 2, 3, 4+ failed calls in a row
@@ -98,6 +99,7 @@ class _TaskState:
     dropped_actions: dict = field(default_factory=dict)  # ... of them, the presses and clicks, by reason
     dropped_presses: int = 0                    # ... of them, the presses
     key_refused: str = ""
+    wrong_key_said: bool = False     # a key other than the task's was dropped (said once)
     own_refused: str = ""            # a click with your cursor refused: it was on Wingman's own window (said once)
 
     def latency(self) -> float:
