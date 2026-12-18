@@ -252,6 +252,8 @@ class Settings:
     reactive_real_cursor: bool = False  # may click with your cursor where nothing else can (it gives it back)
     reactive_inspected_ok: list = field(default_factory=list)  # hosts you allowed although HTTPS is inspected
     reactive_max_age: float = 0.3       # s: in a timed phase, a reply whose frame is older than this is dropped
+    reactive_check_seconds: float = 5.0  # s: the Planner's progress check on a Reactive run (live/supervise.py)
+    reactive_idle_seconds: float = 10.0  # s: no action, or no change on screen, this long: the Planner looks
     # Spend on every model call that leaves the Mac, whatever makes it (live/spend.py), in USD at list prices. Hard
     # caps: a rolling hour and a calendar day (kept in <home>/spend.json): at either, no hosted call is started and
     # the task pauses with one line. The soft target: past it in an hour the Reactive model asks less often and the

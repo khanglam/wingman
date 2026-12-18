@@ -97,6 +97,9 @@ def test_the_target_app_must_come_to_the_front(tmp_path, monkeypatch):
         with pytest.raises(HeadlessError, match="Google Chrome did not come to the front.*Terminal is in front"):
             a.run("count", timeout=10, app="Google Chrome")
         assert a.session.brain.calls == []
+        with pytest.raises(HeadlessError):  # with a kept folder (the bench), the reason is written in it
+            a.run("count", timeout=10, app="Google Chrome", keep=tmp_path / "kept")
+        assert "did not come to the front" in (tmp_path / "kept" / "agent.log").read_text()
     finally:
         a.close()
 

@@ -53,6 +53,7 @@ from wingman.perception import Observation as Read
 from wingman.live.skill_driver import SkillDriver
 from wingman.live import spend as ledgers
 from wingman.live.spend import CapReached, Spend  # noqa: F401 - Spend re-exported
+from wingman.live.supervise import Supervisor
 from wingman.live.text_brain import TextBrain
 from wingman.live.working_window import PinnedObserver, WorkingWindow, WorkingWindowParts
 from wingman.runner import ActionRunner
@@ -75,12 +76,16 @@ class Knobs:
     max_actions: int = 0
     real_cursor: bool = False
     max_age: float = 0.3      # s: the floor of a reply's age limit in a timed phase (see Engine.max_age)
+    check_s: float = 5.0      # s: how often the Planner's progress check runs between frames (supervise.py)
+    idle_s: float = 10.0      # s: no action, or actions with no change on screen, this long: the Planner looks
+    tries: int = 3            # Planner looks in a row with no progress before the task ends "I'm stuck"
 
     @classmethod
     def of(cls, s) -> "Knobs":
         return cls(s.reactive_fps, s.reactive_max_hz, s.reactive_overlap, s.reactive_gating,
                    s.reactive_results, s.reactive_key, s.reactive_max_actions, s.reactive_real_cursor,
-                   max_age=s.reactive_max_age)
+                   max_age=s.reactive_max_age, check_s=s.reactive_check_seconds,
+                   idle_s=s.reactive_idle_seconds)
 
 
 _OVERRIDES: contextvars.ContextVar[dict] = contextvars.ContextVar("metered_roles", default={})
@@ -390,6 +395,7 @@ class Engine(Inputs, FramesLoop, LooksLoop, TaskSession, WorkingWindowParts, Pla
         self.unanswered = False   # the task ended on a question nobody could answer (`wingman run` exits 2)
         self._goal = ""
         self._model_said: tuple | None = None
+        self._sup = None  # the Planner supervising this task's Reactive runs (supervise.py)
         if reactive is not None:
             self.attach_reactive(reactive)
 
@@ -853,6 +859,7 @@ class Engine(Inputs, FramesLoop, LooksLoop, TaskSession, WorkingWindowParts, Pla
         st = _TaskState(goal=goal, pid=pid, app=app, started=self.clock(), run=self._run_no, title=title,
                         tools=getattr(brain, "tools", None), brain=brain, hosted=self.task_active)
         lane = getattr(self.runner, "reactive_lane", None)
+        sup = None
         if frames_brain:
             st.frames = self._frames = self.frames_for(pid, title, self.k.fps)
             st.diff = FrameDiff(self.clock)
@@ -862,6 +869,9 @@ class Engine(Inputs, FramesLoop, LooksLoop, TaskSession, WorkingWindowParts, Pla
                 lane(True)  # ordinary actions stay on the background lane; the cursor is a switch
             if st.hosted:
                 self._protect_for_task(pid)
+                if self._sup is None or self._sup.task_no != self.task_no:
+                    self._sup = Supervisor(self, self.task_no)
+                sup = self._sup
             self.record({"event": "reactive", "stage": "start", "brain": brain.name, "provider": brain.provider,
                          "cloud": brain.cloud, "goal": goal, "view": brain.view, "px": brain.px,
                          "overlap": self.k.overlap, "gating": self.k.gating, "max_hz": self.k.max_hz})
@@ -869,6 +879,8 @@ class Engine(Inputs, FramesLoop, LooksLoop, TaskSession, WorkingWindowParts, Pla
             self._status("acting", f"reactive model: {brain.name}")
         reason = ""
         try:
+            if sup is not None:
+                sup.begin(st)  # the Planner writes the instruction for this screen (once a task)
             while not reason:
                 reason = self._stop_reason(st, should_stop)
                 if reason:
@@ -877,6 +889,10 @@ class Engine(Inputs, FramesLoop, LooksLoop, TaskSession, WorkingWindowParts, Pla
                 if st.done:
                     reason = "done"
                     break
+                if sup is not None:
+                    sup.tick(st)  # between frames: counters, then one print every check_s; a look only if stuck
+                    if not self.task_active:
+                        continue
                 obs = self._next_frame(st) if frames_brain else self._next_look(st)
                 if obs is not None:
                     st.asked += 1
