@@ -626,6 +626,21 @@ class Timeline:
             self._close_think(at)
             self._add(Row("advisor", plain(r["line"], 200), NOTE, at, at))
 
+    def _on_reactive(self, r: dict, at: float) -> None:
+        """The reactive model in use, one row kept up to date: its name, the cloud mark, and for a cloud brain the
+        session's running cost and rate an hour ("Reactive model (fast): gpt-4.1-mini ☁ OpenAI · $0.0123 · $0.11/h")."""
+        if not self._card() or not r.get("brain"):
+            return
+        where = f"☁ {r.get('provider')}" if r.get("cloud") else "local"
+        cost = f" · ${float(r.get('cost') or 0):.4f} · ${float(r.get('per_hour') or 0):.2f}/h" if r.get("cloud") else ""
+        text = f"Reactive model (fast): {r['brain']} {where}{cost}"
+        row = next((x for x in reversed(self.card.rows) if x.kind == "fast"), None)
+        if row is None:
+            row = self._add(Row("fast", text, ACTIVE, at))
+        row.text = text
+        if r.get("stage") == "end":
+            row.finish(at, NOTE, text)
+
     def _on_triage(self, r: dict, at: float) -> None:
         if not self._card() or r.get("by") == "hints":
             return

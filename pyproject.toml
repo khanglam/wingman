@@ -23,6 +23,10 @@ voice = [
     "sounddevice>=0.4.6",
     "mlx-whisper>=0.4",
 ]
+# The local fast brain (live/fast_brains.py): a vision model run in this process with mlx-vlm.
+fast-local = [
+    "mlx-vlm==0.8.5",
+]
 
 [project.scripts]
 wingman = "wingman.cli:main"

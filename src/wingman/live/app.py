@@ -115,7 +115,12 @@ def run_panel_app(s: Settings, model: str | None, dry_run: bool, confirm_flag: s
             return
         deliberate, coder = role_clients(s, log)
         triager, verifier = checker_clients(s, log)
-        session = LiveSession(s, brain, screen, MacObserver(s.live_screenshot_width, s.max_elements), runner,
+        session_class = LiveSession
+        if s.brain == "fast":
+            from wingman.live.engine import reactive_session_class
+
+            session_class = reactive_session_class()
+        session = session_class(s, brain, screen, MacObserver(s.live_screenshot_width, s.max_elements), runner,
                               control, log=log, on_status=panel.set_status, ears=ears,
                               skills=SkillStore(s.home), memory=Memory(s.home), deliberate=deliberate, coder=coder,
                               coder_deep=deep_coder_client(s, log),
@@ -123,6 +128,10 @@ def run_panel_app(s: Settings, model: str | None, dry_run: bool, confirm_flag: s
                               verifier=verifier, say=speaker, windows=MacWindows(),
                               on_event=panel.event)
         session_box["s"] = session
+        if s.brain == "fast":
+            from wingman.live.engine import attach_engine
+
+            attach_engine(session, s)
         panel.set_status("idle", "")
         log(f"Ready · brain: {profile.name} · hold {control.talk_key.label} to talk")
         from wingman.live.ongoing import load_state

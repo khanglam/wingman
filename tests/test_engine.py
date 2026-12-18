@@ -1,0 +1,457 @@
+"""The reactive-model engine (live/engine.py) and its brains (live/reactive.py), with fakes only: no screen, no
+network, no model."""
+
+import threading
+import time
+from types import SimpleNamespace
+
+import numpy as np
+import pytest
+from PIL import Image
+
+from fakes import FakeApp
+from wingman.actions import Action
+from wingman.config import Settings
+from wingman.control import Control
+from wingman.live import reactive as fb
+from wingman.live.engine import (BrainEvent, Engine, FrameDiff, Knobs, Observation, RequestBrain, Shot, Spend,
+                                 view_of)
+from wingman.models import Usage
+from wingman.perception import Element
+from wingman.perception import Observation as Read
+from wingman.runner import ActionRunner
+
+RED, GREEN = (200, 30, 40), (40, 200, 60)
+
+
+def page(colour, w=200, h=120):
+    img = Image.new("RGB", (w, h), (240, 240, 240))
+    img.paste(Image.new("RGB", (100, 60), colour), (50, 30))
+    return img
+
+
+class Frames:
+    """A window whose box turns green `green_after` seconds in, and back to red right after a press (as the page
+    does); frames every `period` seconds."""
+
+    def __init__(self, green_after=0.15, period=0.01, app=None):
+        self.t0 = time.monotonic()
+        self.green_after, self.period, self.app = green_after, period, app
+        self.visible, self.stale = True, False
+        self.green_at = self.t0 + green_after
+        self.presses_seen = 0
+
+    def colour(self):
+        if self.app is not None and len(self.app.log) > self.presses_seen:  # a press: red again, a new wait
+            self.presses_seen = len(self.app.log)
+            self.green_at = time.monotonic() + self.green_after
+        return GREEN if time.monotonic() >= self.green_at else RED
+
+    def next(self, after, timeout):
+        time.sleep(self.period)
+        now = time.monotonic()
+        return Shot(page(self.colour()), 100, 50, 200, 120, now, time.time(), self.stale)
+
+    def stop(self):
+        pass
+
+
+class ColourBrain(RequestBrain):
+    """A fake reactive model: presses when the centre of the frame is green."""
+
+    name, provider, cloud, profile, view, px = "fake", "local", False, None, "window", 256
+
+    def __init__(self, delay=0.02, max_inflight=1, cloud=False, profile=None):
+        super().__init__()
+        self.delay, self.max_inflight, self.cloud, self.profile = delay, max_inflight, cloud, profile
+        self.seen: list[Observation] = []
+
+    def decide(self, obs):
+        self.seen.append(obs)
+        time.sleep(self.delay)
+        img = obs.frame.image
+        r, g, b = img.getpixel((img.width // 2, img.height // 2))
+        word = "press" if g > r else "wait"
+        ev = fb.parse(word, obs, "space")
+        ev.first_token = time.monotonic()
+        ev.usage = Usage(input_tokens=80, output_tokens=1) if self.cloud else None
+        return ev
+
+
+def engine(brain, app=None, knobs=None, control=None, read="ok", logs=None, records=None):
+    app = app or FakeApp(name="Google Chrome", pid=42)
+    runner = ActionRunner(app, lambda d, r: True, "risky", None, log=lambda *_: None)
+    reader = None
+    if read == "ok":
+        reader = lambda pid: Read("Google Chrome", [], pid=pid)  # noqa: E731
+    elif callable(read):
+        reader = read
+    logs = logs if logs is not None else []
+    records = records if records is not None else []
+    e = Engine(brain, runner, control or Control(), knobs or Knobs(fps=100, max_hz=100), log=logs.append,
+               record=records.append, read=reader, frames_for=lambda pid, title, fps: Frames(app=app))
+    return e, app, logs, records
+
+
+def run_until(e, n_actions, timeout=5.0, **kw):
+    deadline = time.monotonic() + timeout
+    app = kw.pop("app")
+    return e.run("Reaction test: press when it is green", 42, app="Google Chrome",
+                 should_stop=lambda: "enough" if len(app.log) >= n_actions else
+                 ("timeout" if time.monotonic() > deadline else ""), **kw)
+
+
+def test_the_engine_presses_on_green_through_the_runner_and_never_on_red():
+    brain = ColourBrain()
+    e, app, logs, records = engine(brain)
+    why = run_until(e, 3, app=app)
+    assert why == "enough"
+    assert app.log[:3] == [("key", None, "space")] * 3  # posted through the runner (its guards), as keys
+    pressed = [r for r in records if r.get("event") == "action"]
+    assert len(pressed) >= 3 and all(r["timing"]["decided_ms"] >= r["timing"]["sent_ms"] >= 0 for r in pressed)
+    end = [r for r in records if r.get("event") == "reactive" and r.get("stage") == "end"][0]
+    assert end["actions"] >= 3 and end["frames"] > 0 and end["reason"] == "enough"
+    # no press was decided on a red frame
+    assert all(t["action"] != "key" or t.get("dropped") for t in e.trace if t["raw"] == "wait")
+
+
+def test_answers_about_frames_from_before_the_last_action_are_dropped():
+    """With requests in flight, a frame captured before a press must not cause a second press (a false start)."""
+    brain = ColourBrain(delay=0.05, max_inflight=3)
+    e, app, logs, records = engine(brain, knobs=Knobs(fps=100, max_hz=100, overlap=3))
+    run_until(e, 4, app=app)
+    pressed_frames = [t for t in e.trace if t["action"] == "key" and not t.get("dropped")]
+    acted = sorted(r for r in (t.get("acted") for t in pressed_frames) if r)
+    for t in pressed_frames:  # every press acted on came from a frame captured after the previous press
+        earlier = [a for a in acted if a < t["acted"]]
+        assert not earlier or t["captured"] > max(earlier)
+
+
+def test_overlap_applies_only_in_a_timed_phase_and_the_settings_bound_it():
+    brain = ColourBrain(max_inflight=3)
+    e, *_ = engine(brain, knobs=Knobs(overlap=3))
+    from wingman.live.engine import _TaskState
+
+    st = _TaskState("g", 1, "a", time.monotonic())
+    assert e.overlap(st) == 1  # no action yet: not timed
+    st.last_action = time.monotonic()
+    assert e.overlap(st) == 3
+    st.last_action = time.monotonic() - 10
+    assert e.overlap(st) == 1
+    with pytest.raises(ValueError):
+        s = Settings()
+        s.reactive_overlap = 4
+        s.validate()
+
+
+def test_gating_asks_only_when_the_frame_changed():
+    brain = ColourBrain()
+    e, app, *_ = engine(brain, knobs=Knobs(fps=100, max_hz=100, gating=True))
+    run_until(e, 2, app=app)
+    gated = len(brain.seen)
+    brain2 = ColourBrain()
+    e2, app2, *_ = engine(brain2, knobs=Knobs(fps=100, max_hz=100, gating=False))
+    run_until(e2, 2, app=app2)
+    assert gated < len(brain2.seen)
+
+
+def test_the_polling_cap_limits_requests():
+    brain = ColourBrain(delay=0.0)
+    e, app, *_ = engine(brain, knobs=Knobs(fps=100, max_hz=5))
+    t = time.monotonic()
+    e.run("g", 42, should_stop=lambda: "t" if time.monotonic() - t > 0.6 else "")
+    assert len(brain.seen) <= 5
+
+
+def test_stop_word_esc_esc_and_pause_end_the_run():
+    for event, want in (("killed", "stopped"), ("paused", "paused")):
+        c = Control()
+        getattr(c, event).set()
+        e, app, *_ = engine(ColourBrain(), control=c)
+        assert e.run("g", 42) == want
+    e, app, *_ = engine(ColourBrain())
+    assert e.run("g", 42, should_stop=lambda: "new input") == "new input"
+
+
+def test_it_idles_while_the_window_is_covered():
+    e, app, logs, _ = engine(ColourBrain())
+    frames = Frames(app=app)
+    frames.stale = True
+    e.frames_for = lambda pid, title, fps: frames
+    t = time.monotonic()
+    e.run("g", 42, should_stop=lambda: "t" if time.monotonic() - t > 0.3 else "")
+    assert any("covered" in line for line in logs) and not e.brain.seen
+
+
+# --- what leaves the Mac
+
+
+def cloud_brain():
+    return ColourBrain(cloud=True, profile=fb.OpenAIReactive().profile)
+
+
+def test_a_cloud_brain_is_announced_once_and_its_actions_carry_the_cloud_mark():
+    brain = cloud_brain()
+    brain.provider, brain.name = "OpenAI", "gpt-4.1-mini"
+    e, app, logs, records = engine(brain)
+    run_until(e, 1, app=app)
+    run_until(e, 2, app=app)
+    assert sum("Live mode: sending this window to OpenAI (gpt-4.1-mini)" in line for line in logs) == 1
+    assert all(r["said"].startswith("☁ ") for r in records if r.get("event") == "action")
+
+
+def test_password_fields_are_blacked_out_before_a_frame_is_sent():
+    pw = Element(1, "AXSecureTextField", "Password", "", 110, 60, 40, 20, secure=True)
+    brain = cloud_brain()
+    e, app, *_ = engine(brain, read=lambda pid: Read("Google Chrome", [pw], pid=pid))
+    run_until(e, 1, app=app, timeout=1.0)
+    img = brain.seen[0].frame.image
+    g = brain.seen[0].frame.geometry
+    x, y = g.to_image(130, 70)
+    assert img.getpixel((int(x), int(y))) == (0, 0, 0)
+
+
+def test_a_cloud_brain_is_sent_nothing_without_a_fresh_read_of_the_window():
+    def broken(pid):
+        raise RuntimeError("no Accessibility")
+
+    for kw, said in (({"read": None}, "cannot read the window"), ({"read": broken}, "cannot read the window")):
+        brain = cloud_brain()
+        e, app, logs, _ = engine(brain, **kw)
+        t = time.monotonic()
+        e.run("g", 42, should_stop=lambda: "t" if time.monotonic() - t > 0.3 else "")
+        assert not brain.seen and any(said in line for line in logs)
+
+
+def test_an_inspected_connection_is_refused_unless_allowed_for_that_host():
+    with pytest.raises(fb.InspectedConnection):
+        fb.OpenAIReactive(tls_inspected=lambda host: True).check_connection()
+    fb.OpenAIReactive(tls_inspected=lambda host: True, allowed_inspected=["api.openai.com"]).check_connection()
+    fb.OpenAIReactive(tls_inspected=lambda host: False).check_connection()
+
+
+# --- spend
+
+
+def test_spend_is_metered_at_list_price_and_the_hard_cap_pauses_with_one_line():
+    profile = fb.OpenAIReactive().profile
+    sp = Spend(profile)
+    cost = sp.charge(Usage(input_tokens=1_000_000, output_tokens=1_000_000))
+    assert cost == pytest.approx(0.40 + 1.60)
+    brain = cloud_brain()
+    e, app, logs, records = engine(brain, knobs=Knobs(fps=100, max_hz=100, budget_per_hour=0.0001))
+    why = run_until(e, 50, app=app)
+    assert why == "budget"
+    assert sum("Paused: the reactive model reached its limit" in line for line in logs) == 1
+    assert e.spend.last_hour() < 0.0001 + 5 * e.spend.mean_call()
+    end = [r for r in records if r.get("stage") == "end"][0]
+    assert end["cost"] > 0 and end["calls"] >= 1
+
+
+def test_near_the_soft_target_it_lowers_overlap_then_the_rate():
+    brain = cloud_brain()
+    brain.max_inflight = 3
+    e, app, logs, _ = engine(brain, knobs=Knobs(overlap=3, soft_per_hour=0.01, max_hz=8))
+    from wingman.live.engine import _TaskState
+
+    st = _TaskState("g", 1, "a", time.monotonic())
+    st.last_action = time.monotonic()
+    assert e.overlap(st) == 3
+    e.spend.charge(Usage(input_tokens=2000, output_tokens=0))  # $0.0008 in a few seconds: far above $0.01/h
+    assert e.overlap(st) == 1
+    diff = FrameDiff()
+    assert e.max_hz(st, diff) < 8
+    assert any("near the spend target" in line for line in logs)
+
+
+# --- the real cursor
+
+
+def test_a_click_with_no_element_needs_the_real_cursor_switch():
+    e, app, *_ = engine(ColourBrain())
+    from wingman.live.engine import _TaskState
+
+    st = _TaskState("g", 42, "Chrome", time.monotonic())
+    out = e._cursor_click(st, Action("click_at", x=10, y=10), Read("Chrome", [], pid=42), None)
+    assert "real-cursor switch is off" in out and not app.log
+
+
+def test_with_the_switch_on_it_says_so_once_and_gives_the_cursor_back_when_you_move():
+    c = Control()
+    logs, records = [], []
+    e, app, *_ = engine(ColourBrain(), control=c, knobs=Knobs(real_cursor=True), logs=logs, records=records)
+    app.click_at = lambda point, pid, button="left", count=1: None
+    from wingman.live.engine import _TaskState
+
+    st = _TaskState("g", 42, "Chrome", time.monotonic())
+    e._cursor_click(st, Action("click_at", x=10, y=10), Read("Chrome", [], pid=42), None)
+    e._cursor_click(st, Action("click_at", x=12, y=10), Read("Chrome", [], pid=42), None)
+    assert sum("Using your cursor" in line for line in logs) == 1
+    c.last_user_input = time.monotonic() + 1  # you moved
+    assert e._stop_reason(st, lambda: "") == "cursor"
+    assert e.cursor_revoked and any("Gave your cursor back" in line for line in logs)
+    assert [r["stage"] for r in records if r.get("event") == "cursor"] == ["take", "give_back"]
+    out = e._cursor_click(st, Action("click_at", x=10, y=10), Read("Chrome", [], pid=42), None)
+    assert "took your cursor back" in out  # never on its own: only after you say resume
+
+
+# --- frames
+
+
+def test_frame_diff_finds_the_changed_region_and_masks_cells_that_always_change():
+    d = FrameDiff()
+    a = Shot(page(RED, 320, 200), 0, 0, 320, 200, 0, 0)
+    d.update(a)
+    d.shown()
+    b = Shot(page(GREEN, 320, 200), 0, 0, 320, 200, 0, 0)
+    assert d.update(b)
+    x, y, w, h = d.region(b)
+    assert x <= 50 and y <= 30 and x + w >= 150 and y + h >= 90 and w < 200
+    d2 = FrameDiff()
+    for i in range(40):  # a corner that flickers every frame (a spinner)
+        img = page(RED, 320, 200)
+        img.paste(Image.new("RGB", (20, 20), (0, 0, 0) if i % 2 else (255, 255, 255)), (300, 180))
+        d2.update(Shot(img, 0, 0, 320, 200, 0, 0))
+        d2.shown()
+    assert d2.always()[-1, -1] and not d2.always()[5, 10]
+
+
+def test_view_crops_scales_and_maps_back_to_screen_points():
+    shot = Shot(page(GREEN, 400, 200), 100, 50, 400, 200, 0, 0)
+    img, geo = view_of(shot, (150, 80, 200, 100), 128)
+    assert max(img.size) == 128
+    assert geo.to_points(0, 0) == pytest.approx((150, 80))
+    assert geo.to_points(img.width, img.height) == pytest.approx((350, 180))
+
+
+# --- answers
+
+
+def obs_with_frame():
+    shot = Shot(page(GREEN, 400, 200), 100, 50, 400, 200, 0, 0)
+    img, geo = view_of(shot, None, 256)
+    from wingman.live.engine import Frame
+
+    return Observation("g", frame=Frame(1, img, geo, 0, 0, True, False))
+
+
+def test_answers_map_to_engine_actions_and_positions_by_mode():
+    o = obs_with_frame()
+    assert fb.parse("press", o, "space").action.keys == "space"
+    assert fb.parse("`Press enter`", o, "space").action.keys == "return"
+    assert fb.parse("wait", o, "space").action.kind == "wait"
+    assert fb.parse("maybe", o, "space").action.kind == "wait"
+    assert fb.parse("done", o, "space").kind == "propose_done"  # it only proposes
+    assert fb.parse("click 12", o, "space", "element").action.element == 12
+    at = fb.parse("click 500 500", o, "space", "grounding").action
+    assert at.kind == "click_at" and (at.x, at.y) == pytest.approx((300, 150))
+    assert fb.point_of("click 3", o.frame, "pixel_mark", marks=[(3, (10.0, 20.0))]) == (10.0, 20.0)
+    assert fb.point_of("click 3", o.frame, "pixel_mark") is None
+
+
+def test_the_instruction_is_short_and_task_driven():
+    text = fb.instruction("Reaction test: press when it says GO.", "space")
+    assert text == "Look at the screen. Reaction test: press when it says GO. Reply with exactly one word: `press` or `wait`."
+
+
+def test_the_cloud_brain_acts_on_the_first_word_and_meters_the_whole_call():
+    class Client:
+        last_usage = None
+
+        def stream(self, system, text, image=None, **kw):
+            self.last_usage = Usage(input_tokens=84, output_tokens=1)
+            yield "press"
+            yield ""
+
+    brain = fb.OpenAIReactive(client=Client())
+    got = []
+    brain._emit = got.append
+    end = brain.decide(obs_with_frame())
+    assert got[0].action.kind == "key" and got[0].first_token is not None
+    assert end.kind == "usage" and end.usage.input_tokens == 84
+
+
+def test_the_local_brain_refuses_a_model_that_is_not_downloaded(monkeypatch):
+    monkeypatch.setattr(fb, "cached", lambda repo: False)
+    pytest.importorskip("mlx_vlm")
+    with pytest.raises(RuntimeError, match="doctor --get-reactive-model"):
+        fb.LocalReactive("holo").warm()
+
+
+def test_settings_and_flags_pick_the_reactive_model():
+    from wingman.cli import build_parser, _settings
+
+    args = build_parser().parse_args(["run", "--brain", "fast", "--reactive-model", "openai", "x"])
+    args.config = None
+    s = _settings(args)
+    assert s.brain == "fast" and s.reactive_model == "openai"
+    assert isinstance(fb.make_reactive_model(s), fb.OpenAIReactive)
+    s.reactive_model = "lfm"
+    assert fb.make_reactive_model(s).repo == "mlx-community/LFM2.5-VL-450M-8bit"
+
+
+def test_brain_fast_runs_a_task_end_to_end_in_the_live_session(tmp_path):
+    """`--brain fast`: the session keeps the run folder, the target and stop handling; the engine does the work."""
+    import json
+
+    from fakes import FakeScreen, ScriptedBrain
+    from wingman.live.headless import HeadlessAgent
+
+    app = FakeApp(name="Google Chrome", pid=42)
+    s = Settings(home=tmp_path, brain="fast", reactive_max_actions=3)
+    brain = cloud_brain()
+    a = HeadlessAgent(s, log=lambda line: None, brain=ScriptedBrain([]), observer=app, executor=app,
+                      screen=FakeScreen(), control=Control(), clients=(None, None),
+                      frontmost=lambda: ("Google Chrome", 42), poll=0.005, reactive=brain)
+    a.session.engine.frames_for = lambda pid, title, fps: Frames(app=app)
+    a.session.engine.k.fps = a.session.engine.k.max_hz = 100
+    try:
+        result = a.run("Reaction test: press when it is green", timeout=10)
+    finally:
+        a.close()
+    assert not result["timed_out"]
+    assert [x[0] for x in app.log] == ["key"] * 3
+    records = [json.loads(line) for line in next(tmp_path.glob("runs/*/run.jsonl")).read_text().splitlines()]
+    end = [r for r in records if r.get("event") == "reactive" and r.get("stage") == "end"][0]
+    assert end["actions"] == 3 and end["cost"] > 0 and end["reason"] == "actions"
+    assert records[-1]["event"] == "task_end"
+
+
+def test_frames_come_from_the_window_on_any_display_with_points_mapped_there():
+    """docs/todos.md B1: a window on a second display left of and above the main one (negative coordinates), captured
+    at 2 pixels per point, is mapped to its own screen points: crops, regions and clicks land on that display."""
+    from wingman.live.engine import Frame, WindowFrames
+    from wingman.pixels import WindowFrame
+
+    class SecondDisplayWindow:  # the window at (-1700, -900) on a Retina display left of and above the main one
+        def grab(self):
+            img = np.asarray(page(GREEN, 800, 480))  # 400 x 240 points at 2x
+            return WindowFrame(img, -1700.0, -900.0, 400.0, 240.0, time.monotonic())
+
+    class Stream:
+        def __init__(self, fps, grab):
+            self.grab = grab
+
+        def start(self):
+            pass
+
+        def stop(self):
+            pass
+
+    frames = WindowFrames(1, fps=10, pixels=SecondDisplayWindow(), stream=Stream(10, None))
+    frames._grab()
+    shot = frames.next(0.0, 0.1)
+    assert (shot.x, shot.y, shot.image.size) == (-1700.0, -900.0, (400, 240))  # scaled to points
+    img, geo = view_of(shot, None, 256)
+    assert geo.to_points(0, 0) == pytest.approx((-1700, -900))
+    assert geo.to_points(img.width, img.height) == pytest.approx((-1300, -660))
+    o = Observation("g", frame=Frame(1, img, geo, 0, 0, True, False))
+    at = fb.parse("click 500 500", o, "space", "grounding").action
+    assert (at.x, at.y) == pytest.approx((-1500, -780))  # the window's centre, on the second display
+    d = FrameDiff()
+    d.update(shot)
+    d.shown()
+    red = Shot(page(RED, 400, 240), -1700, -900, 400, 240, 0, 0)
+    d.update(red)
+    x, y, w, h = d.region(red)
+    assert -1700 <= x < -1600 and -900 <= y < -850 and x + w <= -1300

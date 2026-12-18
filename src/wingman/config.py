@@ -215,6 +215,22 @@ class Settings:
     model_wait_seconds: float = 120.0
     keep_segments: int = 6
     keep_shots: int = 20
+    # The reactive model (live/engine.py, live/reactive.py): `--brain fast` reacts frame by frame. "step" is the usual
+    # pass loop. reactive_model picks the model: "openai" (gpt-4.1-mini, cloud) or a local mlx-vlm one ("holo", "lfm").
+    brain: str = "step"
+    reactive_model: str = "holo"
+    reactive_fps: float = 20.0          # window frames captured per second while it runs
+    reactive_max_hz: float = 8.0        # requests per second at most (the polling cap with change-gating off)
+    reactive_overlap: int = 1           # requests in flight (1-3); above 1 only in a timed phase
+    reactive_gating: bool = False       # ask only when the frame changed (off: the no-cheating rule is open)
+    reactive_results: int = 0           # last action results it is shown (a "Last: Pressed space" line made
+                                          # LFM press on red 6 times in 15: docs/experiments.md)
+    reactive_key: str = "space"         # what "press" presses
+    reactive_max_actions: int = 0       # actions per task (0 = no limit; a stop or the page ends it)
+    reactive_real_cursor: bool = False  # may click with your cursor where nothing else can (it gives it back)
+    reactive_budget_per_hour: float = 5.00  # hard cap (USD in any hour) for a cloud reactive model: it pauses there
+    reactive_soft_per_hour: float = 0.50    # above this rate it sends fewer requests
+    reactive_inspected_ok: list = field(default_factory=list)  # hosts you allowed although HTTPS is inspected
     home: Path = DEFAULT_HOME
     voice_model: str = "mlx-community/whisper-large-v3-turbo"
     models: dict[str, ModelProfile] = field(default_factory=dict)
@@ -255,6 +271,10 @@ class Settings:
             raise ValueError(f"advisor_when must be one of {ADVISOR_WHEN}, got {self.advisor_when!r}")
         if self.advisor_view not in ADVISOR_VIEW:
             raise ValueError(f"advisor_view must be one of {ADVISOR_VIEW}, got {self.advisor_view!r}")
+        if self.brain not in ("step", "fast"):
+            raise ValueError(f"brain must be step or fast, got {self.brain!r}")
+        if not 1 <= self.reactive_overlap <= 3:
+            raise ValueError(f"reactive_overlap must be 1, 2 or 3, got {self.reactive_overlap!r}")
         self.profile()
         for role in ROLES:
             self.role_profile(role)

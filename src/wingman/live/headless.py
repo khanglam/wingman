@@ -35,7 +35,7 @@ class HeadlessAgent:
                  learn_timeout: float = 120.0, *, brain=None, observer=None,
                  executor=None, screen=None, control=None, clients: tuple | None = None, checkers: tuple | None = None,
                  frontmost: Callable[[], tuple[str, int | None]] | None = None, uncover=None, pixels=None,
-                 speak: bool = False, deep=None, windows=None,
+                 speak: bool = False, deep=None, windows=None, reactive=None,
                  clock: Callable[[], float] = time.monotonic, poll: float = 0.1):
         """confirm: answers "may I do this risky action?"; default: deny (nobody is watching). speak: short
         replies aloud. The other keyword-only arguments replace the real desktop pieces (tests pass fakes)."""
@@ -102,7 +102,12 @@ class HeadlessAgent:
         runner = ActionRunner(executor, confirm, settings.confirm, host_pid, log,
                               capabilities=CapabilityStore(settings.home))
         self.control, self.screen = control, screen
-        self.session = LiveSession(settings, brain, screen, observer, runner, control, log=self.log,
+        session_class = LiveSession
+        if settings.brain == "fast":
+            from wingman.live.engine import reactive_session_class
+
+            session_class = reactive_session_class()
+        self.session = session_class(settings, brain, screen, observer, runner, control, log=self.log,
                                    clock=clock, skills=SkillStore(settings.home),
                                    memory=Memory(settings.home), deliberate=deliberate, coder=coder, coder_deep=deep,
                                    windows=windows,
@@ -110,6 +115,10 @@ class HeadlessAgent:
                                    verifier=checkers[1], say=Speaker(speak or settings.speak))
         if frontmost is not None:
             self.session._frontmost = frontmost
+        if settings.brain == "fast":
+            from wingman.live.engine import attach_engine
+
+            attach_engine(self.session, settings, reactive)
         self._stop = threading.Event()
         self._thread = threading.Thread(target=self.session.run_forever, args=(self._stop,), name="wingman-session",
                                         daemon=True)

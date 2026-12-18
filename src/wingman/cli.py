@@ -18,6 +18,9 @@ def _common(p: argparse.ArgumentParser) -> None:
     p.add_argument("--dry-run", action="store_true", help="decide but don't act: print what it would do")
     p.add_argument("--no-learn", action="store_true", help="don't read or write lessons")
     p.add_argument("--say", action="store_true", help="speak short replies aloud (questions, done, stuck)")
+    p.add_argument("--brain", choices=("step", "fast"), help="step: look, think, act pass by pass (default); fast: a "
+                                                              "brain that reacts to every frame (reaction tests)")
+    p.add_argument("--reactive-model", help="the reactive model's model: openai (gpt-4.1-mini, cloud), holo or lfm (local)")
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -32,6 +35,8 @@ def build_parser() -> argparse.ArgumentParser:
     doc = sub.add_parser("doctor", help="is Wingman ready? permissions, models per role, memory, home, config")
     doc.add_argument("--config", type=Path)
     doc.add_argument("--json", action="store_true", help="print the checks as JSON")
+    doc.add_argument("--get-reactive-model", metavar="NAME", help="download a local reactive model's model (holo, lfm, or an "
+                                                              "mlx-community repo) into the Hugging Face cache")
     doc.add_argument("--models", action="store_true", help="also list every model profile and whether it is "
                                                          "reachable (reads each provider's model list, no tokens)")
     bench = sub.add_parser("bench", help="run benchmark tasks through the live engine and record the scores")
@@ -77,6 +82,10 @@ def _settings(args, notes: list[str] | None = None) -> Settings:
         s.live_max_steps = args.max_steps
     if getattr(args, "no_learn", False) or getattr(args, "dry_run", False):
         s.learn = False  # a dry run never changes the screen, so its "lessons" would be wrong
+    if getattr(args, "brain", None):
+        s.brain = args.brain
+    if getattr(args, "reactive_model", None):
+        s.reactive_model = args.reactive_model
     if getattr(args, "model", None):
         s.profile(args.model)
         s.default_model = s.live_model = args.model
@@ -156,6 +165,15 @@ def cmd_doctor(args, probes=None) -> int:
     from wingman.config import DEFAULT_CONFIG_PATH
     from wingman.doctor import as_json, report, run_checks
 
+    if getattr(args, "get_reactive_model", None):
+        from wingman.live.reactive import download
+
+        try:
+            download(args.get_reactive_model)
+        except Exception as e:  # noqa: BLE001 - said plainly
+            print(f"wingman: could not download {args.get_reactive_model}: {e}", file=sys.stderr)
+            return 1
+        return 0
     path = args.config or DEFAULT_CONFIG_PATH
     notes: list[str] = []
     s = _user_settings(args, notes)

@@ -30,6 +30,27 @@ def get(url: str, **kwargs) -> httpx.Response:
         return http.get(url, **kwargs)
 
 
+def tls_inspected(host: str, port: int = 443, timeout: float = 5.0) -> bool:
+    """Whether HTTPS to `host` is inspected here: its certificate chain verifies against the Mac's trust store but not
+    against certifi's public roots (a proxy re-signing with a root that IT installed). False when the public roots
+    verify it. Raises OSError when the host cannot be reached, ssl.SSLError when neither store trusts it."""
+    import socket
+
+    import certifi
+
+    def handshake(ctx: ssl.SSLContext) -> None:
+        with socket.create_connection((host, port), timeout=timeout) as sock:
+            with ctx.wrap_socket(sock, server_hostname=host):
+                pass
+
+    try:
+        handshake(ssl.create_default_context(cafile=certifi.where()))
+        return False
+    except ssl.SSLCertVerificationError:
+        handshake(system_trust())  # raises if the Mac does not trust it either
+        return True
+
+
 def tls_problem(error: BaseException, host: str) -> str:
     """A certificate failure in plain words with what to do about it, else ""."""
     e: BaseException | None = error
