@@ -203,13 +203,34 @@ Results in `eval/results/<date>-uat/`; each failure becomes a bug below with its
 - [ ] Model table: each scenario per Planner and Reactive Model candidate (local and hosted); passes of 3, time, cost
 - [ ] Per role, the cheapest model that passes: local first; a paid model only where local fails the scenario or
       loses a lot; cost per hour stated beside the gain
-- [~] Round 1 (running, the desktop is in use): local models only (no hosted frames before stage 2), one model pair, scenarios
-      1, 2, 3, 4, 5, 8, 10, 11, three runs each, and one pass through the live panel. No Planner comparison:
-      only one local candidate is left
+- [!] Round 1 stopped at scenario 3 (2026-12-18, `eval/results/2026-12-18-uat-1/`): a request naming TextEdit
+      went for an open document of Khang's. The tester's gate blocked all four actions and nothing in it changed,
+      but its first 330 or so characters are in that run's `run.jsonl` under `~/.wingman/runs/` (local model only;
+      left for Khang to delete). Scenario 1 passed 3 of 3; scenario 2 0 of 3 typed, 1 of 1 through the panel;
+      4, 5, 8, 10, 11 not run
+- [ ] Round 1 again after the fixes below, with none of Khang's documents or browser windows open
 - [ ] Round 2 after S2 stages 2 and 3 and the panel: hosted candidates join; paid against local compared
 - [ ] Round 3 after S3
 
 ## Open bugs
+
+From UAT round 1 (most damaging first):
+- [~] U1 A request naming an app takes over that app's existing window, including his documents
+      (`engine_task._resolve_target`); with the working-window work
+- [~] U2 `wingman run` and `bench` ignore Cursor use "Never" (only the panel applies it)
+- [~] U3 `open_url` lands in whichever browser instance macOS picks when two are running, then acts in the first
+      one found; also B8 (no scheme)
+- [~] U4 A headless run cannot see an app launched during the task
+- [~] U5 Half the local Planner's passes (49 of 99) were only the check line with no action; the prefill is the
+      suspect. It was measured on whether the line appears, not on whether an action follows
+- [~] U6 It re-proposes actions that were just refused; gets stuck on an app's leftover state (Calculator in
+      another mode)
+- [~] U7 A false "the app's window is covered" warning
+- [ ] U8 "Done" messages are raw element dumps (`StaticText label="Input" value="1,813"`)
+- [ ] U9 Panel: "Next" rows cut off with "…"; "Said:" and "Answered:" repeat one line; the last task's context
+      shows in the next task's first check line
+- [ ] U10 `wingman run` cannot take "try again" after a stop (the process exits)
+- [ ] The tester created `~/.wingman/prefs.json` (cursor "never", advisor off); Khang to keep or remove
 
 - [ ] B1 Two monitors: displays left of or above the main one unverified
 - [ ] B2 The advisor's whole-screen view sends the main display (default to the target window)
