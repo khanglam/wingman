@@ -118,12 +118,12 @@ def landing(point: tuple[float, float], window: int | None = None, pid: int | No
     tell)."""
     import Quartz
 
+    me = os.getpid()
+    if PASSIVE:  # the slower read of every window first: the windows at the point are read last, as close to the
+        every = Quartz.CGWindowListCopyWindowInfo(Quartz.kCGWindowListOptionAll, Quartz.kCGNullWindowID)  # press
+        if every is not None:
+            prune(int(i.get("kCGWindowNumber") or 0) for i in every if i.get("kCGWindowOwnerPID") == me)
     infos = Quartz.CGWindowListCopyWindowInfo(Quartz.kCGWindowListOptionOnScreenOnly, Quartz.kCGNullWindowID)
     if infos is None:
         raise RuntimeError("the window list could not be read")
-    me = os.getpid()
-    if PASSIVE:
-        every = Quartz.CGWindowListCopyWindowInfo(Quartz.kCGWindowListOptionAll, Quartz.kCGNullWindowID)
-        if every is not None:
-            prune(int(i.get("kCGWindowNumber") or 0) for i in every if i.get("kCGWindowOwnerPID") == me)
     return landing_in(infos, point, me, PASSIVE, window, pid)

@@ -451,7 +451,12 @@ class FramesLoop:
         off meanwhile (what you did then was not seen, so it counts as your input): it is given back at once."""
         if st.cursor_at is None:
             return False
-        if getattr(self.control, "lost_at", 0.0) > st.cursor_at or not getattr(self.control, "tap_ok", False):
+        if not getattr(self.control, "tap_ok", False):
+            self._give_back(st, "the input watcher is off now (macOS switched it off and it did not come back), so "
+                                "I cannot see whether you use the mouse or keyboard",
+                            then="Restart Wingman to let me use it again.")
+            return True
+        if getattr(self.control, "lost_at", 0.0) > st.cursor_at:
             self._give_back(st, "macOS switched the input watcher off for a moment, so I could not see whether you "
                                 "used the mouse or keyboard")
             return True
@@ -633,7 +638,9 @@ class FramesLoop:
             the only one, so the old wait-for-a-quiet-moment-then-click-anyway can never decide. The window is
             compared with the decided frame until the pointer moves; after that, what the pointer's hover changed
             would be taken for a change."""
-            if getattr(self.control, "lost_at", 0.0) > checked or not getattr(self.control, "tap_ok", False):
+            if not getattr(self.control, "tap_ok", False):
+                return f"{WATCHER_OFF}; I did not click"
+            if getattr(self.control, "lost_at", 0.0) > checked:
                 return "macOS switched the input watcher off for a moment, so I did not click"
             if getattr(self.control, "last_user_input", 0.0) > checked:
                 return "you used the mouse or keyboard, so I did not click"
@@ -659,11 +666,11 @@ class FramesLoop:
         st.cursor_at = checked  # Wingman's own events are tagged: any input of yours after the check is you
         return outcome
 
-    def _give_back(self, st, why: str) -> None:
+    def _give_back(self, st, why: str, then: str = "Say resume to let me use it again.") -> None:
         self.cursor_revoked = True
         st.cursor_gone = True
         st.cursor_at = None
-        self.log(f"🖱 Gave your cursor back ({why}). Say resume to let me use it again.")
+        self.log(f"🖱 Gave your cursor back ({why}). {then}")
         self.record({"event": "cursor", "stage": "give_back", "why": why})
 
     # --- reporting

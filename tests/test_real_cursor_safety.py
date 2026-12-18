@@ -1572,3 +1572,36 @@ def test_typing_at_a_point_clicks_there_only_where_the_click_lands():
     fb.landed = ("another window is on top at that point (Slack), so I did not click", "")
     out = d.run("type", fb.inspect(7, None, (5, 5)), text="hi")  # only a point: a real click focuses it first
     assert out.refused == "covered" and "Slack" in out.detail and _posted(fb) == []
+
+
+# --- fix-soon items
+
+
+def test_the_windows_at_the_click_point_are_read_last(monkeypatch):
+    import os
+    import sys
+    import types
+
+    reads = []
+    target = win(10, 42, 0, 0, 800, 600)
+
+    def window_list(option, rel):
+        reads.append(option)
+        return [target, win(4, os.getpid())]
+
+    fake = types.SimpleNamespace(kCGWindowListOptionOnScreenOnly=1, kCGWindowListOptionAll=0, kCGNullWindowID=0,
+                                 CGWindowListCopyWindowInfo=window_list)
+    monkeypatch.setitem(sys.modules, "Quartz", fake)
+    monkeypatch.setattr(own_windows, "PASSIVE", {4})
+    assert REAL_LANDING((10, 10), 10, 42) == ("", "")
+    assert reads == [0, 1]  # every window (to prune the passive ones) first, the windows on screen last
+
+
+def test_a_watcher_that_stays_off_after_a_cursor_click_says_so_and_to_restart():
+    e, st, frame, fb, logs, records = cursor_engine()
+    read = Read("Google Chrome", [], pid=42)
+    assert e._cursor_click(st, Action("click_at", x=50, y=50), read, frame).startswith("ok")
+    e.control.tap_ok = False  # macOS switched it off and it did not come back
+    assert e._stop_reason(st, lambda: "") == "cursor"
+    line = next(x for x in logs if "Gave your cursor back" in x)
+    assert "did not come back" in line and "Restart Wingman" in line and "for a moment" not in line
