@@ -84,6 +84,15 @@ Stage 3, before any real-cursor run (handoff section 7), in progress on `wip/s2-
 - [ ] Key-target check matches more than the window title
 - [ ] The engine forces the configured key
 - [ ] His pointer events are not lost around a Wingman click; trackpad gestures seen
+- [x] Seven gaps fixed on `wip/s2-cursor` and independently reviewed (2026-12-18): not mergeable yet
+- [~] Review fixes: the real cursor keeps clicking when the input watcher is off (Esc Esc is dead then too); the
+      frame-change check starves any page with a clock or ticker (0 of 100 decisions acted on); six fixes had no
+      test guarding them; a new tab in the watched window gets the key; skill clicks skip both new guards; the
+      pointer moves before the final check. One rule going in for every path: the topmost window at the click
+      point must be the task's window (also covers banners and other apps)
+- [ ] Watched checks on a real Mac before the first real-cursor run (`docs/real-cursor-checklist.md`): panel under
+      the click point refused; pinch and a small real move give the cursor back; twenty hands-off clicks give
+      nothing back; Esc Esc with Chrome in front stops the run. Needs Khang at the machine
 - [ ] Independent review of stages 2 and 3; merge to local main
 - [ ] Measure first-action and speech latency against the base commit
 
