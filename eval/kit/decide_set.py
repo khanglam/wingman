@@ -1,11 +1,15 @@
 """(d) The decision prompt regression set: 106 utterances, tests/data/decide_cases.json.
 
-Two ways to run it:
+Three ways to run it, all scored as the committed `realmodel` test scores it:
   --realmodel           run the committed test as it is (tests/test_decide.py::test_the_measured_set_on_qwen4,
                         marker `realmodel`: the product's Ollama client, the `qwen4` profile, local only) and record
                         its printed line
+  --profile NAME        the 106 cases through the product's own client for a configured local profile (for example
+                        qwen3-vl-fast; JSON mode as the product sends it), as 2026-12-18-m5-planner/scripts/
+                        decide_run.py "local" ran it
   --provider P --model M  the same 106 cases through wingman.decide.decide (table, gate, one call) with any
-                        provider's model behind it, scored the same way. Hosted runs are spend-capped.
+                        provider's model behind it. Hosted runs go through the owner's spend ledger and --max-spend.
+Text only: no image is sent; frame gating and engine-drawn marks do not apply.
 
 The bar (research, 2026-12-17, qwen4): kinds 106/106, triage set 15/15 (kind, timed, wait), long tasks >= 23/24
 (ongoing), corrections 16/16 (teach or not), the owner's three sentences 3/3.
@@ -74,8 +78,8 @@ def cmd_decide(a):
         print(res.data["summary"])
         res.save()
         return
-    if not (a.provider and a.model):
-        raise SystemExit("pass --realmodel, or --provider and --model")
+    if not (a.profile or (a.provider and a.model)):
+        raise SystemExit("pass --realmodel, --profile NAME, or --provider and --model")
     from wingman import decide
 
     from .providers import Chat, CompleteClient, Refused, parse_price
@@ -84,16 +88,31 @@ def cmd_decide(a):
     ledger = Ledger(a.max_spend, max_calls=a.max_calls)
     res = Result("decide", {"cases": str(CASES_PATH.relative_to(REPO)), "n": len(cases),
                             "system_prompt_chars": len(decide.SYSTEM), "max_tokens": a.max_tokens}, a.out, a.tag)
-    res.data["spend"]["cap_usd"] = a.max_spend
-    try:
-        chat = Chat(a.provider, a.model, ledger=ledger, price=parse_price(a.price), allow_inspected=a.allow_inspected,
-                    network=res.data["network"], rpm=a.rpm)
-    except Refused as e:
-        res.note(f"refused: {e}")
-        res.save(ledger)
-        raise SystemExit(str(e)) from None
-    res.model(a.provider, a.model, temperature=0)
-    client = CompleteClient(chat, a.max_tokens)
+    chat = None
+    if a.profile:
+        from dataclasses import replace
+
+        from wingman.config import load_settings
+        from wingman.models import make_client
+
+        profile = load_settings().profile(a.profile)
+        if not profile.local:
+            raise SystemExit(f"--profile runs local profiles only; {a.profile} is hosted: use --provider and --model "
+                             "so this run's --max-spend applies")
+        client = make_client(replace(profile, max_tokens=a.max_tokens))
+        res.model(profile.provider, profile.model, profile=a.profile, client="the product's own (wingman.models)")
+    else:
+        try:
+            chat = Chat(a.provider, a.model, ledger=ledger, price=parse_price(a.price),
+                        allow_inspected=a.allow_inspected, network=res.data["network"], rpm=a.rpm)
+        except Refused as e:
+            res.note(f"refused: {e}")
+            res.save(ledger)
+            raise SystemExit(str(e)) from None
+        opts = {**({"reasoning_effort": a.reasoning_effort} if a.reasoning_effort else {}),
+                **({"extra": json.loads(a.extra)} if a.extra else {})}
+        res.model(a.provider, a.model, temperature=0, **opts)
+        client = CompleteClient(chat, a.max_tokens, opts=opts)
     got = {}
     try:
         client.complete(decide.SYSTEM, decide.user_text("open Safari"))  # warm the prefix, as the test does
@@ -110,7 +129,8 @@ def cmd_decide(a):
         s["passes_bar"] = passes(s) if len(cases) == 106 else None
         res.data["summary"] = s
         print({k: v for k, v in s.items() if not k.endswith("misses")})
-    chat.close()
+    if chat is not None:
+        chat.close()
     res.save(ledger)
 
 
@@ -121,7 +141,10 @@ def add_parser(sub):
     p.add_argument("--realmodel", action="store_true", help="run the committed realmodel test (local qwen4)")
     p.add_argument("--provider", choices=sorted(PROVIDERS))
     p.add_argument("--model")
+    p.add_argument("--profile", help="a configured local profile, through the product's own client")
     p.add_argument("--max-tokens", type=int, default=1000)
+    p.add_argument("--reasoning-effort", help="OpenAI reasoning_effort (none for gpt-5.4-mini, as measured)")
+    p.add_argument("--extra", help="JSON merged into an OpenAI-compatible body (OpenRouter: reasoning off)")
     p.add_argument("--max-spend", type=float, default=0.25)
     p.add_argument("--allow-inspected", action="append", default=[], metavar="HOST")
     p.add_argument("--price")

@@ -784,6 +784,27 @@ def cmd_report(a):
     print(report_md(rows))
 
 
+GROUND_SCRIPT = "eval/results/2026-12-17-m5/scripts/run_dground.py"
+
+
+def cmd_ground(a):
+    """Local grounding models (Holo, Offstage) with their own prompt formats: the evidence's dground.py, run unchanged
+    through run_dground.py, its raw files and report written to OUT_DIR (`ground OUT_DIR --report` makes
+    results.md / results.json from them). Local only, no network, no cost."""
+    import subprocess
+
+    from .common import REPO
+
+    if not a.report and not (a.model and a.jobs):
+        raise SystemExit("pass MODEL and at least one TASK:METHOD:SIZE job, or --report")
+    args = ["--report"] if a.report else [a.model, *a.jobs, "--n", str(a.n)]
+    env = dict(os.environ, HF_HUB_OFFLINE=os.environ.get("HF_HUB_OFFLINE", "1"))
+    code = subprocess.run([sys.executable, GROUND_SCRIPT, os.path.abspath(a.out_dir), *args], cwd=REPO,
+                          env=env).returncode
+    if code:
+        raise SystemExit(code)
+
+
 def cmd_frames(a):
     out = a.dir
     os.makedirs(out, exist_ok=True)
@@ -837,6 +858,13 @@ def add_parser(sub):
     q.add_argument("--out")
     q.add_argument("--tag")
     q.set_defaults(fn=cmd_run)
+    q = s.add_parser("ground", help="local grounding models (holo4b, holo08b, offstage): raw, marks, hybgt")
+    q.add_argument("out_dir")
+    q.add_argument("model", nargs="?", choices=["holo4b", "holo08b", "offstage"])
+    q.add_argument("jobs", nargs="*", help="task:method:size, e.g. aim:raw:768 chimp:marks:768 seq:hybgt:512")
+    q.add_argument("--n", type=int, default=40)
+    q.add_argument("--report", action="store_true", help="results.md / results.json from OUT_DIR/raw")
+    q.set_defaults(fn=cmd_ground)
     q = s.add_parser("report", help="tables from result files or evidence raw/*.jsonl")
     q.add_argument("files", nargs="+")
     q.set_defaults(fn=cmd_report)

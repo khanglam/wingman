@@ -190,8 +190,10 @@ def _b64(b: bytes) -> str:
 
 # ----------------------------------------------------------------------------------------------- request bodies
 def body_openai(p: Provider, model: str, parts: list[dict], max_tokens: int | None, opts: dict,
-                system: str = "") -> dict:
-    """Chat Completions, streamed with usage: the exact body today's OpenAI runs sent (benchlib.body)."""
+                system: str = "", stable: str = "") -> dict:
+    """Chat Completions, streamed with usage: the exact body today's OpenAI runs sent (benchlib.body). `stable`: a
+    user message before the parts' message (the Planner step's system / stable / volatile layout). opts["extra"]:
+    fields merged into the body as given (e.g. OpenRouter's reasoning switch)."""
     content = []
     for x in parts:
         if "text" in x:
@@ -202,7 +204,8 @@ def body_openai(p: Provider, model: str, parts: list[dict], max_tokens: int | No
                 img["detail"] = x.get("detail") or opts["detail"]
             content.append({"type": "image_url", "image_url": img})
     b = {"model": model, "stream": True, "stream_options": {"include_usage": True},
-         "messages": ([{"role": "system", "content": system}] if system else []) + [{"role": "user", "content": content}]}
+         "messages": ([{"role": "system", "content": system}] if system else [])
+         + ([{"role": "user", "content": stable}] if stable else []) + [{"role": "user", "content": content}]}
     if max_tokens is not None:
         b["max_completion_tokens" if p.id == "openai" else "max_tokens"] = max_tokens
     if opts.get("reasoning_effort"):
@@ -210,12 +213,13 @@ def body_openai(p: Provider, model: str, parts: list[dict], max_tokens: int | No
     if opts.get("temperature") is not None:
         b["temperature"] = opts["temperature"]
     if p.id == "openrouter":
-        b["usage"] = {"include": True}  # OpenRouter meters the call itself (usage.cost, USD)
+        b["usage"] = {"include": True}  # OpenRouter reports its own cost too (usage.cost, kept as provider_cost)
+    b.update(opts.get("extra") or {})
     return b
 
 
-def body_anthropic(model, parts, max_tokens, opts, system: str = "") -> dict:
-    content = []
+def body_anthropic(model, parts, max_tokens, opts, system: str = "", stable: str = "") -> dict:
+    content = [{"type": "text", "text": stable}] if stable else []
     for x in parts:
         if "text" in x:
             content.append({"type": "text", "text": x["text"]})
@@ -231,9 +235,10 @@ def body_anthropic(model, parts, max_tokens, opts, system: str = "") -> dict:
     return b
 
 
-def body_google(parts, max_tokens, opts, system: str = "") -> dict:
-    ps = [{"text": x["text"]} if "text" in x else {"inline_data": {"mime_type": x["mime"], "data": _b64(x["image"])}}
-          for x in parts]
+def body_google(parts, max_tokens, opts, system: str = "", stable: str = "") -> dict:
+    ps = ([{"text": stable}] if stable else []) + [
+        {"text": x["text"]} if "text" in x else {"inline_data": {"mime_type": x["mime"], "data": _b64(x["image"])}}
+        for x in parts]
     cfg = {"maxOutputTokens": max_tokens or 16}
     if opts.get("temperature") is not None:
         cfg["temperature"] = opts["temperature"]
@@ -245,8 +250,9 @@ def body_google(parts, max_tokens, opts, system: str = "") -> dict:
     return b
 
 
-def body_ollama(model, parts, max_tokens, opts, system: str = "") -> dict:
-    """Ollama's /api/chat: one user message; its text parts joined, its images attached in order."""
+def body_ollama(model, parts, max_tokens, opts, system: str = "", stable: str = "", prefill: str = "") -> dict:
+    """Ollama's /api/chat: one user message; its text parts joined, its images attached in order. `stable`: a user
+    message before it; `prefill`: a trailing assistant message Ollama continues; opts["format"]: Ollama's format."""
     text = "\n".join(x["text"] for x in parts if "text" in x)
     imgs = [_b64(x["image"]) for x in parts if "image" in x]
     msg = {"role": "user", "content": text}
@@ -257,8 +263,11 @@ def body_ollama(model, parts, max_tokens, opts, system: str = "") -> dict:
         o["num_predict"] = max_tokens
     if opts.get("num_ctx"):
         o["num_ctx"] = opts["num_ctx"]
-    msgs = ([{"role": "system", "content": system}] if system else []) + [msg]
+    msgs = (([{"role": "system", "content": system}] if system else []) + ([{"role": "user", "content": stable}]
+            if stable else []) + [msg] + ([{"role": "assistant", "content": prefill}] if prefill else []))
     b = {"model": model, "messages": msgs, "stream": True, "think": False, "keep_alive": "15m", "options": o}
+    if opts.get("format") is not None:
+        b["format"] = opts["format"]
     if opts.get("logprobs"):
         b.update(logprobs=True, top_logprobs=10)
     return b
@@ -305,39 +314,46 @@ class Chat:
         self.http = http
 
     # -- request shape per provider
-    def _request(self, parts, max_tokens, opts, system=""):
+    def _request(self, parts, max_tokens, opts, system="", stable="", prefill=""):
         p, k = self.p, self.key
         if p.kind == "openai":
             return (f"{p.base}/chat/completions", {"Authorization": f"Bearer {k}", **p.headers},
-                    body_openai(p, self.model, parts, max_tokens, opts, system))
+                    body_openai(p, self.model, parts, max_tokens, opts, system, stable))
         if p.kind == "anthropic":
             return (f"{p.base}/messages", {"x-api-key": k, "anthropic-version": "2023-06-01"},
-                    body_anthropic(self.model, parts, max_tokens, opts, system))
+                    body_anthropic(self.model, parts, max_tokens, opts, system, stable))
         if p.kind == "google":
             return (f"{p.base}/models/{self.model}:streamGenerateContent?alt=sse", {"x-goog-api-key": k},
-                    body_google(parts, max_tokens, opts, system))
+                    body_google(parts, max_tokens, opts, system, stable))
         if p.kind == "ollama":
             base = p.base or _ollama_base()
             return (f"{base}/api/chat", {"Authorization": f"Bearer {k}"} if k else {},
-                    body_ollama(self.model, parts, max_tokens, opts, system))
+                    body_ollama(self.model, parts, max_tokens, opts, system, stable, prefill))
         raise ValueError(p.kind)
 
     def call(self, parts: list[dict], max_tokens: int | None = 16, opts: dict | None = None, watch: str = "",
-             system: str = "") -> dict:
+             system: str = "", stable: str = "", prefill: str = "") -> dict:
+        """`stable`: text sent before the parts as its own user message (or first part); `prefill`: the reply is
+        started with this text (Ollama continues a trailing assistant message; other providers refuse it). The
+        returned text does not include the prefill."""
         opts = opts or {}
+        if prefill and self.p.kind != "ollama":
+            raise ValueError(f"prefill is an Ollama feature; {self.p.id} does not continue an assistant turn")
         if self.p.kind == "mlx":
-            return self._call_mlx(([{"text": system}] if system else []) + parts, max_tokens, watch)
+            return self._call_mlx(([{"text": system}] if system else []) + ([{"text": stable}] if stable else [])
+                                  + parts, max_tokens, watch)
         ticket = None
         if not self.p.local:
-            privacy.check_hosted(parts, system)
-            ticket = self.ledger.allow(self._spend_profile(max_tokens), self._request_tokens(parts, system))
+            privacy.check_hosted(parts + ([{"text": stable}] if stable else []), system)
+            ticket = self.ledger.allow(self._spend_profile(max_tokens),
+                                       self._request_tokens(parts + ([{"text": stable}] if stable else []), system))
         if self.min_interval:
             with self._pace:  # requests per minute: space the sends out (timings start after the wait)
                 wait = self._next_send - time.monotonic()
                 if wait > 0:
                     time.sleep(wait)
                 self._next_send = time.monotonic() + self.min_interval
-        url, headers, body = self._request(parts, max_tokens, opts, system)
+        url, headers, body = self._request(parts, max_tokens, opts, system, stable, prefill)
         r: dict = {"provider": self.p.id, "model": self.model}
         text = ""
         t0 = time.perf_counter()
@@ -372,6 +388,7 @@ class Chat:
                         if ev.get("done"):
                             r["t_done"] = ms()
                             r["tin"], r["tout"] = ev.get("prompt_eval_count", 0), ev.get("eval_count", 0)
+                            r["finish"] = ev.get("done_reason")
                             r["server_ms"] = {k: ev.get(k, 0) / 1e6 for k in
                                               ("prompt_eval_duration", "eval_duration", "total_duration",
                                                "load_duration")}
@@ -402,6 +419,7 @@ class Chat:
                 u = ev["usage"]
                 r["tin"], r["tout"] = u.get("prompt_tokens", 0), u.get("completion_tokens", 0)
                 r["reasoning_tokens"] = (u.get("completion_tokens_details") or {}).get("reasoning_tokens", 0)
+                r["cached"] = (u.get("prompt_tokens_details") or {}).get("cached_tokens", 0)
                 if "cost" in u:
                     r["provider_cost"] = float(u["cost"])
             for ch in ev.get("choices", []):
@@ -456,8 +474,8 @@ class Chat:
 
         if answered and "tin" not in r:
             r["cost_estimated"] = True  # no usage returned: the ledger charged its conservative estimate
-        r["cost"] = self.ledger.charge(ticket, Usage(input_tokens=r.get("tin"), output_tokens=r.get("tout")),
-                                       answered=answered)
+        r["cost"] = self.ledger.charge(ticket, Usage(input_tokens=r.get("tin"), output_tokens=r.get("tout"),
+                                                     cache_read_tokens=r.get("cached") or None), answered=answered)
 
     # -- local mlx-vlm (pointing with local grounding models, the decision set)
     def _call_mlx(self, parts, max_tokens, watch):
@@ -497,12 +515,13 @@ class Chat:
 class CompleteClient:
     """`complete(system, text)` over a Chat, for wingman.decide.decide (the decision regression set)."""
 
-    def __init__(self, chat: Chat, max_tokens: int = 1000, origin: str = "synthetic"):
+    def __init__(self, chat: Chat, max_tokens: int = 1000, origin: str = "synthetic", opts: dict | None = None):
         self.chat, self.max_tokens, self.calls, self.origin = chat, max_tokens, [], origin
+        self.opts = {"temperature": 0, **(opts or {})}
 
     def complete(self, system: str, text: str, image_jpeg: bytes | None = None, **_):
         parts = [{"text": text}] + ([image_part(image_jpeg, "image/jpeg", origin=self.origin)] if image_jpeg else [])
-        r = self.chat.call(parts, self.max_tokens, {"temperature": 0}, system=system)
+        r = self.chat.call(parts, self.max_tokens, self.opts, system=system)
         self.calls.append({k: r.get(k) for k in ("t_done", "tin", "tout", "cost", "error")})
         if r.get("error"):
             raise RuntimeError(r["error"])
