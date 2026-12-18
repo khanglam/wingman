@@ -25,14 +25,25 @@ Stage 1, the engine replaces the old loop:
 - [~] Finish the engine from the draft; rewrite the lost part (task state, element reader, helpers, `attach_engine`)
 - [~] Switch app, headless, tests, fakes and scripts to it; rename the inputs queue
 - [~] Delete `session.py`; suite green
-- [ ] Independent review of stage 1; merge to local main
+- [x] Independent review of stage 1 (2026-12-17): the text loop matches the old one, no safety check loosened
+- [~] Review fixes before merge: a refused human check leaves a task record the next request inherits; the reaction
+      bench uses the wrong model attribute; Back can be pressed with no decision after a task ends; event ids not
+      thread-safe and unpaired action events; a masking race; tests reaching the real system; the draft file
+- [ ] Merge to local main
 - [ ] Re-check the old-loop bugs against the engine: B1, B4, B5, B9, and the three in handoff section 6 (passes that
       think and do nothing, a missing screenshot costing a pass, losing the target window after he takes over)
 
 Stage 2, the S1 review items:
 - [ ] Cloud frames: none sent while he is typing or a secure field is active; fields read from the captured window;
       say when nothing can be masked
-- [ ] Guard on his pages armed for every task
+- [ ] Guard on his pages armed for every task (review: for the Reactive Model it is armed but never fires, because
+      its element read drops the page; Planner tasks are only protected during setup)
+- [ ] A cloud Reactive Model keeps getting frames when the page title changes or is empty (review: it goes idle)
+- [ ] Planner screenshots sent to a hosted model are password-masked (today nothing is masked)
+- [ ] Calls that return no usage are charged an estimate, never $0 (review: the estimate path is dead)
+- [ ] With gating off, decide and test the rule after an action (the S1 "wait for a changed frame or 0.5 s" is gone)
+- [ ] Tests for the untested paths: secure-input and typing refusals, auth and errors-in-a-row pauses, 3-read
+      masking, typed task and model events, call events from Metered
 - [ ] Models closed after a task
 - [ ] Back off and stop a failing model
 - [ ] Cost per task; tighter cap accounting
