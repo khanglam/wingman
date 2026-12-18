@@ -2066,3 +2066,27 @@ model copied under another name (`ollama cp glm-4.6:cloud myglm`) is labelled cl
 local. Files that still have the old fields load (the fields are ignored), and each is copied to `.backup-<date>/`
 (`~/.wingman/.backup-<date>/lessons.json`, `skills/.backup-<date>/`) before the first rewrite drops them
 (`tests/test_old_data.py`).
+
+## 2026-12-17 (night, later still): Phase 1, deletions
+
+Removed what nothing on the product list needs, with its tests, commands, settings and README text: practice and
+`w.score`; watchers and the "watch" triage kind (a request that starts "tell me when ..." now gets one plain line
+that it is not supported yet, with no model call); the pill UI, `live --terminal` and `wingman chat`; the scout
+(trying a routine's first actions) and its OBSERVED BY TRYING block; the whack, catch and random tic-tac-toe bench
+tasks and the coder probes; the audio-hearing brain (`mlx-omni`, Qwen3-Omni) with its early passes, `{"heard"}` line
+and short-utterance Whisper split; the `qwen3-vl-fast` profile; dead settings (kept loadable through
+`config.RETIRED`); unused code. The CLI is `live`, `run`, `doctor` (`--models`), `bench` and `memory` (one view, plus
+`forget` and `remove`); a long task is offered when `live` starts and never resumes by itself. `sims.py` is now a test
+fixture (`tests/sims.py`). Source: 29,761 -> 25,966 lines (`find src -name '*.py' | xargs cat | wc -l`, from Phase
+0b). Tests: 1,302 in 77 s -> 1,193 in 68 s.
+
+**Speech before deleting the audio path** (real Whisper large-v3-turbo through `live/ears.py`, real Qwen4, the real
+`LiveSession`, a fake app, speech synthesised with `say`): transcribing 1.0-3.8 s of speech takes 0.23-0.24 s warm
+(0.30 s once, with the model in contention), under the 0.5 s bar, so the path that skipped transcription was not
+worth keeping. Speech end -> first action, second runs, before (Phase 0b) / after: "In Calculator, work out 51 times
+17" 1.85 / 1.85 s; "Search Wikipedia for Voyager 1" 1.83 / 1.85 s; "click Sign in" (instant) 0.24 / 0.25 s. No shipped
+profile used the audio path, so for every shipped brain the speech path is the same code before and after.
+
+**Request -> first action** (`e2e_first_action.py`, second runs, Phase 0b / after): Calculator 1.60 / 1.61 s, form
+1.39 / 1.40 s, Wikipedia 1.56 / 1.55 s, instant requests 0 / 0 s. The step prompt is byte-for-byte the same as before
+for every brain (checked against the old `live_system_prompt` and `LiveContext.render`).
