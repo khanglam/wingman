@@ -187,8 +187,9 @@ def names(requests: list[str]) -> list[str]:
 
 
 FILE_NAME = re.compile(r"(?<![\w/])([\w][\w .-]{0,60}\.[A-Za-z0-9]{1,6})(?![\w])")
-REFERS = re.compile(r"\b(?:this|these|here)\b|\b(?:the|my)\s+(?:current|front|frontmost|open)\s+"
-                    r"(?:window|document|doc|page|tab|file|note)\b", re.IGNORECASE)
+PAGE_NOUNS = r"(?:window|document|doc|page|tab|file|note|notes|text|draft|sheet|spreadsheet|email|message|one)"
+REFERS = re.compile(rf"\b(?:this|the\s+current|the\s+front|the\s+frontmost|the\s+open|my\s+current)\s+(?:\w+\s+)?"
+                    rf"{PAGE_NOUNS}\b", re.IGNORECASE)
 
 
 def refers_to(title: str, requests: list[str]) -> bool:
@@ -238,9 +239,9 @@ class WorkingWindowParts:
                 windows = self.desktop.windows(pid)
                 if number is None:
                     number = self.desktop.focused(pid)
+                ww.start_windows.setdefault(pid, {w.number for w in windows})
             except Exception:  # noqa: BLE001 - not known: the brain is told when it looks
                 windows, number = [], None
-            ww.start_windows.setdefault(pid, {w.number for w in windows})
             info = next((w for w in windows if w.number == number), None)
             if info is not None and info.title:
                 title = title or info.title
@@ -265,8 +266,7 @@ class WorkingWindowParts:
             kind = self.desktop.content(pid, ww.number)
         except Exception:  # noqa: BLE001 - cannot tell: taken as his
             kind = "document"
-        requests = list(self.requests) + list(self.typed) + ([self._goal] if self._goal else [])
-        if not kind or refers_to(ww.title, requests):
+        if not kind or refers_to(ww.title, self._task_requests()):
             return
         app = self._app_name() or "the app"
         try:
@@ -324,6 +324,44 @@ class WorkingWindowParts:
         self._resolved_number = mine
         self._announce_target("its own new window", opened=True)
 
+    def _task_requests(self) -> list[str]:
+        """What he asked in this task (the request, then corrections), not earlier tasks of the session."""
+        task = self.skills.task
+        said = [self._goal] if self._goal else []
+        said += [r for r in (task.requests if task is not None else []) if r not in said]
+        return said + list(self.typed)
+
+    def _windows_before(self, action: Action) -> set | None:
+        """The target app's window numbers before an action that opens a window (cmd+n), else None."""
+        if (self.desktop is None or self.working.pid is None or action.kind != "key"
+                or (action.keys or "").replace(" ", "").lower() != "cmd+n"):
+            return None
+        try:
+            return {w.number for w in self.desktop.windows(self.working.pid)}
+        except Exception:  # noqa: BLE001
+            return None
+
+    def _after_new_window(self, action: Action, outcome: str, before: set | None) -> None:
+        """It opened a window of its own (cmd+n, any app): once that window shows, it is where it works (announced).
+        Waits up to 2 s for it; one new window only, else it stays where it was."""
+        from wingman.runner import succeeded
+
+        if before is None or not succeeded(outcome) or not self.task_active:
+            return
+        for _ in range(20):
+            try:
+                new = [w.number for w in self.desktop.windows(self.working.pid) if w.number not in before
+                       and w.on_screen]
+            except Exception:  # noqa: BLE001
+                return
+            if len(new) == 1:
+                self._resolved_number = new[0]
+                self._announce_target("opened", opened=True)
+                return
+            if len(new) > 1:
+                return
+            self.sleep(0.1)
+
     def _note_start_tabs(self, read: Read) -> None:
         """The working window's tabs as they are at its first read: his (the selected one is the page it works on)."""
         ww = self.working
@@ -334,10 +372,15 @@ class WorkingWindowParts:
         ww.his_tabs = Counter(_tab_title(e) for e in tabs_of(read) if e.value != "1")
 
     def _working_gone(self) -> str:
-        """Why the working window cannot be worked in now ("" when it can): closed or minimised."""
+        """Why the working window cannot be worked in now ("" when it can): closed or minimised. With no window
+        pinned (the app had none open, or it could not be told), the window in front is pinned now if there is one
+        (announced), else it is said."""
         ww = self.working
-        if self.desktop is None or ww.number is None or ww.pid is None or not self.task_active:
+        if self.desktop is None or ww.pid is None or not self.task_active or ww.withheld:
             return ""
+        if ww.number is None:
+            self._reestablish_target("its window is open now")
+            return "could not be found" if ww.number is None else ""
         try:
             info = next((w for w in self.desktop.windows(ww.pid) if w.number == ww.number), None)
         except Exception:  # noqa: BLE001 - cannot tell: the read says
@@ -386,18 +429,21 @@ class WorkingWindowParts:
         ww = self.working
         if self.skills.task is None or ww.pid is None or obs.pid != ww.pid:
             return ""
-        said = names(list(self.requests) + list(self.typed) + ([self._goal] if self._goal else []))
+        said = names(self._task_requests())
         if ww.number is not None and self.desktop is not None:
             landing = obs.window if obs.window is not None and obs.window != ww.number else None  # where it lands
             other = landing is not None
             if not other and action.element is None and action.x is not None and action.kind in POINTER_KINDS | {
                     "click_at"}:
+                from wingman.runner import resolve
+
+                # click_at is in screen points; another click's x, y are in its screenshot's pixels
+                point = (float(action.x), float(action.y)) if action.kind == "click_at" else resolve(action, obs)[1]
                 box = self._working_box()
-                other = box is not None and not _inside(box, float(action.x), float(action.y))
-            # a key goes to the app's focused window, whatever element it names; text typed into an element goes
-            # to that element (it is in the working window's read)
-            if not other and action.kind in KEY_KINDS and (action.kind != "type" or target is None
-                                                           or target.ref is None):
+                other = box is not None and point is not None and not _inside(box, *point)
+            # a key with no element goes to the app's focused window; one aimed at an element of the working
+            # window's read goes there (the input lanes make its window main first)
+            if not other and action.kind in KEY_KINDS and (target is None or target.ref is None):
                 try:
                     focused = self.desktop.focused(ww.pid)
                 except Exception:  # noqa: BLE001 - cannot tell where a key would go

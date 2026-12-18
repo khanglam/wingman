@@ -257,8 +257,11 @@ class SkillDriver:
             task.requests.append(text)
         self.fast = self._start_obs = None
         if self.skills is not None and text and not was_active:
-            obs = self.session.observer.observe(vision=False, pid=self.session.target_pid)
-            self.fast = self.skills.exact(text, obs.app)
+            try:
+                obs = self.session.observer.observe(vision=False, pid=self.session.target_pid)
+            except LookupError:  # its window is not open: the first look says so
+                obs = None
+            self.fast = self.skills.exact(text, obs.app) if obs is not None else None
             self._start_obs = obs if self.fast is not None else None
 
     # ------------------------------------------------------------------ what you say while it works

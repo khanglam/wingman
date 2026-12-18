@@ -293,7 +293,7 @@ class MacObserver:
         if number is not None:
             window = next((w for w in _ax(app, "AXWindows") or [] if ax_window_number(w, pid) == number), None)
             if window is None:
-                raise LookupError(f"window {number} is not open (closed, or it cannot be told apart from another)")
+                raise WindowGone(f"window {number} is not open (closed, or it cannot be told apart from another)")
         else:
             window = _ax(app, "AXFocusedWindow") or next(iter(_ax(app, "AXWindows") or []), None)
         if window is not None:
@@ -655,6 +655,10 @@ def pid_for_url(url: str, timeout: float = 3.0) -> int | None:
             return int(apps[0].processIdentifier())
         time.sleep(0.1)
     return None
+
+
+class WindowGone(LookupError):
+    """The window asked for by number is not open (closed, or it cannot be told apart from another)."""
 
 
 _GET_WINDOW: list = []  # HIServices' _AXUIElementGetWindow, once loaded ([None] when it is not there)

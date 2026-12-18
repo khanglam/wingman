@@ -176,7 +176,7 @@ class TaskSession:
             if pid is not None and pid not in (self.runner.host_pid, os.getpid()):
                 self.target_pid = pid
         if action.kind in ("open_app", "open_url") and (self.target_pid != before or action.kind == "open_url"):
-            self._announce_target("opened")
+            self._announce_target("opened", adopt_check=action.kind == "open_app")  # open_url: its own tab
 
     def _resolve_target(self, request: str) -> None:
         """Hold a task to the window its request names: a quoted window or page title is looked for among that
@@ -313,7 +313,7 @@ class TaskSession:
             self.record_event({"event": "refused", "action": action.describe(), "why": why})
         return why
 
-    def _announce_target(self, why: str = "start", opened: bool = False) -> None:
+    def _announce_target(self, why: str = "start", opened: bool = False, adopt_check: bool = True) -> None:
         """Say which app and window the task works in: the log, the status, the run log, the score and the event
         stream (events.Target)."""
         name, resolved = "", self._resolved_title
@@ -322,7 +322,7 @@ class TaskSession:
             titles = self.windows.titles(self.target_pid) if self.target_pid else []
             self.target_title = resolved or (titles[0] if titles else "")  # the window its request named, else front
         self._pin_working(why, opened)
-        self._his_window_check = (why in ("start", "opened") and not opened)  # _make_own_place, once announced
+        self._his_window_check = why in ("start", "opened") and not opened and adopt_check  # _make_own_place
         pinned = self._working_title_now()
         if pinned and pinned != _window_name(self.target_title):
             self.target_title = pinned

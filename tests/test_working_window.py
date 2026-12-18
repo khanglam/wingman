@@ -113,7 +113,9 @@ class Windows(FakeApp):
         number = self.focus if window is None else window
         w = self.wins.get(number)
         if w is None:
-            raise LookupError(f"window {number} is not open")
+            from wingman.perception import WindowGone
+
+            raise WindowGone(f"window {number} is not open")
         self.reads.append(number)
         page = list(w["els"])
         tabs = [Element(0, "AXRadioButton", t, "1" if t == w["selected"] else "0", w["box"][0] + 100 * i, 5, 90, 20)
@@ -566,3 +568,104 @@ def test_when_it_cannot_make_its_own_window_it_says_so_and_asks(tmp_path):
     assert sess.control.paused.is_set() and brain.calls == []
     assert any("is yours, so I did not work in it" in line for line in logs)
     assert app.reads == []
+
+
+# ---------------------------------------------------------------- review fixes
+
+
+def test_a_click_by_screenshot_pixels_is_judged_in_screen_points(tmp_path):
+    from wingman.actions import Action
+    from wingman.perception import Geometry
+
+    app = Windows()
+    app.window(1, "Mail", page=[("AXButton", "Archive", "")])
+    app.window(2, "Reaction", x=900, page=[("AXButton", "Start", "")])
+    app.focus = 2
+    sess, brain, logs = session(tmp_path, [], app)
+    run(sess, "press Start")
+    sess.skills._task()  # as while the task runs
+    obs = app.observe(False, app.pid, window=2)
+    obs.geometry = Geometry(400, 300, 800.0, 600.0, 900.0, 0.0)  # the working window's screenshot, half size
+    assert sess._guard_pages(Action("click", x=25, y=25), None, obs) == ""            # (950, 50): inside
+    assert "another of your windows" in sess._guard_pages(Action("click_at", x=50, y=50), None, obs)  # points
+
+
+def test_open_url_in_his_browser_window_opens_no_extra_tab(tmp_path):
+    from wingman.actions import Action
+
+    app = Windows()
+    app.window(1, "Inbox - Gmail", page=[("AXButton", "Compose", "")], tabs=["Inbox - Gmail"],
+               selected="Inbox - Gmail")
+    sess, brain, logs = session(tmp_path, [], app)
+    run(sess, "look up the weather")
+    sess.task_active = True
+    sess._retarget(Action("open_url", url="https://example.com"))
+    assert ("key", None, "cmd+t") not in app.log
+
+
+def test_a_bare_this_or_an_earlier_tasks_words_do_not_adopt_his_document(tmp_path):
+    sess, brain, logs, app = _textedit(tmp_path, [])
+    sess.requests.append("add a line to this document")  # said in an earlier task of the session
+    run(sess, "Open TextEdit and write a note about this weekend")
+    assert ("key", None, "cmd+n") in app.log and sess.working.number == 2
+
+
+def test_a_window_the_brain_opens_with_cmd_n_in_any_app_becomes_the_working_window(tmp_path):
+    app = Windows(name="TextEdit", pid=9, browser=False)
+    app.window(1, "Scratch", page=[("AXButton", "Format", "")], kind="")
+    passes = [[{"action": "key", "keys": "cmd+n"}], [{"action": "type", "element": 1, "text": "hi"}]]
+    sess, brain, logs = session(tmp_path, passes, app)
+    run(sess, "make a new note saying hi")
+    assert sess.working.number == 2 and app.wins[2]["els"][0].value == "hi"
+
+
+def test_a_key_aimed_at_an_element_of_the_working_window_is_allowed_while_another_is_focused(tmp_path):
+    from wingman.actions import Action
+
+    app = Windows()
+    app.window(1, "Reaction", page=[("AXTextField", "Name", "")])
+    app.window(2, "Mail", x=900, page=[("AXButton", "Archive", "")])
+    sess, brain, logs = session(tmp_path, [], app)
+    run(sess, "type a name on the reaction page")
+    sess.skills._task()  # as while the task runs
+    obs = app.observe(False, app.pid, window=1)
+    app.focus = 2
+    field = obs.elements[0]
+    assert sess._guard_pages(Action("key", keys="return", element=1), field, obs) == ""
+    assert "another of your windows" in sess._guard_pages(Action("key", keys="return"), None, obs)
+
+
+def test_a_cloud_reactive_frame_is_not_sent_from_a_read_cut_short(tmp_path):
+    from types import SimpleNamespace
+
+    from wingman.live.frames import Shot
+
+    sess, app, logs = _picture_session(tmp_path)
+    white = Image.new("RGB", (200, 100), (255, 255, 255))
+    els = SimpleNamespace(read_now=lambda: Observation("Mail", [], pid=9, cut_short=True),
+                          snapshot=lambda *a: (True, []))
+    frames = SimpleNamespace(next=lambda after, timeout: Shot(white, 0, 0, 200, 100, 2.0, 2.0, number=1))
+    shot = Shot(white, 0, 0, 200, 100, 1.0, 1.0, number=1)
+    assert sess._read_with_capture(SimpleNamespace(elements=els, frames=frames), shot, "x", (0, 0, 200, 100), 1) \
+        == (False, [])
+
+
+def test_an_engine_given_a_desktop_reads_and_captures_by_the_pinned_number_itself(tmp_path):
+    from fakes import FakeClock, FakeScreen, ScriptedBrain
+    from wingman.config import Settings
+    from wingman.control import Control
+    from wingman.live.engine import Engine
+    from wingman.runner import ActionRunner
+
+    app = Windows()
+    app.window(1, "Reaction", page=[("AXButton", "Start", "")])
+    app.window(2, "Mail", x=900)
+    runner = ActionRunner(app, lambda d, r: True, "risky", None, log=lambda *_: None)
+    e = Engine(Settings(home=tmp_path), ScriptedBrain([]), FakeScreen(), app, runner, Control(), log=lambda l: None,
+               clock=FakeClock(), windows=Titles(app), desktop=Desk(app))
+    assert isinstance(e.observer, PinnedObserver)
+    e.target_pid = app.pid
+    e._frontmost = lambda: (app.name, app.pid)
+    e._announce_target()
+    app.focus = 2
+    assert e.observer.observe(False, app.pid).window == 1 and e._grab_window(app.pid)[1] == (0, 0, 800, 600)

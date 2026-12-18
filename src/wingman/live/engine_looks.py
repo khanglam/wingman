@@ -17,7 +17,7 @@ from wingman.live.engine_parts import (ANSWER_READ_TEXT, FRESH_READ_S, QUESTION_
 from wingman.live.protocol import Automate, Check, SkillCall
 from wingman.live.text_brain import NO_CHANGE, REJECTED, RETHINK, friendly, poor, short_text
 from wingman.live.timeline import action_line, plain, stopped_note
-from wingman.perception import Observation as Read
+from wingman.perception import WindowGone, Observation as Read
 from wingman.runner import resolve, succeeded
 
 
@@ -68,7 +68,7 @@ class LooksLoop:
             return None
         try:
             return self._look()
-        except LookupError as e:  # the pinned window could not be read (it closed during the look)
+        except WindowGone as e:  # the pinned window could not be read (it closed during the look)
             self.detail(f"(the working window could not be read: {e})")
             self._ask_about_window("could not be read")
             return None
@@ -195,6 +195,7 @@ class LooksLoop:
             before = self._print(read)
             self._busy, self._print_acted = change.moving(self._seen_print, before), before
         tabs = self._titles_before_new_tab(item, read)
+        windows_before = self._windows_before(item)
         self._in_own_tab = self._wingman_tab_in_front(read.pid)
         at = self.clock() - self._pass_at
         said = friendly(item, read)
@@ -231,6 +232,7 @@ class LooksLoop:
                             done_at, outcome, said)
         self._acted_on_sig = self._current_sig
         self._retarget(item)
+        self._after_new_window(item, outcome, windows_before)
         took = getattr(how, "took_over", False)
         if took and self.skills.task is not None:
             self.skills.task.foreground_actions += 1

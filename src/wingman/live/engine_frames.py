@@ -95,8 +95,10 @@ class FramesLoop:
         them (a read seconds old may be of a page since scrolled). (fresh, mask) as _Elements.snapshot; not fresh
         when the read fails or the window changed while it was read."""
         try:
-            st.elements.read_now()
+            read = st.elements.read_now()
         except Exception:  # noqa: BLE001 - nothing it could be masked from
+            return False, []
+        if getattr(read, "cut_short", False):  # it ran out of time: a password field may be missing
             return False, []
         after = st.frames.next(time.monotonic(), 0.5)
         if after is None:

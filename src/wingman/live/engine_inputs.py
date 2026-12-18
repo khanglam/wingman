@@ -128,9 +128,9 @@ class Inputs:
             if self.run_log is None or self.pinned_log:  # no record of its own: the panel still hears of it
                 self._notify({"event": "task_start", "request": text})
             self._resolve_target(text)
-            self._announce_target()
             if self.pin_target is not None:
                 self.target_pid = self.pin_target
+            self._announce_target()
             self.events(ev.TaskStart(request=text, app=self._app_name(), window=self.target_title))
             self._announce_model("--brain fast" if self.picked is self.reactive else "default")
             if self._his_window_check:  # the window it found may be his: adopted only if the request means it
@@ -215,6 +215,7 @@ class Inputs:
         outcome, said = "ok", ""
         for action in hit.actions:
             tabs = self._titles_before_new_tab(action, obs)
+            before = self._windows_before(action)
             said = friendly(action, obs)
             point = resolve(action, obs)[1]
             aid = self.events.next_id()
@@ -242,6 +243,7 @@ class Inputs:
                 return True
             self._retarget(action)
             self._note_new_tab(action, obs, tabs, outcome)
+            self._after_new_window(action, outcome, before)
             if hit.kind == "close tab" and succeeded(outcome) and obs.pid in self._tabs_opened:
                 self._tabs_opened[obs.pid] -= 1
             self.recent.append(f"[{obs.app}] {said} -> {outcome}")
@@ -297,8 +299,6 @@ class Inputs:
         self._tabs_opened[obs.pid] = self._tabs_opened.get(obs.pid, 0) + 1
         self._in_own_tab = True
         self._follow_own_tab(obs.pid)
-        if action.kind == "key" and (action.keys or "").replace(" ", "").lower() == "cmd+n":
-            self._announce_target("opened", opened=True)  # its new window is where it works now
 
     def _follow_own_tab(self, pid: int | None) -> None:
         """After an action in a tab Wingman opened, the title in front is that tab's (it navigated, it loaded)."""
