@@ -383,6 +383,19 @@ def test_each_role_is_charged_under_its_own_name(tmp_path, monkeypatch):
     assert roles == {"text brain", "reactive model", "advisor", "checking"}
 
 
+def test_a_call_on_its_own_thread_is_charged_under_the_callers_role():
+    from wingman.author import Interruptible
+
+    client = Interruptible(make_client(HOSTED, mock(lambda: answer(usage=(10, 1)))[1]), lambda: (lambda: False))
+    spend.push_role("coder")  # as the engine's Metered does on the caller's thread
+    try:
+        assert client.complete("s", "u") == "ok"  # streamed on a "wingman-model-call" thread
+    finally:
+        spend.pop_role("coder")
+    assert [b["role"] for b in spend.ledger().task_spend()["by"]] == ["coder"]  # not the profile's name
+    assert spend.role() == ""
+
+
 # ---------------------------------------------------------------------------------------------- hosted models' health
 
 
