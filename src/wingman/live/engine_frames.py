@@ -85,6 +85,11 @@ class FramesLoop:
                 return None
         st.settling = False
         self._panel(st)
+        if self.working.his_tab_in_front and st.hosted:  # the last read found one of his tabs in front: not shown
+            if not self._back_to_task_tab():
+                return None
+            self._idle(st, "one of your own tabs was in front: back to my tab")
+            return None
         if not self._may_ask(st):
             return None
         # the window as it is in this capture (its title may have changed since the task began); a frame source that

@@ -1350,3 +1350,71 @@ def test_his_page_is_taken_as_in_front_when_the_focused_window_cannot_be_told(tm
     assert sess._user_page_in_front() is True
     sess.desktop.focused = lambda pid: (_ for _ in ()).throw(OSError("Accessibility did not answer"))
     assert sess._user_page_in_front() is True
+
+
+def test_a_reactive_brain_is_never_shown_his_tab_and_the_task_goes_back_to_its_own(tmp_path):
+    """R5 for the Reactive path: a frame while the last read found his tab in front is not asked about; the
+    task's tab is selected again."""
+    from types import SimpleNamespace
+
+    from wingman.live.frames import Shot
+
+    app = Windows()
+    app.window(1, "Reaction", page=[("AXButton", "Start", "")], tabs=["Bank - Statement", "Reaction"],
+               selected="Reaction")
+    sess, brain, logs = session(tmp_path, [], app)
+    run(sess, "press Start on the reaction page")
+    sess.task_active = True
+    sess.observer.observe(False, app.pid)  # the task's tab, then he switches to his
+    app.wins[1]["selected"] = app.wins[1]["tabs"][0]
+    sess.observer.observe(False, app.pid)
+    assert sess.working.his_tab_in_front
+    white = Image.new("RGB", (200, 100), (255, 255, 255))
+    frames = SimpleNamespace(next=lambda after, timeout: Shot(white, 0, 0, 200, 100, 1.0, 1.0, number=1))
+    asked = []
+    sess._may_ask = lambda st: asked.append(1) or True
+    sess._panel = lambda st, force=False: None
+    assert sess._next_frame(_frame_state(True, frames)) is None and asked == []
+    assert app.wins[1]["selected"] is app.wins[1]["tabs"][1]
+
+
+def test_an_app_the_brain_launches_mid_task_gets_its_own_document_and_its_restored_one_stays_his(tmp_path):
+    """F4: the brain's own open_app of an app that was not running: the document it reopens at launch is his (never
+    read); the task writes in a new document."""
+    chrome = Windows()
+    chrome.window(1, "Recipe", page=[("AXStaticText", "Pancakes", "")], tabs=["Recipe"], selected="Recipe")
+
+    def restore(app):
+        app.window(5, "diary.txt", page=[("AXTextArea", "", "dear diary, a secret")], kind="document")
+
+    textedit = Windows(name="TextEdit", pid=9, browser=False, running=False, on_launch=restore)
+    passes = [[{"action": "open_app", "app": "TextEdit"}], [{"action": "type", "element": 1, "text": "Pancakes"}]]
+    sess, brain, logs = multi_session(tmp_path, passes, chrome, textedit)
+    run(sess, "copy this page's title into a new note")
+    assert 5 not in textedit.reads and textedit.wins[5]["els"][0].value == "dear diary, a secret"
+    assert ("key", None, "cmd+n") in textedit.log and textedit.wins[6]["els"][0].value == "Pancakes"
+    assert all("secret" not in c["prompt"] for c in brain.calls) and "diary" not in on_disk(tmp_path)
+
+
+def test_a_document_the_app_reopens_late_at_launch_is_never_taken_for_the_tasks_new_one(tmp_path):
+    """F4 / F14: TextEdit reopens his document a moment after launching, on top: the launch is waited out, so that
+    document is his and the task's own is the window cmd+n opened."""
+    chrome = Windows()
+    chrome.window(1, "Recipe", page=[("AXStaticText", "Pancakes", "")], tabs=["Recipe"], selected="Recipe")
+    textedit = Windows(name="TextEdit", pid=9, browser=False, running=False)
+    passes = [[{"action": "open_app", "app": "TextEdit"}], [{"action": "type", "element": 1, "text": "Pancakes"}]]
+    sess, brain, logs = multi_session(tmp_path, passes, chrome, textedit)
+    desk, real, polls = sess.desktop.desks[9], Desk.windows, {"n": 0}
+
+    def windows(pid):
+        if textedit.running and 5 not in textedit.wins:
+            polls["n"] += 1
+            if polls["n"] == 3:  # his document, reopened on top
+                textedit.window(5, "diary.txt", page=[("AXTextArea", "", "dear diary, a secret")], kind="document")
+                textedit.focus = 5
+        return real(desk, pid)
+
+    desk.windows = windows
+    run(sess, "copy this page's title into a new note")
+    assert sess.working.number != 5 and 5 not in textedit.reads
+    assert textedit.wins[5]["els"][0].value == "dear diary, a secret"
