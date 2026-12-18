@@ -302,8 +302,9 @@ def test_pause_is_not_announced_without_a_task_and_raw_lines_are_logged(tmp_path
     assert not any("paused" in l for l in logs)
     sess.submit_text("hi")
     run_until_idle(sess)
-    rec = json.loads((tmp_path / "live.jsonl").read_text().splitlines()[-1])
-    assert rec["raw"] == ['{"action": "done", "summary": "ok"}']
+    records = [json.loads(line) for line in (tmp_path / "live.jsonl").read_text().splitlines()]
+    assert records[-1]["event"] == "task_end"  # the task's last record
+    assert [r for r in records if "raw" in r][-1]["raw"] == ['{"action": "done", "summary": "ok"}']
 
 
 def test_keeps_moving_mouse_before_an_action_counts_as_takeover():

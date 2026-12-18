@@ -260,6 +260,8 @@ class Engine(Inputs, FramesLoop, LooksLoop, TaskSession):
         self.uncover = uncover
         self._last_app = ""
         self.task_no = 0
+        self._working = False  # the loop's work for a task is under way (tick -> _work)
+        self._ending: str | None = None  # a task ended during it: its end is published when the work unwinds
         if foreground is not None:  # "using your cursor": a suffix on the action's own line; the detail to agent.log
             foreground.attach(self.detail, self._status)
         if uncover is not None:
@@ -536,7 +538,12 @@ class Engine(Inputs, FramesLoop, LooksLoop, TaskSession):
             self._end_task("stopped: you pressed Esc twice")
             return
         try:
-            self._work()
+            self._working = True
+            try:
+                self._work()
+            finally:
+                self._working = False
+                self._settle_end()  # a task that ended in it: TaskEnd after everything it published
         except Halt as h:  # a model call was cut short by a stop or a new instruction: the next tick handles that
             self.log(f"⏹  stopped mid-thought: {h}")
             self._status("stopped", str(h))
@@ -566,7 +573,7 @@ class Engine(Inputs, FramesLoop, LooksLoop, TaskSession):
         self.cancel.clear()  # set by the input that asked for this; anything newer is still queued
         brain = self.picked
         if brain is self.text:
-            self._after_run(self.run(self._goal, self.target_pid, brain=brain))
+            self._after_run(self.run(self._goal, self.target_pid, brain=brain), brain)
             return
         self._want_full = False
         if self.target_pid is None:
@@ -581,11 +588,13 @@ class Engine(Inputs, FramesLoop, LooksLoop, TaskSession):
         except Exception as e:  # noqa: BLE001 - a brain that cannot start ends the task with the reason
             self._end_task(f"🛑 the reactive model could not start: {e}")
             return
-        self._after_run(why)
+        self._after_run(why, brain)
 
-    def _after_run(self, why: str) -> None:
+    def _after_run(self, why: str, brain) -> None:
         """Why a task's run stopped, for either brain: what the session does about it. A stop word of should_stop /
-        stop_when ends the task with it (left alone, the next tick would run again and stop at once, forever)."""
+        stop_when ends the task with it (left alone, the next tick would run again and stop at once, forever). "done"
+        is the Reactive model's proposal; the text brain claims "done" in its looks, so from its run it is a stop
+        word."""
         if why in ("idle", "paused", "new input", "stopped", "ended", "watching"):
             return  # the next look, the pause, the new instruction or Esc Esc is handled by the next tick
         if why in ("budget", "cursor", "errors"):
@@ -596,7 +605,7 @@ class Engine(Inputs, FramesLoop, LooksLoop, TaskSession):
             return
         if why == "auth":
             self._end_task("🛑 the reactive model's provider did not accept the key: check it in Settings ▸ API keys")
-        elif why == "done":
+        elif why == "done" and brain is not self.text:
             self._end_task("✅ done (proposed by the reactive model)")
         else:
             self._end_task(f"🛑 stopped: {why}")

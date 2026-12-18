@@ -822,7 +822,7 @@ class SkillDriver:
         if skill.kind == "routine" and task.goal not in task.kinds:  # not triaged: a program was written for this
             task.realtime = True                                       # very request because it needed one
         self.run_skill(skill.name, args, skill)
-        if self.task is not task:  # the run (or the repair of a skill that failed) already ended the task
+        if self.task is not task or not self.session.task_active:  # the run (or a repair) already ended the task
             return
         if self.session._interrupted() or self.verifier is None or not task.skill_runs.get(skill.name, [False])[0]:
             return

@@ -874,3 +874,118 @@ def test_a_look_whose_read_fails_still_writes_its_timing():
     timings = [r for r in records if r.get("event") == "pass" and "timing" in r]
     assert [t["timing"]["pass"] for t in timings] == [1] and brain.calls == []
     assert "total_s" in timings[0]["timing"]
+
+
+def test_an_action_whose_runner_halts_still_ends_in_the_stream_both_brains():
+    """Halt is a BaseException (world.py): an `except Exception` let it past the pairing."""
+    from test_live import run_until_idle, session
+    from wingman.live import events as ev
+    from wingman.live.engine import _TaskState
+    from wingman.world import Halt
+
+    def halted(action, read, *a):
+        raise Halt("stopped by you")
+
+    e, app, logs, records = engine(ColourBrain())
+    published = []
+    e.events.sink = published.append
+    e.runner.run = halted
+    now = time.monotonic()
+    shot = Shot(page(GREEN, 200, 120), 0, 0, 200, 120, now - 0.1, 0)
+    st = _TaskState("g", 42, "Google Chrome", now, run=1, diff=FrameDiff(), brain=e.reactive,
+                    title="Reaction - Google Chrome")
+    with pytest.raises(Halt):
+        e._handle(st, _reply(st, shot, 0.05), lambda w: False, False)
+    starts, ends = _paired(published)
+    assert len(starts) == 1 and [x.id for x in ends] == starts and not ends[0].ok
+
+    sess, brain, ex, logs = session([[{"action": "click", "element": 1}]])
+    published = []
+    sess.events.sink = published.append
+    sess.runner.run = halted
+    sess.submit_text("write a letter")
+    run_until_idle(sess, 3)
+    starts, ends = _paired(published)
+    assert starts and [x.id for x in ends] == starts and not ends[0].ok
+
+
+def _after_task_end(published):
+    """The task's own events that came after its TaskEnd."""
+    from wingman.live import events as ev
+
+    end = next(i for i, x in enumerate(published) if isinstance(x, ev.TaskEnd))
+    task = published[end].task
+    own = (ev.ActionStart, ev.ActionEnd, ev.CallStart, ev.Call, ev.Thought, ev.Model)
+    return [type(x).__name__ for x in published[end + 1:] if isinstance(x, own) and x.task == task]
+
+
+def _records_after_task_end(tmp_path):
+    import json
+
+    records = [json.loads(line) for line in next(tmp_path.glob("runs/*/run.jsonl")).read_text().splitlines()]
+    end = next(i for i, r in enumerate(records) if r.get("event") == "e:task_end")
+    return [r["event"] for r in records[end + 1:]
+            if r.get("event") in ("e:action_end", "e:call", "pass", "action", "reactive")]
+
+
+@pytest.mark.parametrize("passes", [
+    [[{"action": "click", "element": 1}]],             # the runner meets a human check inside the action
+    [[{"action": "done", "summary": "it is ticked"}]],  # a claim of done, accepted inside the model call
+], ids=["human check", "done"])
+def test_task_end_is_the_last_event_of_a_text_brain_task(tmp_path, passes):
+    from fakes import live_session, run_until_idle
+
+    app = FakeApp()
+    app.add("AXCheckBox", "I'm not a robot")
+    sess, brain, logs = live_session(tmp_path, passes, app)
+    sess.skills.verifier = None
+    published = []
+    sess.events.sink = published.append
+    sess.submit_text("tick the box")
+    run_until_idle(sess)
+    assert not sess.task_active and app.log == []
+    assert _after_task_end(published) == [] and _records_after_task_end(tmp_path) == []
+
+
+def test_task_end_is_the_last_event_of_a_reactive_task(tmp_path):
+    """A human check met by one of the Reactive model's presses ends the task inside runner.run; its ActionEnd, the
+    run's summary and any drained reply come before the TaskEnd."""
+    from fakes import FakeScreen, ScriptedBrain
+    from wingman.live.headless import HeadlessAgent
+
+    app = FakeApp(name="Google Chrome", pid=42)
+    s = Settings(home=tmp_path, brain="fast")
+    a = HeadlessAgent(s, log=lambda line: None, brain=ScriptedBrain([]), observer=app, executor=app,
+                      screen=FakeScreen(), control=Control(), clients=(None, None),
+                      frontmost=lambda: ("Google Chrome", 42), poll=0.005, reactive=ColourBrain(), windows=OneWindow())
+    e = a.session.engine
+    e.frames_for = lambda pid, title, fps: Frames(app=app)
+    e.key_window = lambda pid: "Reaction - Google Chrome"
+    e.k.fps = e.k.max_hz = 100
+    published = []
+    e.events.sink = published.append
+
+    def meets_a_check(action, read, *args):
+        e.runner.stop("That is a human-verification check: those are for you.")
+        return "not done: a human-verification check; stop and ask the user to do it"
+
+    e.runner.run = meets_a_check
+    try:
+        result = a.run("Reaction test: press when it is green", timeout=10)
+    finally:
+        a.close()
+    assert not result["timed_out"] and app.log == []
+    assert _after_task_end(published) == [] and _records_after_task_end(tmp_path) == []
+
+
+def test_a_stop_word_done_from_a_text_brain_task_is_not_called_the_reactive_models_proposal():
+    from test_live import session
+
+    sess, brain, ex, logs = session([[{"action": "key", "keys": "tab"}]] * 10)
+    sess.submit_text("write a letter")
+    sess.tick(0)
+    sess.stop_when = lambda: "done"
+    for _ in range(3):
+        sess.tick(0)
+    assert not sess.task_active
+    assert not any("reactive model" in line for line in logs) and any("stopped: done" in line for line in logs)

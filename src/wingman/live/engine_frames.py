@@ -340,7 +340,7 @@ class FramesLoop:
                 read.geometry = frame.geometry if frame is not None else None
                 outcome = self.runner.run(a, read)
                 entry["acting"], entry["acted"] = acting, self.clock()
-        except Exception as e:  # every ActionStart gets its ActionEnd (docs/events.md)
+        except BaseException as e:  # every ActionStart gets its ActionEnd (docs/events.md): a Halt too
             outcome = f"error: {e}"
             self.events(ev.ActionEnd(id=aid, said=said, ok=False, cause=_cause(outcome), outcome=outcome,
                                      model=brain.name, seconds=round(self.clock() - acting, 3), point=point))
