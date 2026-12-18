@@ -46,6 +46,12 @@ SKILL_ACTION = """
 {"action": "skill", "name": "make_note", "args": {"title": "x"}}   (one of SKILLS YOU KNOW, when one fits)"""
 AUTOMATE_ACTION = """
 {"action": "automate", "goal": "<the request>"}   (a timed task: it must react within a second)"""
+REACT_ACTION = ("\n" '{"action": "react", "instruction": "<what a fast model reacts to, which key for what>", '
+                '"keys": ["left", "a"], "until": "<what ends it on screen>", "seconds": 20}\n'
+                "  (a fast model presses those keys many times a second, arrows held a moment; you look every few s. "
+                "Fighting, dodging, timing, catching: use it, not automate)")
+AUTOMATE_WITH_REACT = AUTOMATE_ACTION.replace("a timed task: it must react within a second",
+                                              "a routine written as code, for repeatable work")
 
 # What comes after these must be planned on the screen they produce, so a batch ends right after one. Other
 # actions go on while their targets stay put (live/text_brain.py checks before each one).
@@ -53,7 +59,7 @@ SCREEN_REPLACING_KINDS = {"open_app", "open_url"}
 
 
 def live_system_prompt(vision: bool, coord_scale: int, max_batch: int, skills: bool = False,
-                       automate: bool = False) -> str:
+                       automate: bool = False, react: bool = False) -> str:
     """vision: the brain can see screenshots at all (not: this pass has one), so the prompt stays the same."""
     if not vision:
         coord_note = ""
@@ -61,7 +67,9 @@ def live_system_prompt(vision: bool, coord_scale: int, max_batch: int, skills: b
         coord_note = f'; "x", "y" on a 0-{coord_scale} grid of a screenshot'
     else:
         coord_note = '; "x", "y" in screenshot pixels'
-    extra = "".join(text for text, on in ((SKILL_ACTION, skills), (AUTOMATE_ACTION, automate)) if on)
+    extra = "".join(text for text, on in ((SKILL_ACTION, skills),
+                                          (AUTOMATE_WITH_REACT if react else AUTOMATE_ACTION, automate),
+                                          (REACT_ACTION, react)) if on)
     return LIVE_SYSTEM.format(
         vision_note=" Sometimes also a screenshot." if vision else "",
         look_line=('\n{"action": "look"}   (a screenshot next time; "full": true adds the browser\'s own toolbar)'
@@ -206,6 +214,20 @@ class SkillCall:
 
 
 @dataclass
+class React:
+    """A real-time phase: the Reactive model acts on `instruction` with `keys` until `until` shows or `seconds` pass
+    (live/handoff.py)."""
+
+    instruction: str
+    until: str = ""
+    seconds: float = 20.0
+    keys: tuple = ()
+
+
+REACT_SECONDS, REACT_MAX_SECONDS = 20.0, 60.0
+
+
+@dataclass
 class Automate:
     goal: str
     asked: bool = False  # the brain's own line asked for it (not the ladder): its kind is checked first
@@ -214,7 +236,8 @@ class Automate:
 STEP_RECENT, RECENT_CHARS = 6, 140  # the last few actions, one short line each
 # Only on a screen with (almost) no readable elements, in the per-pass part, so the system prompt stays the same
 CANVAS_HINT = ('NO READABLE ELEMENTS HERE: act on the screenshot ("x", "y") or with keys; to hold a key: '
-               '{"action": "key", "keys": "right", "hold": 0.5}')
+               '{"action": "key", "keys": "right", "hold": 0.5}. Anything real-time here (fighting, dodging, timing): '
+               'a react phase, not automate')
 STEP_LESSONS = STEP_SKILLS = 4
 STEP_LESS_ROLES = {"AXMenuBarItem", "AXMenuItem"}
 
@@ -303,13 +326,22 @@ def parse_line(line: str) -> Action | Say | Check | SkillCall | Automate | Look 
         return Look(data.get("full") is True)
     if isinstance(data, dict) and data.get("action") == "find" and str(data.get("text") or "").strip():
         return Find(" ".join(str(data["text"]).split())[:80])
+    if isinstance(data, dict) and data.get("action") == "react" and str(data.get("instruction") or "").strip():
+        try:
+            secs = float(data.get("seconds") or REACT_SECONDS)
+        except (TypeError, ValueError):
+            secs = REACT_SECONDS
+        keys = data.get("keys") if isinstance(data.get("keys"), list) else []
+        until = " ".join(str(data.get("until") or "").split())[:200]
+        return React(" ".join(str(data["instruction"]).split())[:300], until, max(1.0, min(secs, REACT_MAX_SECONDS)),
+                     tuple(str(k) for k in keys[:12]))
     if isinstance(data, dict) and data.get("action") == "automate":
         return Automate(" ".join(str(data.get("goal") or "").split()), asked=True)
     try:
         return parse_action(line)
     except ActionParseError as e:
         kind = data.get("action") if isinstance(data, dict) else None
-        known = KINDS | SKILL_KINDS | {"say", "skill", "automate", "look", "find"}
+        known = KINDS | SKILL_KINDS | {"say", "skill", "automate", "look", "find", "react"}
         if isinstance(kind, str) and kind.strip() and kind.strip().lower() not in known:
             return Unknown(kind.strip()[:40])
         if isinstance(kind, str) and kind.strip().lower() in KINDS:

@@ -425,7 +425,10 @@ class FramesLoop:
 
     def _set_key(self, keys: str, st=None) -> bool:
         """`keys` is the task's key (_task_key: the same key and modifiers however written). With no key for the
-        task, no key is."""
+        task, no key is. In a real-time phase (live/handoff.py) the phase's named keys instead, and only those."""
+        phase = getattr(self, "_phase_keys", ())
+        if phase:
+            return bool(keys) and keys.strip().lower() in phase
         key = self._task_key(st)
         if not key or not keys:
             return False

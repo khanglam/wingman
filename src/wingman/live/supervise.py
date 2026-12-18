@@ -35,7 +35,8 @@ Reply with one JSON object and nothing else. Keys (leave out what does not apply
 "finished": what the screen shows when the request is complete ("the results page with the average").
 "count": how many rounds the request asks for, as a number.
 "answer": only when the screen shows the request is complete: the answer to the request, read from the screen.
-"end": only when it cannot be done here: one plain line saying why."""
+"end": only when it cannot be done here: one plain line saying why.
+"met": only in a real-time phase, when the screen shows what ends the phase: one short line of what you see."""
 
 
 class Supervisor:
@@ -50,12 +51,16 @@ class Supervisor:
         self.actions = 0          # the Reactive model's actions in this task, across runs
         self.counted = False      # the count was reached and a look was taken for it
         self.rep, self.rep_key, self.rep_changes = 0, "", None  # the same action in a row with no change on screen
+        # A real-time phase of a step task (handoff.py): what ends it on screen, and why it ended ("" while it runs).
+        # In a phase the Planner also looks every check_s (is `until` met?), and giving up or "end" ends the phase,
+        # not the task: the step loop decides what next.
+        self.until, self.ended, self.phase = "", "", False
         self._reset(None)
 
     def _reset(self, st) -> None:
         now = self.e.clock()
         self.run, self.seen_actions = (st.run, st.actions) if st is not None else (None, 0)
-        self.checked_at = self.acted_at = self.changed_at = self.since = now
+        self.checked_at = self.acted_at = self.changed_at = self.since = self.looked_at = now
         self.fp = None
 
     # --- the start of a run
@@ -100,10 +105,15 @@ class Supervisor:
         if waited or futile:
             self._stuck(st, f"it has only answered wait for {k.idle_s:.0f} s" if waited else
                         f"it keeps acting but nothing changes on screen for {k.idle_s:.0f} s")
+        elif self.phase and self.until and now - self.looked_at >= k.check_s:  # never more often than check_s
+            self._look(st, f"a periodic look during the real-time phase: does the screen show this yet: {self.until}")
 
     def _stuck(self, st, why: str) -> None:
         """One more look as an intervention; after `tries` of them with no progress, the task ends stuck."""
         if self.tries >= self.e.k.tries:
+            if self.phase:
+                self.ended = f"the fast model made no progress after I stepped in {self.tries} times"
+                return
             self.e._give_up(f"The fast model made no progress after I stepped in {self.tries} times.")
             return
         self.tries += 1
@@ -132,7 +142,7 @@ class Supervisor:
         try:
             self._looked(st, why)
         finally:
-            st.acted_at = self.e.clock()
+            st.acted_at = self.looked_at = self.e.clock()
 
     def _looked(self, st, why: str) -> None:
         e = self.e
@@ -147,7 +157,14 @@ class Supervisor:
             missing = getattr(e, "_rejected_missing", "") or "not done yet"
             self._stuck(st, f"the result check did not accept your answer ({answer}): {missing}")  # at once
             return
+        met = str(reply.get("met") or "").strip()
+        if self.phase and met:
+            self.ended = f"{self.until} is reached: {met}" if self.until else met
+            return
         end = str(reply.get("end") or "").strip()
+        if end and self.phase:
+            self.ended = end
+            return
         if end:
             e.say(end)
             e._end_task(f"🛑 {end}")
@@ -173,13 +190,17 @@ class Supervisor:
                 image = text.picture(read, None)  # the cloud-picture rule (picture_for), ids drawn on it
         except Exception:  # noqa: BLE001 - no picture: the elements alone
             image = None
-        words = sorted(offered(bool(getattr(st.brain, "clicks", False))))
+        words = sorted(getattr(st.brain, "words", None) or offered(bool(getattr(st.brain, "clicks", False))))
         key = e._task_key(st) or "its key"
+        how = (f"press presses {key}" if "press" in words else "each key word presses that key; arrows are held a "
+               "moment") + "; click X Y is on a 0-1000 grid"
         lines = step_elements(read, image is not None, e.s.step_max_controls, e.s.step_max_text,
                               e.s.step_text_chars) if read is not None else []
         prompt = "\n".join([
             f"Request: {e._goal or st.goal}",
-            f"The fast model's words: {', '.join(words)} (press presses {key}; click X Y is on a 0-1000 grid)",
+            f"The fast model's words: {', '.join(words)} ({how})",
+            *([f"This is a real-time phase of a longer task; it ends when: {self.until or '(not said)'}"]
+              if self.phase else []),
             f"Its instruction now: {self.instruction or '(none)'}",
             f"Finished looks like: {self.finished or '(not said yet)'}",
             f"Its actions so far: {self.actions}. Last results: {' | '.join(st.results[-3:]) or 'none'}",
