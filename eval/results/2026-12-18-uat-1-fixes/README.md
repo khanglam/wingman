@@ -158,3 +158,44 @@ next step, and the replies stopped before it (bug 4 above). Replayed with the co
 All Clear, and a later prompt keys 3, 7, ×, 4, 9 in one reply. What remains is the model's choice of "Mode"
 first, which is its judgment: three clicks on a popup button that changes nothing in the background, then the loop
 guard.
+
+## Review: does the continuation end a question, or say the answer again on every pass?
+
+A review found that on the "what app is in front" prompts the continued reply was mostly a `say` with no `done`
+(15 of 21), and read that as the answer being spoken again on each pass. That reading leaves out the engine. A
+reply with a `say` and no other action, on a request that asks to be told something (`skills.is_question`), ends
+the task as "answered" (`engine_looks._after_reply`): there is no next pass. Round 1's run `-012314-…` ended
+exactly that way ("✅ answered: The app in front is Google Chrome."). None of the 15 question prompts had the
+answer said already (their WHAT YOU DID is "(nothing yet)"), so "the answer was given and it says it again" is not
+a state these prompts reach; a said answer is not added to WHAT YOU DID, because the task is over.
+
+Measured again (`scripts/continuation_variants.py`, results in `continuation_variants.jsonl`): the same 30
+prompts through the shipped `ClientBrain` on the local model (prefill on, the round's temperatures, the 300-token
+cap), 2 repetitions, 60 replies per variant. Each reply is scored by what the engine does with it: it ends the task
+(a complete check, `done`, or a `say` on a question), it acts, or nothing. "Ends with the answer" also requires
+the ending text to name Chrome, which is the app in front in all 15 question prompts. None of the 15 Calculator
+prompts shows the result, so the right reply there acts.
+
+| Variant | Question prompts: ends with the answer | How they ended | Calculator prompts: acts | Continued | Median s |
+|---|---|---|---|---|---|
+| (a) no continuation | 9/30 | nothing 21, complete 5, answered 4 | 11/30 (nothing 19) | 0 | 1.19 |
+| (d) continue from `\n{"action":` (shipped) | 29/30 | answered 19, done 6, complete 4, look 1 | 30/30 | 42 | 1.60 |
+| (g) continue from `\n{"` (the model picks an action or another check) | 29/30 | answered 20, done 6, complete 3, look 1 | 30/30 | 39 | 1.67 |
+
+The one question reply in (d) and (g) that does not end is `{"action": "look"}` (it asks for a screenshot).
+
+**Decision: keep (d).** It ends a question with the answer as often as (g) and acts on every Calculator prompt;
+(g) buys nothing and is not what was shipped and measured first. A check-only reply is not treated by the engine
+as "the goal is met": all 21 round-1 check-only replies said `"complete": false`, and their check text describes
+the screen, not an answer.
+
+Fixed in the same review, in `ClientBrain` (tests in `tests/test_models_streaming.py`):
+- "continued" was set before the second reply was known to continue the first; a fresh reply (not used) left it
+  true. It is set only when the second reply's text is used.
+- The second stream is closed explicitly however it ends (a stop, a fresh reply, the reader stopping early). In
+  CPython a dropped generator closes at once anyway; an explicit close does not depend on that.
+- The pass record kept the second call's prompt tokens only; prompt, cache and thinking tokens now add up both calls.
+- A stop during the second call ends it at the next chunk; a stop before it, or a first reply cut at its output cap,
+  starts no second call.
+
+The model was unloaded with `ollama stop` afterwards. No desktop, no hosted model.

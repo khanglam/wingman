@@ -224,19 +224,9 @@ class ClientBrain:
                 return
             # It ended after its check line with the task not complete and no action (UAT round 1: 49 of 99
             # passes). Once more from what it wrote plus the start of an action line; only the new text goes on.
-            self.continued = True
-            lead, head = said.rstrip() + more, ""
-            for chunk in stream(system, prompt, image_jpeg, cancel, **given, **{**extra, "prefill": lead}):
-                if head is not None:  # the client gives the prefill back in front of the new text: drop what was said
-                    head += chunk
-                    if len(head) < len(lead):
-                        continue
-                    if not head.startswith(lead):
-                        break  # the server did not continue it (a fresh reply): nothing of it is used
-                    chunk, head = head[len(said.rstrip()):], None
-                if chunk:
-                    yield chunk
-            _add_usage(self.client, first)
+            lead = said.rstrip() + more
+            second = stream(system, prompt, image_jpeg, cancel, **given, **{**extra, "prefill": lead})
+            yield from self._continued(second, lead, len(said.rstrip()), cancel, first)
             return
         if stable:
             prompt = f"{stable}\n\n{prompt}"
@@ -244,6 +234,33 @@ class ClientBrain:
         text = self.client.complete(system, prompt, image_jpeg, **extra)  # a client that cannot stream
         if not cancel.is_set():
             yield text
+
+    def _continued(self, second, lead: str, kept: int, cancel: threading.Event, first) -> Iterator[str]:
+        """The second call's new text. The client gives the prefill (`lead`) back in front of it, so the first
+        `kept` characters, already passed on, are dropped; a reply that does not start with `lead` is a fresh one
+        the server wrote instead (nothing of it is used, and the reply is not "continued"). The second stream is
+        closed however this ends (a stop, a fresh reply, the reader stopping early), so its connection closes and a
+        local server stops generating; the usage then counts both calls."""
+        head: str | None = ""
+        try:
+            for chunk in second:
+                if cancel.is_set():
+                    return  # stopped during the second call: nothing more of it goes on
+                if head is not None:
+                    head += chunk
+                    if len(head) < len(lead):
+                        continue
+                    if not head.startswith(lead):
+                        return
+                    chunk, head = head[kept:], None
+                    self.continued = True
+                if chunk:
+                    yield chunk
+        finally:
+            close = getattr(second, "close", None)
+            if close is not None:
+                close()
+            _add_usage(self.client, first)
 
 
 def _check_only(text: str) -> bool:
@@ -258,11 +275,16 @@ def _check_only(text: str) -> bool:
 
 
 def _add_usage(client, first) -> None:
-    """The client's usage for both calls of a continued reply: tokens and time of both, the first text of the first."""
+    """The client's usage for both calls of a continued reply: the tokens (prompt and reply) and time of both, the first
+    text of the first, how the second ended."""
     second = getattr(client, "last_usage", None)
     if first is None or second is None or first is second:
         return
-    second.output_tokens = (first.output_tokens or 0) + (second.output_tokens or 0)
+    for name in ("input_tokens", "output_tokens", "cache_read_tokens", "cache_write_tokens", "thinking_tokens"):
+        a, b = getattr(first, name, None), getattr(second, name, None)
+        if a is not None or b is not None:
+            setattr(second, name, (a or 0) + (b or 0))
+    second.thinking = (first.thinking or "") + (second.thinking or "")
     second.first_text_s = first.first_text_s
     second.total_s += first.total_s
 
