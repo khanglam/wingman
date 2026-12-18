@@ -85,7 +85,7 @@ reviewed (spend, closing models and wording come after):
       its element read drops the page; Planner tasks are only protected during setup)
 - [ ] A cloud Reactive Model keeps getting frames when the page title changes or is empty (review: it goes idle)
 - [ ] Planner screenshots sent to a hosted model are password-masked (today nothing is masked)
-- [~] Calls that return no usage are charged an estimate, never $0 (review: the estimate path is dead)
+- [x] Calls that return no usage are charged an estimate, never $0 (review: the estimate path is dead)
 - [ ] With gating off, decide and test the rule after an action (the S1 "wait for a changed frame or 0.5 s" is gone)
 - [ ] The runner's Back press after a click leaves the site skips the guard, the human check and confirmation
       (`runner.py:175-201`); route it through the same checks as any action
@@ -93,10 +93,11 @@ reviewed (spend, closing models and wording come after):
 - [ ] Doctor warns that qwen4 needs a newer Ollama even when no role uses qwen4
 - [ ] Tests for the untested paths: secure-input and typing refusals, auth and errors-in-a-row pauses, 3-read
       masking, typed task and model events, call events from Metered
-- [~] Models closed after a task
-- [~] Back off and stop a failing model (tests; the same for a hosted Planner and helper)
-- [~] Cost per task; tighter cap accounting
-- [~] Spend caps as a safeguard over every hosted call (Reactive, Planner, helper, advisor): the hourly cap, plus a
+- [x] Models closed after a task (hosted connections dropped; one-off local models unloaded; Planner and
+      Reactive Model kept loaded)
+- [x] Back off and stop a failing model (tests; the same for a hosted Planner and helper)
+- [x] Cost per task; tighter cap accounting
+- [x] (merged 2026-12-18, 1714 passed; under independent review with the panel and the UAT fixes) Spend caps as a safeguard over every hosted call (Reactive, Planner, helper, advisor): the hourly cap, plus a
       total cap per day (default $10, a setting); pause with one plain line at either; shown in the panel
 - [ ] Per-model instruction wording (checked on the real model, numbers recorded)
 - [ ] `runner.stop` and `runner.notice` wired, so a human-verification refusal ends the task
@@ -141,6 +142,8 @@ Stage 3, before any real-cursor run (handoff section 7), in progress on `wip/s2-
 - [x] Seventeen off-screen renders in `docs/panel/` (no window shown); wording and layout pass done
 - [ ] Polish seen in the renders: "No reasoning returned" shown on every box that has none; the model chip ends in
       a stray "·"; a refused human check ends red as "Couldn't finish", though it is a hand-over, not a failure
+- [ ] Spend: two Wingman processes at once can each overshoot by their calls in flight; learning left over from
+      the last task counts toward the next task's figure; compare the ledger with the provider's own total in UAT
 - [ ] Engine lines that never reach the panel (no event for them): using or giving back his cursor, budget pauses,
       model errors mid-task, Input Monitoring off, "I didn't catch that". Add a notice event
 - [ ] Engine: late learner events are stamped with the next task; `Metered.as_role` is shared across threads
