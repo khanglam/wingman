@@ -105,15 +105,19 @@ class _TaskState:
 class _Elements:
     """The working window's elements, read now and then on a thread of its own while a Reactive model runs: the
     password fields to black out, numbered elements. A read counts only for the window it was of: the app's focused
-    window (what the reader reads) is noted before and after each read, and a read during which it changed is not
-    kept. fresh(window) is true only for a recent read of that window, so a cloud brain is never sent a frame of
-    one window masked from a read of another. Password fields seen in the last MASK_KEEP_READS reads stay masked."""
+    window (what the reader reads: its title, and its frame) is noted before and after each read, and a read during
+    which it changed is not kept. A frame is judged fresh only against a recent read of the window it captured, as
+    that window is at the capture (its title now, not when the task began; by its frame when it has no title), so a
+    cloud brain is never sent a frame of one window masked from a read of another. Password fields seen in the last
+    MASK_KEEP_READS reads stay masked."""
 
-    def __init__(self, read, pid: int | None, clock, window=None):
-        """read(pid) -> perception.Observation; window(pid) -> the title of the app's focused window (None: unknown)."""
-        self._read, self.pid, self.clock, self._window_of = read, pid, clock, window
+    def __init__(self, read, pid: int | None, clock, window=None, frame=None):
+        """read(pid) -> perception.Observation; window(pid) -> the title of the app's focused window (None: unknown);
+        frame(pid) -> that window's (x, y, w, h) in screen points (None: unknown)."""
+        self._read, self.pid, self.clock, self._window_of, self._frame_of = read, pid, clock, window, frame
         self._latest: Read | None = None
         self._window: str | None = None
+        self._frame: tuple | None = None
         self._at = -1e9
         self._masked: deque = deque(maxlen=MASK_KEEP_READS)
         self._lock = threading.Lock()
@@ -130,15 +134,25 @@ class _Elements:
         except Exception:  # noqa: BLE001 - cannot tell which window it read
             return None
 
+    def _box(self) -> tuple | None:
+        if self._frame_of is None or self.pid is None:
+            return None
+        try:
+            box = self._frame_of(self.pid)
+        except Exception:  # noqa: BLE001 - cannot tell where the window it read is
+            return None
+        return None if box is None else tuple(round(float(v)) for v in box)
+
     def _loop(self) -> None:
         while not self._stop.is_set():
             try:
-                before = self._title()
+                before, box_before = self._title(), self._box()
                 obs = self._read(self.pid)
-                after = self._title()
+                after, box_after = self._title(), self._box()
                 window = before if before is not None and _window_name(before) == _window_name(after) else None
+                box = box_before if box_before == box_after else None
                 with self._lock:
-                    self._latest, self._window, self._at = obs, window, self.clock()
+                    self._latest, self._window, self._frame, self._at = obs, window, box, self.clock()
                     if window is not None:
                         self._masked.append((_window_name(window), [e for e in obs.elements if e.masked]))
             except Exception:  # noqa: BLE001 - no read: a cloud brain is sent nothing until one works
@@ -146,14 +160,18 @@ class _Elements:
             self._ready.set()
             self._stop.wait(ELEMENTS_EVERY_S)
 
-    def snapshot(self, window: str = "") -> tuple[bool, list[Element]]:
+    def snapshot(self, window: str | None = "", frame: tuple | None = None) -> tuple[bool, list[Element]]:
         """(fresh, mask), taken together under one lock so a frame is never masked from one read and judged fresh
-        from another. fresh: a read of `window` (its own name, _window_name) in the last ELEMENTS_FRESH_S; an
-        unknown window never has one. mask: the password fields of the window last read, from its recent reads (one
-        read missing a field keeps it); when fresh, that window is `window`."""
+        from another. fresh: a read in the last ELEMENTS_FRESH_S of the window captured, as it was at the capture:
+        `window` its title then (its own name, _window_name), `frame` its (x, y, w, h). A titled window is matched by
+        its title; one with no title by its frame, which both sides must know; an unknown window never matches.
+        mask: the password fields of the window last read, from its recent reads (one read missing a field keeps
+        it); when fresh, that window is the one captured."""
         with self._lock:
-            fresh = (self._latest is not None and self.clock() - self._at <= ELEMENTS_FRESH_S and bool(window)
-                     and self._window is not None and _window_name(self._window) == window)
+            fresh = (self._latest is not None and self.clock() - self._at <= ELEMENTS_FRESH_S
+                     and window is not None and self._window is not None
+                     and _window_name(self._window) == _window_name(window)
+                     and (bool(_window_name(window)) or _same_box(self._frame, frame)))
             return fresh, self._mask()
 
     def _mask(self) -> list[Element]:
@@ -195,6 +213,27 @@ class _Elements:
 def _window_name(title: str | None) -> str:
     """A window's own name: "Page - Google Chrome" (Accessibility) and "Page" (Quartz) are the same window."""
     return (title or "").rsplit(" - ", 1)[0].strip()
+
+
+def _same_box(a: tuple | None, b: tuple | None) -> bool:
+    """Two frames (x, y, w, h) of one window: both known and the same, to the point."""
+    return a is not None and b is not None and all(abs(float(p) - float(q)) <= 1.0 for p, q in zip(a, b))
+
+
+def _focused_frame(pid: int) -> tuple[float, float, float, float] | None:
+    """The app's focused window's (x, y, w, h) in screen points, None if it has none or cannot be read."""
+    from ApplicationServices import AXUIElementCreateApplication, AXValueGetValue, kAXValueCGPointType, \
+        kAXValueCGSizeType
+
+    from wingman.perception import _ax
+
+    window = _ax(AXUIElementCreateApplication(pid), "AXFocusedWindow")
+    pos, size = (_ax(window, "AXPosition"), _ax(window, "AXSize")) if window is not None else (None, None)
+    if pos is None or size is None:
+        return None
+    ok1, p = AXValueGetValue(pos, kAXValueCGPointType, None)
+    ok2, s = AXValueGetValue(size, kAXValueCGSizeType, None)
+    return (p.x, p.y, s.width, s.height) if ok1 and ok2 else None
 
 
 def _focused_title(pid: int) -> str | None:

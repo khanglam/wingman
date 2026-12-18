@@ -41,8 +41,8 @@ from wingman.live.demonstration import Demonstration
 from wingman.live.engine_frames import FramesLoop
 from wingman.live.engine_inputs import Inputs
 from wingman.live.engine_looks import LooksLoop
-from wingman.live.engine_parts import (ERRORS_STOP, TRACE_KEEP, _Elements, _focused_title,  # noqa: F401
-                                       _going_in_circles, _TaskState)
+from wingman.live.engine_parts import (ERRORS_STOP, TRACE_KEEP, _Elements, _focused_frame,  # noqa: F401
+                                       _focused_title, _going_in_circles, _TaskState)
 from wingman.live.engine_task import TaskSession
 from wingman.live.frames import FrameDiff, Shot, WindowFrames, pad, view_of  # noqa: F401 - re-exported
 from wingman.live.keepawake import KeepAwake
@@ -180,7 +180,8 @@ class Engine(Inputs, FramesLoop, LooksLoop, TaskSession):
                  deliberate=None, coder=None, foreground=None, uncover=None, pixels=None, triager=None,
                  verifier=None, coder_deep=None, windows=None,
                  on_event: Callable[[dict], None] | None = None, advisor=None, *, reactive=None, knobs=None,
-                 read=None, frames_for=None, key_window=None, sink: ev.Sink | None = None, secure_input_pid=None):
+                 read=None, frames_for=None, key_window=None, sink: ev.Sink | None = None, secure_input_pid=None,
+                 window_frame=None):
         """brain: the text brain's model client (a brains.ClientBrain). reactive: a Reactive model (fast), used for
         every task when settings.brain is "fast". foreground / uncover: etiquette.ForegroundPolicy / UncoverPolicy
         (how it shares the cursor with you, and what it does about a covered Chrome window); pixels: a
@@ -188,6 +189,7 @@ class Engine(Inputs, FramesLoop, LooksLoop, TaskSession):
         legacy timeline), plus a few for the panel only. sink: every typed event (events.py). read(pid): the
         window's elements for a Reactive model (default: the observer); frames_for(pid, title, fps): a started
         frame source; key_window(pid): the title of the app's focused window, where a posted key goes;
+        window_frame(pid): that window's (x, y, w, h), to tell an untitled window the reader read from another;
         secure_input_pid(): the process holding secure keyboard input (default: the login session's)."""
         self.ears = ears  # speech-to-text (live/ears.py)
         # The app Wingman is working in. It keeps working there (reading it through Accessibility and capturing
@@ -307,6 +309,7 @@ class Engine(Inputs, FramesLoop, LooksLoop, TaskSession):
         self.read = read or (lambda pid: self.observer.observe(vision=False, pid=pid))
         self.frames_for = frames_for or (lambda pid, title, fps: WindowFrames(pid, title, fps).start())
         self.key_window = key_window or _focused_title
+        self.window_frame = window_frame or _focused_frame
         self.secure_input_pid: Callable[[], int | None] = secure_input_pid or engine_parts._secure_input_pid
         self.spend = Spend(None, clock)  # a cloud Reactive model's cost, for the whole session (task_total per task)
         self.guidance, self.guidance_version = "", 0
@@ -631,7 +634,8 @@ class Engine(Inputs, FramesLoop, LooksLoop, TaskSession):
         if frames_brain:
             st.frames = self._frames = self.frames_for(pid, title, self.k.fps)
             st.diff = FrameDiff(self.clock)
-            st.elements = _Elements(self.read, pid, self.clock, self.key_window) if self.read is not None else None
+            st.elements = (_Elements(self.read, pid, self.clock, self.key_window, self.window_frame)
+                           if self.read is not None else None)
             driver = getattr(self.runner.executor, "driver", None)
             before_bg = getattr(driver, "background_only", None)
             if driver is not None:

@@ -800,7 +800,7 @@ def test_a_frame_is_masked_and_judged_fresh_from_the_same_read(monkeypatch):
             self.calls += 1
             return ("My mail", [other]) if self.calls == 1 else ("Reaction", [mine])
 
-        def snapshot(self, window=""):
+        def snapshot(self, window="", frame=None):
             name, mask = self._state()
             return name == window, mask
 
@@ -1068,3 +1068,97 @@ def test_the_guard_on_your_pages_refuses_a_reactive_click_on_one_of_them(tmp_pat
         a.close()
     assert app.log == []
     assert any("that is the user's own page" in line and "Mail" in line for line in logs)
+
+
+class NamedFrames(Frames):
+    """Frames that name the window they captured, as WindowFrames does (Quartz's title at each capture)."""
+
+    def __init__(self, window, **kw):
+        super().__init__(**kw)
+        self.window = window
+
+    def next(self, after, timeout):
+        shot = super().next(after, timeout)
+        shot.window = self.window
+        return shot
+
+
+def _cloud_run(window, focused, frame=lambda pid: (100, 50, 200, 120), title="Reaction - Google Chrome",
+               switch=None, seconds=0.4):
+    """A cloud brain's run on frames of `window`, the reader reading the focused window `focused()`; `switch(t)`
+    changes things `t` seconds in. Returns the brain."""
+    brain = cloud_brain()
+    e, app, logs, _ = engine(brain, knobs=Knobs(fps=100, max_hz=100, soft_per_hour=1000, budget_per_hour=1000))
+    frames = NamedFrames(window, app=app)
+    e.frames_for = lambda pid, title, fps: frames
+    e.key_window = lambda pid: focused(frames)
+    e.window_frame = frame
+    t = time.monotonic()
+
+    def stop():
+        if switch is not None:
+            switch(frames, time.monotonic() - t)
+        return "t" if time.monotonic() - t > seconds else ""
+
+    e.run("g", 42, title=title, should_stop=stop)
+    return brain, logs
+
+
+def test_a_cloud_brain_keeps_getting_frames_when_the_window_is_retitled():
+    """The page's title changed after the task began: the window it captures is the same one, read fresh."""
+    brain, _ = _cloud_run("Results", lambda f: "Results - Google Chrome")
+    assert brain.seen
+
+
+def test_a_cloud_brain_keeps_getting_frames_when_the_page_navigates(monkeypatch):
+    from wingman.live import engine_parts
+
+    monkeypatch.setattr(engine_parts, "ELEMENTS_EVERY_S", 0.02)
+    moved = {}
+
+    def navigate(frames, t):
+        if t > 0.2 and not moved:
+            frames.window, moved["at"] = "Another page", time.monotonic()
+
+    brain, _ = _cloud_run("Reaction", lambda f: f"{f.window} - Google Chrome", switch=navigate, seconds=0.7)
+    assert moved and any(o.sent < moved["at"] for o in brain.seen)
+    assert any(o.sent > moved["at"] + 0.2 for o in brain.seen)  # frames of the page it navigated to are sent too
+
+
+def test_a_cloud_brain_is_sent_no_frame_masked_from_a_read_of_another_window():
+    """The rule stands: the captured window is "Reaction", the reader reads the focused "Mail" window."""
+    brain, logs = _cloud_run("Reaction", lambda f: "Mail - Google Chrome")
+    assert not brain.seen and any("cannot read the window it captures" in line for line in logs)
+
+
+def test_an_untitled_window_is_matched_by_its_frame():
+    brain, _ = _cloud_run("", lambda f: "", title="")
+    assert brain.seen  # same frame as the capture (100, 50, 200, 120)
+    brain, _ = _cloud_run("", lambda f: "", title="", frame=lambda pid: (400, 50, 200, 120))
+    assert not brain.seen  # another untitled window of the app
+    brain, _ = _cloud_run("", lambda f: "", title="", frame=lambda pid: None)
+    assert not brain.seen  # cannot tell
+
+
+def test_window_frames_follow_the_window_they_found_by_number(monkeypatch):
+    """The capture finds the window by its title once, then keeps to that window number: renamed or untitled it is
+    still captured, and once it is gone no other window of the app is captured in its place."""
+    import Quartz
+
+    from wingman.pixels import WindowPixels
+
+    def win(number, name, x=0):
+        return {"kCGWindowOwnerPID": 42, "kCGWindowLayer": 0, "kCGWindowNumber": number, "kCGWindowName": name,
+                "kCGWindowBounds": {"X": x, "Y": 0, "Width": 800, "Height": 600}}
+
+    shown = [win(7, "Reaction - Google Chrome"), win(8, "Mail - Google Chrome", 900)]
+    monkeypatch.setattr(Quartz, "CGWindowListCopyWindowInfo", lambda *a: list(shown))
+    wp = WindowPixels(42, title="Reaction", follow=True)
+    assert wp.window()[0] == 7 and wp.name == "Reaction - Google Chrome"
+    shown[0] = win(7, "Results - Google Chrome")
+    assert wp.window()[0] == 7 and wp.name == "Results - Google Chrome"
+    shown[0] = win(7, "")
+    assert wp.window()[0] == 7 and wp.name == ""
+    del shown[0]
+    shown.append(win(9, "Reaction - Google Chrome"))
+    assert wp.window() is None

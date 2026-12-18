@@ -73,7 +73,11 @@ class FramesLoop:
         self._panel(st)
         if not self._may_ask(st):
             return None
-        fresh, masked = st.elements.snapshot(_window_name(st.title)) if st.elements is not None else (False, [])
+        # the window as it is in this capture (its title may have changed since the task began); a frame source that
+        # cannot name it is taken to show the run's window
+        window = shot.window if shot.window is not None else _window_name(st.title)
+        box = (shot.x, shot.y, shot.w, shot.h)
+        fresh, masked = st.elements.snapshot(window, box) if st.elements is not None else (False, [])
         if st.brain.cloud and not self._private_ok(st, fresh):
             return None
         obs = self._observation(st, shot, masked)

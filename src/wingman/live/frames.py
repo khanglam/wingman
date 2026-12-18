@@ -33,6 +33,7 @@ class Shot:
     ts: float
     wall: float
     stale: bool = False   # a fully covered Chrome window: it stopped painting
+    window: str | None = None  # the captured window's title at this capture (Quartz's: "Page"); None: not known
 
 
 class WindowFrames:
@@ -46,7 +47,7 @@ class WindowFrames:
         self.pid = pid
         # The window's own name as Quartz has it: "Page - Google Chrome" in Accessibility is "Page" there.
         title = (title or "").rsplit(" - ", 1)[0] or None
-        self.pixels = pixels or WindowPixels(pid, title=title, nominal=True)
+        self.pixels = pixels or WindowPixels(pid, title=title, nominal=True, follow=True)  # that window, renamed
         self._shot: Shot | None = None
         self._cond = threading.Condition()
         self._woken = False
@@ -59,7 +60,8 @@ class WindowFrames:
             self.visible = False
             raise LookupError("the window is not on screen")
         self.visible = True
-        shot = Shot(wf.image(), wf.x, wf.y, wf.w, wf.h, wf.ts, time.time(), wf.stale_risk)
+        shot = Shot(wf.image(), wf.x, wf.y, wf.w, wf.h, wf.ts, time.time(), wf.stale_risk,
+                    getattr(self.pixels, "name", None))
         if shot.image.width != round(wf.w):  # a Retina capture despite nominal: scale to points
             shot.image = shot.image.resize((max(1, round(wf.w)), max(1, round(wf.h))), Image.BILINEAR)
         with self._cond:
