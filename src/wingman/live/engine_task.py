@@ -167,9 +167,9 @@ class TaskSession:
         elif action.kind == "open_url":
             # the process and window seen showing the page (browsers.open_in); never a guess from the app's name
             last = getattr(self.runner, "last", None)
-            pid = getattr(last[2], "receiver", None) if last else None
+            opened = last[2] if last and hasattr(last[2], "receiver") else None  # executor.Opened
+            pid = opened.receiver if opened is not None else None
             if pid is None or pid in (self.runner.host_pid, os.getpid()):
-                opened = last[2] if last and hasattr(last[2], "receiver") else None  # executor.Opened
                 how = opened.method if opened is not None and pid is None else ""  # handed to another app
                 self.log(f"   ({how or f'no new window could be seen showing {action.url}'}: still working in "
                          f"{self._app_name()})")
@@ -177,6 +177,17 @@ class TaskSession:
             self.target_pid = pid
         if action.kind in ("open_app", "open_url") and (self.target_pid != before or action.kind == "open_url"):
             self._announce_target("opened")
+        if action.kind == "open_url":
+            self.work_in_opened(opened.number, opened.window)
+
+    def work_in_opened(self, number: int | None, title: str) -> None:
+        """The task works in the window open_url's page appeared in (executor.Opened: the new window, or the one with
+        the new tab), not whichever window of that app has focus: its title becomes the target title and its number
+        is pinned (pin_task_window). The one way in for that window; the working-window code may call it."""
+        if title and title != self.target_title:
+            self.target_title = title
+            self.log(f"🎯 working in the new tab: {title}")
+        self.pin_task_window(number)
 
     def _resolve_target(self, request: str) -> None:
         """Hold a task to the window its request names: a quoted window or page title is looked for among that

@@ -447,3 +447,27 @@ def test_the_engine_gives_the_executor_its_stop_and_the_executor_keeps_late_page
     assert (TEST, "https://example.org") in ex._late
     ex.forget_task()
     assert ex._late == {}
+
+
+def test_the_engine_works_in_the_window_the_page_appeared_in_not_the_one_with_focus(tmp_path):
+    """Opened.window was found and then thrown away: _retarget took the process only, and the announce pinned that
+    app's focused window, which may be his (UAT review, item 7)."""
+    from fakes import FakeApp, live_session, run_until_idle
+
+    class Chrome(FakeApp):
+        def execute(self, action, point, pid=None, ref=None):
+            super().execute(action, point, pid, ref)
+            if action.kind == "open_url":
+                return Opened(True, "open_url", "sent to that browser process", receiver=TEST, window="Gmail",
+                              number=777, address="https://mail.google.com/")
+
+    app = Chrome(name="Google Chrome", pid=HIS)
+    sess, brain, logs = live_session(tmp_path, [[{"action": "open_url", "url": "gmail.com"}]], app)
+    pins = []
+    real_pin = sess.pin_task_window
+    sess.pin_task_window = lambda number: pins.append(number) or real_pin(number)
+    sess.submit_text("open my mail")
+    sess.tick(0)
+    assert (sess.target_pid, sess.target_title, sess.task_window) == (TEST, "Gmail", 777)
+    assert pins[-1] == 777 and any(l == "🎯 working in the new tab: Gmail" for l in logs)
+    run_until_idle(sess)
