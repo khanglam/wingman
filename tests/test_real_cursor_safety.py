@@ -1511,3 +1511,64 @@ def test_a_kept_decision_ends_the_stretch_of_dropped_ones():
         event.action = Action("click_at", x=100, y=60)
         e._handle(st, event, lambda w: False, False)
     assert stalls == [] and st.dropped_row == {"covered": 9}
+
+
+# --- the real lookups behind a lane's click, exercised with fakes (not a landing that always says it lands)
+
+
+def _real_lookups_executor(monkeypatch, windows, listed):
+    """MacExecutor over the real MacBackend: its inspect (element_at), landing_before and landing (own_windows over
+    the window list) run on fake Accessibility and window-server data; only the activation and the posting of the
+    click are replaced. Returns (executor, clicks)."""
+    from contextlib import contextmanager
+
+    from wingman.executor import MacExecutor
+
+    _fake_ax(monkeypatch, windows, listed)
+    ex = MacExecutor(watcher=lambda since: "")
+    clicks = []
+
+    @contextmanager
+    def foreground(t):
+        yield
+
+    def hid_click(point, button, count, check=None):
+        check("move")
+        check("press")
+        clicks.append(point)
+
+    monkeypatch.setattr(ex.backend, "foreground", foreground)
+    monkeypatch.setattr(ex.backend, "hid_click", hid_click)
+    return ex, clicks
+
+
+def test_a_lane_click_checks_the_real_element_window_and_window_list(monkeypatch):
+    listed = [win(11, 7, 0, 0, 400, 300, kCGWindowLayer=0), win(10, 7, 0, 0, 800, 600, kCGWindowLayer=0)]
+    ex, clicks = _real_lookups_executor(monkeypatch, [(11, 0, 0, 400, 300), (10, 0, 0, 800, 600)], listed)
+    ex.driver.set_task_window(10)
+    out = ex.click_at((50, 50), pid=7)  # his window 11 of the same app is in front of the task's window there
+    assert out.refused == "covered" and "not the window I am working in" in out.detail and clicks == []
+    out = ex.click_at((500, 500), pid=7)  # only the task's window there, and on top
+    assert out.ok and clicks == [(500, 500)]
+    ex.driver.set_task_window(None)
+    ex.driver.clock = lambda: time.monotonic() + 60
+    out = ex.click_at((50, 50), pid=7)
+    assert out.refused == "covered" and "more than one window" in out.detail and clicks == [(500, 500)]
+
+
+def test_the_check_before_activation_reads_the_element_window_too(monkeypatch):
+    from wingman.executor import MacBackend
+
+    _fake_ax(monkeypatch, [(11, 0, 0, 400, 300), (10, 0, 0, 800, 600)], [])
+    b = MacBackend()
+    assert "not the window I am working in" in b.landing_before((50, 50), b.inspect(7, None, (50, 50)), window=10)
+    assert b.landing_before((500, 500), b.inspect(7, None, (500, 500)), window=10) == ""
+
+
+def test_typing_at_a_point_clicks_there_only_where_the_click_lands():
+    from wingman.lanes import Target
+
+    d, fb = _driver_over(Target(pid=7, point=(5, 5)))
+    fb.landed = ("another window is on top at that point (Slack), so I did not click", "")
+    out = d.run("type", fb.inspect(7, None, (5, 5)), text="hi")  # only a point: a real click focuses it first
+    assert out.refused == "covered" and "Slack" in out.detail and _posted(fb) == []
