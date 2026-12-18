@@ -733,6 +733,35 @@ def test_a_reply_after_one_that_ended_the_task_is_not_acted_on():
     assert app.log == [] and st.drops == {"ended": 1}
 
 
+def test_after_a_no_a_queued_decision_is_dropped_and_the_gate_itself_refuses_it_and_a_running_script():
+    """F5: he says no at the gate to a Reactive press; the task ends. A reply queued behind it is dropped before the
+    runner (engine_frames: the task ended); and the same decision acted on anyway, or a script still running, is
+    refused by the gate itself (shut until a new task), whatever says a task is on, with no second question."""
+    from wingman.live.engine import _TaskState
+    from wingman.live.yours import SHUT
+
+    e, app, logs, records = engine(ColourBrain())
+    e.task_active = True
+    asked = []
+    e.runner.confirm = lambda d, r: asked.append(d) or False
+    now = time.monotonic()
+    first = Shot(page(GREEN, 200, 120), 0, 0, 200, 120, now - 0.2, 0)
+    second = Shot(page(GREEN, 200, 120), 0, 0, 200, 120, now - 0.1, 0)
+    st = _TaskState("g", 42, "Google Chrome", now, run=1, diff=FrameDiff(), hosted=True, brain=e.reactive,
+                    title="Reaction - Google Chrome")
+    e._handle(st, _reply(st, first, 0.05), lambda w: False, False)
+    assert len(asked) == 1 and not e.task_active and app.log == []
+    runs, real_run = [], e.runner.run
+    e.runner.run = lambda *a: runs.append(a) or real_run(*a)
+    e._handle(st, _reply(st, second, 0.05), lambda w: False, False)
+    assert st.drops == {"ended": 1} and runs == []  # dropped before it reached the runner
+    e.task_active = True
+    e._act(st, Action("key", keys="space"), _reply(st, second, 0.05), {})  # the queued decision, acted on anyway
+    assert len(runs) == 1 and app.log == []  # it reached the runner, and the gate refused it
+    out = e.runner.run(Action("key", keys="space"), Read("Google Chrome", [], pid=42))  # a script still running
+    assert out == f"not done: {SHUT}" and app.log == [] and len(asked) == 1
+
+
 def test_event_ids_are_unique_when_taken_from_many_threads_at_once():
     """Calls are published from the learner thread and a Reactive model's workers too: no two share an id."""
     import sys
