@@ -371,6 +371,7 @@ def test_a_headless_run_keeps_its_log_run_log_and_routine_attempts(tmp_path):
                           observer=app, executor=app, screen=FakeScreen(), control=Control(),
                           clients=(None, triaging_coder([fence("def run(w):\n    w.fail('hm')"), COUNT_TO_3])),
                           frontmost=lambda: ("Google Chrome", 42), poll=0.005)
+    agent.session._grab_window = lambda pid: None  # no window capture in tests
     try:
         info = agent.run("count to three", timeout=10, keep=tmp_path / "keep")
     finally:

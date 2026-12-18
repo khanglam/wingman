@@ -146,9 +146,12 @@ class _Elements:
     def _loop(self) -> None:
         while not self._stop.is_set():
             try:
-                before, box_before = self._title(), self._box()
+                before = self._title()
+                untitled = before is not None and not _window_name(before)  # told apart by its frame only
+                box_before = self._box() if untitled else None
                 obs = self._read(self.pid)
-                after, box_after = self._title(), self._box()
+                after = self._title()
+                box_after = self._box() if untitled else None
                 window = before if before is not None and _window_name(before) == _window_name(after) else None
                 box = box_before if box_before == box_after else None
                 with self._lock:

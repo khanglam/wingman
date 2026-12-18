@@ -159,6 +159,7 @@ def agent(tmp_path, passes, coder, deliberate):
     a = HeadlessAgent(Settings(home=tmp_path), log=lambda _: None, brain=ScriptedBrain(passes), observer=app,
                       executor=app, screen=FakeScreen(), control=Control(), clients=(deliberate, coder),
                       frontmost=lambda: ("Counter", 7), poll=0.005)
+    a.session._grab_window = lambda pid: None  # no window capture in tests
     return a, app
 
 

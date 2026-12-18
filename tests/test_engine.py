@@ -1059,6 +1059,7 @@ def test_the_guard_on_your_pages_refuses_a_reactive_click_on_one_of_them(tmp_pat
                       frontmost=lambda: ("Google Chrome", 42), poll=0.005, reactive=Clicker(), windows=windows)
     e = a.session.engine
     e.frames_for = lambda pid, title, fps: Frames(app=app)
+    e.key_window = lambda pid: windows.front
     e.k.fps = e.k.max_hz = 100
     deadline = time.monotonic() + 1.0
     e.stop_when = lambda: "enough" if time.monotonic() > deadline else ""

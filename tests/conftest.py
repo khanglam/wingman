@@ -51,9 +51,14 @@ class _FakePower:
 @pytest.fixture(autouse=True)
 def _no_real_system(monkeypatch):
     """No test reads the login session or takes a power assertion: the secure-input reader says no app holds it and
-    keeping awake uses a fake IOKit, by default. caffeinate (the fallback) is never started: a test that reaches it
-    fails, even where the engine would swallow the error."""
-    from wingman.live import engine_parts, keepawake
+    keeping awake uses a fake IOKit, by default. The runner's frame reader (the address of the web area an element is
+    in) answers "" by default. caffeinate (the fallback), Accessibility's web-area walk, Quartz's window list and the
+    focused window's title and frame are never reached: a test that reaches one fails, even where the engine would
+    swallow the error (a test that needs one gives its own fake)."""
+    import Quartz
+
+    from wingman import perception, runner
+    from wingman.live import engine, engine_parts, keepawake
 
     reached: list[str] = []
 
@@ -61,8 +66,20 @@ def _no_real_system(monkeypatch):
         reached.append(" ".join(argv))
         raise AssertionError(f"a test tried to start {argv[0]}")
 
+    def never(name):
+        def reach(*args, **kwargs):
+            reached.append(name)
+            raise AssertionError(f"a test reached {name}")
+        return reach
+
     monkeypatch.setattr(engine_parts, "_secure_input_pid", lambda: None)
     monkeypatch.setattr(keepawake, "_IOKit", _FakePower)
     monkeypatch.setattr(keepawake, "_caffeinate", no_caffeinate)
+    monkeypatch.setattr(runner, "_frame_url", lambda el: "")
+    monkeypatch.setattr(perception, "_web_area_above", never("Accessibility (perception._web_area_above)"))
+    monkeypatch.setattr(Quartz, "CGWindowListCopyWindowInfo", never("Quartz.CGWindowListCopyWindowInfo"))
+    for module in (engine, engine_parts):
+        monkeypatch.setattr(module, "_focused_title", never("Accessibility (the focused window's title)"))
+        monkeypatch.setattr(module, "_focused_frame", never("Accessibility (the focused window's frame)"))
     yield
     assert not reached, f"a test reached the real system: {reached}"
