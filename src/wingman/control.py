@@ -11,7 +11,7 @@ Input the agent posts carries WINGMAN_TAG and is ignored; so is an untagged poin
 set off (a mouse-moved at the very point where Wingman put the pointer, in the moment it acts). Anything else is
 you, also during a Wingman click: your moves, clicks, scrolls and trackpad gestures. Needs Input Monitoring (or Accessibility) permission
 for the terminal app; without it the watcher is off (tap_ok False): Esc Esc does nothing anywhere, Ctrl+C in the
-terminal is the only stop, and a Reactive model never uses your cursor. When macOS switches the watcher off for a
+terminal is the only stop, and nothing uses your real cursor or keyboard (unobserved; lanes.Driver.watcher). When macOS switches the watcher off for a
 moment (lost_at), what you did then was not seen.
 """
 
@@ -38,6 +38,14 @@ COMMAND, CONTROL = MODIFIER_FLAGS["Command"], MODIFIER_FLAGS["Control"]
 FN_KEYCODE = 63  # kVK_Function: Fn, and Globe on keyboards that have it
 FN_MASK = MODIFIER_FLAGS["SecondaryFn"]
 DOUBLE_FN_WINDOW = 1.0  # Fn pressed twice this close, nothing between: macOS's default dictation shortcut
+# Why a real-cursor or real-keyboard action is not done when his input cannot be seen (Control.unobserved). The tap
+# is made once, when Wingman starts: allowing Input Monitoring later takes a restart.
+WATCHER_OFF = ("the input watcher is off (Input Monitoring is not allowed for this app, or macOS switched the watcher off "
+               "and it did not come back), so I would not see you take over and Esc Esc would not stop me: I do not use "
+               "your cursor or keyboard. Allow Input Monitoring for this app in System Settings, Privacy & Security, "
+               "then restart Wingman")
+WATCHER_LOST = ("macOS switched the input watcher off for a moment, so I could not see whether you used the mouse or "
+                "keyboard, and I did not go on")
 NON_PRINTING = {KEYCODES[k] for k in ("return", "tab", "delete", "escape", "forwarddelete", "home", "end", "pageup",
                                       "pagedown", "left", "right", "down", "up", *(f"f{i}" for i in range(1, 13)))}
 
@@ -109,6 +117,16 @@ class Control:
     def user_quiet_for(self) -> float:
         """Seconds since you last typed, clicked or moved the mouse."""
         return time.monotonic() - self.last_user_input
+
+    def unobserved(self, since: float) -> str:
+        """Why his input cannot be seen for an action that began at `since` (time.monotonic), "" if it can: the tap
+        is not running (WATCHER_OFF), or macOS switched it off for a moment since then (WATCHER_LOST). Every use of
+        the real cursor or keyboard asks this before it starts and before each event it posts (lanes.Driver)."""
+        if not self.tap_ok:
+            return WATCHER_OFF
+        if self.lost_at > since:
+            return WATCHER_LOST
+        return ""
 
     def guard_foreground(self, seconds: float) -> None:
         """The agent is using (or about to use) the foreground lane: for `seconds`, your input counts as taking

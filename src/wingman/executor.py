@@ -497,13 +497,20 @@ class MacBackend:
         return abs(now.x - self._put[0]) <= PUT_SLACK_PT and abs(now.y - self._put[1]) <= PUT_SLACK_PT
 
 
+NO_WATCHER = ("no input watcher is connected, so I would not see you take over: I do not use your cursor or "
+              "keyboard")
+
+
 class MacExecutor:
     def __init__(self, on_acting=None, restore_cursor: bool = True, on_foreground=None, restore_focus: bool = True,
-                 backend: MacBackend | None = None):
-        """on_foreground(kind, method) is called just before the foreground lane takes the real cursor/keyboard."""
+                 backend: MacBackend | None = None, watcher=None):
+        """on_foreground(kind, method) is called just before the foreground lane takes the real cursor/keyboard.
+        watcher(since): why his input cannot be seen (control.Control.unobserved), asked before and during every use
+        of the real cursor or keyboard; without one, none is made (NO_WATCHER)."""
         self.restore_cursor = restore_cursor
         self.backend = backend or MacBackend(on_acting, restore_cursor, restore_focus)
         self.driver = Driver(self.backend, on_foreground)
+        self.driver.watcher = watcher or (lambda since: NO_WATCHER)
         self.last_outcome: Outcome | None = None
         self._key_pid: int | None = None  # raw key()/type_text(): send keystrokes to this process directly
         self._key_targets: dict[int, Target] = {}

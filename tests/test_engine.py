@@ -107,7 +107,7 @@ def real_lane(e):
     from wingman.executor import MacExecutor
 
     fb = FakeBackend(button())
-    e.runner.executor = MacExecutor(backend=fb)
+    e.runner.executor = MacExecutor(backend=fb, watcher=e.control.unobserved)
     e.runner.mode = "drive"
     return fb
 

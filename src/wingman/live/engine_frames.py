@@ -12,6 +12,7 @@ from contextlib import nullcontext
 import numpy as np
 
 from wingman.actions import Action
+from wingman.control import WATCHER_OFF
 from wingman.executor import parse_keys
 from wingman.live import change, engine_parts
 from wingman.live import events as ev
@@ -589,9 +590,7 @@ class FramesLoop:
         if not getattr(self.control, "tap_ok", False):  # he could not take it back, and Esc Esc would do nothing
             if not st.watcher_off:
                 st.watcher_off = True  # the run pauses (_stop_reason "watcher"); resume tries again
-                self.log("🖱 Not using your cursor: the input watcher is off (Input Monitoring is not allowed, or "
-                         "macOS switched it off), so I would not see you take it back and Esc Esc would not stop me. "
-                         "Paused: allow Input Monitoring for this app, then say resume.")
+                self.log(f"🖱 Not using your cursor: {WATCHER_OFF}. Paused.")
             return "not done: the input watcher is off, so I do not use your cursor"
         checked = time.monotonic()  # the input watcher's clock: input of yours from here on calls the click off
         quiet = getattr(self.control, "user_quiet_for", None)

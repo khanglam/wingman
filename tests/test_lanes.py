@@ -11,6 +11,11 @@ from wingman.lanes import (BACKGROUND, FOREGROUND, Capability, Driver, HeldKeys,
 from wingman.pixels import WindowFrame, close, to_rgb
 
 
+def SEEN(since):
+    """The input watcher of a Mac with Input Monitoring: his input is seen."""
+    return ""
+
+
 class FakeBackend:
     def __init__(self, target=None, results=None, menu=None, items=()):
         self.target = target or Target()
@@ -406,7 +411,7 @@ def test_scroll_to_an_element(quick_scroll):
     fb.becomes_visible = False
     o = Driver(fb).scroll_to(fb.inspect(7, "m10", None))
     assert (o.ok, o.verified) == (False, False) and "still not visible" in o.detail
-    assert MacExecutor(backend=FakeBackend(button(ref="x"))).scroll_to("x", pid=7).ok
+    assert MacExecutor(backend=FakeBackend(button(ref="x")), watcher=SEEN).scroll_to("x", pid=7).ok
 
 
 def test_no_applicable_method_is_a_failure():
@@ -500,10 +505,10 @@ def test_adjust_needs_the_action():
 
 def test_executor_returns_the_outcome_and_raises_when_nothing_works():
     fb = FakeBackend(button())
-    ex = MacExecutor(backend=fb)
+    ex = MacExecutor(backend=fb, watcher=SEEN)
     o = ex.execute(Action("click", element=1), (10, 10), pid=7, ref="btn")
     assert o.method == "ax_press" and ex.last_outcome is o
-    ex = MacExecutor(backend=FakeBackend(Target()))
+    ex = MacExecutor(backend=FakeBackend(Target()), watcher=SEEN)
     with pytest.raises(RuntimeError):
         ex.execute(Action("click", element=1), None)
 
@@ -549,7 +554,7 @@ def test_outcomes_carry_the_bundle_id():
 def test_click_at_always_uses_the_foreground_lane_with_the_guard():
     fb = FakeBackend(button())  # a pressable button under the point: still a real click when asked for one
     seen = []
-    ex = MacExecutor(backend=fb, on_foreground=lambda kind, m: seen.append((kind, m)))
+    ex = MacExecutor(backend=fb, on_foreground=lambda kind, m: seen.append((kind, m)), watcher=SEEN)
     o = ex.click_at((10, 10), pid=7)
     assert (o.ok, o.method, o.lane, o.bundle) == (True, "hid_click", FOREGROUND, "com.example")
     assert seen == [("click", "hid_click")] and ("hid_click", (10, 10), "left", 1, True) in fb.calls
@@ -559,7 +564,7 @@ def test_click_at_always_uses_the_foreground_lane_with_the_guard():
 
 def test_click_at_refuses_a_point_outside_the_apps_windows():
     fb = FakeBackend(Target(bundle="com.example"))  # nothing of the app under the point
-    o = MacExecutor(backend=fb).click_at((5000, 5000), pid=7)
+    o = MacExecutor(backend=fb, watcher=SEEN).click_at((5000, 5000), pid=7)
     assert not o.ok and "not inside" in o.detail and not any(c[0] == "hid_click" for c in fb.calls)
 
 
@@ -593,7 +598,7 @@ def test_held_keys_look_the_app_up_once_and_skip_the_frontmost_check():
             calls.append(front)
             return super().inspect(pid, ref, point)
 
-    ex = MacExecutor(backend=Counting(Target(bundle="com.game")))
+    ex = MacExecutor(backend=Counting(Target(bundle="com.game")), watcher=SEEN)
     for _ in range(5):
         assert ex.key_down("left", pid=7).bundle == "com.game"
         ex.key_up("left", pid=7)
@@ -686,7 +691,7 @@ def test_empty_text_clears_the_field():
 
 def test_executor_honours_append_and_set_text():
     fb = FakeBackend(field(value="hello"))
-    ex = MacExecutor(backend=fb)
+    ex = MacExecutor(backend=fb, watcher=SEEN)
     assert ex.set_text("field", "bye", pid=7).verified is True and fb.values["field"] == "bye"
     action = Action("type", text="!", element=1)
     action.append = True
@@ -738,7 +743,7 @@ def test_a_read_only_field_is_refused_in_both_type_modes(append):
 
 def test_a_disabled_field_select_and_slider_are_refused():
     fb = FakeBackend(field(value="x", enabled=False))
-    assert MacExecutor(backend=fb).set_text("field", "y", pid=7).refused == "disabled"
+    assert MacExecutor(backend=fb, watcher=SEEN).set_text("field", "y", pid=7).refused == "disabled"
     fb = FakeBackend(button(role="AXPopUpButton", web=True, enabled=False))
     o = Driver(fb).select_option(fb.inspect(7, "sel", None), "B")
     assert o.refused == "disabled" and o.detail.startswith("that menu is disabled") and fb.calls == []
@@ -756,7 +761,7 @@ def test_an_element_under_a_dialog_sheet_is_refused():
 def test_executor_raises_with_the_refusal_text_for_the_runner():
     from wingman.lanes import Refused
 
-    ex = MacExecutor(backend=FakeBackend(button(enabled=False)))
+    ex = MacExecutor(backend=FakeBackend(button(enabled=False)), watcher=SEEN)
     with pytest.raises(Refused) as info:
         ex.execute(Action("click", element=1), (1, 1), pid=7, ref="btn")
     assert str(info.value) == "that button is disabled right now; wait until it is enabled, or do something else"

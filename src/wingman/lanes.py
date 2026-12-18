@@ -117,7 +117,8 @@ class Outcome:
     # type/set_text: did the field read back equal to the text? None = could not tell (Chrome's Accessibility
     # values lag or freeze for a covered window, secure fields cannot be read, append mode has nothing to check)
     verified: bool | None = None
-    refused: str = ""  # why nothing was tried: "disabled", "read-only", "dialog", "foreground" or "active"
+    # why nothing was tried: "disabled", "read-only", "dialog", "foreground", "active", "watcher" or "covered"
+    refused: str = ""
 
     @property
     def took_over(self) -> bool:
@@ -136,10 +137,11 @@ class Refused(RuntimeError):
 
 
 class Yielded(Exception):
-    """Raised by an on_foreground hook or a real click's check to call off a foreground action (you are using the
-    mouse or keyboard: refused "active"; the click would not land in the target window: "covered"): the driver
-    returns a refused Outcome instead of trying another method. pressed: presses already posted (a double click
-    stopped after its first), set by the backend."""
+    """Raised by an on_foreground hook or a foreground action's check to call it off (you are using the mouse or
+    keyboard: refused "active"; your input cannot be seen, the input watcher is off or was switched off meanwhile:
+    "watcher"; the click would not land in the target window: "covered"): the driver returns a refused Outcome
+    instead of trying another method. pressed: presses already posted (a double click stopped after its first), set
+    by the backend."""
 
     def __init__(self, why: str, refused: str = "active"):
         super().__init__(why)
@@ -346,6 +348,13 @@ class Driver:
         # real click must land in. Otherwise the window of the target's element is used (Backend.landing).
         self.click_window: int | None = None
         self.on_note: Callable[[str], None] = lambda line: None  # what a real click's check could not check
+        # Why his input cannot be seen for a foreground action that began at the given time (the input watcher:
+        # control.Control.unobserved), "" if it can. Asked before the foreground lane is entered and again just before
+        # every event it posts (each mouse-down, key press and wheel step): with the watcher off nothing is done with
+        # the real cursor or keyboard, on any path. None: not checked (a Driver on its own, for its logic in tests);
+        # MacExecutor always sets it, refusing everything when it was given no watcher.
+        self.watcher: Callable[[float], str] | None = None
+        self._since: float | None = None  # when the foreground action under way began
 
     def set_foreground_hooks(self, enter: Callable[[], None] | None, exit: Callable[[], None] | None) -> None:
         """Callbacks around each foreground action (e.g. the panel letting clicks pass through while the real cursor
@@ -353,15 +362,51 @@ class Driver:
         self.on_enter_foreground, self.on_exit_foreground = enter, exit
 
     @contextmanager
-    def _foreground(self, t: Target):
+    def _foreground(self, t: Target, since: float):
         if self.on_enter_foreground is not None:
             self.on_enter_foreground()
+        self._since = since
         try:
             with self.b.foreground(t):
                 yield
         finally:
+            self._since = None
             if self.on_exit_foreground is not None:
                 self.on_exit_foreground()
+
+    def _may_enter(self, t: Target) -> float:
+        """Before the foreground lane is entered (before the etiquette's wait and the activation): the caller's rule
+        (last_moment) and the input watcher. Raises Yielded; returns when the action began."""
+        since = time.monotonic()
+        if self.last_moment is not None and (why := self.last_moment()):
+            raise Yielded(why)
+        self._watch(since)
+        return since
+
+    def _watch(self, since: float | None = None) -> None:
+        """Yielded ("watcher") when his input cannot be seen now, or was not seen at some moment since `since`."""
+        if self.watcher is not None and (why := self.watcher(time.monotonic() if since is None else since)):
+            raise Yielded(why, "watcher")
+
+    def _key_event(self, pid: int | None, code: int, down: bool, flags: int) -> None:
+        """A key event; through the real keyboard (pid None) a press is checked first (_before_key). A release never
+        is: a key left down would stay down."""
+        if pid is None and down:
+            self._before_key()
+        self.b.key_event(pid, code, down, flags)
+
+    def _type_chars(self, pid: int | None, text: str) -> None:
+        if pid is None:
+            self._before_key()
+        self.b.type_chars(pid, text)
+
+    def _before_key(self) -> None:
+        """Just before the real keyboard posts: his input can be seen."""
+        self._watch(self._since)
+
+    def _before_wheel(self, t: Target) -> None:
+        """Just before each real wheel step (it moves his pointer first): his input can be seen."""
+        self._watch(self._since)
 
     # --- per-app capability memory (the store lives elsewhere) ---
 
@@ -411,11 +456,10 @@ class Driver:
             activated = False
             try:
                 if lane == FOREGROUND:
-                    if self.last_moment is not None and (why := self.last_moment()):
-                        raise Yielded(why)
+                    since = self._may_enter(t)
                     self.on_foreground(kind, m)
                     activated = not t.frontmost
-                    with self._foreground(t):
+                    with self._foreground(t, since):
                         ok = self._do(m, kind, t, text, code, mods, dy, button, count)
                 else:
                     ok = self._do(m, kind, t, text, code, mods, dy, button, count)
@@ -474,11 +518,14 @@ class Driver:
                         if not focusable:
                             tried.append(f"{m}: the field cannot be focused")  # don't take the screen for nothing
                             continue
+                        since = self._may_enter(t)
                         self.on_foreground("type", m)
-                        with self._foreground(t):
+                        with self._foreground(t, since):
                             ok, verified = self._replace_checked(m, t, body, enter)
                 else:
                     ok, verified = self._replace_checked(m, t, body, enter)
+            except Yielded as e:  # called off: not a method that failed
+                return Outcome(False, "type", detail=str(e), bundle=t.bundle, refused=e.refused)
             except Exception as e:  # noqa: BLE001 - try the next method
                 tried.append(f"{m}: {e}")
                 continue
@@ -518,8 +565,8 @@ class Driver:
 
         code = KEYCODES[name]
         if lane_of(m) == FOREGROUND or t.pid is None:
-            self.b.key_event(None, code, True, 0)
-            self.b.key_event(None, code, False, 0)
+            self._key_event(None, code, True, 0)
+            self._key_event(None, code, False, 0)
             return
         with self.b.key_target(t):
             self.b.key_event(t.pid, code, True, 0)
@@ -543,14 +590,14 @@ class Driver:
             else:
                 keys = [(KEYCODES["a"], cmd)]
             for code, flags in keys:
-                b.key_event(pid, code, True, flags)
-                b.key_event(pid, code, False, flags)
+                self._key_event(pid, code, True, flags)
+                self._key_event(pid, code, False, flags)
             time.sleep(0.05)  # let the selection land before the first character replaces it
             if body:
-                b.type_chars(pid, body)
+                self._type_chars(pid, body)
             else:
-                b.key_event(pid, KEYCODES["delete"], True, 0)
-                b.key_event(pid, KEYCODES["delete"], False, 0)
+                self._key_event(pid, KEYCODES["delete"], True, 0)
+                self._key_event(pid, KEYCODES["delete"], False, 0)
         return True
 
     def _verify(self, t: Target, body: str, m: str = "") -> bool | None:
@@ -612,8 +659,9 @@ class Driver:
             lane = lane_of(m)
             try:
                 if lane == FOREGROUND:
+                    since = self._may_enter(t)
                     self.on_foreground("scroll", m)
-                    with self._foreground(t):
+                    with self._foreground(t, since):
                         # watch from here: a window that was covered reports stale positions until it is in front
                         fg_probe = self.b.scroll_probe(t)
                         fg_before = fg_probe()
@@ -623,6 +671,8 @@ class Driver:
                     done = self._scroll_step(m, t, dy)
                     moved = done and self._moved(probe, before)
                     background_ran = background_ran or done
+            except Yielded as e:  # called off: not a method that failed
+                return Outcome(False, "scroll", detail=str(e), bundle=t.bundle, refused=e.refused)
             except Exception as e:  # noqa: BLE001 - try the next method
                 tried.append(f"{m}: {e}")
                 continue
@@ -694,6 +744,7 @@ class Driver:
             return True
         if m == "hid_wheel":
             for _ in range(min(abs(dy), MAX_SCROLL_STEPS)):
+                self._before_wheel(t)
                 b.hid_wheel(t.point, 1 if dy > 0 else -1)
             return True
         return False
@@ -731,25 +782,25 @@ class Driver:
                 with b.key_target(t) as focused:
                     if not focused and m == "pid_keys":
                         return False  # the keys would land in whatever window is main instead
-                    b.type_chars(pid, text)
+                    self._type_chars(pid, text)
                 return True
             if kind == "type":
                 if m == "hid_keys" and t.point is not None:
                     b.hid_click(t.point, "left", 1, check=self._click_check(t))
                     time.sleep(0.15)
-                b.type_chars(pid, text)
+                self._type_chars(pid, text)
                 return True
             flags = _flags(mods)
             if kind == "key" and t.ref is not None:
                 with b.key_target(t) as focused:
                     if not focused and m == "pid_keys":
                         return False  # the key would land in whatever window is main instead
-                    b.key_event(pid, code, True, flags)
+                    self._key_event(pid, code, True, flags)
                     time.sleep(0.02)
                     b.key_event(pid, code, False, flags)
                 return True
             if kind in ("key", "key_down"):
-                b.key_event(pid, code, True, flags)
+                self._key_event(pid, code, True, flags)
                 if kind == "key_down":
                     self.held.down(pid, code)
                     return True
@@ -764,14 +815,15 @@ class Driver:
     def _click_check(self, t: Target) -> Callable[[str], None]:
         """The one check of a click with the real cursor, on every path (a Reactive model's click, the text brain's,
         a skill's click_at): called by the backend just before the pointer is moved and again just before each
-        mouse-down. It raises Yielded when the caller's rule says no (last_moment: he is using the mouse) or the
-        click would not land in the target window (Backend.landing: the topmost window at the point that takes
+        mouse-down. It raises Yielded when the caller's rule says no (last_moment: he is using the mouse), his input
+        cannot be seen (watcher), or the click would not land in the target window (Backend.landing: the topmost window at the point that takes
         clicks), and says once per action what it could not check."""
         noted = []
 
         def check(stage: str) -> None:
             if self.last_moment is not None and (why := self.last_moment(stage)):
                 raise Yielded(why)
+            self._watch(self._since)
             why, unchecked = self.b.landing(t.point, t, self.click_window)
             if why:
                 raise Yielded(why, "covered")

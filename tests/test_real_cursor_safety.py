@@ -125,7 +125,8 @@ def _real_lane_engine():
     e, st, frame, fb, logs, records = cursor_engine()
     policy = ForegroundPolicy(e.control)  # the real 5 s wait-then-go-anyway, unless the engine decides
     policy.attach(logs.append, lambda state, detail: None)
-    e.runner.executor = MacExecutor(backend=fb, on_foreground=policy.before_foreground)
+    e.runner.executor = MacExecutor(backend=fb, on_foreground=policy.before_foreground,
+                                    watcher=e.control.unobserved)
     e.foreground = policy
     return e, st, frame, fb, logs, records
 
@@ -663,7 +664,8 @@ def _lane_runner(target):
 
     fb = FakeBackend(target)
     logs = []
-    return ActionRunner(MacExecutor(backend=fb), lambda d, r: True, "risky", None, log=logs.append), fb, logs
+    ex = MacExecutor(backend=fb, watcher=lambda since: "")  # his input is seen (the watcher runs)
+    return ActionRunner(ex, lambda d, r: True, "risky", None, log=logs.append), fb, logs
 
 
 def test_a_skills_click_at_and_the_text_brains_click_are_refused_where_the_click_would_not_land():
@@ -972,3 +974,139 @@ def test_a_double_click_stopped_between_its_presses_says_it_pressed_once(monkeyp
     out = d.click_at(Target(pid=7, ref="canvas", point=(300, 200), frontmost=True), count=2)
     assert not out.ok and not out.refused  # something was done: not "nothing was tried"
     assert out.detail.startswith("pressed 1 of 2 times, then stopped") and out.method == "hid_click"
+
+
+# --- the input watcher covers the whole foreground lane: every path, real cursor, real keys, real wheel
+
+
+def _wired_runner(target, control):
+    """The text brain's, a skill's and a controller's path as live/app.py wires it (etiquette.mac_executor: the
+    etiquette's policy and the input watcher), over a fake backend. Returns (runner, backend, logs, policy)."""
+    from test_lanes import FakeBackend
+
+    from wingman.etiquette import ForegroundPolicy, mac_executor
+    from wingman.runner import ActionRunner
+
+    fb = FakeBackend(target)
+    policy = ForegroundPolicy(control, max_wait=0.05)
+    waited = []
+    policy.wait_for_quiet = lambda: waited.append(1) or True
+    ex = mac_executor(control, policy)
+    ex.backend = ex.driver.b = fb
+    logs = []
+    runner = ActionRunner(ex, lambda d, r: True, "risky", None, log=logs.append)
+    return runner, fb, logs, waited
+
+
+def _foreground_used(fb) -> list:
+    return [c for c in fb.calls if c[0] in ("foreground", "hid_click", "hid_wheel")
+            or c[0] in ("key", "type") and c[1] is None]
+
+
+def test_with_the_watcher_off_no_path_uses_the_real_cursor_keys_or_wheel_and_one_line_says_restart():
+    from test_lanes import button
+
+    from wingman.perception import Element
+
+    canvas = button(role="AXGroup", actions=(), size=(800, 600))
+    for action in (Action("click_at", x=50, y=50), Action("click", element=1), Action("double_click", element=1)):
+        runner, fb, logs, waited = _wired_runner(canvas, Control())  # start() failed: no Input Monitoring
+        obs = Read("Game", [Element(1, "AXGroup", "board", "", 0, 0, 800, 600, ref="btn")], pid=7)
+        out = runner.run(action, obs)
+        assert out.startswith("not done") and "input watcher is off" in out and "restart Wingman" in out
+        assert _foreground_used(fb) == [] and waited == []  # not activated, no etiquette wait, nothing posted
+        assert runner.refused == "watcher"
+    from wingman.lanes import Target  # keys and the wheel through the executor's driver
+
+    for kind, kw in (("key", {"keys": "space"}), ("type", {"text": "hi"}), ("scroll", {"dy": -3})):
+        runner, fb, logs, waited = _wired_runner(Target(pid=7, point=(5, 5)), Control())
+        fb.results["key_target"] = False
+        fb.posted_keys_ignored = True
+        d = runner.executor.driver
+        out = d.run(kind, fb.inspect(7, None, (5, 5)), only=("hid_keys",), **kw) if kind != "scroll" else \
+            d.scroll(fb.inspect(7, None, (5, 5)), kw["dy"])
+        assert not out.ok and out.refused == "watcher" and "restart Wingman" in out.detail, kind
+        assert _foreground_used(fb) == [], kind
+
+
+def test_with_the_watcher_running_the_planners_click_still_waits_then_goes_ahead():
+    """The etiquette's wait-then-go-ahead for Planner tasks (the owner's rule) is kept while his input is seen."""
+    from test_lanes import button
+
+    from wingman.perception import Element
+
+    c = watching()
+    runner, fb, logs, waited = _wired_runner(button(role="AXGroup", actions=(), size=(800, 600)), c)
+    obs = Read("Game", [Element(1, "AXGroup", "board", "", 0, 0, 800, 600, ref="btn")], pid=7)
+    assert runner.run(Action("click", element=1), obs).startswith("ok")
+    assert waited == [1] and any(x[0] == "hid_click" for x in fb.calls)
+
+
+def test_the_watcher_switched_off_during_a_planner_click_or_between_keys_calls_it_off_before_the_next_event():
+    from test_lanes import button
+
+    from wingman.perception import Element
+
+    c = watching()
+    runner, fb, logs, waited = _wired_runner(button(role="AXGroup", actions=(), size=(800, 600)), c)
+    fb.landing = lambda point, t, window=None: (c.tap_lost(), ("", ""))[1]  # lost while the window is read
+    obs = Read("Game", [Element(1, "AXGroup", "board", "", 0, 0, 800, 600, ref="btn")], pid=7)
+    out = runner.run(Action("click", element=1), obs)
+    assert out.startswith("not done") and "switched the input watcher off" in out
+    assert not any(x[0] == "hid_click" for x in fb.calls)
+
+    c = watching()
+    field = button(role="AXTextField", value="old", web=True)
+    runner, fb, logs, waited = _wired_runner(field, c)
+    fb.results["AXValue"] = False  # only the real keyboard can replace it: cmd+a, then Delete
+    key_event = fb.key_event
+
+    def lost_after_the_first_key(pid, code, down, flags):
+        key_event(pid, code, down, flags)
+        if pid is None and not down:
+            c.tap_lost()
+
+    fb.key_event = lost_after_the_first_key
+    out = runner.executor.driver.set_text(fb.inspect(None, "field", None), "")
+    downs = [x for x in fb.calls if x[0] == "key" and x[1] is None and x[3]]
+    assert out.refused == "watcher" and "switched the input watcher off" in out.detail
+    assert len(downs) == 1  # cmd+a was pressed before the watcher went; Delete was never pressed
+
+    from wingman.lanes import Target
+
+    c = watching()
+    runner, fb, logs, waited = _wired_runner(Target(pid=7, point=(5, 5)), c)
+    fb.results["scroll_focus"] = None  # no background way to scroll it: the real wheel, three steps
+    hid_wheel = fb.hid_wheel
+    fb.hid_wheel = lambda point, dy: (hid_wheel(point, dy), c.tap_lost())
+    out = runner.executor.driver.scroll(fb.inspect(7, None, (5, 5)), -3)
+    assert out.refused == "watcher" and [x[0] for x in fb.calls].count("hid_wheel") == 1
+
+
+def test_a_moment_the_watcher_was_off_is_not_a_quiet_moment():
+    from wingman.etiquette import ForegroundPolicy
+
+    c = watching()
+    c.user_quiet_for = lambda: 60.0  # no input seen for a minute...
+    c.lost_at = time.monotonic() - 0.2  # ...but the watcher was off 0.2 s ago: what he did then was not seen
+    policy = ForegroundPolicy(c, quiet=1.5, max_wait=0.0, sleep=lambda s: None)
+    assert not policy.wait_for_quiet()
+    c.lost_at = time.monotonic() - 10
+    assert policy.wait_for_quiet()
+
+
+def test_the_reactive_models_pause_line_says_to_restart_wingman_not_to_say_resume():
+    e, st, frame, fb, logs, records = cursor_engine(control=Control())
+    e._cursor_click(st, Action("click_at", x=50, y=50), Read("Google Chrome", [], pid=42), frame)
+    line = next(x for x in logs if "input watcher is off" in x)
+    assert "restart Wingman" in line and "say resume" not in line
+
+
+def test_an_executor_given_no_input_watcher_never_uses_the_real_cursor():
+    from test_lanes import FakeBackend, button
+
+    from wingman.executor import MacExecutor
+
+    fb = FakeBackend(button(role="AXGroup", actions=(), size=(800, 600)))
+    out = MacExecutor(backend=fb).click_at((10, 10), pid=7)
+    assert out.refused == "watcher" and "no input watcher" in out.detail and _foreground_used(fb) == []
