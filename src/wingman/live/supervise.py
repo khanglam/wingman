@@ -217,9 +217,14 @@ class Supervisor:
                                 by="planner"))
         at = e.clock()
         outcome = "error: not run"
+        cursor = bool(getattr(e.k, "real_cursor", False))  # his setting for this run: the cursor where nothing else can
         try:
+            if cursor:
+                e.runner.real_cursor_lane(True)  # as a step task's own action would have it (the driver's checks hold)
             outcome = e.runner.run(item, read, getattr(e.brain.profile, "coord_scale", 1.0))
         finally:
+            if cursor:
+                e.runner.real_cursor_lane(False)
             e.events(ev.ActionEnd(id=aid, said=said, ok=succeeded(outcome), cause=_cause(outcome), outcome=outcome,
                                   model=e.text.name, seconds=round(e.clock() - at, 3), point=None))
         e.recent.append(f"[{read.app}] {said} -> {outcome}")
