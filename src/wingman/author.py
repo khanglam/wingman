@@ -166,7 +166,8 @@ or unchecked), what the assistant did, and what it claims.
 Require evidence ON THE SCREEN for every part of the request: each field's value, a confirmation message after a
 submit or send, the final state of a game. A claim, an action that was tried, or a plan is not evidence. If any
 part has no on-screen evidence, answer false. If the request is to do something by pressing keys, clicking or
-typing and WHAT THE PROGRAM DID shows none of that, answer false.
+typing and WHAT THE PROGRAM DID shows none of that, answer false. Count literally: "two lines" or "three items"
+needs that many lines or items in the value on screen (lines are separated by \\n).
 Reply with one JSON object and nothing else:
 {"complete": false, "evidence": "the on-screen fact that shows it is done", "missing": "what is still not done"}"""
 

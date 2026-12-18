@@ -307,6 +307,7 @@ class RunFacts:
     site: str = ""                       # where it ended
     shown: list[str] = field(default_factory=list)  # ids of lessons shown in its prompts
     told: list[tuple[str, int]] = field(default_factory=list)  # (lesson id, actions before it) you told it mid-run
+    corrected: bool = False              # a claim was rejected, or it started over or redid a step
 
 
 def _where(app: str, site: str) -> str:
@@ -375,6 +376,24 @@ def derive_facts(run: RunFacts) -> list[dict]:
     return facts
 
 
+def worth_learning(run: RunFacts, facts: list[dict]) -> list[dict]:
+    """The facts a run may add as new lessons: none from a run that went straight through (nothing was learned),
+    from a failed run only what failed and what then got past it (not guesses at why it stalled), and never one that
+    carries the task's own typed text."""
+    if (run.success and not run.told and not run.corrected
+            and all(s.ok and s.changed is not False for s in run.steps)):
+        return []
+    if not run.success:
+        facts = [f for f in facts if f["type"] == "worked"]
+    return [f for f in facts if not typed_in(f["template"], run)]
+
+
+def typed_in(text: str, run: RunFacts) -> bool:
+    """Does a lesson carry the task's own typed text (the note it wrote, not a fact about the app)?"""
+    flat = _plain(text)
+    return any(len(t) >= 3 and t in flat for t in (_plain(s.text) for s in run.steps if s.kind == "type"))
+
+
 def success_texts(run: RunFacts, limit: int = 2) -> list[str]:
     """Texts the verifier quoted as its evidence of success that are not the request's own words, a window title,
     a URL, or a number read off this run (a time, a count)."""
@@ -385,7 +404,7 @@ def success_texts(run: RunFacts, limit: int = 2) -> list[str]:
     for t in on_screen + quoted:
         p = _plain(t)
         if (not p or re.search(r"\d", p) or p in goal or (title and (p in title or title in p))
-                or host_of(t) or any(_plain(o) == p for o in out)):
+                or p == _plain(run.app) or typed_in(t, run) or host_of(t) or any(_plain(o) == p for o in out)):
             continue
         out.append(t)
     return out[:limit]
@@ -601,7 +620,7 @@ class LessonStore:
                 self._confirm(again, run, f, now, out)
             else:
                 new.append(f)
-        new = new[:MAX_NEW_PER_RUN]
+        new = worth_learning(run, new)[:MAX_NEW_PER_RUN]
         phrased: dict[int, str] = {}
         if new and phrase is not None:
             try:
@@ -610,6 +629,8 @@ class LessonStore:
                 phrased = {}
         for i, f in enumerate(new, start=1):
             text, why = self._phrasing(phrased.get(i, ""), f, out)
+            if text and typed_in(text, run):
+                text, why = "", "carries the task's own typed text"
             if not text:
                 out.rejected.append((f["template"], why))
                 continue

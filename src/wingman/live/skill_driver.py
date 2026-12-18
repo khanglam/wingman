@@ -1759,7 +1759,8 @@ class SkillDriver:
                         steps=list(task.trace), evidence=verdict.get("evidence", "") if verdict.get("complete") else "",
                         final_texts=list(task.final_texts), window_title=self.session.target_title or "",
                         site=task.site, shown=list(task.shown_lessons),
-                        told=[(u["lesson"], u["after_action"]) for u in task.utterances if u.get("lesson")])
+                        told=[(u["lesson"], u["after_action"]) for u in task.utterances if u.get("lesson")],
+                        corrected=bool(self._not_clean(task)))
 
     def _learn_lessons(self, run: RunFacts) -> None:
         phrase = same = None

@@ -39,11 +39,12 @@ def test_a_key_pressed_twice_on_purpose_counts_twice(tmp_path):
 def test_a_repeat_that_changed_nothing_is_dropped(tmp_path):
     app = FakeApp()
     app.add("AXButton", "Refresh")
-    sess, _, logs = live_session(tmp_path, [[{"action": "click", "element": 1}] * 2, STOP], app)
+    sess, brain, logs = live_session(tmp_path, [[{"action": "click", "element": 1}] * 2, STOP], app)
     sess.submit_text("refresh the list")  # "refresh" alone names the one Refresh button: an instant click
     run_until_idle(sess)
     assert [entry[1] for entry in app.log] == ["Refresh"]
     assert any("dropped a repeat in the same reply" in line for line in logs)
+    assert "-> not done: a repeat in the same reply" in brain.calls[1]["prompt"]  # the next pass and the check see it
 
 
 def test_the_reply_stops_when_its_next_target_is_gone(tmp_path):
