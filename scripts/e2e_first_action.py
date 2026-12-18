@@ -1,4 +1,4 @@
-"""Request -> first action through the real LiveSession, the real brain and triage (as configured: qwen4), a FAKE app,
+"""Request -> first action through the real engine (live/engine.py), the real brain and triage (as configured: qwen4), a FAKE app,
 so nothing on the desktop is touched. Run it twice and read the second run (the first loads the model):
 
     uv run python scripts/e2e_first_action.py
@@ -13,7 +13,7 @@ from wingman.config import load_settings
 from wingman.control import Control
 from wingman.live.brains import ClientBrain
 from wingman.live.protocol import reactive_profile
-from wingman.live.session import LiveSession
+from wingman.live.engine import Engine
 from wingman.models import make_client
 from wingman.perception import Element, Observation
 from wingman.runner import ActionRunner
@@ -57,7 +57,7 @@ for request, app in CASES:
     triager = make_client(dataclasses.replace(s.role_profile("triage"), max_tokens=s.triage_max_tokens))
     runner = ActionRunner(app, lambda d, r: True, "never", None, log=lambda *_: None)
     logs = []
-    sess = LiveSession(settings, brain, Screen(), app, runner, Control(), log=logs.append, coder=NoCoder(),
+    sess = Engine(settings, brain, Screen(), app, runner, Control(), log=logs.append, coder=NoCoder(),
                        triager=triager, verifier=triager, deliberate=None)
     sess._frontmost = lambda: (app.name, 7)
     sess._grab_window = lambda pid: None

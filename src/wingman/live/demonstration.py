@@ -1441,7 +1441,8 @@ class Demonstration:
             self.correcting = (sess.clock() + CORRECT_S, app, site, lines(steps), u.readback)
 
     def _carry_on(self, kept: tuple | None) -> None:
-        """The task resumes from the screen as you left it, with your steps in its prompt."""
+        """The task resumes from the screen as you left it, with your steps in its prompt, as after a take-over: the
+        runner forgets its last click and the target window is read and published again."""
         sess = self.session
         task = sess.skills.task
         if kept is not None:
@@ -1456,6 +1457,7 @@ class Demonstration:
         sess.plan = sess.nudge = ""
         sess.skills.reset_ladder()
         sess.log("▶️  resuming" + sess._took_over_note())
+        sess._reestablish_target("you showed me how")  # you may have gone elsewhere: not its last click's doing
         sess._want_full = True
 
     def _correction(self, text: str) -> bool:

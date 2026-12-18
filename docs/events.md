@@ -1,0 +1,46 @@
+# The engine's event stream
+
+What renderers (the panel, `agent.log`) consume. Types: `src/wingman/live/events.py` (one module, frozen
+dataclasses). The engine (`live/engine.py`) publishes every event through one `events.Stream`: each goes to one sink,
+`sink(event)` (a renderer's own publish, which fans out), and to the task's `run.jsonl` as
+`{"event": "e:<kind>", "ts": ..., ...fields}`. `events.read_jsonl(path)` replays a run as the same events, so a
+finished task renders the same rows it did live.
+
+Every event has `kind` (class constant), `ts` (wall clock, `time.time()`, rounded to ms) and `task` (the task's number
+in this session, 0 between tasks). Text is plain and untruncated; renderers shorten. Nothing here is coordinates,
+element ids or JSON meant for a person, except `Call.conclusion` (an acting model's reply is a few JSON lines) and
+`ActionEnd.outcome` (the runner's own words, for `agent.log`).
+
+| kind | fields | when |
+|---|---|---|
+| `task_start` | request, app, window, site | a request became a task (site: a page's host, `*.ext`, or "") |
+| `task_end` | outcome, result, learned | outcome: `done` · `answered` · `already_done` · `failed` · `stopped` · `waiting` · `dry_run`; result: one sentence, untruncated; learned: lines (may be empty) |
+| `learned` | lines | background learning finished for the last task (skills saved, lessons kept) |
+| `status` | state, detail | idle · listening · thinking · loading · acting · watching · waiting · confirm · paused · error · done · stopped · observing |
+| `target` | app, window, pid, why | the window a task works in: set, changed (it opened an app or a page), re-established after a take-over or resume |
+| `run_dir` | path | the task's folder (the card's "Open log") |
+| `model` | role, name, where, reason | the acting model (header chip): at every task start and on every switch. role: `text brain` or `reactive model`; where: `local` or `cloud` (from `settings_model.leaves_mac`); reason: `default`, `--brain fast`, `you picked it`, `the advisor takes over`, `the advisor hands back` |
+| `call_start` | id, role, model, cloud | a model call began (live timer) |
+| `call` | id, role, model, cloud, seconds, conclusion, reasoning, first_token_s, error | every model call, finished, the acting model's too. role: `text brain`, `reactive model`, `triage`, `checking`, `careful`, `coder`, `deep coder`, `advisor`. cloud: what it was sent left the Mac. seconds: measured. reasoning: the thinking it returned, or `None` |
+| `thought` | text, now, next, complete, model | the working model's check line as written: now (what the screen shows vs the request) and next (the rest of its plan). complete is its claim; `task_end` says whether the check agreed |
+| `spend` | model, cost, per_hour | a cloud model's running cost (USD, list prices) and rate |
+| `action_start` | id, said, tool, target, point, model, by | a tool call about to run. said: present tense, the target by its visible name ("Clicking “Start”"); tool: the action kind; target: plain words; point: screen point for the marker; by: `text brain`, `reactive model`, `instant`, `skill` |
+| `action_end` | id, said, ok, cause, outcome, lane, method, real_cursor, model, seconds, point | its result, paired by id. cause: why not, plain ("" when ok); lane: `background` / `foreground`; real_cursor: it used your cursor or keyboard |
+| `say` | text, asking | Wingman to you; asking: it waits for your answer |
+| `guidance` | text, source | advice the working model now follows: `careful` (second opinion), `advisor`, `engine` (the Reactive model's guidance line), `you` |
+| `user` | text, spoken, as_ | what you typed or said: `request`, `correction` (during a task) or `control` (stop, pause, resume, watch me, done) |
+| `confirm` / `confirmed` | question, reason / ok | it asks before a risky action, and your answer |
+| `checkpoint` | index, line, strategy, numbers | a long task's checkpoint: the summary line, the strategy page, tracked numbers (name -> value text) |
+| `demonstration` | stage, steps, readback | watching you: start · end · cancelled · understood |
+
+Rules the engine keeps:
+- One `task_start` and one `task_end` per task; every `action_start` gets one `action_end` with the same id (a
+  refusal before input is an `action_end` with `ok: false` and its cause).
+- `model` before the first `call` or action of a task; again on a switch, with the reason.
+- `call` for every model call the engine or the Planner side (`live/skill_driver.py` today) makes; the cloud flag
+  is computed once per model from its profile (a localhost server counts as local).
+- Records from parts that do not publish yet (long-task checkpoints, demonstrations, the ladder's advice) are
+  turned into events by `events.from_legacy` as they are recorded.
+
+Transition: the legacy dict records (`Engine.on_event`, read by `live/timeline.py`) still flow unchanged next to
+this stream until the new renderer replaces the timeline.

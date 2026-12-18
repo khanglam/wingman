@@ -5,7 +5,8 @@ import json
 
 from fakes import FakeApp, FakeModel, live_session, run_until_idle
 from wingman import author
-from wingman.live import instant
+from wingman.live import engine_task, instant
+from wingman.live import events as ev
 from wingman.memory import RunLog
 from wingman.perception import Element, Observation
 
@@ -140,6 +141,49 @@ def test_an_instant_action_still_meets_the_runners_guard(tmp_path):
     sess.submit_text("reload")
     run_until_idle(sess)
     assert app.log == [] and brain.calls == [] and logs[-1].startswith("🛑 Pressing cmd+r: not done: that is the user")
+
+
+def _ending(tmp_path, app):
+    """A session whose typed events and calls to skills.finish are kept."""
+    sess, brain, logs = live_session(tmp_path, [], app)
+    published, finished = [], []
+    sess.events.sink = published.append
+    finish = sess.skills.finish
+    sess.skills.finish = lambda ok, message: finished.append(message) or finish(ok, message)
+    return sess, published, finished
+
+
+def test_an_instant_click_on_a_human_check_ends_the_task_once_and_nothing_follows_it(tmp_path, monkeypatch):
+    app = FakeApp()
+    app.add("AXCheckBox", "I'm not a robot")
+    sess, published, finished = _ending(tmp_path, app)
+    written = []
+    monkeypatch.setattr(engine_task, "write_attempts", lambda folder: written.append(folder))
+    sess.submit_text("click I'm not a robot")
+    run_until_idle(sess)
+    assert app.log == [] and not sess.task_active
+    assert len([e for e in published if isinstance(e, ev.TaskEnd)]) == 1 and len(finished) == 1
+    assert len(written) == 1
+    starts = [e.id for e in published if isinstance(e, ev.ActionStart)]
+    assert starts and starts == [e.id for e in published if isinstance(e, ev.ActionEnd)]
+    assert not any("not a robot" in line and "->" in line for line in sess.recent)  # the loop did not go on
+
+
+def test_an_instant_action_whose_runner_raises_still_ends_in_the_stream(tmp_path):
+    from wingman.world import Halt
+
+    app = Web(name="Google Chrome")
+    sess, published, finished = _ending(tmp_path, app)
+
+    def halted(action, obs, *a):
+        raise Halt("stopped")
+
+    sess.runner.run = halted
+    sess.submit_text("reload")
+    run_until_idle(sess)
+    starts = [e.id for e in published if isinstance(e, ev.ActionStart)]
+    ends = [e for e in published if isinstance(e, ev.ActionEnd)]
+    assert starts and starts == [e.id for e in ends] and not ends[0].ok
 
 
 def test_a_label_click_and_a_correction_mid_task_is_never_instant(tmp_path):

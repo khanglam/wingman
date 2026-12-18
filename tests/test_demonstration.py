@@ -1072,6 +1072,33 @@ def test_cancel_mid_task_throws_it_away_and_the_task_carries_on_and_stop_ends_it
     assert not sess.demo.active and not sess.task_active
 
 
+@pytest.mark.parametrize("ending", ["done", "never mind", "broke"])
+def test_a_task_resuming_after_watching_forgets_its_last_click_and_publishes_its_target_again(tmp_path, ending):
+    """You may have navigated while it watched: the runner must not take that for its last click's doing and press
+    Back on the page you went to (runner.notice), however watching ended."""
+    from wingman.live import events as ev
+
+    sess, brain, logs, probe, _, _ = watched(tmp_path, passes=[[{"action": "click", "element": 1}]] * 3)
+    published = []
+    sess.events.sink = published.append
+    sess.submit_text("open the reaction time test")
+    sess.tick(0)
+    sess.submit_text("watch me")
+    sess.tick(0)
+    sess.runner._clicked = (CHROME, "example.com", "Search")  # its last click, remembered for the next read
+    show_navigation(sess, probe)
+    if ending == "broke":
+        def fails():
+            raise RuntimeError("the reader fell over")
+        sess.demo.recorder.pump = fails
+    else:
+        sess.submit_text(ending)
+    sess.tick(0)
+    assert not sess.demo.active and sess.task_active
+    assert sess.runner._clicked is None
+    assert [t.why for t in published if isinstance(t, ev.Target)][-1] == "you showed me how"
+
+
 def test_nothing_from_you_for_five_minutes_ends_it_and_keeps_what_was_shown(tmp_path):
     sess, brain, logs, probe, _, _ = watched(tmp_path)
     sess.submit_text("let me show you")

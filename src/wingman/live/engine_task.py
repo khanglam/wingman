@@ -1,0 +1,595 @@
+"""The engine's session around the loop (engine.py): logs and records, the target window (named in the request,
+re-established after a take-over or resume) and the guard on your own pages, failures and pauses, long tasks'
+upkeep, and the end of a task."""
+
+from __future__ import annotations
+
+import os
+import time
+
+from wingman.actions import POINTER_KINDS, Action
+from wingman.live import events as ev
+from wingman.live.engine_parts import (PASSING_FAILURE, RECENT_CAP, RECENT_KEEP, REQUESTS_CAP, NEW_TAB_KEYS,
+                                       TAB_ROLES, _named_app, _outcome, _quoted_title, _result_text, _short_text)
+from wingman.live.timeline import plain
+from wingman.memory import RunLog
+from wingman.perception import TEXT_INPUT_ROLES, Element, Observation, resize_to_width
+from wingman.runs import run_dir, write_attempts
+
+
+class TaskSession:
+    """Engine methods for the session around one task's loop."""
+
+    # ------------------------------------------------------------------ logs
+
+    def _log(self, line: str) -> None:
+        self._out(line)
+        self._log_file(line)
+
+    def _write_event(self, record: dict) -> None:
+        if self.run_log:
+            try:
+                self.run_log.write(record)
+            except OSError:
+                pass
+
+    def _open_run(self, request: str) -> None:
+        """A folder for this task's run log, unless the caller keeps one (the benchmark) or keep_runs is 0."""
+        if self.pinned_log or self.s.keep_runs <= 0 or self.s.home is None:
+            return
+        try:
+            self.run_dir = run_dir(self.s.home / "runs", request, self.s.keep_runs)
+        except OSError as e:
+            self.run_dir, self._run_log = None, None
+            self._out(f"⚠️  no run log for this task: {e}")
+            return
+        self._run_log = RunLog(self.run_dir / "run.jsonl")
+        self.record_event({"event": "task_start", "request": request})
+        self._notify({"event": "run_dir", "path": str(self.run_dir)})  # the panel's "Open log"
+        self.events(ev.RunDir(path=str(self.run_dir)))
+
+    @property
+    def run_log(self):
+        return self._run_log
+
+    @run_log.setter
+    def run_log(self, log) -> None:
+        """A run log set by a caller is kept for every task (no folder of its own per task)."""
+        self._run_log = log
+        self.pinned_log = log is not None
+
+    def detail(self, line: str) -> None:
+        """A line for agent.log only (ids, lanes, timings, whole texts): the transcript stays plain."""
+        self._log_file(line)
+        try:
+            self.on_detail(line)
+        except Exception:  # noqa: BLE001
+            pass
+
+    def _log_file(self, line: str) -> None:
+        if self.writes_agent_log and self.run_dir is not None and not self.pinned_log:
+            try:
+                with (self.run_dir / "agent.log").open("a", encoding="utf-8") as f:
+                    f.write(line + "\n")
+            except OSError:
+                pass
+
+    def record_event(self, record: dict) -> None:
+        """One line in the run log (e.g. each routine attempt), for finding out later what happened. The panel hears
+        of it too (on_event)."""
+        self._notify(record)
+        if self.run_log:
+            try:
+                self.run_log.write(record)
+            except OSError as e:
+                self.log(f"⚠️  could not write the run log: {e}")
+
+    def _notify(self, record: dict) -> None:
+        """A record for the legacy timeline (on_event); parts that do not publish typed events yet are translated
+        (events.from_legacy). A UI hiccup must not stop the agent."""
+        try:
+            self.on_event(dict(record))
+        except Exception:  # noqa: BLE001
+            pass
+        try:
+            typed = ev.from_legacy(record)
+        except Exception:  # noqa: BLE001
+            typed = None
+        if typed is not None:
+            self.events(typed)
+
+    def _status(self, state: str, detail: str) -> None:
+        self.doing = f"{state}: {detail}" if detail else state
+        try:
+            self.on_status(state, detail)
+        except Exception:  # noqa: BLE001 - a UI hiccup must not stop the agent
+            pass
+        self.events(ev.Status(state=state, detail=detail))
+
+    def _confirm_with(self, ask):
+        def confirm(description: str, reason: str) -> bool:
+            self.events(ev.Confirm(question=description, reason=reason))
+            ok = bool(ask(description, reason))
+            self.events(ev.Confirmed(ok=ok))
+            return ok
+        return confirm
+
+    def _human_check(self, line: str) -> None:
+        """The runner met a human-verification check: the task ends with its line (never as if you pressed Esc)."""
+        self._end_task(f"🛑 {line}")
+
+
+    def current_title(self) -> str:
+        """The target window's title as it is now (a tab that navigated has a new one), kept in target_title."""
+        if self.windows is not None and self.target_pid is not None:
+            try:
+                titles = self.windows.titles(self.target_pid)[:1]
+            except Exception:  # noqa: BLE001 - keep the last one known
+                titles = []
+            if titles:
+                self.target_title = titles[0]
+        return self.target_title
+
+    @property
+    def dry_run(self) -> bool:
+        """Dry-run mode: actions are decided and reported, none is carried out (ActionRunner.mode)."""
+        return getattr(self.runner, "mode", "drive") == "dry_run"
+
+    @property
+    def background_only(self) -> bool:
+        """Background mode: nothing takes the real cursor, the keyboard or the front window."""
+        return getattr(self.runner, "mode", "drive") == "background"
+
+    def end_dry_run(self, what: str) -> None:
+        """A dry run ends at its first decision: the screen never changes, so there is nothing more to decide."""
+        self._end_task(f"🧪 dry run: {what}; nothing was carried out")
+
+    def check_covered(self) -> None:
+        """Before working in the target app: a fully covered Chrome window shows stale pixels and builds no page
+        tree, so bring it forward (once per task) or warn, as settings.uncover_target says."""
+        if self.uncover is not None and self.target_pid is not None:
+            self.uncover.check(self.target_pid, self._last_app, may_raise=not self.background_only)
+
+    def _give_up(self, reason: str) -> None:
+        """The last rung: stop, and say plainly what it is stuck on, why it stopped and what it tried."""
+        message = self.skills.stuck_message(reason)
+        self.say(message)
+        self._end_task(f"🛑 {message}")
+
+
+    def _retarget(self, action: Action) -> None:
+        """After opening an app or a URL, that app becomes the one Wingman works in (and it says so)."""
+        before = self.target_pid
+        if action.kind == "open_app" and action.app:
+            pid = self._pid_for_app(action.app)
+            if pid is not None:
+                self.target_pid = pid
+        elif action.kind == "open_url":
+            time.sleep(0.4)
+            name, pid = self._frontmost() if not self.background_only else ("", self._pid_for_url(action.url or ""))
+            if pid is not None and pid not in (self.runner.host_pid, os.getpid()):
+                self.target_pid = pid
+        if action.kind in ("open_app", "open_url") and (self.target_pid != before or action.kind == "open_url"):
+            self._announce_target("opened")
+
+    def _resolve_target(self, request: str) -> None:
+        """Hold a task to the window its request names: a quoted window or page title is looked for among that
+        app's windows in every process of that name (a second Chrome is common in tests), raised if it is not in
+        front, and refused if it is nowhere. A named app is used even when another one is in front."""
+        if self.windows is None:
+            return
+        running = [(n, p) for n, p in self.windows.running() if p not in (self.runner.host_pid, os.getpid())]
+        app = _named_app(request, [n for n, _ in running])
+        title = _quoted_title(request)
+        same = [p for n, p in running if app and n.lower() == app.lower()]
+        if not title:
+            if same and self.target_pid not in same:
+                self.target_pid = same[0]
+            return
+        candidates = [(n, p) for n, p in running if not app or n.lower() == app.lower()]
+        seen, matches = 0, []
+        for name, pid in candidates:
+            titles = self.windows.titles(pid)
+            seen += len(titles)
+            hit = next((t for t in titles if title.lower() in t.lower()), None)
+            if hit is not None:
+                matches.append((pid, hit))
+        if len(same) > 1:
+            self.log(f"   ({len(same)} {app} processes are running; using the one with a window titled \"{title}\")")
+        if not matches:
+            if not seen:  # no window could be read at all: nothing to check against
+                self.log('   (could not read any window titles; working in the app in front)')
+                return
+            front = self.windows.titles(self.target_pid)[:1] if self.target_pid else []
+            self._refusal = (f'I cannot find a window titled "{title}"'
+                             + (f'; the one in front is "{front[0]}"' if front else ""))
+            return
+        pid, hit = next((m for m in matches if m[0] == self.target_pid), matches[0])
+        front_pid = self._frontmost()[1]
+        self.target_pid = pid
+        if front_pid != pid or self.windows.titles(pid)[:1] != [hit]:
+            self.target_title = hit
+            if self.background_only:  # it works in that window where it is, through the background lane
+                self.log(f'   (Background mode: not bringing "{hit}" forward)')
+                return
+            if self.foreground is not None:
+                self.foreground.before_foreground("raise", "window")
+            self.windows.raise_window(pid, title)
+
+    def protect_user_pages(self) -> None:
+        """A task is setting itself up: remember the target app's windows as they are now (the user's own pages), so
+        nothing it does lands on them (_guard)."""
+        titles = set(self.windows.titles(self.target_pid)) if self.windows is not None and self.target_pid else set()
+        self._user_pages = (self.target_pid, titles) if self.target_pid is not None else None
+
+    def _user_page_in_front(self, pid: int | None = None) -> bool:
+        """The target app's front window is still one of the user's own pages (as it was when the setup began)."""
+        if self._user_pages is None or self.windows is None:
+            return False
+        own_pid, titles = self._user_pages
+        pid = self.target_pid if pid is None else pid
+        return pid == own_pid and bool(titles) and self.windows.titles(pid)[:1] in [[t] for t in titles]
+
+    def after_setup(self) -> None:
+        """The setup was confirmed: work where it left the screen. The app is the one its last open_app / open_url
+        moved to (else the same one), the window that app's front window now (the new tab or window); say so."""
+        self._announce_target("where the setup left it")
+
+    def _guard(self, action: Action, target: Element | None, obs: Observation) -> str:
+        """Why an action must not run, or "": while a task that had to set itself up is under way, nothing goes to the
+        user's own page in a browser. With that page in front only a new tab or window may be opened (open_url,
+        open_app, cmd+t / cmd+n, the browser's own buttons); typing (the address bar too), clicks, scrolls and keys
+        on it are refused. Switching to one of the user's other tabs is refused throughout."""
+        if self._user_pages is None or self.skills.task is None or obs.page is None or obs.pid != self._user_pages[0]:
+            return ""
+        content = obs.content if obs.content is not None else len(obs.elements)
+        index = next((i for i, e in enumerate(obs.elements) if target is not None and e.id == target.id), None)
+        chrome = target if index is not None and index >= content else None  # the browser's own UI, not the page
+        why = ""
+        if chrome is not None and chrome.role in TAB_ROLES and action.kind in POINTER_KINDS:
+            why = "that is one of your own tabs; work in the new tab"
+        elif self._user_page_in_front(obs.pid):
+            opens = action.kind in ("open_url", "open_app", "wait") or (
+                action.kind == "key" and (action.keys or "").replace(" ", "").lower() in NEW_TAB_KEYS)
+            browser_button = (chrome is not None and action.kind in POINTER_KINDS
+                              and chrome.role not in TEXT_INPUT_ROLES)
+            if not (opens or browser_button):
+                bar = " (its address bar)" if chrome is not None and chrome.role in TEXT_INPUT_ROLES else ""
+                # the instruction first: the brain's history shows only the start of a long line
+                why = (f'open a new tab first (key "cmd+t", or open_url): that is the user\'s own page{bar}, '
+                       f'"{_short_text(self.windows.titles(obs.pid)[0], 50)}"')
+        if why:
+            self.log(f"🛡  not done: {why}")
+            self.record_event({"event": "refused", "action": action.describe(), "why": why})
+        return why
+
+    def _announce_target(self, why: str = "start") -> None:
+        """Say which app and window the task works in: the log, the status, the run log, the score and the event
+        stream (events.Target)."""
+        name = ""
+        if self.windows is not None:
+            name = next((n for n, p in self.windows.running() if p == self.target_pid), "")
+            titles = self.windows.titles(self.target_pid) if self.target_pid else []
+            self.target_title = titles[0] if titles else ""
+        name = name or self._frontmost()[0]
+        where = f"{name}: {self.target_title}" if self.target_title else name
+        self.log(f"🎯 working in {where}")
+        self._status("watching", f"working in {where}")
+        self.record_event({"event": "target", "app": name, "title": self.target_title, "pid": self.target_pid})
+        self.events(ev.Target(app=name, window=self.target_title, pid=self.target_pid, why=why))
+        self.skills.set_target(where, name)
+
+    def _app_name(self) -> str:
+        """The target app's name: from the window list, else the app last read, else the app in front."""
+        if self.windows is not None and self.target_pid is not None:
+            try:
+                name = next((n for n, p in self.windows.running() if p == self.target_pid), "")
+            except Exception:  # noqa: BLE001
+                name = ""
+            if name:
+                return name
+        return self._last_app or self._frontmost()[0] or ""
+
+    def _reestablish_target(self, why: str) -> None:
+        """After a take-over or a pause, the task keeps its window: its title is read again (a tab may have
+        navigated meanwhile) and the target is published again with the reason. Nothing is raised or switched."""
+        self._forget_click()  # a site change seen from now on may be yours, not its last click's
+        self.current_title()
+        self.events(ev.Target(app=self._app_name(), window=self.target_title, pid=self.target_pid, why=why))
+
+    def _forget_click(self) -> None:
+        forget = getattr(self.runner, "forget_click", None)
+        if forget is not None:
+            forget()
+
+    def _failure(self, what: str, e: Exception) -> None:
+        """A model call, a capture or a read failed. A failure that looks passing (no connection, a server that went
+        away or is loading) is retried with backoff (1, 2, 4 s), after waiting for a local model server to come
+        back; past settings.failure_retries a long task pauses with a plain message (resume carries on) and any
+        other task ends as before."""
+        self._fail_streak += 1
+        self.detail(f"⚠️  {what} failed ({self._fail_streak}× in a row): {e}")
+        if not self.task_active:
+            self.log(f"❌ {what} failed: {plain(str(e), 160)}")
+            return
+        ongoing = self.skills.task.ongoing if self.skills.task is not None else None
+        passing = bool(PASSING_FAILURE.search(str(e)))
+        if (passing or ongoing is not None) and self._fail_streak <= self.s.failure_retries:
+            if not (passing and self._wait_for_model_server()):
+                self._sleep_unless_stopped(min(2.0 ** (self._fail_streak - 1), 8.0))
+            self._want_full = self.task_active and not self.control.killed.is_set()
+            return
+        if ongoing is not None:
+            said = (f"{what[:1].upper() + what[1:]} keeps failing ({plain(str(e), 120)}). Paused: press Resume, or "
+                    "say resume, to carry on.")
+            self.log(f"⏸  {said}")
+            self._status("paused", f"{what} keeps failing")
+            self.record_event({"event": "paused", "why": "failure", "what": what, "error": str(e)[:300]})
+            self.control.paused.set()
+            self._paused_announced = True
+            self._pause_began("failure")
+            self.save_shot("failure")
+            ongoing.save(force=True)
+            return
+        said = f"brain error: {e}" if what == "the model" else f"{what} failed: {e}"
+        self.log(f"❌ {said}")
+        self._status("error", str(e))
+        self._end_task(f"🛑 {said}", announced=True)
+
+    def _sleep_unless_stopped(self, seconds: float) -> None:
+        deadline = self.clock() + seconds
+        while self.clock() < deadline and not self.control.killed.is_set() and not self.cancel.is_set():
+            self.sleep(min(0.2, max(deadline - self.clock(), 0.001)))
+
+    def _wait_for_model_server(self) -> bool:
+        """The local model server stopped answering (restarted, or still loading the model): wait until it answers
+        again, up to settings.model_wait_seconds. True if it came back (False: not a local server, or it did not)."""
+        profile = getattr(self.brain, "profile", None)
+        base = getattr(profile, "base_url", "") or ""
+        if getattr(profile, "provider", "") != "ollama" or not any(h in base for h in ("localhost", "127.0.0.1")):
+            return False
+        self.log(f"⏳ The local model server is not answering; waiting for it (up to {self.s.model_wait_seconds:.0f} s)")
+        self._status("paused", "waiting for the local model server")
+        deadline = self.clock() + self.s.model_wait_seconds
+        while self.clock() < deadline and not self.control.killed.is_set():
+            if self.model_server_up(base):
+                self.log("▶️  The local model server answers again; carrying on")
+                self.record_event({"event": "model_server", "back": True})
+                return True
+            self._sleep_unless_stopped(2.0)
+        self.record_event({"event": "model_server", "back": False})
+        return False
+
+    def model_server_up(self, base: str) -> bool:
+        """Ollama answers /api/version (a seam for tests)."""
+        try:
+            from wingman import net
+
+            return net.get(base.rstrip("/") + "/api/version", timeout=2.0).status_code == 200
+        except Exception:  # noqa: BLE001
+            return False
+
+    def _pause_began(self, why: str = "you") -> None:
+        self._paused_at, self._pause_why = self.clock(), why
+        ongoing = self.skills.task.ongoing if self.skills.task is not None else None
+        if ongoing is not None:
+            ongoing.paused()
+
+    def _took_over_note(self) -> str:
+        """" (you took over for 40 s)": how long the pause lasted, told to the brain and kept for the checkpoint."""
+        if self._paused_at is None:
+            return ""
+        secs, self._paused_at = self.clock() - self._paused_at, None
+        if secs < 1:
+            return ""
+        if getattr(self, "_pause_why", "you") != "you":
+            return f" (after a pause of {secs:.0f} s)"
+        note = f"you took over for {secs:.0f} s"
+        self.recent.append(f"(the user took over for {secs:.0f} s; the screen may have changed: look before acting)")
+        self.record_event({"event": "took_over", "seconds": round(secs, 1)})
+        ongoing = self.skills.task.ongoing if self.skills.task is not None else None
+        if ongoing is not None:
+            ongoing.took_over += secs
+        return f" ({note})"
+
+    def _is_ongoing(self) -> bool:
+        task = self.skills.task
+        return task is not None and task.ongoing is not None
+
+    def _no_finish(self) -> bool:
+        """This task has no finish (live/ongoing.py): a "complete" or "done" is not the end, and the brain hears so."""
+        task = self.skills.task
+        if task is None or task.ongoing is None:
+            return False
+        note = "(this task has no finish: it goes on until the user stops it; keep going and get better at it)"
+        if not self.recent or self.recent[-1] != note:
+            self.recent.append(note)
+        return True
+
+    def resume_saved(self, state: dict) -> None:
+        """Carry on with a long task saved before a crash or a restart (<home>/ongoing.json)."""
+        goal = str(state.get("goal") or "")
+        self._resume_saved = state
+        self.log(f"▶️  resuming the long task: {goal}")
+        self.typed.append(goal)
+        self._new_instruction(goal)
+        self._instant_text = None
+        task = self.skills._task()
+        task.triaged, task.triage_by = True, "resume"
+        task.kinds[task.goal] = "steps"
+        self.skills.start_ongoing(float(state.get("minutes") or 0.0), saved=state)
+        app = state.get("app") or ""
+        if app and self.windows is not None:
+            pid = next((p for n, p in self.windows.running() if n == app), None)
+            if pid is not None and pid != self.target_pid:
+                self.target_pid = pid
+                self._announce_target("resumed")
+        self._resume_saved = None
+
+    def compact_history(self, summary: str, keep: int) -> None:
+        """The task's step history down to a summary line and its last `keep` lines (a long task's checkpoint), so
+        the prompt and the session's memory do not grow with the length of the session."""
+        task = self.skills.task
+        start = task.recent_start if task is not None else 0
+        body = self.recent[start:]
+        if len(body) <= keep + 1:
+            return
+        removed = len(body) - keep - 1
+        self.recent = self.recent[:start] + [summary] + body[-keep:]
+        self._guard_from = max(start, self._guard_from - removed)
+        if task is not None and task.setup_end > start:
+            task.setup_end = max(start, task.setup_end - removed)
+
+    def _bound_memory(self) -> None:
+        """Caps on what the session keeps between passes: the action history, the requests, the futile-action and
+        dead-scroll records."""
+        if len(self.recent) > RECENT_CAP:
+            drop = len(self.recent) - RECENT_KEEP
+            self.recent = self.recent[drop:]
+            self._guard_from = max(0, self._guard_from - drop)
+            task = self.skills.task
+            if task is not None:
+                task.recent_start = max(0, task.recent_start - drop)
+                task.setup_end = max(0, task.setup_end - drop)
+        del self.requests[:-REQUESTS_CAP]
+        if len(self._futile) > 200:
+            self._futile = {}
+        if len(self._dead_scrolls) > 100:
+            self._dead_scrolls = set()
+
+    def rotate_logs(self, segment: int) -> None:
+        """A long task's run.jsonl and agent.log start afresh at each checkpoint; the first segment (the task's
+        start) and the newest settings.keep_segments are kept."""
+        if self.run_dir is None or self.pinned_log:
+            return
+        for name, stem, ext in (("run.jsonl", "run", ".jsonl"), ("agent.log", "agent", ".log")):
+            cur = self.run_dir / name
+            try:
+                if cur.exists() and cur.stat().st_size > 0:
+                    cur.rename(self.run_dir / f"{stem}.{segment:03d}{ext}")
+                old = sorted(self.run_dir.glob(f"{stem}.[0-9][0-9][0-9]{ext}"))
+                for path in old[1:max(1, len(old) - self.s.keep_segments)]:  # the first stays, and the newest
+                    path.unlink()
+            except OSError as e:
+                self.detail(f"(could not rotate {name}: {e})")
+
+    def save_shot(self, kind: str) -> None:
+        """A screenshot of the window for a checkpoint or a failure, in the run folder (the newest keep_shots)."""
+        if self.run_dir is None or self.target_pid is None or self.pinned_log:
+            return
+        try:
+            shot = self._grab_window(self.target_pid)
+            if shot is None:
+                return
+            folder = self.run_dir / "shots"
+            folder.mkdir(exist_ok=True)
+            img = resize_to_width(shot[0], 1024).convert("RGB")
+            img.save(folder / f"{time.strftime('%Y%m%d-%H%M%S')}-{kind}.jpg", quality=70)
+            for old in sorted(folder.glob("*.jpg"))[:-max(self.s.keep_shots, 1)]:
+                old.unlink()
+        except Exception as e:  # noqa: BLE001 - a screenshot is best-effort
+            self.detail(f"(no {kind} screenshot: {e})")
+
+    def _frontmost(self) -> tuple[str, int | None]:
+        from wingman.perception import frontmost_app
+
+        return frontmost_app()
+
+    def _pid_for_app(self, name: str) -> int | None:
+        from wingman.perception import pid_for_app
+
+        return pid_for_app(name)
+
+    def _pid_for_url(self, url: str) -> int | None:
+        """The running app that opens `url` (Background mode opens it behind, so it is not the app in front)."""
+        from wingman.perception import pid_for_url
+
+        return pid_for_url(url)
+
+    def _grab_window(self, pid: int):
+        from wingman.live.screen_stream import grab_app_window
+
+        return grab_app_window(pid)
+
+    def _consume_inputs(self) -> None:
+        if self.typed:
+            self.requests.extend(self.typed)
+            self.typed = []
+
+    def _interrupted(self) -> bool:
+        return self.cancel.is_set() or self.control.killed.is_set() or self.control.paused.is_set()
+
+    def _end_task(self, message: str, speak: bool = True, announced: bool = False) -> None:
+        """The one way a task ends, whatever ended it: its line, one TaskEnd, and everything let go (keys, the last
+        click, keeping awake), learning and the attempts file. Once only: a task already ended is not ended again (a
+        stop with no task is still said, and lets go of any key). announced: its line and status were given already
+        (a failure). Ended during the loop's work (in an action, a model call, a skill), the task stops at once and
+        lets go of keys at once; its TaskEnd, run-log record and learning wait until that work has unwound
+        (_settle_end), so TaskEnd is the last event of the task: no ActionEnd, Call or look record after it."""
+        if not self.task_active:
+            if message.startswith("stopped"):
+                self.log(message)
+                self._status("stopped", message)
+                self.runner.release_keys()
+            return
+        self.task_active = False  # first: whatever this calls back into sees an ended task
+        if not announced:
+            head = next((m for m in ("✅ ", "🛑 ", "💬 ", "🧪 ") if message.startswith(m)), "")
+            shown = head + plain(message[len(head):], 200)
+            self.log(shown)  # plain words; the whole message (the checker's evidence) is in agent.log and run.jsonl
+            if shown != message:
+                self.detail(message)
+            if speak and message.startswith("✅"):
+                self.say(message.removeprefix("✅").strip())  # "done", in one line (a no-op unless speech is on)
+            self._status("done" if message.startswith("✅") else "stopped", message.lstrip("✅🛑 "))
+        self._want_full = False
+        self._user_pages = None
+        self.text.plan = ""
+        self.typed = []
+        self.runner.release_keys()
+        self._forget_click()
+        if self.keep_awake is not None:
+            self.keep_awake.release()
+        self._paused_at = None
+        self._ending = message
+        if not self._working:
+            self._settle_end()
+
+    def _settle_end(self) -> None:
+        """The ended task's TaskEnd and task_end record, then its score and learning (skills.finish) and attempts
+        file: right away, or once the loop's work in which it ended has unwound."""
+        message, self._ending = self._ending, None
+        if message is None:
+            return
+        self.events(ev.TaskEnd(outcome=_outcome(message), result=_result_text(message)))
+        self.record_event({"event": "task_end", "success": message.startswith("✅"), "message": message})
+        self.skills.finish(message.startswith("✅"), message)
+        if self.run_dir is not None and not self.pinned_log:
+            write_attempts(self.run_dir)
+        then, self._then = self._then, []
+        for fn in then:
+            fn()
+
+    def after_task_end(self, fn) -> None:
+        """Run `fn` once the ended task's end has been settled (its run counted by skills.finish): at once if it has."""
+        if self._ending is None:
+            fn()
+        else:
+            self._then.append(fn)
+
+    def _interrupt_reason(self) -> str:
+        if self.control.killed.is_set():
+            return "Esc Esc"
+        if self.control.paused.is_set():
+            return "you clicked or typed (taking over)"
+        return "you started speaking"
+
+    def _what_it_sees(self, obs: Observation) -> str:
+        """For a question it could not answer by reading: what the page is, in its own words (in a browser, the
+        page's texts, not its toolbar's "Back"; "Forward")."""
+        shown = obs.elements if obs.page is None else obs.elements[:obs.content] if obs.page and obs.content else []
+        texts = [" ".join(t.split())[:60] for e in shown for t in (e.label, e.value) if t and t.strip()][:4]
+        where = f' "{self.target_title}"' if self.target_title else ""
+        shows = "; ".join(f'"{t}"' for t in texts) or "nothing readable"
+        return (f"I could not find that by reading this page{where} and would have to keep using your cursor; "
+                f"it shows: {shows}")

@@ -41,7 +41,7 @@ class HeadlessAgent:
         replies aloud. The other keyword-only arguments replace the real desktop pieces (tests pass fakes)."""
         from wingman.author import checker_clients, deep_coder_client, role_clients
         from wingman.etiquette import ForegroundPolicy, UncoverPolicy, mac_executor
-        from wingman.live.session import LiveSession
+        from wingman.live.engine import Engine, attach_engine
         from wingman.runner import ActionRunner
 
         self.s = settings
@@ -102,22 +102,15 @@ class HeadlessAgent:
         runner = ActionRunner(executor, confirm, settings.confirm, host_pid, log,
                               capabilities=CapabilityStore(settings.home))
         self.control, self.screen = control, screen
-        session_class = LiveSession
-        if settings.brain == "fast":
-            from wingman.live.engine import reactive_session_class
-
-            session_class = reactive_session_class()
-        self.session = session_class(settings, brain, screen, observer, runner, control, log=self.log,
-                                   clock=clock, skills=SkillStore(settings.home),
-                                   memory=Memory(settings.home), deliberate=deliberate, coder=coder, coder_deep=deep,
-                                   windows=windows,
-                                   foreground=foreground, uncover=uncover, pixels=pixels, triager=checkers[0],
-                                   verifier=checkers[1], say=Speaker(speak or settings.speak))
+        self.session = Engine(settings, brain, screen, observer, runner, control, log=self.log,
+                              clock=clock, skills=SkillStore(settings.home),
+                              memory=Memory(settings.home), deliberate=deliberate, coder=coder, coder_deep=deep,
+                              windows=windows,
+                              foreground=foreground, uncover=uncover, pixels=pixels, triager=checkers[0],
+                              verifier=checkers[1], say=Speaker(speak or settings.speak))
         if frontmost is not None:
             self.session._frontmost = frontmost
         if settings.brain == "fast":
-            from wingman.live.engine import attach_engine
-
             attach_engine(self.session, settings, reactive)
         self._stop = threading.Event()
         self._thread = threading.Thread(target=self.session.run_forever, args=(self._stop,), name="wingman-session",
@@ -168,7 +161,7 @@ class HeadlessAgent:
         if app:
             self._wait_front(app)
         sess, driver = self.session, self.session.skills
-        if not self._wait(lambda: not sess.task_active and sess.events.empty(), STOP_GRACE):
+        if not self._wait(lambda: not sess.task_active and sess.inputs.empty(), STOP_GRACE):
             raise HeadlessError("the previous task is still running")
         sess.new_conversation()
         store = driver.skills

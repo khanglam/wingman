@@ -44,7 +44,7 @@ RESULT_SHOWN_S = 6.0  # "Done" / "Error" stay in the header and on the marker th
 TIMED = {"action", "instant", "routine", "run", "setup"}  # kinds whose duration is worth showing
 PROVIDER_NAMES = {"anthropic": "Anthropic", "openai": "OpenAI", "openrouter": "OpenRouter", "ollama": "Ollama Cloud"}
 
-# friendly() in session.py words an action as "Clicking “Search”"; a finished one reads "Clicked “Search”", one not
+# friendly() in text_brain.py words an action as "Clicking “Search”"; a finished one reads "Clicked “Search”", one not
 # carried out "Click “Search”", one in a dry run "Would click “Search”".
 VERBS = {"Clicking": ("Clicked", "Click"), "Double-clicking": ("Double-clicked", "Double-click"),
          "Right-clicking": ("Right-clicked", "Right-click"), "Typing": ("Typed", "Type"),

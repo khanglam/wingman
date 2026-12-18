@@ -55,14 +55,17 @@ class _IOKit:
         return self.iokit.IOPMAssertionRelease(aid) == 0
 
 
+def _caffeinate(argv: list[str]):
+    return subprocess.Popen(argv, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+
 class KeepAwake:
     """hold() when a task starts, release() when it ends (both idempotent). `backend` and `spawn` are seams for
     tests."""
 
     def __init__(self, backend=None, spawn: Callable | None = None, log: Callable[[str], None] = lambda _: None):
         self._backend = backend
-        self._spawn = spawn or (lambda argv: subprocess.Popen(argv, stdout=subprocess.DEVNULL,
-                                                              stderr=subprocess.DEVNULL))
+        self._spawn = spawn or (lambda argv: _caffeinate(argv))  # looked up when called (tests replace it)
         self.log = log
         self._lock = threading.Lock()
         self.assertion: int | None = None

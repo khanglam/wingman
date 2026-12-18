@@ -88,9 +88,14 @@ def engine(brain, app=None, knobs=None, control=None, read="ok", logs=None, reco
         reader = read
     logs = logs if logs is not None else []
     records = records if records is not None else []
-    e = Engine(brain, runner, control or Control(), knobs or Knobs(fps=100, max_hz=100), log=logs.append,
-               record=records.append, read=reader, frames_for=lambda pid, title, fps: Frames(app=app),
-               key_window=lambda pid: "Reaction - Google Chrome")
+    from fakes import ScriptedBrain
+
+    s = Settings(home=None, brain="fast")  # no run folder: nothing is written
+    e = Engine(s, ScriptedBrain([]), None, app, runner, control or Control(), log=logs.append,
+               on_event=records.append, reactive=brain, knobs=knobs or Knobs(fps=100, max_hz=100), read=reader,
+               frames_for=lambda pid, title, fps: Frames(app=app), key_window=lambda pid: "Reaction - Google Chrome")
+    if read is None:
+        e.read = None  # no reader of the window at all
     return e, app, logs, records
 
 
@@ -182,7 +187,7 @@ def test_it_idles_while_the_window_is_covered():
     e.frames_for = lambda pid, title, fps: frames
     t = time.monotonic()
     e.run("g", 42, should_stop=lambda: "t" if time.monotonic() - t > 0.3 else "")
-    assert any("covered" in line for line in logs) and not e.brain.seen
+    assert any("covered" in line for line in logs) and not e.reactive.seen
 
 
 # --- what leaves the Mac
@@ -225,6 +230,17 @@ def test_a_cloud_brain_is_sent_nothing_without_a_fresh_read_of_the_window():
         assert not brain.seen and any(said in line for line in logs)
 
 
+def test_a_cloud_brain_is_sent_nothing_when_the_read_was_of_another_window():
+    """The reader reads the app's focused window; masking a frame of the watched window from a read of another
+    window (two Chrome windows) would leave its password fields visible: nothing is sent."""
+    brain = cloud_brain()
+    e, app, logs, _ = engine(brain)
+    e.key_window = lambda pid: "My mail - Google Chrome"  # the focused window is not the one captured
+    t = time.monotonic()
+    e.run("g", 42, title="Reaction - Google Chrome", should_stop=lambda: "t" if time.monotonic() - t > 0.3 else "")
+    assert not brain.seen and any("cannot read the window it captures" in line for line in logs)
+
+
 def test_an_inspected_connection_is_refused_unless_allowed_for_that_host():
     with pytest.raises(fb.InspectedConnection):
         fb.OpenAIReactive(tls_inspected=lambda host: True).check_connection()
@@ -261,8 +277,8 @@ def test_near_the_soft_target_it_lowers_overlap_then_the_rate():
     assert e.overlap(st) == 3
     e.spend.charge(Usage(input_tokens=2000, output_tokens=0))  # $0.0008 in a few seconds: far above $0.01/h
     assert e.overlap(st) == 1
-    diff = FrameDiff()
-    assert e.max_hz(st, diff) < 8
+    st.diff = FrameDiff()
+    assert e.max_hz(st) < 8
     assert any("near the spend target" in line for line in logs)
 
 
@@ -554,11 +570,11 @@ def test_a_go_that_went_back_to_wait_before_the_reply_is_not_acted_on():
     go = Shot(page(GREEN, 200, 120), 0, 0, 200, 120, now - 0.45, 0)
     wait = Shot(page(RED, 200, 120), 0, 0, 200, 120, now - 0.1, 0)
     st = _timed_state(e, [go, wait])
-    e._handle(st, _reply(st, go, 0.45), 42, "Google Chrome", None, lambda w: False, False)
+    e._handle(st, _reply(st, go, 0.45), lambda w: False, False)
     assert app.log == [] and st.drops == {"changed": 1}
     st = _timed_state(e, [go, Shot(page(GREEN, 200, 120), 0, 0, 200, 120, now - 0.1, 0)])
     st.title = "Reaction - Google Chrome"
-    e._handle(st, _reply(st, go, 0.45), 42, "Google Chrome", None, lambda w: False, False)
+    e._handle(st, _reply(st, go, 0.45), lambda w: False, False)
     assert app.log == [("key", None, "space")] and st.drops == {}
     assert e.max_age() == pytest.approx(0.9)
 
@@ -569,10 +585,10 @@ def test_out_of_order_and_too_old_replies_are_dropped():
     go = Shot(page(GREEN, 200, 120), 0, 0, 200, 120, now - 2.0, 0)
     st = _timed_state(e, [go])
     st.title = "Reaction - Google Chrome"
-    e._handle(st, _reply(st, go, 1.5), 42, "Google Chrome", None, lambda w: False, False)  # 1.5 s > 0.3 s
+    e._handle(st, _reply(st, go, 1.5), lambda w: False, False)  # 1.5 s > 0.3 s
     assert st.drops == {"old": 1}
     st.handled_ts = now
-    e._handle(st, _reply(st, go, 0.05), 42, "Google Chrome", None, lambda w: False, False)
+    e._handle(st, _reply(st, go, 0.05), lambda w: False, False)
     assert st.drops == {"old": 1, "out of order": 1} and app.log == []
 
 
@@ -666,3 +682,568 @@ def test_the_local_model_loads_from_its_cache_folder_with_no_connection(monkeypa
     with pytest.raises(RuntimeError, match="stop after load"):
         fb.LocalReactive("holo").warm()
     assert loaded == [str(folder)] and offline_at_import == ["1"]
+
+
+def test_a_reply_after_one_that_ended_the_task_is_not_acted_on():
+    """A human-verification check met by one reply ends the task inside the runner: a reply queued behind it in the
+    same drain must not act on the dead task."""
+    e, app, logs, records = engine(ColourBrain())
+    e.task_active = True
+    real_run = e.runner.run
+
+    def meets_a_check(action, read, *a):
+        e._human_check("That is a human-verification check: those are for you.")
+        return "not done: a human-verification check"
+
+    e.runner.run = meets_a_check
+    now = time.monotonic()
+    first = Shot(page(GREEN, 200, 120), 0, 0, 200, 120, now - 0.2, 0)
+    second = Shot(page(GREEN, 200, 120), 0, 0, 200, 120, now - 0.1, 0)
+    from wingman.live.engine import _TaskState
+
+    st = _TaskState("g", 42, "Google Chrome", now, run=1, diff=FrameDiff(), hosted=True, brain=e.reactive,
+                    title="Reaction - Google Chrome")
+    e._handle(st, _reply(st, first, 0.05), lambda w: False, False)
+    assert not e.task_active
+    e.runner.run = real_run
+    e._handle(st, _reply(st, second, 0.05), lambda w: False, False)
+    assert app.log == [] and st.drops == {"ended": 1}
+
+
+def test_event_ids_are_unique_when_taken_from_many_threads_at_once():
+    """Calls are published from the learner thread and a Reactive model's workers too: no two share an id."""
+    import sys
+
+    from wingman.live import events as ev
+
+    stream = ev.Stream()
+    got: list[int] = []
+    before = sys.getswitchinterval()
+    sys.setswitchinterval(1e-6)
+    try:
+        def take():
+            got.extend(stream.next_id() for _ in range(5000))
+
+        threads = [threading.Thread(target=take) for _ in range(8)]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join()
+    finally:
+        sys.setswitchinterval(before)
+    assert len(got) == len(set(got)) == 40000
+
+
+def _paired(events):
+    from wingman.live import events as ev
+
+    starts = [x.id for x in events if isinstance(x, ev.ActionStart)]
+    ends = [x for x in events if isinstance(x, ev.ActionEnd)]
+    return starts, ends
+
+
+def test_an_action_whose_runner_raises_still_ends_in_the_stream_reactive_model():
+    e, app, logs, records = engine(ColourBrain())
+    published = []
+    e.events.sink = published.append
+
+    def broken(action, read, *a):
+        raise RuntimeError("the executor fell over")
+
+    e.runner.run = broken
+    now = time.monotonic()
+    shot = Shot(page(GREEN, 200, 120), 0, 0, 200, 120, now - 0.1, 0)
+    from wingman.live.engine import _TaskState
+
+    st = _TaskState("g", 42, "Google Chrome", now, run=1, diff=FrameDiff(), brain=e.reactive,
+                    title="Reaction - Google Chrome")
+    with pytest.raises(RuntimeError):
+        e._handle(st, _reply(st, shot, 0.05), lambda w: False, False)
+    starts, ends = _paired(published)
+    assert len(starts) == 1 and [x.id for x in ends] == starts
+    assert not ends[0].ok and "fell over" in ends[0].outcome
+
+
+def test_an_action_whose_runner_raises_still_ends_in_the_stream_text_brain():
+    from test_live import run_until_idle, session
+
+    sess, brain, ex, logs = session([[{"action": "click", "element": 1}]])
+    published = []
+    sess.events.sink = published.append
+
+    def broken(action, read, *a):
+        raise RuntimeError("the executor fell over")
+
+    sess.runner.run = broken
+    sess.submit_text("write a letter")
+    run_until_idle(sess, 3)
+    starts, ends = _paired(published)
+    assert starts and [x.id for x in ends] == starts and not ends[0].ok and "fell over" in ends[0].outcome
+
+
+def test_a_frame_is_masked_and_judged_fresh_from_the_same_read(monkeypatch):
+    """The window reader runs on its own thread: if a read of the watched window lands between taking the mask and
+    checking freshness, a frame masked with another window's password fields would be judged fresh and sent. The
+    mask and the freshness come from one snapshot, so that frame is not sent."""
+    from wingman.live import engine as engine_mod
+
+    mine = Element(1, "AXSecureTextField", "Password", "", 110, 60, 40, 20, secure=True)  # the watched window's
+    other = Element(1, "AXSecureTextField", "Password", "", 250, 140, 40, 20, secure=True)  # the mail window's
+
+    class LandsBetweenCalls:
+        """The mail window was read last; any later look at it finds the watched window's read just landed."""
+
+        def __init__(self, *a):
+            self.calls = 0
+
+        def _state(self):
+            self.calls += 1
+            return ("My mail", [other]) if self.calls == 1 else ("Reaction", [mine])
+
+        def snapshot(self, window="", frame=None):
+            name, mask = self._state()
+            return name == window, mask
+
+        def fresh(self, window=""):
+            return self._state()[0] == window
+
+        def masked(self):
+            return self._state()[1]
+
+        def empty(self):
+            return False
+
+        def latest(self):
+            return []
+
+        def latest_read(self):
+            return None
+
+        def stop(self):
+            pass
+
+    readers = []
+    monkeypatch.setattr(engine_mod, "_Elements", lambda *a: readers.append(LandsBetweenCalls()) or readers[-1])
+    brain = cloud_brain()
+    e, app, *_ = engine(brain)
+    t = time.monotonic()
+    e.run("g", 42, title="Reaction - Google Chrome", should_stop=lambda: "t" if time.monotonic() - t > 0.3 else "")
+    assert brain.seen
+    for obs in brain.seen:  # every frame sent has the watched window's password field blacked out
+        x, y = obs.frame.geometry.to_image(130, 70)
+        assert obs.frame.image.getpixel((int(x), int(y))) == (0, 0, 0)
+
+
+def test_a_stop_word_from_stop_when_ends_a_text_brain_task_instead_of_spinning():
+    """stop_when (the bench's "page done") said during a text-brain task: the task ends with it, and no further look
+    is taken (before, run() returned it at once on every tick and the task never ended)."""
+    from test_live import session
+
+    sess, brain, ex, logs = session([[{"action": "key", "keys": "tab"}]] * 10)
+    sess.submit_text("write a letter")
+    sess.tick(0)
+    assert sess.task_active and len(brain.calls) == 1
+    sess.stop_when = lambda: "page done"
+    for _ in range(5):
+        sess.tick(0)
+    assert not sess.task_active and len(brain.calls) == 1
+    assert any("page done" in line for line in logs)
+
+
+def test_a_cloud_brain_is_sent_nothing_while_the_working_app_holds_secure_input():
+    brain = cloud_brain()
+    e, app, logs, _ = engine(brain)
+    e.secure_input_pid = lambda: 42  # the watched app is taking a password
+    t = time.monotonic()
+    e.run("g", 42, title="Reaction - Google Chrome", should_stop=lambda: "t" if time.monotonic() - t > 0.3 else "")
+    assert not brain.seen and any("secure input is on in it" in line for line in logs)
+
+
+def test_a_look_whose_read_fails_still_writes_its_timing():
+    from test_live import session
+
+    sess, brain, ex, logs = session([[{"action": "key", "keys": "tab"}]])
+    records = []
+    sess.on_event = records.append
+    def broken(vision, pid=None):
+        raise RuntimeError("Accessibility stopped answering")
+
+    sess.observer.observe = broken
+    sess.submit_text("write a letter")
+    sess.tick(0)
+    timings = [r for r in records if r.get("event") == "pass" and "timing" in r]
+    assert [t["timing"]["pass"] for t in timings] == [1] and brain.calls == []
+    assert "total_s" in timings[0]["timing"]
+
+
+def test_an_action_whose_runner_halts_still_ends_in_the_stream_both_brains():
+    """Halt is a BaseException (world.py): an `except Exception` let it past the pairing."""
+    from test_live import run_until_idle, session
+    from wingman.live import events as ev
+    from wingman.live.engine import _TaskState
+    from wingman.world import Halt
+
+    def halted(action, read, *a):
+        raise Halt("stopped by you")
+
+    e, app, logs, records = engine(ColourBrain())
+    published = []
+    e.events.sink = published.append
+    e.runner.run = halted
+    now = time.monotonic()
+    shot = Shot(page(GREEN, 200, 120), 0, 0, 200, 120, now - 0.1, 0)
+    st = _TaskState("g", 42, "Google Chrome", now, run=1, diff=FrameDiff(), brain=e.reactive,
+                    title="Reaction - Google Chrome")
+    with pytest.raises(Halt):
+        e._handle(st, _reply(st, shot, 0.05), lambda w: False, False)
+    starts, ends = _paired(published)
+    assert len(starts) == 1 and [x.id for x in ends] == starts and not ends[0].ok
+
+    sess, brain, ex, logs = session([[{"action": "click", "element": 1}]])
+    published = []
+    sess.events.sink = published.append
+    sess.runner.run = halted
+    sess.submit_text("write a letter")
+    run_until_idle(sess, 3)
+    starts, ends = _paired(published)
+    assert starts and [x.id for x in ends] == starts and not ends[0].ok
+
+
+def _after_task_end(published):
+    """The task's own events that came after its TaskEnd."""
+    from wingman.live import events as ev
+
+    end = next(i for i, x in enumerate(published) if isinstance(x, ev.TaskEnd))
+    task = published[end].task
+    own = (ev.ActionStart, ev.ActionEnd, ev.CallStart, ev.Call, ev.Thought, ev.Model)
+    return [type(x).__name__ for x in published[end + 1:] if isinstance(x, own) and x.task == task]
+
+
+def _records_after_task_end(tmp_path):
+    import json
+
+    records = [json.loads(line) for line in next(tmp_path.glob("runs/*/run.jsonl")).read_text().splitlines()]
+    end = next(i for i, r in enumerate(records) if r.get("event") == "e:task_end")
+    return [r["event"] for r in records[end + 1:]
+            if r.get("event") in ("e:action_end", "e:call", "pass", "action", "reactive")]
+
+
+@pytest.mark.parametrize("passes", [
+    [[{"action": "click", "element": 1}]],             # the runner meets a human check inside the action
+    [[{"action": "done", "summary": "it is ticked"}]],  # a claim of done, accepted inside the model call
+], ids=["human check", "done"])
+def test_task_end_is_the_last_event_of_a_text_brain_task(tmp_path, passes):
+    from fakes import live_session, run_until_idle
+
+    app = FakeApp()
+    app.add("AXCheckBox", "I'm not a robot")
+    sess, brain, logs = live_session(tmp_path, passes, app)
+    sess.skills.verifier = None
+    published = []
+    sess.events.sink = published.append
+    sess.submit_text("tick the box")
+    run_until_idle(sess)
+    assert not sess.task_active and app.log == []
+    assert _after_task_end(published) == [] and _records_after_task_end(tmp_path) == []
+
+
+def test_task_end_is_the_last_event_of_a_reactive_task(tmp_path):
+    """A human check met by one of the Reactive model's presses ends the task inside runner.run; its ActionEnd, the
+    run's summary and any drained reply come before the TaskEnd."""
+    from fakes import FakeScreen, ScriptedBrain
+    from wingman.live.headless import HeadlessAgent
+
+    app = FakeApp(name="Google Chrome", pid=42)
+    s = Settings(home=tmp_path, brain="fast")
+    a = HeadlessAgent(s, log=lambda line: None, brain=ScriptedBrain([]), observer=app, executor=app,
+                      screen=FakeScreen(), control=Control(), clients=(None, None),
+                      frontmost=lambda: ("Google Chrome", 42), poll=0.005, reactive=ColourBrain(), windows=OneWindow())
+    e = a.session.engine
+    e.frames_for = lambda pid, title, fps: Frames(app=app)
+    e.key_window = lambda pid: "Reaction - Google Chrome"
+    e.k.fps = e.k.max_hz = 100
+    published = []
+    e.events.sink = published.append
+
+    def meets_a_check(action, read, *args):
+        e.runner.stop("That is a human-verification check: those are for you.")
+        return "not done: a human-verification check; stop and ask the user to do it"
+
+    e.runner.run = meets_a_check
+    try:
+        result = a.run("Reaction test: press when it is green", timeout=10)
+    finally:
+        a.close()
+    assert not result["timed_out"] and app.log == []
+    assert _after_task_end(published) == [] and _records_after_task_end(tmp_path) == []
+
+
+def test_a_stop_word_done_from_a_text_brain_task_is_not_called_the_reactive_models_proposal():
+    from test_live import session
+
+    sess, brain, ex, logs = session([[{"action": "key", "keys": "tab"}]] * 10)
+    sess.submit_text("write a letter")
+    sess.tick(0)
+    sess.stop_when = lambda: "done"
+    for _ in range(3):
+        sess.tick(0)
+    assert not sess.task_active
+    assert not any("reactive model" in line for line in logs) and any("stopped: done" in line for line in logs)
+
+
+class TwoWindows:
+    """perception.MacWindows for Chrome with the task's window and one of yours ("Mail"); `front` is the one in
+    front."""
+
+    def __init__(self):
+        self.front = "Reaction - Google Chrome"
+
+    def running(self):
+        return [("Google Chrome", 42)]
+
+    def titles(self, pid):
+        both = ["Reaction - Google Chrome", "Mail - Google Chrome"]
+        return sorted(both, key=lambda t: t != self.front) if pid == 42 else []
+
+    def raise_window(self, pid, title):
+        return True
+
+
+class WebPage(FakeApp):
+    """A Chrome page: its read says it is a web page (page, content), as perception's does; from the first read on,
+    your Mail window is the one in front."""
+
+    def __init__(self, windows):
+        super().__init__(name="Google Chrome", pid=42)
+        self.windows = windows
+        self.add("AXButton", "Archive")
+
+    def observe(self, vision, pid=None):
+        self.windows.front = "Mail - Google Chrome"
+        obs = super().observe(vision, pid)
+        obs.page, obs.content = True, getattr(self, "content", None) or len(obs.elements)
+        return obs
+
+
+def test_a_text_brain_task_with_two_chrome_windows_may_click_a_tab(tmp_path):
+    """No guard is armed for an ordinary text-brain task (only during a setup, or for a hosted Reactive run): with two
+    Chrome windows a click on a tab runs (armed for every task, every tab click was refused)."""
+    from fakes import live_session, run_until_idle
+
+    windows = TwoWindows()
+    app = WebPage(windows)
+    app.add("AXTab", "Reaction")  # the browser's own tab strip: past the page's content
+    app.content = 1
+    sess, brain, logs = live_session(tmp_path, [[{"action": "click", "element": 2}]], app)
+    sess.windows = windows
+    sess.submit_text("switch to the reaction tab")
+    run_until_idle(sess)
+    assert ("click", "Reaction", None) in app.log
+    assert not any("🛡" in line for line in logs)
+
+
+def test_the_guard_on_your_pages_refuses_a_reactive_click_on_one_of_them(tmp_path):
+    from fakes import FakeScreen, ScriptedBrain
+    from wingman.live.headless import HeadlessAgent
+
+    class Clicker(ColourBrain):
+        tools = None
+
+        def decide(self, obs):
+            ev = super().decide(obs)
+            ev.kind, ev.action = "action", Action("click", element=1)
+            return ev
+
+    windows = TwoWindows()
+    app = WebPage(windows)
+    s = Settings(home=tmp_path, brain="fast", reactive_max_actions=1)
+    logs = []
+    a = HeadlessAgent(s, log=logs.append, brain=ScriptedBrain([]), observer=app, executor=app,
+                      screen=FakeScreen(), control=Control(), clients=(None, None),
+                      frontmost=lambda: ("Google Chrome", 42), poll=0.005, reactive=Clicker(), windows=windows)
+    e = a.session.engine
+    e.frames_for = lambda pid, title, fps: Frames(app=app)
+    e.key_window = lambda pid: windows.front
+    e.k.fps = e.k.max_hz = 100
+    deadline = time.monotonic() + 1.0
+    e.stop_when = lambda: "enough" if time.monotonic() > deadline else ""
+    try:
+        a.run("archive the message", timeout=5)
+    finally:
+        a.close()
+    assert app.log == []
+    assert any("that is the user's own page" in line and "Mail" in line for line in logs)
+
+
+class NamedFrames(Frames):
+    """Frames that name the window they captured, as WindowFrames does (Quartz's title at each capture)."""
+
+    def __init__(self, window, **kw):
+        super().__init__(**kw)
+        self.window = window
+
+    def next(self, after, timeout):
+        shot = super().next(after, timeout)
+        shot.window = self.window
+        return shot
+
+
+def _cloud_run(window, focused, frame=lambda pid: (100, 50, 200, 120), title="Reaction - Google Chrome",
+               switch=None, seconds=0.4):
+    """A cloud brain's run on frames of `window`, the reader reading the focused window `focused()`; `switch(t)`
+    changes things `t` seconds in. Returns the brain."""
+    brain = cloud_brain()
+    e, app, logs, _ = engine(brain, knobs=Knobs(fps=100, max_hz=100, soft_per_hour=1000, budget_per_hour=1000))
+    frames = NamedFrames(window, app=app)
+    e.frames_for = lambda pid, title, fps: frames
+    e.key_window = lambda pid: focused(frames)
+    e.window_frame = frame
+    t = time.monotonic()
+
+    def stop():
+        if switch is not None:
+            switch(frames, time.monotonic() - t)
+        return "t" if time.monotonic() - t > seconds else ""
+
+    e.run("g", 42, title=title, should_stop=stop)
+    return brain, logs
+
+
+def test_a_cloud_brain_keeps_getting_frames_when_the_window_is_retitled():
+    """The page's title changed after the task began: the window it captures is the same one, read fresh."""
+    brain, _ = _cloud_run("Results", lambda f: "Results - Google Chrome")
+    assert brain.seen
+    # a title with " - " of its own: Quartz has "Cats - YouTube" where Accessibility has "... - Google Chrome"
+    brain, _ = _cloud_run("Cats - YouTube", lambda f: "Cats - YouTube - Google Chrome")
+    assert brain.seen
+    brain, _ = _cloud_run("notes.txt - Edited", lambda f: "notes.txt - Edited")  # an app adding no suffix
+    assert brain.seen
+
+
+def test_a_cloud_brain_keeps_getting_frames_when_the_page_navigates(monkeypatch):
+    from wingman.live import engine_parts
+
+    monkeypatch.setattr(engine_parts, "ELEMENTS_EVERY_S", 0.02)
+    moved = {}
+
+    def navigate(frames, t):
+        if t > 0.2 and not moved:
+            frames.window, moved["at"] = "Another page", time.monotonic()
+
+    brain, _ = _cloud_run("Reaction", lambda f: f"{f.window} - Google Chrome", switch=navigate, seconds=0.7)
+    assert moved and any(o.sent < moved["at"] for o in brain.seen)
+    assert any(o.sent > moved["at"] + 0.2 for o in brain.seen)  # frames of the page it navigated to are sent too
+
+
+def test_a_cloud_brain_is_sent_no_frame_masked_from_a_read_of_another_window():
+    """The rule stands: the captured window is "Reaction", the reader reads the focused "Mail" window."""
+    brain, logs = _cloud_run("Reaction", lambda f: "Mail - Google Chrome")
+    assert not brain.seen and any("cannot read the window it captures" in line for line in logs)
+
+
+def test_an_untitled_window_is_matched_by_its_frame():
+    brain, _ = _cloud_run("", lambda f: "", title="")
+    assert brain.seen  # same frame as the capture (100, 50, 200, 120)
+    brain, _ = _cloud_run("", lambda f: "", title="", frame=lambda pid: (400, 50, 200, 120))
+    assert not brain.seen  # another untitled window of the app
+    brain, _ = _cloud_run("", lambda f: "", title="", frame=lambda pid: None)
+    assert not brain.seen  # cannot tell
+
+
+def test_window_frames_follow_the_window_they_found_by_number(monkeypatch):
+    """The capture finds the window by its title once, then keeps to that window number: renamed or untitled it is
+    still captured, and once it is gone no other window of the app is captured in its place."""
+    import Quartz
+
+    from wingman.pixels import WindowPixels
+
+    def win(number, name, x=0):
+        return {"kCGWindowOwnerPID": 42, "kCGWindowLayer": 0, "kCGWindowNumber": number, "kCGWindowName": name,
+                "kCGWindowBounds": {"X": x, "Y": 0, "Width": 800, "Height": 600}}
+
+    shown = [win(7, "Reaction - Google Chrome"), win(8, "Mail - Google Chrome", 900)]
+    monkeypatch.setattr(Quartz, "CGWindowListCopyWindowInfo", lambda *a: list(shown))
+    wp = WindowPixels(42, title="Reaction", follow=True)
+    assert wp.window()[0] == 7 and wp.name == "Reaction - Google Chrome"
+    shown[0] = win(7, "Results - Google Chrome")
+    assert wp.window()[0] == 7 and wp.name == "Results - Google Chrome"
+    shown[0] = win(7, "")
+    assert wp.window()[0] == 7 and wp.name == ""
+    del shown[0]
+    shown.append(win(9, "Reaction - Google Chrome"))
+    assert wp.window() is None
+
+
+# --- the text brain's screenshots to a cloud model: the same rules as cloud frames
+
+
+def _text_session(tmp_path, cloud=True):
+    from fakes import live_session
+    from wingman.config import ModelProfile
+
+    app = FakeApp(pid=7)
+    sess, brain, logs = live_session(tmp_path, [], app)
+    brain.profile = (ModelProfile(name="cloudy", provider="openai", model="m", vision=True) if cloud else
+                     ModelProfile(name="localish", provider="ollama", model="m", vision=True))
+    sess._grab_window = lambda pid: (Image.new("RGB", (400, 300), (250, 250, 250)), (100, 50, 400, 300))
+    sess.window_frame = lambda pid: (100, 50, 400, 300)  # the focused window (the one read) is the one captured
+    sess.secure_input_pid = lambda: None
+    password = Element(1, "AXTextField", "Password", "", 150, 100, 100, 20, secure=True)
+    button = Element(2, "AXButton", "Sign in", "", 150, 200, 100, 20)
+    return sess, logs, Read("Mail", [password, button], pid=7)
+
+
+def _screen():
+    return SimpleNamespace(image=Image.new("RGB", (800, 600), (10, 200, 10)), points_w=800, points_h=600)
+
+
+def _pixel(img, read, x, y):
+    ix, iy = read.geometry.to_image(x, y)
+    return img.getpixel((int(ix), int(iy)))
+
+
+def test_a_cloud_text_brain_gets_the_window_with_its_password_fields_blacked_out(tmp_path):
+    sess, logs, read = _text_session(tmp_path)
+    img = sess.text.picture(read, _screen())
+    assert img is not None and _pixel(img, read, 200, 110) == (0, 0, 0)  # the password field
+    assert _pixel(img, read, 300, 270) != (0, 0, 0)
+
+
+def test_a_cloud_text_brain_is_never_sent_the_whole_screen(tmp_path):
+    sess, logs, read = _text_session(tmp_path)
+    sess._grab_window = lambda pid: None  # the window cannot be captured
+    assert sess.text.picture(read, _screen()) is None
+    assert logs[-1] == "🔒 not sending this window to cloudy: the window could not be captured, and the whole " \
+                       "screen is never sent"
+
+
+def test_a_cloud_text_brain_is_sent_nothing_while_you_type_or_the_app_holds_secure_input(tmp_path):
+    sess, logs, read = _text_session(tmp_path)
+    sess.control.last_typed = time.monotonic()
+    assert sess.text.picture(read, _screen()) is None and logs[-1].endswith("you are typing")
+    sess.control.last_typed = None
+    sess.secure_input_pid = lambda: 7
+    assert sess.text.picture(read, _screen()) is None and logs[-1].endswith("secure input is on in it)")
+
+
+def test_a_cloud_text_brain_is_sent_nothing_masked_from_a_read_of_another_window(tmp_path):
+    sess, logs, read = _text_session(tmp_path)
+    sess.window_frame = lambda pid: (700, 50, 400, 300)  # the focused window (read) is not the front one captured
+    assert sess.text.picture(read, _screen()) is None
+    assert logs[-1].endswith("cannot read the window it captures to black out password fields")
+
+
+def test_a_cloud_text_brain_hears_once_when_nothing_in_the_window_can_be_masked(tmp_path):
+    sess, logs, read = _text_session(tmp_path)
+    empty = Read("Game", [], pid=7)
+    assert sess.text.picture(empty, _screen()) is not None and sess.text.picture(empty, _screen()) is not None
+    assert len([line for line in logs if "no password field can be blacked out" in line]) == 1
+
+
+def test_a_local_text_brain_is_unaffected(tmp_path):
+    sess, logs, read = _text_session(tmp_path, cloud=False)
+    sess.control.last_typed = time.monotonic()
+    img = sess.text.picture(read, _screen())
+    assert img is not None and _pixel(img, read, 200, 110) != (0, 0, 0)  # nothing masked, as before
+    sess._grab_window = lambda pid: None
+    assert sess.text.picture(read, _screen()) is not None  # the whole-screen fallback, as before

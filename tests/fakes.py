@@ -171,7 +171,7 @@ def live_session(tmp_path, passes, app, *, coder=None, deliberate=None, store=Tr
     """triage: the kind every triage call returns ("routine": a task that gets routines), else the models' own."""
     from wingman.config import Settings
     from wingman.control import Control
-    from wingman.live.session import LiveSession
+    from wingman.live.engine import Engine
     from wingman.memory import Memory
     from wingman.skills import SkillStore
 
@@ -180,7 +180,7 @@ def live_session(tmp_path, passes, app, *, coder=None, deliberate=None, store=Tr
     logs = []
     runner = ActionRunner(app, lambda d, r: True, "risky", None, log=lambda *_: None)
     clock = FakeClock()
-    sess = LiveSession(s, brain, FakeScreen(), app, runner, Control(), log=logs.append, clock=clock,
+    sess = Engine(s, brain, FakeScreen(), app, runner, Control(), log=logs.append, clock=clock,
                        skills=SkillStore(tmp_path) if store else None, memory=Memory(tmp_path) if memory else None,
                        deliberate=deliberate, coder=coder)
     sess.sleep = runner.sleep = clock.sleep
@@ -196,6 +196,6 @@ def live_session(tmp_path, passes, app, *, coder=None, deliberate=None, store=Tr
 def run_until_idle(sess, limit=60):
     for _ in range(limit):
         sess.tick(0)
-        if not sess._want_full and sess.events.empty():
+        if not sess._want_full and sess.inputs.empty():
             break
     sess.wait_for_learning()
