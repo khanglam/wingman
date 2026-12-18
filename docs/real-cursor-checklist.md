@@ -211,3 +211,6 @@ hands-off run, and write what was seen in the log:
     Note what a held real key does while focus is given back to his app between press and release.
 18. **Typing stopped part-way.** Real typing of a long string with focus moved to another app mid-string stops
     within one character; the outcome's count matches what appeared.
+19. **A page for the task in a running browser.** With his browser window open, a task that opens an address makes
+    a new window of its own (cmd+n) and the page shows as a tab there; his window gains no tab. With his window
+    clicked in between (his window most recent), a page opened by the task is not followed (one line says so).
