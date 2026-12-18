@@ -86,10 +86,11 @@ def test_small_jitter_does_not_pause_but_a_real_move_does():
     assert c.paused.is_set()
 
 
-def test_untagged_events_while_acting_are_ignored():
+def test_untagged_events_that_wingmans_own_input_set_off_are_ignored():
     c = Control()
-    c.mark_acting(5)
-    c.on_pointer(False, (1, 1), tagged=False)
+    c.mark_acting(5, at=(1, 1))
+    c.on_pointer(True, (1, 1), tagged=False, delta=(0, 0))  # a mouse-moved at the point Wingman put the pointer
+    c.on_pointer(True, (1, 1), tagged=False)
     c.on_key(0, tagged=False)
     assert not c.paused.is_set()
     c.on_key(ESC_KEYCODE, False)

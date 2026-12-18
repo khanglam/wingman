@@ -80,7 +80,7 @@ class MacBackend:
     """The Mac side of lanes.Backend: Accessibility calls and event posting."""
 
     def __init__(self, on_acting=None, restore_cursor: bool = True, restore_focus: bool = True):
-        self._on_acting = on_acting or (lambda seconds: None)
+        self._on_acting = on_acting or (lambda seconds, at=None: None)
         self.restore_cursor = restore_cursor
         self.restore_focus = restore_focus
 
@@ -344,17 +344,22 @@ class MacBackend:
 
     # --- events ---
 
-    def _post(self, event, pid: int | None) -> None:
+    def _post(self, event, pid: int | None, at: tuple[float, float] | None = None) -> None:
         """Every event carries WINGMAN_TAG, which is how the input watcher tells it from yours. Only real HID
         events also mark a short acting window (FOREGROUND_ACTING_S), for what they set off that is not tagged;
-        events posted to a pid mark nothing, so a routine holding keys at 20 Hz never hides your own input."""
+        events posted to a pid mark nothing, so a routine holding keys at 20 Hz never hides your own input. at:
+        where a pointer event puts the pointer; in that window only an untagged event at that point that did not
+        move the pointer is taken for Wingman's (control.Control.on_pointer), never your moves or clicks."""
         import Quartz
 
         Quartz.CGEventSetIntegerValueField(event, Quartz.kCGEventSourceUserData, WINGMAN_TAG)
         if pid is not None:
             Quartz.CGEventPostToPid(pid, event)
         else:
-            self._on_acting(FOREGROUND_ACTING_S)
+            if at is None:
+                self._on_acting(FOREGROUND_ACTING_S)
+            else:
+                self._on_acting(FOREGROUND_ACTING_S, at)
             Quartz.CGEventPost(Quartz.kCGHIDEventTap, event)
 
     def key_event(self, pid: int | None, code: int, down: bool, flags: int) -> None:
@@ -395,14 +400,14 @@ class MacBackend:
             for kind in (down, up):
                 ev = Quartz.CGEventCreateMouseEvent(None, kind, point, btn)
                 Quartz.CGEventSetIntegerValueField(ev, Quartz.kCGMouseEventClickState, n)
-                self._post(ev, None)
+                self._post(ev, None, point)
                 time.sleep(0.02)
 
     def hid_move(self, point: tuple[float, float]) -> None:
         import Quartz
 
         self._post(Quartz.CGEventCreateMouseEvent(None, Quartz.kCGEventMouseMoved, point, Quartz.kCGMouseButtonLeft),
-                   None)
+                   None, point)
 
     def hid_wheel(self, point: tuple[float, float] | None, dy: int) -> None:
         """A real scroll wheel event of dy lines (negative = down). Sent in pixels (WHEEL_PX_PER_LINE per line):
@@ -414,7 +419,7 @@ class MacBackend:
             self.hid_move(point)
             time.sleep(0.05)
         ev = Quartz.CGEventCreateScrollWheelEvent(None, Quartz.kCGScrollEventUnitPixel, 1, int(dy * WHEEL_PX_PER_LINE))
-        self._post(ev, None)
+        self._post(ev, None, point)
 
     @contextmanager
     def foreground(self, t: Target):
@@ -440,6 +445,7 @@ class MacBackend:
                 yield
         finally:
             if self.restore_cursor:
+                self._on_acting(FOREGROUND_ACTING_S, (home.x, home.y))  # the pointer put back is not you moving it
                 Quartz.CGWarpMouseCursorPosition((home.x, home.y))
                 Quartz.CGAssociateMouseAndMouseCursorPosition(True)
             if activated and self.restore_focus and previous is not None and _is_frontmost(t.pid):
@@ -555,6 +561,7 @@ class MacExecutor:
         home = Quartz.CGEventGetLocation(Quartz.CGEventCreate(None))
         self.backend.hid_click((x, y), button, count)
         if self.restore_cursor:
+            self.backend._on_acting(FOREGROUND_ACTING_S, (home.x, home.y))
             Quartz.CGWarpMouseCursorPosition((home.x, home.y))  # your pointer goes back where you left it
             Quartz.CGAssociateMouseAndMouseCursorPosition(True)
 

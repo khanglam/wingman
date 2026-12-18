@@ -344,3 +344,86 @@ def test_a_set_key_with_modifiers_matches_however_it_is_written_and_nothing_else
     e, app, logs, records = engine(ColourBrain(), knobs=Knobs(key="shift+cmd+left"))
     assert e._set_key("cmd+shift+left") and e._set_key("SHIFT + CMD + LEFT")
     assert not e._set_key("left") and not e._set_key("cmd+left") and not e._set_key("shift+cmd+right")
+
+
+# --- gap 7: his pointer input around a Wingman click still counts
+
+
+def test_his_moves_clicks_and_scrolls_during_a_wingman_click_count_as_him():
+    live = Control(moves_pause=False, takeover_pauses=False)  # live mode, as the panel app runs it
+    live.last_user_input = 0.0
+    live.on_pointer(True, (500, 500), tagged=True)  # Wingman moves the pointer to its click point
+    live.mark_acting(0.1, at=(500, 500))            # ... and posts the click there
+    live.on_pointer(True, (500, 500), tagged=False, delta=(0, 0))  # what that set off, untagged: not him
+    assert live.last_user_input == 0.0
+    live.on_pointer(True, (503, 500), tagged=False, delta=(3, 0))  # he moves, in the same 0.1 s: him
+    assert live.last_user_input > 0.0
+    for event in ((False, (500, 500)), (False, (520, 510))):  # his click (even at the same point), his scroll
+        live.last_user_input = 0.0
+        live.mark_acting(0.1, at=(500, 500))
+        live.on_pointer(*event, tagged=False)
+        assert live.last_user_input > 0.0
+    live.last_user_input = 0.0
+    live.mark_acting(0.1, at=(500, 500))
+    live.on_pointer(True, (501, 500), tagged=False)  # a move with no delta field, away from every known point
+    assert live.last_user_input > 0.0
+
+
+def test_the_pointer_put_back_home_is_not_him_but_his_move_from_there_is():
+    c = Control(moves_pause=False, takeover_pauses=False)
+    c.last_user_input = 0.0
+    c.on_pointer(True, (500, 500), tagged=True)
+    c.mark_acting(0.1, at=(80, 90))  # the executor puts the pointer back where he left it
+    c.on_pointer(True, (80, 90), tagged=False, delta=(0, 0))
+    assert c.last_user_input == 0.0
+    c.on_pointer(True, (82, 90), tagged=False, delta=(2, 0))
+    assert c.last_user_input > 0.0
+
+
+def test_after_the_acting_window_every_untagged_move_counts():
+    c = Control(moves_pause=False, takeover_pauses=False)
+    c.last_user_input = 0.0
+    c.mark_acting(0.0, at=(500, 500))
+    time.sleep(0.01)
+    c.on_pointer(True, (500, 500), tagged=False, delta=(0, 0))
+    assert c.last_user_input > 0.0
+
+
+def test_trackpad_gestures_count_as_his_input_but_not_on_wingmans_panel_or_when_tagged():
+    from wingman.control import GESTURE_TYPES
+
+    assert {29, 30, 31, 18}.issubset(GESTURE_TYPES)  # gesture, magnify, swipe, rotate are in the tap's mask
+    c = Control(moves_pause=False, takeover_pauses=False)
+    c.last_user_input = 0.0
+    c.on_gesture((10, 10), tagged=True)
+    c.ui_owns = lambda pos=None: pos == (5, 5)
+    c.on_gesture((5, 5), tagged=False)
+    assert c.last_user_input == 0.0
+    c.mark_acting(5, at=(10, 10))  # Wingman never makes a gesture: one during its click is his
+    c.on_gesture((10, 10), tagged=False)
+    assert c.last_user_input > 0.0 and not c.paused.is_set()
+
+
+def test_the_executor_says_where_its_pointer_events_put_the_pointer(monkeypatch):
+    import sys
+    import types
+
+    from wingman.executor import FOREGROUND_ACTING_S, MacBackend
+
+    fake = types.SimpleNamespace(
+        kCGEventSourceUserData=42, kCGHIDEventTap=0, kCGEventMouseMoved=5, kCGMouseButtonLeft=0,
+        kCGEventLeftMouseDown=1, kCGEventLeftMouseUp=2, kCGMouseEventClickState=1,
+        CGEventCreateMouseEvent=lambda src, kind, point, btn: (kind, point),
+        CGEventSetIntegerValueField=lambda *a: None, CGEventPost=lambda tap, e: None)
+    monkeypatch.setitem(sys.modules, "Quartz", fake)
+    monkeypatch.setattr(time, "sleep", lambda s: None)
+    marks = []
+    MacBackend(on_acting=lambda seconds, at=None: marks.append((seconds, at))).hid_click((30, 40), "left", 1)
+    assert marks == [(FOREGROUND_ACTING_S, (30, 40))] * 3  # the move, the press and the release
+
+
+def test_an_answered_dialog_still_shields_the_pointer_on_its_way_back():
+    c = Control()
+    assert c.confirm_via(lambda d, r: True)("click Send", "risky") is True
+    c.on_pointer(False, (10, 10), tagged=False)
+    assert not c.paused.is_set()

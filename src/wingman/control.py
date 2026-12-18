@@ -7,7 +7,9 @@
 - While you show Wingman how to do something (live/demonstration.py), your clicks, keys and scrolls outside its own
   panel are handed to `observe`; at any other time nothing you do is recorded.
 
-Input the agent posts carries WINGMAN_TAG and is ignored. Needs Input Monitoring (or Accessibility) permission
+Input the agent posts carries WINGMAN_TAG and is ignored; so is an untagged pointer event that Wingman's own input
+set off (a mouse-moved at the very point where Wingman put the pointer, in the moment it acts). Anything else is
+you, also during a Wingman click: your moves, clicks, scrolls and trackpad gestures. Needs Input Monitoring (or Accessibility) permission
 for the terminal app; without it the watcher is off and Ctrl+C in the terminal is the only stop.
 """
 
@@ -24,6 +26,12 @@ ESC_KEYCODE = 53
 DOUBLE_ESC_WINDOW = 1.0
 TAKEOVER_PIXELS = 25
 DRAG_PT = 6  # the mouse moved this far with its button held: a drag, not a click's jitter
+SAME_POINT_PT = 0.5  # an untagged pointer event this close to where the pointer already was did not move it
+ANSWERED_S = 0.3  # after you answer one of Wingman's dialogs, your pointer is still on its way back: not a takeover
+# Trackpad gestures, as event types the tap sees (NSEventType numbers; Quartz names none of them): rotate, begin and
+# end gesture, gesture (pinch, swipe and smart zoom arrive as this on recent macOS), magnify, swipe, smart magnify,
+# pressure (Force Touch)
+GESTURE_TYPES = (18, 19, 20, 29, 30, 31, 32, 34)
 COMMAND, CONTROL = MODIFIER_FLAGS["Command"], MODIFIER_FLAGS["Control"]
 FN_KEYCODE = 63  # kVK_Function: Fn, and Globe on keyboards that have it
 FN_MASK = MODIFIER_FLAGS["SecondaryFn"]
@@ -81,6 +89,9 @@ class Control:
         self._guard_until = 0.0  # while the agent uses your cursor/keyboard, your input pauses it
         self.tap_ok = False
         self._acting_until = 0.0
+        self._answered_until = 0.0  # just after you answered one of Wingman's dialogs (confirm_via)
+        self._ours: list[tuple[float, tuple[float, float]]] = []  # (until, point): where Wingman just put the pointer
+        self._pointer_at: tuple[float, float] | None = None  # the pointer's last place, from every event seen
         self._last_esc = 0.0
         self._moved = 0.0
         self._last_pos: tuple[float, float] | None = None
@@ -122,7 +133,8 @@ class Control:
             try:
                 return ask(description, reason)
             finally:
-                self.mark_acting(0.3)
+                self.mark_acting(ANSWERED_S)
+                self._answered_until = time.monotonic() + ANSWERED_S
                 self.dialog_open.clear()
         return confirm
 
@@ -136,8 +148,24 @@ class Control:
             self.on_talk_key(False)
         self.talk_key = key
 
-    def mark_acting(self, seconds: float) -> None:
-        self._acting_until = max(self._acting_until, time.monotonic() + seconds)
+    def mark_acting(self, seconds: float, at: tuple[float, float] | None = None) -> None:
+        """Wingman is about to post input of its own (or just did) for `seconds`. at: the screen point where its
+        event puts the pointer (a click, a move, the pointer put back). In this window your keys do not pause it;
+        an untagged pointer event is ignored only if it did not move the pointer (at a point Wingman put it, or
+        where it already was): your own moves, clicks, scrolls and gestures still count (on_pointer)."""
+        now = time.monotonic()
+        self._acting_until = max(self._acting_until, now + seconds)
+        if at is not None:
+            self._ours = [(u, p) for u, p in self._ours if u > now] + [(now + seconds, (float(at[0]), float(at[1])))]
+
+    def _set_off_by_us(self, pos: tuple[float, float], delta: tuple[float, float] | None) -> bool:
+        """An untagged mouse-moved that Wingman's own input set off: in an acting window, no movement in the event
+        (when it says), at the pointer's last place or a point Wingman just put it at."""
+        now = time.monotonic()
+        if now > self._acting_until or (delta is not None and (delta[0] or delta[1])):
+            return False
+        known = [p for u, p in self._ours if u >= now] + ([self._pointer_at] if self._pointer_at else [])
+        return any(abs(pos[0] - p[0]) <= SAME_POINT_PT and abs(pos[1] - p[1]) <= SAME_POINT_PT for p in known)
 
     def reset(self) -> None:
         self.killed.clear()
@@ -163,7 +191,9 @@ class Control:
 
         types = [Quartz.kCGEventKeyDown, Quartz.kCGEventKeyUp, Quartz.kCGEventMouseMoved, Quartz.kCGEventLeftMouseDown,
                  Quartz.kCGEventRightMouseDown, Quartz.kCGEventScrollWheel, Quartz.kCGEventLeftMouseDragged,
-                 Quartz.kCGEventFlagsChanged, Quartz.kCGEventOtherMouseDown, Quartz.kCGEventOtherMouseUp]
+                 Quartz.kCGEventRightMouseDragged, Quartz.kCGEventOtherMouseDragged,
+                 Quartz.kCGEventFlagsChanged, Quartz.kCGEventOtherMouseDown, Quartz.kCGEventOtherMouseUp,
+                 *GESTURE_TYPES]
         mask = 0
         for t in types:
             mask |= 1 << t
@@ -216,13 +246,20 @@ class Control:
                                          Quartz.CGEventGetFlags(event), tagged, secure)
             elif etype == Quartz.kCGEventKeyUp:
                 swallow = self.on_key_up(field(event, Quartz.kCGKeyboardEventKeycode), tagged)
+            elif etype in GESTURE_TYPES:
+                loc = Quartz.CGEventGetLocation(event)
+                self.on_gesture((loc.x, loc.y), tagged)
             elif etype in (Quartz.kCGEventOtherMouseDown, Quartz.kCGEventOtherMouseUp):
                 loc = Quartz.CGEventGetLocation(event)
                 swallow = self.on_mouse_button(field(event, Quartz.kCGMouseEventButtonNumber),
                                                etype == Quartz.kCGEventOtherMouseDown, (loc.x, loc.y), tagged)
             else:
                 loc = Quartz.CGEventGetLocation(event)
-                self.on_pointer(etype == Quartz.kCGEventMouseMoved, (loc.x, loc.y), tagged)
+                moved = etype in (Quartz.kCGEventMouseMoved, Quartz.kCGEventRightMouseDragged,
+                                  Quartz.kCGEventOtherMouseDragged)
+                delta = (field(event, Quartz.kCGMouseEventDeltaX), field(event, Quartz.kCGMouseEventDeltaY)) \
+                    if moved else None
+                self.on_pointer(moved, (loc.x, loc.y), tagged, delta)
                 right = etype == Quartz.kCGEventRightMouseDown
                 if self.observe is not None and etype == Quartz.kCGEventScrollWheel:
                     dy = field(event, Quartz.kCGScrollWheelEventDeltaAxis1)
@@ -359,9 +396,21 @@ class Control:
             return
         observe({**event, "x": pos[0], "y": pos[1]})
 
-    def on_pointer(self, is_move: bool, pos: tuple[float, float], tagged: bool) -> None:
+    def on_gesture(self, pos: tuple[float, float], tagged: bool) -> None:
+        """A trackpad gesture of yours (pinch, rotate, swipe, smart zoom, Force Touch pressure): you are using the
+        computer. Wingman never makes one. It counts as input (last_user_input: a Reactive model gives your cursor
+        back) but pauses nothing by itself."""
+        if tagged or self.dialog_open.is_set() or self.ui_owns(pos):
+            return
+        self.last_user_input = time.monotonic()
+
+    def on_pointer(self, is_move: bool, pos: tuple[float, float], tagged: bool,
+                   delta: tuple[float, float] | None = None) -> None:
+        """A mouse or trackpad pointer event. delta: the movement the event carries (moves only; None: unknown)."""
         now = time.monotonic()
-        if tagged or self.dialog_open.is_set() or now <= self._acting_until or self.ui_owns(pos):
+        ours = tagged or (is_move and self._set_off_by_us(pos, delta))
+        self._pointer_at = pos
+        if ours or self.dialog_open.is_set() or now <= self._answered_until or self.ui_owns(pos):
             self._last_pos = pos
             return
         self.last_user_input = now
