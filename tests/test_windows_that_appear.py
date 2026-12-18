@@ -54,7 +54,7 @@ def test_a_new_window_that_is_not_the_focused_one_is_his(tmp_path):
 def test_a_long_action_does_not_widen_the_interval(tmp_path):
     def slow(app, sess):  # the click took 3 s; the window appeared some time during it
         _opens_dialog(app, sess)
-        sess.clock.t += 3.0
+        sess.clock.now += 3.0
 
     sess, brain, logs, app = _doc_with_save(tmp_path, PASSES, slow)
     assert 7 not in sess.working.mine and 7 not in app.reads

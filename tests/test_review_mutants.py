@@ -192,3 +192,12 @@ def test_nothing_is_read_with_no_process_named_once_a_task_is_active(tmp_path):
     sess.working.active = False
     sess.working.withheld = True
     assert sess.observer.observe(False, None).elements == [] and app.reads == []
+
+
+def test_remember_in_a_browser_takes_the_site_from_the_address_without_reading_the_page(tmp_path):
+    sess, app, logs = _chrome_session(tmp_path)
+    sess.window_context = lambda pid: ("Google Chrome", "B", "https://www.example.com/x")
+    noted = []
+    sess.skills._noted = lambda app_, site, lesson, text, *a: noted.append((app_, site))
+    assert sess.skills.remember("remember to use the search box")
+    assert noted == [("Google Chrome", "example.com")] and app.reads == []

@@ -99,8 +99,8 @@ def test_a_window_the_task_made_or_a_tool_window_is_changed_without_asking(tmp_p
     sess, brain, logs = session(tmp_path / "calc", [[{"action": "key", "keys": "2"}]], calc)
     seen = []
     sess.runner.confirm = lambda d, r: seen.append(d) or True
-    run(sess, "click 2")
-    assert seen == []
+    run(sess, "In Calculator, work out 2 plus 2")  # its main window, adopted, not pointed at: a tool's
+    assert seen == [] and ("key", None, "2") in calc.log
 
 
 def test_choosing_the_window_in_front_when_asked_is_pointing(tmp_path):

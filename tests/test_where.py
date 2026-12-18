@@ -297,6 +297,7 @@ def test_file_names_and_email_addresses_are_not_apps_or_sites():
     assert meant("email bob@gmail.com the photos", RUNNING, INSTALLED).kind == "ask"
     assert meant("open Wingman.app", RUNNING, INSTALLED).kind == "named"
     assert apps_in("open notes.txt in TextEdit", RUNNING, INSTALLED) == ["TextEdit"]
+    assert apps_in("open the Pages backup.txt file", RUNNING, INSTALLED) == []  # words of a file name
 
 
 def test_an_unknown_app_after_open_is_asked_about_by_its_word():

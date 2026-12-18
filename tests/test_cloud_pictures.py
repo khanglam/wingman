@@ -84,3 +84,17 @@ def test_the_bookmarks_bar_is_blacked_out_and_nothing_goes_when_the_browsers_bar
     from wingman.perception import Observation
 
     assert bookmarks_bar(Observation("x", [Element(1, "AXButton", "Play", "", 0, 0, 1, 1)], content=1)) is False
+
+
+def test_nothing_goes_when_the_browsers_own_bar_is_not_in_the_read(tmp_path):
+    chrome = Windows()
+    chrome.window(1, "Inbox - Gmail", page=[("AXStaticText", "mail", "")], tabs=["Inbox - Gmail"],
+                  selected="Inbox - Gmail")
+    chrome.opens_tab = True
+    sess, brain, logs = session(tmp_path, [], chrome)
+    run(sess, "go to example.com")
+    assert sess.working.number == 2 and 2 in sess.working.loaded
+    assert sess.picture_for(CLOUD) is not None
+    chrome.tab_elements = lambda n: []  # this read came without any of the browser's own bar
+    assert sess.picture_for(CLOUD) is None
+    assert any("your bookmarks could not be blacked out" in line for line in logs)

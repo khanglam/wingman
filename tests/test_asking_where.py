@@ -93,4 +93,4 @@ def test_a_follow_up_keeps_the_previous_tasks_window_and_never_the_front_one(tmp
     del app.wins[2]  # gone: the previous request's decision again (its own new document)
     app.focus = 1
     run(sess, "try again")
-    assert sess.working.number not in (1, None) and 1 not in app.reads
+    assert app.log.count(("key", None, "cmd+n")) == 2 and sess.working.number in app.wins and 1 not in app.reads

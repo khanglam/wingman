@@ -492,17 +492,6 @@ class PlaceParts(YoursParts):
 
         if pid is not None and not self._is_browser(pid):
             pid = None
-        if pid is None and url:  # another app in front: the browser the address goes to, if it is running (D8)
-            from wingman.perception import Observation as Read
-
-            pid = self._url_browser(Action("open_url", url=url), Read("", [], pid=None))
-            if pid is not None:
-                self.target_pid = pid
-                self._withhold_window(pid)
-                try:
-                    self.working.start_windows.setdefault(pid, {w.number for w in self.desktop.windows(pid)})
-                except Exception:  # noqa: BLE001
-                    pass
         if pid is not None:
             self._own_place_in(pid)
             if self.working.withheld or self.working.pid != pid or not self.task_active:
