@@ -221,8 +221,9 @@ class HeadlessAgent:
         }
 
     def stop(self) -> None:
-        """End the task it is working on (the bench: the page reported it finished)."""
-        self.session.stop_task()
+        """End the task it is working on as finished: the bench calls it when the page reports the task finished, and
+        that report is the task's confirmation (Engine.finish_task)."""
+        self.session.finish_task("the page reported the task finished")
 
     def close(self) -> None:
         self.session.runner.release_keys()

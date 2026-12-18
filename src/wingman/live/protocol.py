@@ -103,6 +103,7 @@ class LiveContext:
     no_picture: str = ""                               # why a canvas screen's picture was withheld this pass
     shown: str = ""                                    # the steps the user just showed it (live/demonstration.py)
     owner: list[str] = field(default_factory=list)     # the owner's standing instructions here (remember ...)
+    playbook: str = ""                                 # what worked here before for this request (playbook.py)
 
     def render(self) -> str:
         return "\n\n".join(p for p in self.parts().values() if p)
@@ -122,6 +123,8 @@ class LiveContext:
             stable.append(self.ongoing)
         if self.strategy:
             stable.append(self.strategy)
+        if self.playbook:
+            stable.append(self.playbook)
         if self.lessons:
             stable.append("LESSONS FROM EARLIER:\n" + "\n".join(f"- {l}" for l in self.lessons[:STEP_LESSONS]))
         if self.notes:
