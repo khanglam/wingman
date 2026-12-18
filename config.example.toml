@@ -39,7 +39,7 @@ learn = true
 #                                   # default model) or "provider:model", e.g. "anthropic:claude-opus-5-5",
 #                                   # "openai:gpt-6.3-astra", "openrouter:anthropic/claude-opus-5.5", "ollama-cloud:kimi-k3.1-pro"
 # advisor_when = "auto"             # "auto" (when stuck) | "ask" (ask before the first call of a task) | "never"
-# advisor_view = "screen"           # its screenshots: "screen" (the whole main display) | "window" (the target window)
+# advisor_view = "window"           # its screenshots: "window" (the target window) | "screen" (never for a cloud model)
 # advisor_takeover_passes = 6       # still stuck after its advice: passes it drives itself (0 = never)
 # advisor_max_calls = 10            # advisor calls per task, all purposes together
 # advisor_effort = "medium"         # Anthropic effort / OpenAI reasoning_effort ("" = the provider's default)

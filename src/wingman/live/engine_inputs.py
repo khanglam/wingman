@@ -9,7 +9,7 @@ import queue
 from wingman.actions import Action
 from wingman.live import events as ev
 from wingman.live import instant
-from wingman.live.engine_parts import NEW_TAB_KEYS, _cause, _done, _short_text, _target_words
+from wingman.live.engine_parts import NEW_TAB_KEYS, _cause, _done, _named_app, _short_text, _target_words
 from wingman.live.text_brain import friendly
 from wingman.live.timeline import action_line
 from wingman.perception import Observation
@@ -102,6 +102,8 @@ class Inputs:
         if not was_active:
             self._goal = text
             self._cloud_of = {}  # where each model runs is read again: a tag renamed meanwhile counts from now
+            self.working.__init__()  # pinned when the task's target is announced (below)
+            self._pictures_said = {}
             self.task_no += 1
             self.events.task = self.task_no
             self.text.new_task()
@@ -131,6 +133,9 @@ class Inputs:
                 self.target_pid = self.pin_target
             self.events(ev.TaskStart(request=text, app=self._app_name(), window=self.target_title))
             self._announce_model("--brain fast" if self.picked is self.reactive else "default")
+            if self._his_window_check:  # the window it found may be his: adopted only if the request means it
+                self._his_window_check = False
+                self._make_own_place(bool(_named_app(text, [self._app_name()])))
         if self.uncover is not None and not was_active:
             self.uncover.new_task()
         self.skills.begin(text, was_active)
@@ -292,6 +297,8 @@ class Inputs:
         self._tabs_opened[obs.pid] = self._tabs_opened.get(obs.pid, 0) + 1
         self._in_own_tab = True
         self._follow_own_tab(obs.pid)
+        if action.kind == "key" and (action.keys or "").replace(" ", "").lower() == "cmd+n":
+            self._announce_target("opened", opened=True)  # its new window is where it works now
 
     def _follow_own_tab(self, pid: int | None) -> None:
         """After an action in a tab Wingman opened, the title in front is that tab's (it navigated, it loaded)."""

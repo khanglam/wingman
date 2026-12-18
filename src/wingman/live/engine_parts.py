@@ -117,7 +117,9 @@ class _Elements:
         self._read, self.pid, self.clock, self._window_of, self._frame_of = read, pid, clock, window, frame
         self._latest: Read | None = None
         self._window: str | None = None
+        self._number: int | None = None  # the window number the last read was of (perception stamps it)
         self._frame: tuple | None = None
+        self._reading = threading.Lock()  # one read at a time: the loop's, or one taken with a capture (read_now)
         self._at = -1e9
         self._masked: deque = deque(maxlen=MASK_KEEP_READS)
         self._lock = threading.Lock()
@@ -146,34 +148,51 @@ class _Elements:
     def _loop(self) -> None:
         while not self._stop.is_set():
             try:
-                before = self._title()
-                untitled = before is not None and not _window_name(before)  # told apart by its frame only
-                box_before = self._box() if untitled else None
-                obs = self._read(self.pid)
-                after = self._title()
-                box_after = self._box() if untitled else None
-                window = before if before is not None and _window_name(before) == _window_name(after) else None
-                box = box_before if box_before == box_after else None
-                with self._lock:
-                    self._latest, self._window, self._frame, self._at = obs, window, box, self.clock()
-                    if window is not None:
-                        self._masked.append((_window_name(window), [e for e in obs.elements if e.masked]))
+                self.read_now()
             except Exception:  # noqa: BLE001 - no read: a cloud brain is sent nothing until one works
                 pass
             self._ready.set()
             self._stop.wait(ELEMENTS_EVERY_S)
 
-    def snapshot(self, window: str | None = "", frame: tuple | None = None) -> tuple[bool, list[Element]]:
+    def read_now(self) -> Read:
+        """Read the window now and keep the read (the loop's every ELEMENTS_EVERY_S, or one taken with a capture).
+        A read stamped with its window's number (the pinned window, read by number) is known by it; else by the
+        focused window's title (and frame, untitled) noted before and after the read."""
+        with self._reading:
+            before = self._title()
+            untitled = before is not None and not _window_name(before)  # told apart by its frame only
+            box_before = self._box() if untitled else None
+            obs = self._read(self.pid)
+            number = getattr(obs, "window", None)
+            window = box = None
+            if number is None:
+                after = self._title()
+                box_after = self._box() if untitled else None
+                window = before if before is not None and _window_name(before) == _window_name(after) else None
+                box = box_before if box_before == box_after else None
+            with self._lock:
+                self._latest, self._window, self._number, self._frame, self._at = obs, window, number, box, \
+                    self.clock()
+                key = number if number is not None else _window_name(window) if window is not None else None
+                if key is not None:
+                    self._masked.append((key, [e for e in obs.elements if e.masked]))
+            return obs
+
+    def snapshot(self, window: str | None = "", frame: tuple | None = None,
+                 number: int | None = None) -> tuple[bool, list[Element]]:
         """(fresh, mask), taken together under one lock so a frame is never masked from one read and judged fresh
-        from another. fresh: a read in the last ELEMENTS_FRESH_S of the window captured, as it was at the capture:
+        from another. With window numbers (the frame's `number`, the read's), fresh is a recent read of that very
+        window, nothing else. fresh: a read in the last ELEMENTS_FRESH_S of the window captured, as it was at the capture:
         `window` its title then as Quartz has it ("Cats - YouTube" for Accessibility's "Cats - YouTube - Google
         Chrome": the read's title, or that title without the app's suffix), `frame` its (x, y, w, h). A titled window is matched by
         its title; one with no title by its frame, which both sides must know; an unknown window never matches.
         mask: the password fields of the window last read, from its recent reads (one read missing a field keeps
         it); when fresh, that window is the one captured."""
         with self._lock:
-            fresh = (self._latest is not None and self.clock() - self._at <= ELEMENTS_FRESH_S
-                     and window is not None and self._window is not None
+            recent = self._latest is not None and self.clock() - self._at <= ELEMENTS_FRESH_S
+            if number is not None or self._number is not None:  # by number: both must know it, and agree
+                return recent and number is not None and number == self._number, self._mask()
+            fresh = (recent and window is not None and self._window is not None
                      and window.strip() in (self._window.strip(), _window_name(self._window))
                      and (bool(window.strip()) or _same_box(self._frame, frame)))
             return fresh, self._mask()

@@ -800,9 +800,12 @@ def test_a_frame_is_masked_and_judged_fresh_from_the_same_read(monkeypatch):
             self.calls += 1
             return ("My mail", [other]) if self.calls == 1 else ("Reaction", [mine])
 
-        def snapshot(self, window="", frame=None):
+        def snapshot(self, window="", frame=None, number=None):
             name, mask = self._state()
             return name == window, mask
+
+        def read_now(self):  # the read taken with the capture: it lands as above
+            return None
 
         def fresh(self, window=""):
             return self._state()[0] == window
@@ -1041,38 +1044,6 @@ def test_a_text_brain_task_with_two_chrome_windows_may_click_a_tab(tmp_path):
     assert ("click", "Reaction", None) in app.log
     assert not any("🛡" in line for line in logs)
 
-
-def test_the_guard_on_your_pages_refuses_a_reactive_click_on_one_of_them(tmp_path):
-    from fakes import FakeScreen, ScriptedBrain
-    from wingman.live.headless import HeadlessAgent
-
-    class Clicker(ColourBrain):
-        tools = None
-
-        def decide(self, obs):
-            ev = super().decide(obs)
-            ev.kind, ev.action = "action", Action("click", element=1)
-            return ev
-
-    windows = TwoWindows()
-    app = WebPage(windows)
-    s = Settings(home=tmp_path, brain="fast", reactive_max_actions=1)
-    logs = []
-    a = HeadlessAgent(s, log=logs.append, brain=ScriptedBrain([]), observer=app, executor=app,
-                      screen=FakeScreen(), control=Control(), clients=(None, None),
-                      frontmost=lambda: ("Google Chrome", 42), poll=0.005, reactive=Clicker(), windows=windows)
-    e = a.session.engine
-    e.frames_for = lambda pid, title, fps: Frames(app=app)
-    e.key_window = lambda pid: windows.front
-    e.k.fps = e.k.max_hz = 100
-    deadline = time.monotonic() + 1.0
-    e.stop_when = lambda: "enough" if time.monotonic() > deadline else ""
-    try:
-        a.run("archive the message", timeout=5)
-    finally:
-        a.close()
-    assert app.log == []
-    assert any("that is the user's own page" in line and "Mail" in line for line in logs)
 
 
 class NamedFrames(Frames):

@@ -51,6 +51,7 @@ from wingman.perception import Observation as Read
 from wingman.live.skill_driver import SkillDriver
 from wingman.live.spend import Spend
 from wingman.live.text_brain import TextBrain
+from wingman.live.working_window import PinnedObserver, WorkingWindow, WorkingWindowParts
 from wingman.runner import ActionRunner
 from wingman.world import Halt
 
@@ -172,7 +173,7 @@ class _Call:
     started: float
 
 
-class Engine(Inputs, FramesLoop, LooksLoop, TaskSession):
+class Engine(Inputs, FramesLoop, LooksLoop, TaskSession, WorkingWindowParts):
     def __init__(self, settings: Settings, brain, screen: ScreenStream | None, observer, runner: ActionRunner,
                  control: Control, log: Callable[[str], None] = print, say: Callable[[str], None] | None = None,
                  run_log=None, clock: Callable[[], float] = time.monotonic,
@@ -181,7 +182,7 @@ class Engine(Inputs, FramesLoop, LooksLoop, TaskSession):
                  verifier=None, coder_deep=None, windows=None,
                  on_event: Callable[[dict], None] | None = None, advisor=None, *, reactive=None, knobs=None,
                  read=None, frames_for=None, key_window=None, sink: ev.Sink | None = None, secure_input_pid=None,
-                 window_frame=None):
+                 window_frame=None, desktop=None):
         """brain: the text brain's model client (a brains.ClientBrain). reactive: a Reactive model (fast), used for
         every task when settings.brain is "fast". foreground / uncover: etiquette.ForegroundPolicy / UncoverPolicy
         (how it shares the cursor with you, and what it does about a covered Chrome window); pixels: a
@@ -190,7 +191,10 @@ class Engine(Inputs, FramesLoop, LooksLoop, TaskSession):
         window's elements for a Reactive model (default: the observer); frames_for(pid, title, fps): a started
         frame source; key_window(pid): the title of the app's focused window, where a posted key goes;
         window_frame(pid): that window's (x, y, w, h), to tell an untitled window the reader read from another;
-        secure_input_pid(): the process holding secure keyboard input (default: the login session's)."""
+        secure_input_pid(): the process holding secure keyboard input (default: the login session's). desktop: the
+        app's windows by number (working_window.MacDesktop): with it each task pins its working window, and the
+        observer and every capture of the target app are of that window; without it (tests with one fake window)
+        the observer's own window and _grab_window are used as they are."""
         self.ears = ears  # speech-to-text (live/ears.py)
         # The app Wingman is working in. It keeps working there (reading it through Accessibility and capturing
         # its window) even if you switch to another app meanwhile.
@@ -198,7 +202,15 @@ class Engine(Inputs, FramesLoop, LooksLoop, TaskSession):
         self.s = settings
         self._brain = brain
         self.screen = screen
-        self.observer = observer
+        # The task's working window, pinned by number (working_window.py): reads and captures of the target app are
+        # of that window, never whichever of its windows is focused
+        self.working = WorkingWindow()
+        self.desktop = desktop
+        self._resolved_number: int | None = None  # the window _resolve_target chose, pinned when it is announced
+        self._resolved_title: str | None = None
+        self._pictures_said: dict = {}  # model -> why the last picture was withheld (said once)
+        self._his_window_check = False  # a window just pinned may be his (a document, a page): _make_own_place
+        self.observer = PinnedObserver(observer, self.working) if desktop is not None else observer
         self.runner = runner
         self.control = control
         self._out = log
@@ -307,7 +319,8 @@ class Engine(Inputs, FramesLoop, LooksLoop, TaskSession):
         self.reactive = None
         self.k = knobs or Knobs.of(settings)
         self.read = read or (lambda pid: self.observer.observe(vision=False, pid=pid))
-        self.frames_for = frames_for or (lambda pid, title, fps: WindowFrames(pid, title, fps).start())
+        self.frames_for = frames_for or (lambda pid, title, fps: WindowFrames(
+            pid, title, fps, number=self.working.number_for(pid)).start())
         self.key_window = key_window or _focused_title
         self.window_frame = window_frame or _focused_frame
         self.secure_input_pid: Callable[[], int | None] = secure_input_pid or engine_parts._secure_input_pid
@@ -654,8 +667,6 @@ class Engine(Inputs, FramesLoop, LooksLoop, TaskSession):
             if driver is not None:
                 driver.background_only = True  # ordinary actions stay on the background lane; the cursor is a switch
             self.spend.begin_task()
-            if st.hosted:
-                self._protect_for_task(pid)
             self.record({"event": "reactive", "stage": "start", "brain": brain.name, "provider": brain.provider,
                          "cloud": brain.cloud, "goal": goal, "view": brain.view, "px": brain.px,
                          "overlap": self.k.overlap, "gating": self.k.gating, "max_hz": self.k.max_hz})

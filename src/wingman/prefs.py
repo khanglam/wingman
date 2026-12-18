@@ -41,7 +41,8 @@ class Prefs:
     advisor_enabled: bool = True
     advisor_model: str = ""              # "provider:model" (or a bare provider id = its default); "" = none
     advisor_when: str = "auto"           # "auto" (when stuck) | "ask" (ask me first) | "never"
-    advisor_view: str = "screen"         # "screen" (whole screen) | "window" (only the window being worked in)
+    advisor_view: str = "window"         # "window" (only the window being worked in) | "screen" (whole screen:
+                                         # never for a model that leaves the Mac, so never for a cloud advisor)
     notes: list[str] = field(default_factory=list, repr=False)  # what load() changed, for the log (never saved)
     bases: dict = field(default_factory=dict, repr=False)  # edited models as they were before (never saved)
     retired: list[str] = field(default_factory=list, repr=False)  # keys of removed features in the file (never saved)

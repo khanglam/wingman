@@ -3,8 +3,8 @@
 The local models do the ordinary work. The advisor (Anthropic, OpenAI, OpenRouter or Ollama Cloud, picked in
 Settings with its key in the Keychain) is called at three points, never on a task that is going fine:
 
-- **Stuck** (the escalation ladder's second opinion): it gets the request, a screenshot (the whole main display, or
-  only the target window with `advisor_view = "window"`), the target window's elements as text, what was tried and
+- **Stuck** (the escalation ladder's second opinion): it gets the request, a screenshot of only the working window
+  (password fields masked; none while you type: Engine.picture_for), the target window's elements as text, what was tried and
   how each try ended, the last check lines, the matching lessons and what the local model can and cannot do. It
   replies with a diagnosis and a short numbered plan naming elements by their visible labels, or a point on its
   screenshot, which is converted to screen points here and shown to the local model in its own screenshot's pixels.
@@ -127,7 +127,7 @@ class Choice:
 
     profile: ModelProfile | None
     when: str = "auto"
-    view: str = "screen"
+    view: str = "window"
     why_not: str = ""          # why there is no advisor to call ("" when there is one)
     chose_none: bool = False   # the owner turned it off ("never", or disabled): nothing to suggest
 
@@ -245,18 +245,11 @@ def shrink(image: Image.Image, long_edge: int = LONG_EDGE) -> Image.Image:
     return image.resize((max(1, round(image.width * k)), max(1, round(image.height * k))), Image.LANCZOS)
 
 
-def capture_screen(view: str, session, obs: Observation | None) -> tuple[Image.Image, Geometry, str]:
-    """(image, its geometry, what it shows in words). The whole main display through screen_stream's own capture,
-    which leaves out Wingman's panel and marker (everything above its capture anchor); or only the target window."""
-    if view == "window" and obs is not None and obs.pid is not None:
-        shot = session._grab_window(obs.pid)
-        if shot is not None:
-            full, (wx, wy, ww, wh) = shot
-            return full, Geometry(full.width, full.height, ww, wh, wx, wy), f"the {obs.app or 'app'} window"
-    from wingman.live import screen_stream
-
-    raw, w_pt, h_pt = screen_stream.grab_main_display()
-    return raw, Geometry(raw.width, raw.height, w_pt, h_pt), "the whole screen"
+def advisor_picture(view: str, session, obs: Observation | None, profile: ModelProfile | None):
+    """The advisor's picture: the engine's one picture function (Engine.picture_for), by the rules for where the
+    advisor runs: only the working window, password fields masked, or nothing (a cloud model never gets the whole
+    screen, whatever advisor_view says)."""
+    return session.picture_for(profile, view=view)
 
 
 class Advisor:
@@ -267,7 +260,7 @@ class Advisor:
                  has_key: Callable[[str], bool] | None = None, prefs: Callable[[], object] | None = None):
         self.s = settings
         self._factory = factory
-        self._capture = capture or capture_screen
+        self._capture = capture or advisor_picture
         self._has_key = has_key
         self._prefs = prefs
         self._clients: dict = {}
@@ -287,7 +280,7 @@ class Advisor:
             when = getattr(p, "advisor_when", when) or when
             view = getattr(p, "advisor_view", view) or view
         when = when if when in ADVISOR_WHEN else "auto"
-        view = view if view in ADVISOR_VIEW else "screen"
+        view = view if view in ADVISOR_VIEW else "window"
         if not enabled or when == "never":
             return Choice(None, when, view, "turned off in Settings", chose_none=True)
         if not spec:
@@ -352,13 +345,15 @@ class Advisor:
 
     # ------------------------------------------------------------------ the screenshot
 
-    def screenshot(self, view: str, session, obs: Observation | None,
-                   marks: bool = False) -> tuple[Image.Image, Geometry, str, int]:
-        """(image, geometry, what it shows, password fields masked): captured, masked at full size, scaled to
-        LONG_EDGE. With `marks`, element ids drawn on it (the step protocol's screenshots)."""
-        image, geo, what = self._capture(view, session, obs)
-        image = image.convert("RGB")
-        masked = mask_secure(image, obs.elements if obs is not None else [], geo)
+    def screenshot(self, view: str, session, obs: Observation | None, marks: bool = False,
+                   profile: ModelProfile | None = None) -> tuple[Image.Image, Geometry, str, int] | None:
+        """(image, geometry, what it shows, password fields masked) for the advisor `profile`, or None when nothing
+        may be sent now (said in one plain line by the picture function): captured and masked at full size
+        (picture_for), scaled to LONG_EDGE. With `marks`, element ids drawn on it (the step protocol's)."""
+        picture = self._capture(view, session, obs, profile)
+        if picture is None:
+            return None
+        image, geo, what, masked = picture.image.convert("RGB"), picture.geometry, picture.what, picture.masked
         small = shrink(image)
         geo = Geometry(small.width, small.height, geo.points_w, geo.points_h, geo.origin_x, geo.origin_y)
         if marks and obs is not None:
@@ -487,8 +482,12 @@ class AdvisorBrain:
         self._on_call = on_call
         self._shot: tuple | None = None  # (image, what, masked) of this pass
 
-    def screenshot(self, obs: Observation) -> Image.Image:
-        image, geo, what, masked = self.advisor.screenshot(self.choice.view, self.session, obs, marks=True)
+    def screenshot(self, obs: Observation) -> Image.Image | None:
+        shot = self.advisor.screenshot(self.choice.view, self.session, obs, marks=True, profile=self.choice.profile)
+        if shot is None:
+            self._shot = None
+            return None
+        image, geo, what, masked = shot
         obs.geometry = geo
         self._shot = (image, what, masked)
         return image
@@ -532,17 +531,14 @@ class AdvisorCoder:
         n = self._on_call()
         if n is None:
             raise ModelError("the advisor's calls for this task are used up")
-        obs = None
-        try:
-            obs = self.session.observer.observe(vision=False, pid=self.session.target_pid)
-        except Exception:  # noqa: BLE001 - masked from what can be read; the capture goes on
-            pass
-        image, _, what, masked = self.advisor.screenshot(self.choice.view, self.session, obs)
+        shot = self.advisor.screenshot(self.choice.view, self.session, None, profile=self.choice.profile)
+        image, what, masked = (shot[0], shot[2], shot[3]) if shot is not None else (None, "", 0)
         started = time.monotonic()
         extra = {"max_tokens": max_tokens} if max_tokens else {}
+        note = f"(The screenshot shows {what}.)" if image is not None else "(No screenshot could be sent this time.)"
         try:
-            yield from self.client.stream(system, f"{text}\n\n(The screenshot shows {what}.)",
-                                          to_jpeg(image, JPEG_QUALITY), cancel,
+            yield from self.client.stream(system, f"{text}\n\n{note}",
+                                          to_jpeg(image, JPEG_QUALITY) if image is not None else None, cancel,
                                           **({"stable": stable} if stable else {}), **extra)
         finally:
             Sent(self.session, self.choice)("code", system, text, image, what, masked, n,

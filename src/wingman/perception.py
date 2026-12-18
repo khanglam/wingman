@@ -143,6 +143,8 @@ class Observation:
     content: int | None = None  # elements inside the page (or window content): few = a canvas or custom UI
     page: bool | None = None  # a browser: whether its page has a web area yet (False right after a load); else None
     hidden: list = field(default_factory=list)  # browser chrome left out of `elements` (trim_browser_chrome)
+    window: int | None = None  # the number (Quartz's kCGWindowNumber) of the window read; None: not known
+    cut_short: bool = False  # the read ran out of time: a password field may be missing from it
 
     def element(self, eid: int) -> Element | None:
         return next((e for e in self.elements if e.id == eid), None)
@@ -196,8 +198,9 @@ class MacObserver:
         self.browser_trim = True  # in a browser with a page: list the page and only the browser's basic controls
         self._bundles: dict[int, str] = {}
 
-    def observe(self, vision: bool, pid: int | None = None) -> Observation:
-        """The frontmost app, or the app with `pid` (even in the background) when given."""
+    def observe(self, vision: bool, pid: int | None = None, window: int | None = None) -> Observation:
+        """The frontmost app, or the app with `pid` (even in the background) when given. window: read that window of
+        it, by its number (raises LookupError when the app has no such window open); else its focused window."""
         app_name, front_pid = frontmost_app()
         if pid is not None and pid != front_pid:
             app_name = app_name_for(pid)
@@ -205,10 +208,10 @@ class MacObserver:
                 pid = None
         if pid is None:
             app_name, pid = frontmost_app()
-        self._content, self._hidden, self._page = None, [], None
-        elements = self._elements(pid) if pid else []
+        self._content, self._hidden, self._page, self._number, self._cut = None, [], None, None, False
+        elements = self._elements(pid, window) if pid else []
         obs = Observation(app=app_name, elements=elements, pid=pid, content=self._content, hidden=self._hidden,
-                          page=self._page)
+                          page=self._page, window=self._number, cut_short=self._cut)
         if vision:
             from wingman.live.screen_stream import grab_main_display
 
@@ -227,13 +230,14 @@ class MacObserver:
         role = _ax(el.ref, "AXRole")
         return None if role is None else _make_element(el.ref, str(role), el.id, el.interactive)
 
-    def read_all(self, pid: int | None, max_text: int = 1000, budget_s: float = 4.0) -> Observation:
+    def read_all(self, pid: int | None, max_text: int = 1000, budget_s: float = 4.0,
+                 window: int | None = None) -> Observation:
         """One read with a far higher cap on static text (and more time): for finding a text anywhere on a long
         page, where the usual read keeps the first max_text lines."""
         saved = self.max_text, self.budget_s
         self.max_text, self.budget_s = max_text, budget_s
         try:
-            return self.observe(vision=False, pid=pid)
+            return self.observe(vision=False, pid=pid, window=window)
         finally:
             self.max_text, self.budget_s = saved
 
@@ -245,7 +249,7 @@ class MacObserver:
             self._bundles[pid] = str(app.bundleIdentifier() or "") if app is not None else ""
         return self._bundles[pid]
 
-    def _elements(self, pid: int) -> list[Element]:
+    def _elements(self, pid: int, number: int | None = None) -> list[Element]:
         from ApplicationServices import AXUIElementCreateApplication
 
         app = AXUIElementCreateApplication(pid)
@@ -261,7 +265,10 @@ class MacObserver:
         counts = {"interactive": 0, "text": 0}
 
         def visit(el, depth: int, bucket: list, in_page: bool = False) -> None:
-            if depth > 40 or time.monotonic() > deadline:
+            if depth > 40:
+                return
+            if time.monotonic() > deadline:
+                self._cut = True
                 return
             role = _ax(el, "AXRole") or ""
             if role == "AXWebArea" and not in_page:  # an iframe's web area stays with its page
@@ -274,13 +281,23 @@ class MacObserver:
                 if e is not None:
                     bucket.append(e)
                     counts["interactive" if interactive else "text"] += 1
+            elif role in ("AXTextField", "AXSecureTextField"):  # past the cap: a password field is still kept, so it
+                e = _make_element(el, role, 0, interactive)    # can be masked in a picture that leaves the Mac
+                if e is not None and e.masked:
+                    bucket.append(e)
             if role in ("AXMenuBarItem",):
                 return  # don't expand closed menus
             for child in _ax(el, "AXChildren") or []:
                 visit(child, depth + 1, bucket, in_page)
 
-        window = _ax(app, "AXFocusedWindow") or next(iter(_ax(app, "AXWindows") or []), None)
+        if number is not None:
+            window = next((w for w in _ax(app, "AXWindows") or [] if ax_window_number(w, pid) == number), None)
+            if window is None:
+                raise LookupError(f"window {number} is not open (closed, or it cannot be told apart from another)")
+        else:
+            window = _ax(app, "AXFocusedWindow") or next(iter(_ax(app, "AXWindows") or []), None)
         if window is not None:
+            self._number = number if number is not None else ax_window_number(window, pid)
             visit(window, 0, app_ui)
         for sheet_or_menu in _ax(app, "AXChildren") or []:
             if _ax(sheet_or_menu, "AXRole") in ("AXMenu", "AXSheet"):
@@ -638,6 +655,66 @@ def pid_for_url(url: str, timeout: float = 3.0) -> int | None:
             return int(apps[0].processIdentifier())
         time.sleep(0.1)
     return None
+
+
+_GET_WINDOW: list = []  # HIServices' _AXUIElementGetWindow, once loaded ([None] when it is not there)
+
+
+def ax_window_number(window, pid: int) -> int | None:
+    """The Quartz window number (kCGWindowNumber) of an Accessibility window of app `pid`: from HIServices'
+    _AXUIElementGetWindow, else the one on-screen window of the app with the same title and frame. None when it
+    cannot be told (two windows alike, or nothing matches): such a window is never taken for another."""
+    if not _GET_WINDOW:
+        try:
+            import ctypes
+
+            lib = ctypes.cdll.LoadLibrary("/System/Library/Frameworks/ApplicationServices.framework/ApplicationServices")
+            fn = lib._AXUIElementGetWindow
+            fn.argtypes, fn.restype = [ctypes.c_void_p, ctypes.POINTER(ctypes.c_uint32)], ctypes.c_int32
+            _GET_WINDOW.append(fn)
+        except (OSError, AttributeError):
+            _GET_WINDOW.append(None)
+    fn = _GET_WINDOW[0]
+    if fn is not None:
+        try:
+            import ctypes
+
+            import objc
+
+            out = ctypes.c_uint32(0)
+            if fn(objc.pyobjc_id(window), ctypes.byref(out)) == 0 and out.value:
+                return int(out.value)
+        except Exception:  # noqa: BLE001 - told by title and frame below
+            pass
+    return _number_by_frame(window, pid)
+
+
+def _number_by_frame(window, pid: int) -> int | None:
+    import Quartz
+    from ApplicationServices import AXValueGetValue, kAXValueCGPointType, kAXValueCGSizeType
+
+    pos, size = _ax(window, "AXPosition"), _ax(window, "AXSize")
+    if pos is None or size is None:
+        return None
+    ok1, p = AXValueGetValue(pos, kAXValueCGPointType, None)
+    ok2, sz = AXValueGetValue(size, kAXValueCGSizeType, None)
+    if not (ok1 and ok2):
+        return None
+    title = str(_ax(window, "AXTitle") or "")
+    infos = Quartz.CGWindowListCopyWindowInfo(Quartz.kCGWindowListOptionAll, Quartz.kCGNullWindowID) or []
+    return match_window(title, (p.x, p.y, sz.width, sz.height),
+                        [(int(i["kCGWindowNumber"]), str(i.get("kCGWindowName") or ""), i.get("kCGWindowBounds") or {})
+                         for i in infos if i.get("kCGWindowOwnerPID") == pid and i.get("kCGWindowLayer") == 0])
+
+
+def match_window(title: str, frame: tuple, windows: list[tuple[int, str, dict]]) -> int | None:
+    """The one window (number, Quartz title, bounds) with this Accessibility title ("Page - Google Chrome" is
+    "Page" to Quartz) and frame; None when none or several match."""
+    own = title.rsplit(" - ", 1)[0].strip()
+    hits = [n for n, name, b in windows
+            if all(abs(float(a) - float(b.get(k, -1e9))) <= 1.0 for a, k in zip(frame, ("X", "Y", "Width", "Height")))
+            and (not name or name.strip() in (title.strip(), own))]
+    return hits[0] if len(hits) == 1 else None
 
 
 def running_apps() -> list[tuple[str, int]]:

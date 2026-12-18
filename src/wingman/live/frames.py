@@ -34,13 +34,16 @@ class Shot:
     wall: float
     stale: bool = False   # a fully covered Chrome window: it stopped painting
     window: str | None = None  # the captured window's title at this capture (Quartz's: "Page"); None: not known
+    number: int | None = None  # the captured window's number; None: not known
 
 
 class WindowFrames:
     """Frames of one window from the in-process capture (pixels.window_image, under the capture lock: never another
     process), on screen_stream's thread, at `fps`. Never the whole screen."""
 
-    def __init__(self, pid: int, title: str | None = None, fps: float = 20.0, pixels=None, stream=None):
+    def __init__(self, pid: int, title: str | None = None, fps: float = 20.0, pixels=None, stream=None,
+                 number: int | None = None):
+        """number: the working window's number (pinned by the engine): that window and no other from the start."""
         from wingman.live.screen_stream import ScreenStream
         from wingman.pixels import WindowPixels
 
@@ -48,6 +51,8 @@ class WindowFrames:
         # The window's own name as Quartz has it: "Page - Google Chrome" in Accessibility is "Page" there.
         title = (title or "").rsplit(" - ", 1)[0] or None
         self.pixels = pixels or WindowPixels(pid, title=title, nominal=True, follow=True)  # that window, renamed
+        if number is not None and pixels is None:
+            self.pixels._wid = number
         self._shot: Shot | None = None
         self._cond = threading.Condition()
         self._woken = False
@@ -61,7 +66,7 @@ class WindowFrames:
             raise LookupError("the window is not on screen")
         self.visible = True
         shot = Shot(wf.image(), wf.x, wf.y, wf.w, wf.h, wf.ts, time.time(), wf.stale_risk,
-                    getattr(self.pixels, "name", None))
+                    getattr(self.pixels, "name", None), getattr(self.pixels, "_wid", None))
         if shot.image.width != round(wf.w):  # a Retina capture despite nominal: scale to points
             shot.image = shot.image.resize((max(1, round(wf.w)), max(1, round(wf.h))), Image.BILINEAR)
         with self._cond:

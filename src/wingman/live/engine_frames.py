@@ -77,13 +77,34 @@ class FramesLoop:
         # cannot name it is taken to show the run's window
         window = shot.window if shot.window is not None else _window_name(st.title)
         box = (shot.x, shot.y, shot.w, shot.h)
-        fresh, masked = st.elements.snapshot(window, box) if st.elements is not None else (False, [])
+        number = getattr(shot, "number", None)
+        if st.brain.cloud and st.elements is not None:
+            fresh, masked = self._read_with_capture(st, shot, window, box, number)
+        else:
+            fresh, masked = st.elements.snapshot(window, box, number) if st.elements is not None else (False, [])
         if st.brain.cloud and not self._private_ok(st, fresh):
             return None
         obs = self._observation(st, shot, masked)
         st.diff.shown()
         st.changed_since_ask = False
         return obs
+
+    def _read_with_capture(self, st, shot: Shot, window, box, number) -> tuple[bool, list]:
+        """For a frame a cloud brain may be sent: a read of the window taken now, with the capture, and a frame
+        captured after that read showing the same pixels, so the read's password fields are where the picture shows
+        them (a read seconds old may be of a page since scrolled). (fresh, mask) as _Elements.snapshot; not fresh
+        when the read fails or the window changed while it was read."""
+        try:
+            st.elements.read_now()
+        except Exception:  # noqa: BLE001 - nothing it could be masked from
+            return False, []
+        after = st.frames.next(time.monotonic(), 0.5)
+        if after is None:
+            return False, []
+        moved = change.moving(change.fingerprint(shot.image), change.fingerprint(after.image))
+        if moved is None or moved.any() or (after.x, after.y, after.w, after.h) != box:
+            return False, []
+        return st.elements.snapshot(window, box, number)
 
     def _idle(self, st: "_TaskState", why: str) -> None:
         if st.idle != why:
@@ -485,15 +506,3 @@ class FramesLoop:
         if reason == "budget":
             self.log(f"⏸  Paused: the reactive model reached its limit of ${self.k.budget_per_hour:.2f} an hour "
                      f"(${self.spend.last_hour():.2f} in the last hour). Say resume to carry on.")
-
-    def _protect_for_task(self, pid: int | None) -> None:
-        """A Reactive run of a task: the app's other windows (your own pages and tabs) are kept out (_guard), as
-        while a task sets itself up."""
-        if self.windows is None or pid is None:
-            return
-        try:
-            titles = set(self.windows.titles(pid)) - {self.target_title}
-        except Exception:  # noqa: BLE001
-            titles = set()
-        if titles and self._user_pages is None:
-            self._user_pages = (pid, titles)

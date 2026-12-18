@@ -18,7 +18,6 @@ from wingman.live.protocol import Automate, Check, SkillCall
 from wingman.live.text_brain import NO_CHANGE, REJECTED, RETHINK, friendly, poor, short_text
 from wingman.live.timeline import action_line, plain, stopped_note
 from wingman.perception import Observation as Read
-from wingman.perception import to_jpeg
 from wingman.runner import resolve, succeeded
 
 
@@ -63,7 +62,16 @@ class LooksLoop:
                 return None  # it is not on screen and cannot be set up: stopped, nothing run or written
         if not self.task_active:
             return None  # triage ended it (a request to wait for something later)
-        return self._look()
+        gone = self._working_gone()
+        if gone:  # closed or minimised: said, and it waits; it never moves to another window by itself
+            self._ask_about_window(gone)
+            return None
+        try:
+            return self._look()
+        except LookupError as e:  # the pinned window could not be read (it closed during the look)
+            self.detail(f"(the working window could not be read: {e})")
+            self._ask_about_window("could not be read")
+            return None
 
     def _look(self) -> Observation:
         """One look: the app's elements, whether the last actions changed anything (elements and pixels), the
@@ -87,6 +95,7 @@ class LooksLoop:
                 self.recent.append(went_back)
                 read = self._read_app(full=self.text.full_next, many_texts=question)
         t["read_s"] = self._since_pass()
+        self._note_start_tabs(read)  # its first read: the tabs that are his
         self._follow_own_tab(read.pid)
         self.current_title()
         seen = self._print(read)  # the window's pixels now: did the last actions change them?
@@ -96,9 +105,7 @@ class LooksLoop:
         changed = self._note_if_nothing_changed(read, seen)
         self._acted_keys = []  # what this look's reply does (the effect above was of the last reply's)
         image = self.text.picture(read, frame) if self.text.wants_picture(read, changed) else None
-        self.skills.on_look(read, to_jpeg(image) if image is not None and self.skills.task is not None
-                            and self.skills.task.ongoing is not None and not self.skills.task.ongoing.began
-                            else None, read.geometry)
+        self.skills.on_look(read)  # a long task's tracker takes its own picture, for its own model (picture_for)
         self.skills.commit_batch(changed)
         if changed is not None:
             self.runner.effect(changed)  # an input method that keeps doing nothing in this app is dropped

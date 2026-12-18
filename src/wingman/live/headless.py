@@ -74,11 +74,14 @@ class HeadlessAgent:
         confirm = confirm or (lambda description, reason: False)
         if self._owns_desktop:
             confirm = control.confirm_via(confirm)  # answering its dialog is not you taking over
+        desktop = None  # with fakes for the desktop: their one window, as given
         if executor is None:
+            from wingman.live.working_window import MacDesktop
             from wingman.perception import MacWindows, host_app_pid
             from wingman.world import WindowPixelSource
 
             windows = windows or MacWindows()
+            desktop = MacDesktop()  # each task's working window, pinned by number
 
             executor, host_pid = mac_executor(control, foreground), host_app_pid()
             uncover = uncover or UncoverPolicy(settings.uncover_target, ask=confirm, foreground=foreground)
@@ -105,7 +108,7 @@ class HeadlessAgent:
         self.session = Engine(settings, brain, screen, observer, runner, control, log=self.log,
                               clock=clock, skills=SkillStore(settings.home),
                               memory=Memory(settings.home), deliberate=deliberate, coder=coder, coder_deep=deep,
-                              windows=windows,
+                              windows=windows, desktop=desktop,
                               foreground=foreground, uncover=uncover, pixels=pixels, triager=checkers[0],
                               verifier=checkers[1], say=Speaker(speak or settings.speak))
         if frontmost is not None:

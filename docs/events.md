@@ -17,7 +17,7 @@ element ids or JSON meant for a person, except `Call.conclusion` (an acting mode
 | `task_end` | outcome, result, learned | outcome: `done` · `answered` · `already_done` · `failed` · `stopped` · `waiting` · `dry_run`; result: one sentence, untruncated; learned: lines (may be empty) |
 | `learned` | lines | background learning finished for the last task (skills saved, lessons kept) |
 | `status` | state, detail | idle · listening · thinking · loading · acting · watching · waiting · confirm · paused · error · done · stopped · observing |
-| `target` | app, window, pid, why | the window a task works in: set, changed (it opened an app or a page), re-established after a take-over or resume |
+| `target` | app, window, pid, why | the window a task works in (its working window, pinned by window number: `live/working_window.py`): set, changed (it opened an app, a page or its own new window, because the one open was his), re-established after a take-over or resume |
 | `run_dir` | path | the task's folder (the card's "Open log") |
 | `model` | role, name, where, reason | the acting model (header chip): at every task start and on every switch. role: `text brain` or `reactive model`; where: `local` or `cloud` (from `settings_model.leaves_mac`); reason: `default`, `--brain fast`, `you picked it`, `the advisor takes over`, `the advisor hands back` |
 | `call_start` | id, role, model, cloud | a model call began (live timer) |

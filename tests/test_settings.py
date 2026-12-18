@@ -105,7 +105,8 @@ def test_the_advisor_offers_the_lists_cloud_models_that_see_images_then_presets(
 def test_what_leaves_the_mac_is_said_plainly():
     claude = sm.ModelOption("anthropic:claude-opus-5-5", "Anthropic", "anthropic")
     text = sm.leaves_the_mac(True, "auto", "screen", claude)
-    assert "whole screen" in text and "Anthropic" in text and "Password fields are blacked out" in text
+    assert "only the window" in text and "whole screen" not in text  # a cloud advisor never gets the whole screen
+    assert "Anthropic" in text and "Password fields are blacked out" in text
     assert "text of the window" in text and "never sent" in text
     assert "only the window" in sm.leaves_the_mac(True, "ask", "window", claude)
     assert "asks you before" in sm.leaves_the_mac(True, "ask", "window", claude)

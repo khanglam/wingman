@@ -203,7 +203,8 @@ class Settings:
     # routine's first program (advisor.py). Settings (prefs.json) wins over these; its key is in the Keychain.
     advisor_model: str = ""             # "provider:model" or a bare provider id (its default model); "" = none
     advisor_when: str = "auto"          # "auto" (when stuck) | "ask" (ask before the first call of a task) | "never"
-    advisor_view: str = "screen"        # what its screenshots show: "screen" (the whole main display) | "window"
+    advisor_view: str = "window"        # what its screenshots show: "window" (the one worked in) | "screen" (the
+                                        # whole main display: never for a model that leaves the Mac)
     advisor_takeover_passes: int = 6    # still stuck after its advice: passes it drives itself (0 = never)
     advisor_max_calls: int = 10         # advisor calls per task, all purposes together
     advisor_effort: str = "medium"      # Anthropic effort / OpenAI reasoning_effort for its calls ("" = provider's)

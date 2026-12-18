@@ -40,12 +40,15 @@ SCREEN = (3024, 1964, 1512.0, 982.0)  # a 14" MacBook display: pixels and points
 
 
 def fake_capture(calls=None):
-    def capture(view, session, obs):
+    """The advisor's picture function (Engine.picture_for in the app): a white window of SCREEN's size."""
+    from wingman.live.working_window import Picture
+
+    def capture(view, session, obs, profile):
         if calls is not None:
             calls.append(view)
         w, h, pw, ph = SCREEN
-        return Image.new("RGB", (w, h), (255, 255, 255)), Geometry(w, h, pw, ph), (
-            "the whole screen" if view == "screen" else "the Counter window")
+        return Picture(Image.new("RGB", (w, h), (255, 255, 255)), Geometry(w, h, pw, ph), "the Counter window", 0,
+                       None)
     return capture
 
 
@@ -196,7 +199,7 @@ def test_stuck_the_advisor_is_sent_the_screen_and_the_tries_and_its_plan_reaches
     assert call["system"] == adv.SYSTEM and shots == ["screen"]
     assert "REQUEST: count to nine" in call["text"] and "ITS OWN LAST LOOK AT THE SCREEN: the count is not 9" in call["text"]
     assert "Clicking “Nothing”" in call["text"] and "NOTHING changed" in call["text"]
-    assert "THE SCREENSHOT (1568 x 1018 px) shows the whole screen" in call["text"]
+    assert "THE SCREENSHOT (1568 x 1018 px) shows the Counter window" in call["text"]
     assert '[3] Button text="Nothing"' in call["text"]  # the element list, positions in the screenshot's pixels
     img = Image.open(__import__("io").BytesIO(call["image"]))
     assert img.size == (1568, 1018)
@@ -206,7 +209,7 @@ def test_stuck_the_advisor_is_sent_the_screen_and_the_tries_and_its_plan_reaches
     assert '1. click "Add" 2. click (a point you need a screenshot for' in nxt
     assert any(l.startswith("   2. click at screen point (") for l in logs)
     # what left the Mac: one plain line, the record without image bytes, and the image beside it
-    assert any(l == "🧭 Asked the advisor (Anthropic claude-opus-5-5) for advice: sent a screenshot of the whole screen "
+    assert any(l == "🧭 Asked the advisor (Anthropic claude-opus-5-5) for advice: sent a screenshot of the Counter window "
                "and the window's text" for l in logs)
     rec = next(r for r in records(sess) if r.get("event") == "advisor")
     assert rec["purpose"] == "advice" and rec["image"] == "advisor-01-advice.jpg" and rec["image_size"] == [1568, 1018]
@@ -312,13 +315,13 @@ def test_ask_asks_once_per_task_and_no_means_local(tmp_path):
     finally:
         asked_answer[0] = True
     # asked once in the task (stuck: a task being stepped gets advice, never a program), and after "no" never again
-    assert len(asked) == 1 and asked[0][0] == "Wingman is stuck. Send the whole screen to Anthropic for advice?"
+    assert len(asked) == 1 and asked[0][0] == "Wingman is stuck. Send the window to Anthropic for advice?"
     assert cloud.calls == [] and any("stuck" in s for s, _ in deliberate.prompts)
     asked.clear()
     sess2, *_ = wired(tmp_path / "b", circling(12), FakeCloud([ADVICE]), prefs=P(when="ask"), asked=asked)
     sess2.submit_text("count to nine")
     run_until_idle(sess2, limit=100)
-    assert asked == [("Wingman is stuck. Send the whole screen to Anthropic for advice?", "the advisor is a cloud model")]
+    assert asked == [("Wingman is stuck. Send the window to Anthropic for advice?", "the advisor is a cloud model")]
 
 
 def test_the_call_cap_holds_across_advice_and_takeover(tmp_path):
@@ -347,23 +350,18 @@ def test_a_failed_advisor_call_falls_back_to_the_local_second_opinion(tmp_path):
 # ---------------------------------------------------------------- the screenshot: whole screen, masks, scale
 
 
-def test_the_whole_screen_comes_from_screen_streams_capture_that_leaves_wingman_out(monkeypatch):
-    from wingman.live import screen_stream
+def test_the_advisors_picture_is_the_engines_one_picture_function_for_the_advisor_model():
+    seen = []
 
-    called = []
-    monkeypatch.setattr(screen_stream, "grab_main_display",
-                        lambda *a, **k: called.append((a, k)) or (Image.new("RGB", (3024, 1964)), 1512.0, 982.0))
-    img, geo, what = adv.capture_screen("screen", None, None)
-    assert called == [((), {})] and what == "the whole screen" and (geo.points_w, geo.points_h) == (1512.0, 982.0)
-
-
-def test_the_window_view_captures_only_the_target_window():
     class Sess:
-        def _grab_window(self, pid):
-            return Image.new("RGB", (1600, 1200)), (200.0, 100.0, 800.0, 600.0)
-    from wingman.perception import Observation
-    img, geo, what = adv.capture_screen("window", Sess(), Observation("Notes", [], pid=7))
-    assert what == "the Notes window" and (geo.origin_x, geo.origin_y, geo.points_w) == (200.0, 100.0, 800.0)
+        def picture_for(self, profile, view="window", read=None):
+            seen.append((profile, view))
+            return None
+
+    claude = adv.profile_for("anthropic", Settings())
+    assert adv.Advisor(Settings()).screenshot("screen", Sess(), None, profile=claude) is None
+    assert seen == [(claude, "screen")]  # picture_for never gives a cloud model the whole screen
+    assert adv.Choice(None).view == "window" and Settings().advisor_view == "window"
 
 
 def test_password_fields_are_blacked_out_and_their_values_never_in_the_text():
@@ -376,10 +374,13 @@ def test_password_fields_are_blacked_out_and_their_values_never_in_the_text():
     geo = Geometry(1000, 500, 500.0, 250.0)
     assert adv.mask_secure(image, [pw, plain], geo) == 1
     assert image.getpixel((300, 120)) == (0, 0, 0) and image.getpixel((300, 220)) == (255, 255, 255)
-    a = adv.Advisor(Settings(), capture=lambda v, s, o: (Image.new("RGB", (3024, 1964), (255, 255, 255)),
-                                                          Geometry(3024, 1964, 1512.0, 982.0), "the whole screen"))
-    from wingman.perception import Observation
-    small, geo2, _, masked = a.screenshot("screen", None, Observation("App", [pw]))
+    from wingman.live.working_window import Picture
+
+    masked_window = Image.new("RGB", (3024, 1964), (255, 255, 255))
+    full = Geometry(3024, 1964, 1512.0, 982.0)
+    n = adv.mask_secure(masked_window, [pw], full)  # as picture_for masks it, at full size
+    a = adv.Advisor(Settings(), capture=lambda v, s, o, p: Picture(masked_window, full, "the App window", n, None))
+    small, geo2, _, masked = a.screenshot("window", None, None)
     assert masked == 1 and small.size == (1568, 1018) and small.getpixel(tuple(map(int, geo2.to_image(200, 60)))) == (0, 0, 0)
 
 
@@ -426,7 +427,7 @@ def test_the_advisor_writes_the_first_program_and_the_local_coder_repairs(tmp_pa
     assert len(cloud.calls) == 1 and cloud.calls[0]["system"] == author.WRITE_SYSTEM and cloud.calls[0]["image"]
     assert "REQUEST:" in cloud.calls[0]["text"] and "SCREEN NOW" in cloud.calls[0]["text"]
     assert coder.prompts == [] and count["n"] == 3
-    assert any("to write the program: sent a screenshot of the whole screen and the window's text with the routine "
+    assert any("to write the program: sent a screenshot of the Counter window and the window's text with the routine "
                "API" in l for l in logs)
 
 

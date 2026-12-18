@@ -17,6 +17,7 @@ from wingman.live.brains import make_brain
 from wingman.live.dictation import LiveWords
 from wingman.live.ears import Ears
 from wingman.live.protocol import reactive_profile
+from wingman.live.working_window import MacDesktop
 from wingman.live.speech import Speaker
 from wingman.live.ptt import PushToTalk
 from wingman.live.screen_stream import ScreenStream
@@ -123,7 +124,7 @@ def run_panel_app(s: Settings, model: str | None, dry_run: bool, confirm_flag: s
                          skills=SkillStore(s.home), memory=Memory(s.home), deliberate=deliberate, coder=coder,
                          coder_deep=deep_coder_client(s, log),
                          foreground=foreground, uncover=uncover, pixels=WindowPixelSource(), triager=triager,
-                         verifier=verifier, say=speaker, windows=MacWindows(),
+                         verifier=verifier, say=speaker, windows=MacWindows(), desktop=MacDesktop(),
                          on_event=panel.event)
         session_box["s"] = session
         if s.brain == "fast":

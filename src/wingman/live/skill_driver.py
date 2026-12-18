@@ -26,7 +26,7 @@ from wingman.lessons import TOLD, RunFacts, Step, explicit_lesson, scope_site, s
 from wingman.live.protocol import step_elements
 from wingman.live.timeline import plain
 from wingman.models import thinking_of
-from wingman.perception import Observation, to_jpeg
+from wingman.perception import Observation
 from wingman.routines import API_DOC
 from wingman.runner import resolve, succeeded
 from wingman.skills import (Skill, SkillRunResult, SkillStore, has_specific_values, macro_targets, normalize,
@@ -331,17 +331,9 @@ class SkillDriver:
         sess = self.session
         try:
             obs = sess.observer.observe(vision=False, pid=sess.target_pid)
-            shot = sess._grab_window(obs.pid) if obs.pid is not None else None
-            image = geometry = origin = None
-            if shot is not None:
-                from wingman.perception import Geometry, resize_to_width
-
-                full, (wx, wy, ww, wh) = shot
-                img = resize_to_width(full, self._s.live_screenshot_width)
-                geometry, origin = Geometry(img.width, img.height, ww, wh, wx, wy), (wx, wy)
-                image = to_jpeg(img)
+            shot = sess._grab_window(obs.pid) if obs.pid is not None else None  # the digit reader's, on this Mac
             task.ongoing._shot = shot
-            task.ongoing.track_request(text, obs, image, geometry, origin)
+            task.ongoing.track_request(text, obs, shot[1][:2] if shot is not None else None)
             task.ongoing._shot = None
         except Exception as e:  # noqa: BLE001 - not tracked; said in the detail log
             sess.detail(f"(could not add what you asked to track: {e})")
@@ -614,7 +606,7 @@ class SkillDriver:
             self.session.record_event({"event": "ongoing", "stage": "triaged", "minutes": minutes,
                                        "resumed": bool(saved)})
 
-    def on_look(self, obs: Observation, image_jpeg: bytes | None, geometry) -> None:
+    def on_look(self, obs: Observation) -> None:
         """Each look of a long task: its first one starts it (what to track, the strategy page), every one samples
         the trackers."""
         ongoing = self._task().ongoing
@@ -628,7 +620,7 @@ class SkillDriver:
                 origin = shot[1][:2] if shot is not None else None
             except Exception:  # noqa: BLE001 - region trackers need it; element trackers do not
                 origin = shot = None
-            ongoing.begin(obs, image_jpeg, geometry, origin, shot)
+            ongoing.begin(obs, origin, shot)
         ongoing.on_pass(obs, sess.clock(), sess._grab_window)
 
     def checkpoint_due(self) -> str:
@@ -1379,7 +1371,7 @@ class SkillDriver:
         if choice.when == "ask" and task.advisor_ok is None:
             from wingman.models import provider_label
 
-            what = "the whole screen" if choice.view == "screen" else "the window"
+            what = "the window"  # a cloud advisor is never sent the whole screen (picture_for)
             question = (f"Wingman is stuck. Send {what} to {provider_label(choice.profile)} for advice?"
                         if purpose == "advice" else
                         f"Send {what} to {provider_label(choice.profile)} to write the program?")
@@ -1462,14 +1454,15 @@ class SkillDriver:
         sess.log(f"💡 I'm stuck: asking the advisor ({choice.label})")
         try:
             obs = sess.observer.observe(vision=False, pid=sess.target_pid)
-            image, geo, what, masked = self.advisor.screenshot(choice.view, sess, obs)
+            shot = self.advisor.screenshot(choice.view, sess, obs, profile=choice.profile)
+            image, geo, what, masked = shot if shot is not None else (None, None, "", 0)
             client = author.Interruptible(self.advisor.client(choice.profile), sess.interrupter)
             lessons = [l.prompt_line() for l in self.memory.lesson_store.for_prompt(task.app, task.site, limit=6)] \
                 if self.memory is not None and task.app else []
             elements = [e.line(geo) for e in obs.elements[:adv.MAX_ELEMENTS]]
             note = (f"THE SCREENSHOT ({image.width} x {image.height} px) shows {what}"
-                    + (", Wingman's own panel left out" if choice.view == "screen" else "")
-                    + (f"; {masked} password field(s) are blacked out" if masked else "") + ".")
+                    + (f"; {masked} password field(s) are blacked out" if masked else "") + "."
+                    if image is not None else "NO SCREENSHOT could be sent this time; work from the elements.")
             earlier = task.advisor_advice.render() if task.advisor_advice is not None else ""
             request = "; ".join(task.requests) or "; ".join(sess.requests[-1:])
             text = adv.advice_prompt(request, task.aim, obs.app or task.app, sess.target_title or "",
@@ -1478,7 +1471,8 @@ class SkillDriver:
                                      earlier, note, elements, api=API_DOC if for_routine else "")
             started = time.monotonic()
             try:
-                reply = client.complete(adv.SYSTEM, text, adv.to_jpeg(image, adv.JPEG_QUALITY))
+                reply = client.complete(adv.SYSTEM, text, adv.to_jpeg(image, adv.JPEG_QUALITY)) \
+                    if image is not None else client.complete(adv.SYSTEM, text)
             finally:
                 adv.Sent(sess, choice)("advice", adv.SYSTEM, text, image, what, masked, n, client=client.inner,
                                        started=started)

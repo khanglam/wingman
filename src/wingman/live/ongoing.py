@@ -211,14 +211,15 @@ class Ongoing:
 
     # ------------------------------------------------------------------ start
 
-    def begin(self, obs, image_jpeg: bytes | None = None, geometry=None, origin=None, shot=None) -> None:
-        """First look of the task: where it is, what to track, the strategy page for here and this kind of goal."""
+    def begin(self, obs, origin=None, shot=None) -> None:
+        """First look of the task: where it is, what to track, the strategy page for here and this kind of goal.
+        shot: a capture of the working window for the digit reader (on this Mac); origin: its top-left corner."""
         sess = self.driver.session
         self.began = True
         self.app = obs.app or self.task.app
         self.site = scope_site(obs, sess.target_title or "")
         self._origin, self._shot = origin, shot
-        specs, kind = self._propose(obs, image_jpeg, geometry)
+        specs, kind = self._propose(obs)
         self._shot = None  # not kept: a full window capture
         self.goal_kind = strategy.goal_kind(self.goal, kind)
         self.key = strategy.key_of(" · ".join(p for p in (self.app, self.site) if p), self.goal_kind)
@@ -237,7 +238,7 @@ class Ongoing:
                            "trackers": [vars(sp) for sp in specs]})
         self.save(force=True)
 
-    def _propose(self, obs, image_jpeg, geometry, asked: str = "") -> tuple[list[TrackerSpec], str]:
+    def _propose(self, obs, asked: str = "") -> tuple[list[TrackerSpec], str]:
         driver = self.driver
         client = driver.deliberate or driver.triager
         if client is None:
@@ -245,10 +246,12 @@ class Ongoing:
         from wingman.live.protocol import step_elements
 
         screen = "\n".join(step_elements(obs, False, 60, 40)) or "(no readable elements)"
-        vision = getattr(getattr(client, "profile", None), "vision", False)
+        profile = getattr(client, "profile", None)
+        image_jpeg = geometry = None
+        if getattr(profile, "vision", False) and _few_numbers(obs):
+            image_jpeg, geometry = self._picture(profile)
         try:
-            plan = author.propose_tracking(client, self.goal, screen, obs.app,
-                                           image_jpeg if vision and _few_numbers(obs) else None, asked)
+            plan = author.propose_tracking(client, self.goal, screen, obs.app, image_jpeg, asked)
         except Exception as e:  # noqa: BLE001 - nothing tracked: checkpoints still run, judged by the model
             driver.session.detail(f"(no tracking proposal: {e})")
             return [], ""
@@ -268,6 +271,20 @@ class Ongoing:
                                      "kept": [vars(sp) for sp in specs]})
         return specs, plan.goal_kind
 
+    def _picture(self, profile) -> tuple[bytes | None, object]:
+        """The working window for the tracking model, by the rules for where that model runs (picture_for: a model
+        that leaves the Mac gets it masked, or nothing), scaled as the step screenshots are; and its geometry."""
+        from wingman.perception import Geometry, resize_to_width, to_jpeg
+
+        sess = self.driver.session
+        picture = sess.picture_for(profile)
+        if picture is None:
+            return None, None
+        img = resize_to_width(picture.image, sess.s.live_screenshot_width)
+        g = picture.geometry
+        self._origin = (g.origin_x, g.origin_y)
+        return to_jpeg(img), Geometry(img.width, img.height, g.points_w, g.points_h, g.origin_x, g.origin_y)
+
     def _locate(self, label: str) -> list | None:
         """The label's line of text found in a capture of the window by the digit reader (Vision): [x, y, w, h] in
         window points, or None. Preferred to the model's box: the local model rarely gives one (measured)."""
@@ -286,13 +303,13 @@ class Ongoing:
         w = min(w * 1.6, ww - x) if ww else w * 1.6  # room for the number to grow by a digit or two
         return [round(x, 1), round(y, 1), round(w, 1), round(h, 1)]
 
-    def track_request(self, text: str, obs, image_jpeg=None, geometry=None, origin=None) -> bool:
+    def track_request(self, text: str, obs, origin=None) -> bool:
         """"track gold too": the user names something to track. True if it was taken as that."""
         m = TRACK_SAID.search(" ".join((text or "").split()))
         if not m:
             return False
         self._origin = origin or getattr(self, "_origin", None)
-        specs, _ = self._propose(obs, image_jpeg, geometry, asked=m.group("what"))
+        specs, _ = self._propose(obs, asked=m.group("what"))
         for spec in specs:
             self.tracking.add(spec)
         if specs:
