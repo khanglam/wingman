@@ -110,11 +110,15 @@ Stage 3, before any real-cursor run (handoff section 7), in progress on `wip/s2-
 - [ ] The engine forces the configured key
 - [ ] His pointer events are not lost around a Wingman click; trackpad gestures seen
 - [x] Seven gaps fixed on `wip/s2-cursor` and independently reviewed (2026-12-18): not mergeable yet
-- [~] Review fixes: the real cursor keeps clicking when the input watcher is off (Esc Esc is dead then too); the
-      frame-change check starves any page with a clock or ticker (0 of 100 decisions acted on); six fixes had no
-      test guarding them; a new tab in the watched window gets the key; skill clicks skip both new guards; the
-      pointer moves before the final check. One rule going in for every path: the topmost window at the click
-      point must be the task's window (also covers banners and other apps)
+- [x] First review fixes done and reviewed again (2026-12-18; 44 mutations, 39 caught): safe to merge with the
+      real cursor off by default; a watched session is reasonable; unattended is not yet
+- [~] Third round, then merge main in: the watcher requirement and the landing rule cover only the Reactive
+      Model's click, not Planner, skill or controller clicks, real keys or the real scroll wheel; a skill's click
+      takes its target window from the point (circular with two windows of the app); a called-off click can switch
+      him back to his previous app; the frame check now misses changes away from the click point; page identity by
+      title words calls different pages the same
+- [!] Khang's call: with the watcher healthy, Planner tasks using his cursor still wait for a quiet moment and go
+      ahead anyway after 5 s. On main today because Cursor use defaults to "fallback"; left as it is
 - [ ] Watched checks on a real Mac before the first real-cursor run (`docs/real-cursor-checklist.md`): panel under
       the click point refused; pinch and a small real move give the cursor back; twenty hands-off clicks give
       nothing back; Esc Esc with Chrome in front stops the run. Needs Khang at the machine
