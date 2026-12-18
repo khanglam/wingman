@@ -178,7 +178,9 @@ Stage 3, before any real-cursor run (handoff section 7), in progress on `wip/s2-
 - [ ] README as a product guide; fold what is still true from `docs/handoff.md` into it and delete the handoff
 - [ ] Stability pass: state between tasks, stop during every kind of call, resources released, corrupt data files
       at startup, every user-visible message in plain words
-- [ ] Eval kit (`wip/eval-kit`): adjust the three tests that compared against trimmed raw results; merge
+- [x] Eval kit merged (2026-12-18): `uv run python -m eval.kit`, guide in `docs/model-evaluation.md`; hosted
+      calls go through the owner's spend ledger; hosted calls refuse live screen captures and run logs. No hosted
+      path has been run against a real API yet
 
 ## 6. Acceptance ladder on real sites
 

@@ -847,6 +847,13 @@ checks them):
   no task running it is taken as a request with no model call.
 - Main display only. It runs as you, on your desktop: close password managers and anything private first.
 
+## Documentation
+
+- [docs/model-evaluation.md](docs/model-evaluation.md): how models were chosen, the evaluation kit (`eval/`), results
+  so far, and how to rerun them on another Mac.
+- [docs/experiments.md](docs/experiments.md): everything tried and measured, dated.
+- [docs/todos.md](docs/todos.md): open bugs and ideas from real runs.
+
 ## Develop
 
 ```bash
