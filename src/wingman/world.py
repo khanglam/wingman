@@ -406,6 +406,9 @@ class World:
         self.on_review: Callable[[dict], None] = lambda record: None
         self.review_every = 60.0
         self.stop_reason: Halt | None = None
+        # Whether the task this skill runs for has ended (set by the session): a human-verification check met by
+        # one of its actions ends the task, and nothing more of it runs.
+        self.ended: Callable[[], bool] = lambda: False
         self._review_at: float | None = None
         self._reviewing = False
         self._review_misses = 0
@@ -876,6 +879,8 @@ class World:
             raise Halt("interrupted")
         if self.control is not None and (self.control.killed.is_set() or self.control.paused.is_set()):
             raise Halt("stopped by you")
+        if self.ended():
+            raise Halt("the task has ended")
         now, b = self.clock(), self.budget
         if b.max_actions and self.actions >= b.max_actions:
             raise Halt(f"budget: {b.max_actions} actions used", by_user=False)

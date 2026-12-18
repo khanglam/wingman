@@ -768,6 +768,8 @@ class SkillDriver:
                       clock=sess.clock, sleep=sess.sleep, on_retarget=self._retarget, on_progress=progress,
                       pixels=sess.pixels)
         world.detail = getattr(sess, "detail", sess.log)  # a program's own notes (w.note) go to agent.log
+        began = sess.task_active
+        world.ended = lambda: began and not sess.task_active  # e.g. one of its actions met a human check
         if review and self.verifier is not None and s.review_seconds > 0:
             goal = self._task().goal
             world.reviewer = lambda w, elapsed: self._review(w, elapsed, goal)
@@ -905,8 +907,8 @@ class SkillDriver:
     def _looked(self, world: World | None) -> None:
         """A program ran: where it last looked is where the task is (a routine task may have had no pass at all)."""
         obs = world.last_observation if world is not None else None
-        if obs is not None and obs.pid not in self._own_pids():
-            self._task().site = site_of(obs, self.session.target_title or "")
+        if obs is not None and obs.pid not in self._own_pids() and self.task is not None:  # None: it ended the task
+            self.task.site = site_of(obs, self.session.target_title or "")
 
     def _here(self, obs: Observation | None = None) -> tuple[str, str, bool, str] | None:
         """(app, site, a browser page or not, window title) of the target window now; None when it cannot be read."""
@@ -1181,6 +1183,7 @@ class SkillDriver:
                 saved["at"] = w.clock()
                 self.skills.save_memory(skill.name, w.memory)
 
+        began = sess.task_active
         world = self.world(memory=skill.memory, label=f"Running skill {skill.name}", every=save_now_and_then)
         try:
             result = run_skill(skill, args, world)
@@ -1188,6 +1191,9 @@ class SkillDriver:
             if keeps_memory:
                 self.skills.save_memory(skill.name, world.memory)
         self._looked(world)
+        if began and not sess.task_active:  # it ended the task (a human check): nothing to count it against
+            sess.log(f"⚡ ran skill {skill.name} -> {result.describe()}")
+            return max(result.actions, 1)
         task = self._task()
         task.actions += result.actions
         task.method = skill.kind
@@ -1244,7 +1250,8 @@ class SkillDriver:
                 return None if verdict["complete"] else verdict["missing"]
         dev = develop(self.coder, goal, lambda memory: self.world(memory=memory), left, code=skill.code,
                       problem=evidence["problem"], trace=evidence["trace"], notes=evidence["notes"], facts=facts,
-                      verify=verify, stop=sess._interrupted, log=sess.log, status=sess._status,
+                      verify=verify, stop=lambda: sess._interrupted() or not sess.task_active,
+                      log=sess.log, status=sess._status,
                       retry_temperature=self._s.retry_temperature, deep=deep,
                       deep_after=deep_after, fast_fails=task.fast_fails, deep_off=task.deep_off,
                       coder_first=coder_first,
@@ -1643,7 +1650,8 @@ class SkillDriver:
         tried = sess.recent[max(task.recent_start, task.setup_end):]  # the setup's steps were not tries at this
         dev = develop(self.coder, goal, lambda memory: self.world(memory=memory), left, code=code, problem=problem,
                       trace=trace, notes=notes, facts=facts, tried=tried, lessons=lessons,
-                      verify=verify, stop=sess._interrupted, log=sess.log, status=sess._status,
+                      verify=verify, stop=lambda: sess._interrupted() or not sess.task_active,
+                      log=sess.log, status=sess._status,
                       retry_temperature=self._s.retry_temperature, deep=deep,
                       deep_after=deep_after, fast_fails=task.fast_fails, deep_off=task.deep_off,
                       coder_first=coder_first, failed_run=failed,
