@@ -115,7 +115,7 @@ def test_home_counts_disabled_skills_and_stale_config(tmp_path):
     config = tmp_path / "config.toml"
     config.write_text('speed = "fast"\nmax_steps = 10\nconfirm = "risky"\n')
     checks = run_checks(s, config, FakeProbes())
-    assert "2 skills, 0 lessons, 0 watchers, 0 capability records" in by_name(checks, "Home")[0].detail
+    assert "2 skills, 0 lessons, 0 capability records" in by_name(checks, "Home")[0].detail
     assert by_name(checks, "Skills")[0].detail == "disabled after failing: broken"
     notes = [c for c in by_name(checks, "Config") if c.ok is None]
     assert notes and notes[0].detail.startswith("max_steps, speed no longer do anything")

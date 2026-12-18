@@ -159,8 +159,7 @@ class FakeModel:
 
         if system == TRIAGE_SYSTEM and not callable(self.replies):
             self.triaged.append(text)  # tests that care about triage pass a function instead
-            later = re.search(r"\b(tell me|let me know|notify me|alert me)\b", text, flags=re.IGNORECASE)
-            return '{"kind": "%s", "reason": "fake"}' % ("watch" if later else "steps")
+            return '{"kind": "steps", "reason": "fake"}'
         self.prompts.append((system, text))
         if callable(self.replies):
             return self.replies(system, text)

@@ -20,14 +20,14 @@ def context(obs, with_image=False):
 
 
 def test_the_system_prompt_is_small_and_keeps_the_rules_real_runs_needed():
-    full = live_system_prompt(True, False, 1000, 3, True, True, True)
+    full = live_system_prompt(True, False, 1000, 3, True, True)
     assert len(full) // 4 <= 520 and len(live_system_prompt(False, False, 0, 3)) // 4 <= 430  # was ~1050
     for rule in ("never type anything the user did not say", "Do exactly what was asked", '"check"', "First:",
                  "A second check line ends the reply", "Repeat an action only on purpose", "targets stay put", "without clicking a canvas", "Stop when the screen shows it is done",
                  'replaces what is in it; add "append": true', 'value="" means EMPTY', '"risky": true'):
         assert rule in full, rule
     bare = live_system_prompt(False, False, 0, 3)
-    assert '"action": "skill"' not in bare and '"action": "watch"' not in bare and '"action": "automate"' not in bare
+    assert '"action": "skill"' not in bare and '"action": "automate"' not in bare
 
 
 def test_elements_by_relevance():
@@ -70,7 +70,7 @@ def test_only_skills_for_this_app_are_offered(tmp_path):
 
 
 def test_before_and_after_on_the_fixtures():
-    system = live_system_prompt(True, False, 1000, 3, True, True, True)
+    system = live_system_prompt(True, False, 1000, 3, True, True)
     form, native = context(bench_form()).token_estimate(system), context(native_app()).token_estimate(system)
     assert form["total"] <= 1150 and native["total"] <= 1450  # were ~1920 and ~2350 (system ~1050, 150 elements)
     assert form["system"] == len(system) // 4
@@ -106,6 +106,6 @@ def test_probe_pass_prints_the_breakdown():
 def test_the_check_line_is_asked_short_and_a_routine_only_for_timed_tasks():
     # measured on qwen4 (docs/experiments.md, 2026-12-17 "Acting sooner"): the check line came before every first
     # action and took 0.9-1.2 s to write; asked for under 10 words, the first action came ~0.5 s sooner
-    full = live_system_prompt(True, False, 1000, 3, True, True, True)
+    full = live_system_prompt(True, False, 1000, 3, True, True)
     assert '"check": "<under 10 words: screen vs request>"' in full
     assert '(a timed task: it must react within a second)' in full and "a loop or a game" not in full

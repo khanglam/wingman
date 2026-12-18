@@ -153,14 +153,14 @@ class Settings:
     scout_actions: int = 2
     scout_seconds: float = 30.0
     triage_model: str = ""              # steps or routine? one short call per request; empty = the reactive model
-    # The triage call is made only when the request hints at something other than steps (a timed task, a watch, a
+    # The triage call is made only when the request hints at something other than steps (a timed task, a
     # question, a follow-up) or the brain asks for a routine; otherwise the task is stepped with no call first.
     triage_always: bool = False
     verify_model: str = ""              # is it really done? empty = the deliberate model
     # Output caps for the short judgment calls, so a thinking profile cannot think for minutes on a yes/no.
     verify_max_tokens: int = 4000       # is it really done?
     deliberate_max_tokens: int = 4000   # advice when stuck, skill names, lessons
-    triage_max_tokens: int = 1000       # steps, routine or watch
+    triage_max_tokens: int = 1000       # steps, routine or answer
     automate_after: int = 8             # passes before a task that needs a routine, being stepped, gets one
     routine_attempts: int = 6           # write + repair tries per routine (each failure so far was a different
                                         # shallow bug that the next repair fixed)
@@ -201,7 +201,7 @@ class Settings:
     answer_text_chars: int = 80         # (about 2,000 tokens at most; the page's text is the point)
     learn: bool = True
     keep_runs: int = 50                 # run logs kept under <home>/runs, one folder per task (0 = none)
-    speak: bool = False                 # say short replies aloud: questions, "done", "I'm stuck", watcher alerts
+    speak: bool = False                 # say short replies aloud: questions, "done", "I'm stuck"
     ui: str = "popover"                 # `wingman live`: "popover" (menu-bar item, task timeline) or "pill"
     marker: bool = True                 # popover: the small marker that shows where Wingman is working
     # The advisor: a much stronger cloud model, asked only when the local models are stuck, and for writing a

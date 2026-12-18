@@ -179,8 +179,6 @@ Reply with one JSON object: {"kind": "steps", "reason": "...", "ready": true, "s
 (tic-tac-toe, chess, even "until you win"), and repeating something over a list.
 "routine": rare. Only when the screen must be answered within a second or two, faster than looking allows (a
 reaction test, an arcade game, anything timed), or the user asks for a script or automation in so many words.
-"watch": the user asks to be told, or to have something done, when something happens later ("tell me when the
-download finishes", "when a new email arrives, open it"). Doing something now is never "watch".
 "answer": the user only asks to be told something, about what is on screen or otherwise ("what does this error
 say?", "how many unread messages are there?"); nothing is to be done.
 "ready" (for "routine"): true only if WINDOW NOW already shows the thing the routine acts on (the game, the test,
@@ -190,7 +188,7 @@ open now: in a browser, in a new tab (e.g. "open an online typing test in a new 
 "ongoing": true only when the task has no finish line: it goes on until the user stops it, or for a stretch of time
 ("grind until I stop you", "farm gold for 30 minutes", "keep doing this and get better at it"); false when it ends
 once something is done or reached ("win one game", "fill in the form", "until you score under 200 ms"). "minutes": the time limit the user gave, else 0."""
-TRIAGE_KINDS = ("steps", "routine", "watch", "answer")
+TRIAGE_KINDS = ("steps", "routine", "answer")
 TRIAGE_SCREEN = "WINDOW NOW"
 TRIAGE_PREVIOUS = ("PREVIOUS REQUEST (asked before this task): {previous}\n"
                    'Also give "goal": the task restated so it stands alone; if it refers to the previous request '
@@ -201,7 +199,7 @@ GOAL_CHARS = 400
 
 # What makes a triage call worth its seconds: stepping is the default, so the call is made only when the request
 # hints at one of the other outcomes. A false hint costs one call (the old behaviour); a missed one is caught by the
-# step brain, which can still ask for a routine, a watcher or answer, and those lines are triaged then.
+# step brain, which can still ask for a routine or answer, and those lines are triaged then.
 TRIAGE_HINTS = (
     ("a timed task or a program", re.compile(
         r"\b(scripts?|automat\w*|programs?|macros?|reaction|react|reflex\w*|timed|timer|countdown|arcade|whack\w*|"
@@ -216,11 +214,6 @@ TRIAGE_HINTS = (
         r"(?:hours?|hrs?|h|minutes?|mins?)\b|\bkeep (?:on |going|it up|\w+ing)\b|\bget(?:ting)? better\b|"
         r"\b(?:forever|indefinitely|endlessly|non-?stop|all (?:day|night|evening)|as long as you can)\b|"
         r"\b(?:grind\w*|farm(?:ing)?|level(?:ling|ing)? up)\b|\bwork out the best\b|\bimprove\b",
-        re.IGNORECASE)),
-    ("something to watch for", re.compile(
-        r"\b(?:tell|let) me (?:know|when|once|if)\b|\b(?:notify|alert|remind|ping) me\b|\bwhenever\b|"
-        r"\bkeep an eye\b|\bwatch (?:for|out)\b|\bmonitor\b|\bwhen(?:ever)? (?:a|an|the|it|my|new)\b.*"
-        r"\b(?:arrives?|finish(?:es|ed)?|completes?|done|changes?|appears?|turns?|goes|comes?|is (?:green|red|ready|back))\b",
         re.IGNORECASE)),
 )
 WH = r"(?:what|which|who|whom|whose|where|when|why|how)"
@@ -240,7 +233,7 @@ def asks_question(request: str) -> bool:
 
 def triage_hint(request: str, previous: str = "") -> str:
     """Why this request needs the triage call (a short phrase), or "" when it reads as steps: no hint of a timed
-    task, a watch, a question, or (with a previous request) a follow-up that triage must restate."""
+    task, a question, or (with a previous request) a follow-up that triage must restate."""
     for why, rx in TRIAGE_HINTS:
         if rx.search(request):
             return why
@@ -656,7 +649,7 @@ def _strings_in(data) -> list[str]:
 
 
 def triage(client, request: str, screen: str = "", previous: str = "") -> Triage:
-    """kind ("steps" | "routine" | "watch" | "answer"), reason, and for a routine judged against `screen` (the window
+    """kind ("steps" | "routine" | "answer"), reason, and for a routine judged against `screen` (the window
     it starts in), whether what it acts on is there (ready) and the goal that gets it there (setup). Anything
     unclear is "steps"; only an explicit "ready": false makes a routine not ready, and only with a screen to judge.
     previous: the last request and how it ended; then "goal" is the task restated to stand alone (read only then: a
@@ -670,7 +663,7 @@ def triage(client, request: str, screen: str = "", previous: str = "") -> Triage
     data = _loose_json(reply)
     kind = str(data.get("kind") or "").strip().lower()
     if kind not in TRIAGE_KINDS:
-        words = re.findall(r"\b(steps|routine|watch|answer)\b", reply.lower())
+        words = re.findall(r"\b(steps|routine|answer)\b", reply.lower())
         kind = words[0] if len(set(words)) == 1 else "steps"
     reason = " ".join(str(data.get("reason") or "").split())[:160]
     goal = " ".join(str(data.get("goal") or "").split())[:GOAL_CHARS] if previous else ""

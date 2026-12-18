@@ -35,7 +35,7 @@ from wingman.control import Control
 from wingman.live import change, instant
 from wingman.live.demonstration import Demonstration
 from wingman.live.protocol import (EARLY_SAFE_KINDS, SCREEN_REPLACING_KINDS, Automate, Check, Find,
-                                   Heard, Invalid, LiveContext, Look, Say, SkillCall, Unknown, Watch, lines,
+                                   Heard, Invalid, LiveContext, Look, Say, SkillCall, Unknown, lines,
                                    live_system_prompt, parse_line, step_elements)
 from wingman.live.keepawake import KeepAwake
 from wingman.live.screen_stream import ScreenStream
@@ -63,7 +63,7 @@ class LiveSession:
                  run_log=None, clock: Callable[[], float] = time.monotonic,
                  on_status: Callable[[str, str], None] | None = None, ears=None, skills=None, memory=None,
                  deliberate=None, coder=None, foreground=None, uncover=None, pixels=None, triager=None,
-                 verifier=None, watchers=None, coder_deep=None, windows=None,
+                 verifier=None, coder_deep=None, windows=None,
                  on_event: Callable[[dict], None] | None = None, advisor=None):
         """foreground / uncover: etiquette.ForegroundPolicy / UncoverPolicy (how it shares the cursor with you, and
         what it does about a covered Chrome window); pixels: a world.WindowPixelSource for skills that read
@@ -138,7 +138,6 @@ class LiveSession:
         self._fresh_read: tuple[Observation, float] | None = None  # a read just made for the instant check
         self.pixels = pixels
         self.uncover = uncover
-        self.watchers = watchers  # a watchers.WatcherStore: "tell me when ..." requests
         self._last_app = ""
         if foreground is not None:  # "using your cursor": a suffix on the action's own line; the detail goes to agent.log
             foreground.attach(self.detail, self._status)
@@ -334,6 +333,9 @@ class LiveSession:
             self._want_full = self._want_early = False
             self.cancel.clear()  # set by the input that asked for this pass; anything newer is still queued
             text, self._instant_text = self._instant_text, None
+            if text and instant.asks_to_watch(text):
+                self._end_task(f"💬 {instant.WATCH_UNSUPPORTED}")
+                return
             if text and self._try_instant(text):  # needs no model: done, or refused, with no call at all
                 return
             if self.skills.fast is not None:
@@ -546,8 +548,7 @@ class LiveSession:
         )
         profile = self.brain.profile
         system = live_system_prompt(profile.vision, self.brain.hears_audio, profile.coord_scale,
-                                    self.s.live_max_batch, self.skills.has_skills, self.skills.can_automate,
-                                    self.watchers is not None and self.skills.coder is not None)
+                                    self.s.live_max_batch, self.skills.has_skills, self.skills.can_automate)
 
         started = self.clock()
         first_line_at = None
@@ -589,7 +590,7 @@ class LiveSession:
                     break
                 item = parse_line(line)
                 if failed:  # one action was not carried out: everything after it in this reply rested on it
-                    dropped += isinstance(item, (Action, Invalid, Unknown, SkillCall, Automate, Watch))
+                    dropped += isinstance(item, (Action, Invalid, Unknown, SkillCall, Automate))
                     continue
                 if isinstance(item, Heard):
                     if not self.brain.hears_audio:
@@ -641,7 +642,7 @@ class LiveSession:
                     look = not early
                     self._full_next = look and item.full
                     break
-                elif isinstance(item, (SkillCall, Automate, Watch)):
+                elif isinstance(item, (SkillCall, Automate)):
                     if not early:
                         pending = item
                     break
@@ -1153,35 +1154,6 @@ class LiveSession:
             except OSError:
                 pass
 
-    def _watch(self, item: Watch) -> int:
-        """Set up a watcher in the background, only when you asked to be told or to react to something later. It
-        ends the task only when that is all you asked; something to do now still has to be done."""
-        if self.watchers is None or self.skills.coder is None:
-            self.recent.append("watch -> not done: watching is not set up here (it needs a coder model)")
-            return 1
-        asked, only = self.skills.watch_asked()
-        if asked and self.dry_run:
-            self.end_dry_run(f"it would keep an eye out for: {item.when}")
-            return 0
-        if not asked:
-            self.log(f"   (no watcher: nobody asked to be told about {item.when!r})")
-            self.recent.append("watch -> not done: the user did not ask to be told about something later; do what "
-                               "they asked now")
-            return 1
-        from wingman.live.watching import create_in_background
-
-        coder = getattr(self.skills.coder, "inner", self.skills.coder)  # outlives the task: your next words go on
-        create_in_background(self, self.watchers, coder, item.when, item.then, self._last_app)
-        said = f"I'll keep an eye out for: {item.when}" + (f", and then {item.then}" if item.then else "")
-        if not only:
-            self.log(f"👀 {said}")
-            self.recent.append(f"watch -> set up ({item.when}); the rest of the request still has to be done now")
-            return 1
-        task = self.skills._task()
-        task.method, task.learnable = "watch", False
-        self._end_task(f"✅ {said}")  # spoken too, when spoken replies are on
-        return 0
-
     def _claim_complete(self, claim: str, nothing_done: bool = False) -> bool:
         """The brain says the request is done. That is a claim: with a deliberate model it is checked from the
         screen first. True if the task ended as a success. With nothing done in the task yet, the verifier is told
@@ -1275,8 +1247,6 @@ class LiveSession:
         """Run what the brain's line asked for after its stream closed. Returns the actions taken."""
         if item is RETHINK:
             return self.skills.rethink()
-        if isinstance(item, Watch):
-            return self._watch(item)
         if item is REJECTED:
             rung = self.skills.rejected_claim(self._rejected_missing)
             if rung == "automate":

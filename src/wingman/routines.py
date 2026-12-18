@@ -227,7 +227,7 @@ def validate(code: str) -> ast.Module:
 
 
 def node_problem(node: ast.AST) -> str | None:
-    """Why one syntax node is not allowed in a routine (or a watcher's check), or None."""
+    """Why one syntax node is not allowed in a routine, or None."""
     if isinstance(node, (ast.Import, ast.ImportFrom)):
         return "import is not allowed (math, random, re, itertools, collections and time are already available)"
     if isinstance(node, FORBIDDEN_NODES):
@@ -561,5 +561,3 @@ def _where(e: BaseException) -> str:
     return f" (line {line} of the routine)" if line else ""
 
 
-_problem = node_problem  # older names, still imported elsewhere
-_namespace = restricted_namespace

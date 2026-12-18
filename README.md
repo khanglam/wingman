@@ -31,9 +31,9 @@ Wingman's own tab showed, never one of the pages that were open before it opened
 "stop", "pause" and "resume" act on the running task.
 
 **Triage only when hinted.** Stepping is the default, so the triage call (1.2-3.3 s on Qwen4) is made only when the
-request hints at something else: a timed task or a script, something to watch for, a question, or a follow-up to the
+request hints at something else: a timed task or a script, a question, or a follow-up to the
 previous request (which triage restates). Otherwise the task is stepped with no call first. If the brain then asks
-for a routine (`automate`) or a watcher, triage is called at that point and decides as it would have at the start (a
+for a routine (`automate`), triage is called at that point and decides as it would have at the start (a
 routine whose subject is not on screen still gets its setup first); if it says "steps", no routine is written and the
 brain is told to carry on step by step. `triage_always = true` brings back the call for every request.
 
@@ -403,7 +403,7 @@ Choices are kept in `~/.wingman/prefs.json`. Prefs written before cursor use was
 |---|---|
 | Use my cursor and keyboard: When nothing else works | As described under "Your input and its input": the background lane first, your cursor only when nothing else can do it, after a quiet moment, and given back. |
 | Use my cursor and keyboard: Never | The foreground lane is off and no window is brought forward. What only your cursor could do (a click on a canvas, a double-click, a covered page's scroll) is not done; the log says "it needs your cursor, and cursor use is set to Never in Settings" and the brain is told why. Apps and pages open behind your window. |
-| Dry run | Decides and shows the steps, carries out none ("Would click “Send”"). Every guard still runs, nothing is asked, the task ends at its first decision, no routine is written, no saved skill or watcher runs, and nothing is scored or learned. `--dry-run` keeps it on for the run. |
+| Dry run | Decides and shows the steps, carries out none ("Would click “Send”"). Every guard still runs, nothing is asked, the task ends at its first decision, no routine is written, no saved skill runs, and nothing is scored or learned. `--dry-run` keeps it on for the run. |
 
 **HTTPS trusts what the Mac trusts.** Every outbound HTTPS call (the advisor, cloud model profiles, `wingman doctor`,
 Settings) checks certificates against the macOS trust store (`truststore`), not Python's own list, so a work network
@@ -434,12 +434,10 @@ used to be, which made the panel look see-through in them).
 in the config. Its ⋯ menu has Settings… too. Both interfaces run on the same session wiring.
 
 `--say` (or "Speak replies" in Settings, or `speak = true`) reads short replies aloud: its questions, "done", "I'm
-stuck", watcher alerts. Logs are never read aloud.
+stuck". Logs are never read aloud.
 
-**Watchers.** Ask "tell me when the download finishes" or "when the build is green, open the report": a model
-writes a small read-only check, Wingman runs it every few seconds while it is not busy, and notifies you (or does
-the "then" part) when it fires. A watcher is set up only when triage says the request asks for one; something to
-do now is never answered with a watcher. `wingman watch` lists them; `wingman watch rm|on|off ID`.
+**"Tell me when ..." is not supported yet.** A request that starts by asking to be told (or to react) later ("tell
+me when the download finishes", "keep an eye on the price") gets one plain line saying so, with no model call.
 
 More than one Wingman process can run at once (a benchmark while you use the panel): macOS lets only one
 process of a program capture the screen, so later processes capture through a small helper (+1 ms per window
@@ -579,7 +577,6 @@ Everything is under `~/.wingman/`:
 | `capabilities.json` | which background input method works in which app (so it is not relearned) | `wingman apps` |
 | `scores.jsonl` | one line per task: how it was done, verified or not, seconds, passes | the file |
 | `runs/` | one folder per task: every pass with where its time went (`timing`: read, first token, first action, model, actions, settle), every action with its own timing and input lane, routine attempts (their code too), verdicts and escalation steps (`run.jsonl`); the printed log plus one `⏱` line per pass (`agent.log`); each routine attempt as a file (`routines/`); the newest 50 are kept (`keep_runs`) | `wingman run` prints the folder when a task fails |
-| `watchers/` | your watchers and their state | `wingman watch` |
 | `bench/` | benchmark results and each benchmark run's log and routine attempts | `wingman bench --table` |
 
 With a verifier (the default), only verified successes teach it skills. `--no-learn` turns learning off for a run.
@@ -746,7 +743,7 @@ checks them):
   to three times the time of a clean pass.
 - **The benchmark is eight tasks** on pages and apps built or chosen for it; three seeds were run for the everyday
   tasks and two unseen sites were tried. That is not broad coverage.
-- **Not yet acted in a real run** (`docs/experiments.md` has no run where they did): watchers, the no-stepping
+- **Not yet acted in a real run** (`docs/experiments.md` has no run where they did): the no-stepping
   rule for real-time tasks, the blind-run check, the setup before a routine or a saved skill and the guard on your
   own page, exact-request-only macros, the "already done" and "answered" outcomes, the settle wait before a
   saved skill, trying before writing, the bounds on a deep write, follow-ups restated by triage, refusing a

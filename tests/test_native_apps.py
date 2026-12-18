@@ -56,7 +56,7 @@ def calculator_agent(tmp_path, passes, front=("Calculator", 4242)):
     app = Calculator()
     agent = HeadlessAgent(Settings(home=tmp_path), log=lambda *_: None, brain=ScriptedBrain(passes), observer=app,
                           executor=app, screen=FakeScreen(), control=Control(), clients=(None, None),
-                          frontmost=lambda: front, poll=0.005, watch=False)
+                          frontmost=lambda: front, poll=0.005)
     agent.session._grab_window = lambda pid: None
     return agent, app
 

@@ -135,7 +135,7 @@ class Task:
     unclean: str = ""                     # why its steps are not a clean demonstration to save as a macro
     triaged: bool = False
     triage_by: str = ""                   # "model" (the triage call) or "hints" (stepped with no call: no hint)
-    kinds: dict = field(default_factory=dict)  # request text -> its triage: steps, routine or watch
+    kinds: dict = field(default_factory=dict)  # request text -> its triage: steps, routine or answer
     realtime: bool = False                # needs a routine: triaged "routine" (timed, or a program asked for), or
                                           # a saved routine replayed for its own request. Only these get routines
     extra_attempts: int = 0               # routine attempts granted after advice (real-time tasks)
@@ -1047,7 +1047,7 @@ class SkillDriver:
         if not why:
             task.kinds[task.goal], task.triage_by = "steps", "hints"
             task.realtime, task.ready, task.setup = False, True, ""
-            self.session.detail("🧭 steps (no triage call: nothing in the request hints at a timed task, a watch, a "
+            self.session.detail("🧭 steps (no triage call: nothing in the request hints at a timed task, a "
                                 "question or a follow-up)")
             self.session.record_event({"event": "triage", "request": task.goal, "kind": "steps", "by": "hints",
                                        "seconds": 0.0, "previous": self.previous or None})
@@ -1090,8 +1090,7 @@ class SkillDriver:
             verdict = author.Triage("unknown", f"no triage: {e}")  # stepped as usual, with no verdict to go by
         else:
             self.session.detail(f"🧭 {verdict.kind}" + (f": {verdict.reason}" if verdict.reason else ""))
-            words = {"steps": "step by step", "routine": "a routine (timed)", "watch": "something to watch for",
-                     "answer": "a question"}.get(verdict.kind, verdict.kind)
+            words = {"steps": "step by step", "routine": "a routine (timed)", "answer": "a question"}.get(verdict.kind, verdict.kind)
             self.session.log(f"💭 {words}" + (f": {plain(verdict.reason, 120)}" if verdict.reason else ""))
         self.session.record_event({"event": "triage", "request": request, "kind": verdict.kind,
                                    "thinking": thinking_of(self.triager),
@@ -1153,20 +1152,6 @@ class SkillDriver:
         task.setup_state = "verified"
         self.session.log(f"🧰 set up: {evidence or task.setup}")
         self.session.record_event({"event": "setup", "stage": "done", "goal": task.setup, "evidence": evidence})
-
-    def watch_asked(self) -> tuple[bool, bool]:
-        """(a request of this task asks to be told or to react when something happens later, every request does).
-        Each request is triaged once; the brain's wish to watch decides nothing."""
-        task = self._task()
-        if self.triager is None:
-            return False, False
-        for request in task.requests:  # each on its own: "do X, and tell me when Y" is not only a watch
-            if request not in task.kinds or task.triage_by == "hints":  # stepped with no call: ask now
-                task.kinds[request] = self._classify(request, why="the brain asked for a watcher").kind
-        if task.triage_by == "hints":
-            task.triage_by = "model"
-        verdicts = [task.kinds[r] for r in task.requests]
-        return "watch" in verdicts, bool(verdicts) and all(v == "watch" for v in verdicts)
 
     def run_skill(self, name: str, args: dict, skill: Skill | None = None) -> int:
         """Run a saved skill; its outcome goes into `recent` in words. Returns the actions it took."""

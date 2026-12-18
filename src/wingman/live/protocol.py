@@ -43,8 +43,6 @@ payment details."""
 
 SKILL_ACTION = """
 {"action": "skill", "name": "make_note", "args": {"title": "x"}}   (one of SKILLS YOU KNOW, when one fits)"""
-WATCH_ACTION = """
-{"action": "watch", "when": "it finishes", "then": "open it"}   ("tell me when ...")"""
 AUTOMATE_ACTION = """
 {"action": "automate", "goal": "<the request>"}   (a timed task: it must react within a second)"""
 
@@ -55,7 +53,7 @@ SCREEN_REPLACING_KINDS = {"open_app", "open_url"}
 
 
 def live_system_prompt(vision: bool, hears_audio: bool, coord_scale: int, max_batch: int, skills: bool = False,
-                       automate: bool = False, watch: bool = False) -> str:
+                       automate: bool = False) -> str:
     """vision: the brain can see screenshots at all (not: this pass has one), so the prompt stays the same."""
     if not vision:
         coord_note = ""
@@ -63,8 +61,7 @@ def live_system_prompt(vision: bool, hears_audio: bool, coord_scale: int, max_ba
         coord_note = f'; "x", "y" on a 0-{coord_scale} grid of a screenshot'
     else:
         coord_note = '; "x", "y" in screenshot pixels'
-    extra = "".join(text for text, on in ((SKILL_ACTION, skills), (AUTOMATE_ACTION, automate), (WATCH_ACTION, watch))
-                    if on)
+    extra = "".join(text for text, on in ((SKILL_ACTION, skills), (AUTOMATE_ACTION, automate)) if on)
     heard_rule = ('New speech? Write it down first: {"heard": "<their words>"}\n' if hears_audio else '')
     return LIVE_SYSTEM.format(
         heard_rule=heard_rule,
@@ -223,12 +220,6 @@ class Automate:
     asked: bool = False  # the brain's own line asked for it (not the ladder): its kind is checked first
 
 
-@dataclass
-class Watch:
-    when: str
-    then: str | None = None
-
-
 STEP_RECENT, RECENT_CHARS = 6, 140  # the last few actions, one short line each
 # Only on a screen with (almost) no readable elements, in the per-pass part, so the system prompt stays the same
 CANVAS_HINT = ('NO READABLE ELEMENTS HERE: act on the screenshot ("x", "y") or with keys; to hold a key: '
@@ -300,7 +291,7 @@ def lines(chunks: Iterable[str], cut: Callable[[], bool] | None = None,
         yield buf.strip()
 
 
-def parse_line(line: str) -> Action | Heard | Say | Check | SkillCall | Automate | Look | Watch | None:
+def parse_line(line: str) -> Action | Heard | Say | Check | SkillCall | Automate | Look | None:
     """One streamed line -> an action, a transcript, a reply to the user, or None (noise, fences, prose)."""
     line = line.strip().strip(",")
     if not line.startswith("{"):
@@ -319,9 +310,6 @@ def parse_line(line: str) -> Action | Heard | Say | Check | SkillCall | Automate
     if isinstance(data, dict) and data.get("action") == "skill" and data.get("name"):
         args = data.get("args") if isinstance(data.get("args"), dict) else {}
         return SkillCall(str(data["name"]).strip(), {str(k): v for k, v in args.items()})
-    if isinstance(data, dict) and data.get("action") == "watch" and str(data.get("when") or "").strip():
-        then = " ".join(str(data.get("then") or "").split())
-        return Watch(" ".join(str(data["when"]).split()), then or None)
     if isinstance(data, dict) and data.get("action") == "look":
         return Look(data.get("full") is True)
     if isinstance(data, dict) and data.get("action") == "find" and str(data.get("text") or "").strip():
@@ -332,7 +320,7 @@ def parse_line(line: str) -> Action | Heard | Say | Check | SkillCall | Automate
         return parse_action(line)
     except ActionParseError as e:
         kind = data.get("action") if isinstance(data, dict) else None
-        known = KINDS | SKILL_KINDS | {"say", "skill", "automate", "watch", "look", "find"}
+        known = KINDS | SKILL_KINDS | {"say", "skill", "automate", "look", "find"}
         if isinstance(kind, str) and kind.strip() and kind.strip().lower() not in known:
             return Unknown(kind.strip()[:40])
         if isinstance(kind, str) and kind.strip().lower() in KINDS:

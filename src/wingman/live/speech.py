@@ -1,7 +1,7 @@
 """Spoken replies, off unless you turn them on (settings.speak, --say, or the panel's "Speak replies").
 
 Only short things are spoken: what the brain says to you and its questions, "done" with its one-line summary,
-"I'm stuck: ..." and watcher notifications. Logs and long text are never read aloud: anything longer than ~200
+"I'm stuck: ...". Logs and long text are never read aloud: anything longer than ~200
 characters is cut at the end of a sentence, and emoji are left out.
 """
 

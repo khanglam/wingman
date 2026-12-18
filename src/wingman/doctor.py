@@ -205,7 +205,6 @@ def run_checks(settings, config_path: Path, probes: Probes | None = None) -> lis
 def _home_checks(home: Path) -> list[Check]:
     from wingman.memory import CapabilityStore, Memory
     from wingman.skills import SkillStore
-    from wingman.watchers import WatcherStore
 
     out = []
     try:
@@ -222,7 +221,7 @@ def _home_checks(home: Path) -> list[Check]:
             lessons = len(Memory(home).lessons())
         except ValueError:
             lessons = 0
-        counts = (f"{len(skills)} skills, {lessons} lessons, {len(WatcherStore(home).all())} watchers, "
+        counts = (f"{len(skills)} skills, {lessons} lessons, "
                   f"{len(CapabilityStore(home).load())} capability records")
         out.append(Check("Home", True, f"{home}: {counts}", "", "home"))
         disabled = [s.name for s in skills if not s.enabled]

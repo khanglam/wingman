@@ -133,7 +133,7 @@ def test_use_home_switches_what_is_learned_and_read(tmp_path):
 
 
 class FakeAgent:
-    def __init__(self, settings, home=None, confirm=None, log=print, watch=True):
+    def __init__(self, settings, home=None, confirm=None, log=print):
         self.settings, self.home, self.confirm = settings, home, confirm
         self.homes, self.calls, self.closed, self.n = [home], [], False, 0
 

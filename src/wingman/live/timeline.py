@@ -72,8 +72,7 @@ STATUS_ROWS = {  # a "thinking" status detail -> (row kind, row text) while that
     "trying it first": ("scout", "Trying it first"),
     "checkpoint": ("checkpoint", "Checkpoint: looking back at the last stretch"),
 }
-TRIAGE_WORDS = {"routine": "Taken as a timed task: a routine will do it", "watch": "Taken as something to watch for",
-                "answer": "Taken as a question"}
+TRIAGE_WORDS = {"routine": "Taken as a timed task: a routine will do it", "answer": "Taken as a question"}
 REPORTED_BY_EVENTS = re.compile(r"changed since you looked|moved since you looked|is gone since you looked|"
                                 r"you did exactly this")
 

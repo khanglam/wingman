@@ -158,7 +158,7 @@ def agent(tmp_path, passes, coder, deliberate):
     app = counter_app()
     a = HeadlessAgent(Settings(home=tmp_path), log=lambda _: None, brain=ScriptedBrain(passes), observer=app,
                       executor=app, screen=FakeScreen(), control=Control(), clients=(deliberate, coder),
-                      frontmost=lambda: ("Counter", 7), poll=0.005, watch=False)
+                      frontmost=lambda: ("Counter", 7), poll=0.005)
     return a, app
 
 

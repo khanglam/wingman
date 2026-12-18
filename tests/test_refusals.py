@@ -125,4 +125,4 @@ def test_methods_that_take_your_cursor_are_never_remembered_per_app(tmp_path):
 def test_the_step_prompt_says_not_to_press_a_disabled_control():
     from wingman.live.protocol import live_system_prompt
 
-    assert "never press a disabled one" in live_system_prompt(True, False, 1000, 3, True, True, True)
+    assert "never press a disabled one" in live_system_prompt(True, False, 1000, 3, True, True)

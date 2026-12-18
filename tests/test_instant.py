@@ -228,8 +228,6 @@ def test_triage_hints():
         assert author.triage_hint(request) == "", request
     assert author.triage_hint("Do the reaction time test and get under 100 ms") == "a timed task or a program"
     assert author.triage_hint("Write a script that clicks Next") == "a timed task or a program"
-    assert author.triage_hint("Tell me when the download finishes") == "something to watch for"
-    assert author.triage_hint("when a new email arrives, open it") == "something to watch for"
     assert author.triage_hint("Can you tell me what this error says?") == "a question"
     assert author.triage_hint("What is the launch date shown on this page?") == "a question"
     assert author.triage_hint("Can you try again now please?", previous="x (steps; it ended: ...)") == \
@@ -318,12 +316,3 @@ def test_a_follow_up_with_no_hint_of_its_own_is_triaged_to_restate_it(tmp_path):
     assert t.startswith("TASK: do it again\n\nPREVIOUS REQUEST (asked before this task): count up with Add")
 
 
-def test_a_watch_line_on_a_task_stepped_without_triage_is_triaged_then(tmp_path):
-    app = FakeApp()
-    deliberate = triager(kind="watch")
-    sess, brain, logs = live_session(tmp_path, [], app, deliberate=deliberate, coder=FakeModel([]))
-    sess.submit_text("ping the build page")  # no hint: stepped with no call ...
-    sess.tick(0)
-    assert any("🧭 steps (no triage call" in l for l in logs) and deliberate.prompts == []
-    assert sess.skills.watch_asked() == (True, True)  # ... until the brain writes a watch line: triaged then
-    assert [s for s, _ in deliberate.prompts] == [author.TRIAGE_SYSTEM]

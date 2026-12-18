@@ -8,6 +8,7 @@
     open <bare domain>                                       -> open_url https://<domain>
     open <installed app>                                     -> open_app
     stop | pause | resume                                    -> the task itself (control_intent)
+    tell me when ... | notify me ... | keep an eye on ...    -> one line: not supported yet (asks_to_watch)
     click | press | tap | open <label>, or just <label>      -> a click, when exactly one control matches
 
 A match becomes ordinary actions that the session runs through the ActionRunner (the safety gate, the guard on the
@@ -106,6 +107,22 @@ def normalize(request: str) -> str:
     text = text.rstrip(TRAILING)
     text = PLEASE_AFTER.sub("", text).rstrip(TRAILING)
     return text
+
+
+# Asks to be told, or to have something done, when something happens later. Not supported yet: answered with one
+# plain line, before any model call. Only a request that starts so ("do X and tell me when it's done" is a task).
+WATCH = re.compile(
+    r"(?:(?:tell|let) me (?:know )?(?:when|once|as soon as|whenever)|(?:notify|alert|remind|ping) me|whenever|"
+    r"keep an eye on|watch (?:for|out for)|monitor|"
+    r"when(?:ever)? (?:a|an|the|it|my|new)\b.*\b(?:arrives?|finish(?:es|ed)?|completes?|changes?|appears?|"
+    r"turns? (?:green|red)|is (?:green|red|ready|back|done))\b)\b", re.IGNORECASE)
+WATCH_UNSUPPORTED = "Telling you when something happens later isn't supported yet."
+
+
+def asks_to_watch(request: str) -> bool:
+    """"tell me when the download finishes", "notify me when ...", "keep an eye on ...": a request to be told (or to
+    react) later, which Wingman does not do yet."""
+    return WATCH.match(normalize(request)) is not None
 
 
 def control_intent(request: str) -> str:

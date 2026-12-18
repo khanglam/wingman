@@ -18,7 +18,6 @@ from wingman.live.dictation import LiveWords
 from wingman.live.ears import Ears
 from wingman.live.protocol import reactive_profile
 from wingman.live.speech import Speaker
-from wingman.live.watching import start_watching
 from wingman.live.ptt import PushToTalk
 from wingman.live.screen_stream import ScreenStream
 from wingman.live.session import LiveSession
@@ -27,7 +26,6 @@ from wingman.perception import MacObserver, MacWindows, host_app_pid
 from wingman.prefs import Prefs
 from wingman.runner import ActionRunner
 from wingman.skills import SkillStore
-from wingman.watchers import WatcherStore
 from wingman.world import WindowPixelSource
 from wingman.talkkey import parse_talk_key
 
@@ -88,7 +86,6 @@ def run_panel_app(s: Settings, model: str | None, dry_run: bool, confirm_flag: s
     panel.set_mode(mode, locked=dry_run)
     speaker = Speaker(say or s.speak or prefs.speak_replies)
     panel._speak_replies = speaker.enabled
-    watch_store = WatcherStore(s.home)
 
     def log(line: str) -> None:
         print(line, flush=True)
@@ -133,10 +130,9 @@ def run_panel_app(s: Settings, model: str | None, dry_run: bool, confirm_flag: s
                               skills=SkillStore(s.home), memory=Memory(s.home), deliberate=deliberate, coder=coder,
                               coder_deep=deep_coder_client(s, log),
                               foreground=foreground, uncover=uncover, pixels=WindowPixelSource(), triager=triager,
-                              verifier=verifier, say=speaker, watchers=watch_store, windows=MacWindows(),
+                              verifier=verifier, say=speaker, windows=MacWindows(),
                               on_event=panel.event)
         session_box["s"] = session
-        session_box["watching"] = start_watching(session, watch_store, speak=speaker)
         panel.set_status("idle", "")
         log(f"Ready · brain: {profile.name} · hold {control.talk_key.label} to talk")
         from wingman.live.ongoing import load_state
@@ -253,8 +249,6 @@ def run_panel_app(s: Settings, model: str | None, dry_run: bool, confirm_flag: s
         runner.release_keys()
         if "s" in session_box and session_box["s"].keep_awake is not None:
             session_box["s"].keep_awake.release()  # macOS would drop it with the process anyway
-        if "watching" in session_box:
-            session_box["watching"].stop(timeout=1.0)
         stop.set()
         screen.stop()
         control.stop()
