@@ -147,22 +147,17 @@ Stage 3, before any real-cursor run (handoff section 7), in progress on `wip/s2-
 - [x] Read-back labelled as itself; U8 and U9 fixed (plain endings, nothing cut, one line per ending, a card takes
       only its own task's events)
 - [x] Seventeen off-screen renders in `docs/panel/` (no window shown); wording and layout pass done
-- [ ] Polish seen in the renders: "No reasoning returned" shown on every box that has none; the model chip ends in
-      a stray "·"; a refused human check ends red as "Couldn't finish", though it is a hand-over, not a failure
-- [~] Review of the combined main (2026-12-18; 35 mutations, 26 caught), fixes under way:
-  - Money: a cancelled or failed Anthropic stream is charged one output token, not an estimate (the Reactive
-    loop cancels calls routinely); must be fixed before any hosted call. Every hosted path is metered, the caps
-    fail closed, and no code path raises a cap
-  - Cursor: choosing "Never" during a Reactive run is undone when the run ends
-  - Pages: a new tab that does not show the page can be accepted early (his own cmd+t during the wait); a page
-    opens as a tab in his own front window, so the task works beside his tabs. Decision: a browser task gets its
-    own new window
-  - Any address scheme is handed to `open` with no allowlist
-- [ ] Spend: two Wingman processes at once can each overshoot by their calls in flight; learning left over from
-      the last task counts toward the next task's figure; compare the ledger with the provider's own total in UAT
-- [ ] Engine lines that never reach the panel (no event for them): using or giving back his cursor, budget pauses,
-      model errors mid-task, Input Monitoring off, "I didn't catch that". Add a notice event
-- [ ] Engine: late learner events are stamped with the next task; `Metered.as_role` is shared across threads
+- [x] Review of the combined main and its fixes merged (2026-12-18, 1825 passed): a hosted call that did not end
+      with its final usage is charged conservatively, for every provider; one function writes the cursor lane, so
+      "Never" chosen mid-run holds; a new tab is accepted only for the page's site, or at the deadline only if it
+      is the single new tab and he touched nothing; addresses go through an allowlist; engine notices reach the
+      panel; late learning is stamped with its own task; panel polish
+- [~] Spend ledger checked against real providers (synthetic text; at most $0.60 OpenAI, $0.40 OpenRouter):
+      accuracy, missing usage, cancelled calls, caps, two processes, the evaluation kit's path
+- [ ] A cancelled gpt-4.1-mini Reactive request is charged its whole output cap (safe, but it will make the
+      hourly figure run ahead of the real bill); a site that redirects to another domain is only accepted at the
+      8 s deadline
+- [ ] Spend: learning left over from the last task counts toward the next task's figure
 - [!] Khang looks at it on a real screen
 
 ## 3. S3: the Planner as supervisor
