@@ -105,6 +105,17 @@ reviewed (spend, closing models and wording come after):
       can't resolve; app names matched before sites; a short noun table (mail, message, reminder, event,
       note); new windows detected at the next read, no blocking wait; one card when the gate and the risky
       label meet; piped run ends with exit 2. Sixth review follows; nothing merges before it passes.
+- [~] Fifth round built (branch to 81ba19d, 2786 passed) and sixth review (2026-12-18, safety only, 61 mutations):
+      not mergeable, two must-fix. M1: an app-wide command from a window the task made (Close All, Quit, Hide,
+      Minimize All) closes or hides his windows unasked; this hole is older than the branch and is on main too.
+      M2: when the tab can't be identified (normal in Arc) one yes covers every tab. Should-fix: Replace on a
+      Save sheet overwrites his file unasked; the 250 ms focus cache lets a Reactive click or held key land in
+      his tab or window; no latch after a no; cards no longer show the text to be typed; chrome:// pages
+      allowed; unnamed "Use its window?". The rest of the gate held; no test protection was weakened.
+      Evidence: scratchpad r13 (not committed)
+- [~] Fix round running for exactly those items (F1-F11); a short check of the fixes follows, then merge.
+- [ ] Known limits to verify on the real Mac with Khang: Settings/Get Info windows counted as the task's;
+      web scroll sent as arrow keys; held keys' 250 ms focus window; 3 questions to reply to an email.
 - [~] One working window per task, pinned by window number: the Planner reads and captures that window, not
       whichever is focused (review: with a hosted Planner, clicking over to another window of the same app sent
       that window, e.g. mail, to the cloud)
