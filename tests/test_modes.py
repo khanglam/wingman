@@ -76,7 +76,7 @@ def test_background_presses_in_the_background_and_refuses_a_click_only_the_curso
     canvas = Target(pid=7, ref="canvas", role="AXImage", size=(600, 400), point=(300, 200))
     driver, backend = background(canvas)
     out = driver.run("click", canvas)
-    assert not out.ok and out.refused == "foreground" and "Background mode never uses them" in out.detail
+    assert not out.ok and out.refused == "foreground" and "Background mode never uses your real cursor or keyboard" in out.detail
     assert not any(c[0] in ("FOREGROUND", "hid_click") for c in backend.calls)
     assert driver.click_at(canvas).refused == "foreground"
     assert driver.run("double_click", canvas).refused == "foreground"
@@ -112,7 +112,8 @@ def test_the_runner_reports_a_refused_foreground_action_to_the_brain():
     runner.mode = "background"
     view = Observation("Game", [Element(1, "AXImage", "board", "", 0, 0, 600, 400, ref="canvas")], pid=7)
     out = runner.run(Action("click", element=1), view)
-    assert out.startswith("not done: that needs your real cursor or keyboard") and runner.refused == "foreground"
+    assert out.startswith("not done: Background mode never uses your real cursor or keyboard: do it another way")
+    assert runner.refused == "foreground"
     with pytest.raises(Refused):
         ex.execute(Action("double_click", element=1), (300, 200), pid=7, ref="canvas")
 
@@ -273,3 +274,19 @@ def test_settings_of_removed_features_still_load_and_are_ignored(tmp_path):
 
     s, _, notes = user_settings(tmp_path / "c.toml")  # removed profiles: left out, said, the rest loads
     assert s.live_model == "qwen4" and "omni" not in s.models and len(notes) == 3
+
+
+def test_a_refused_action_says_what_to_do_within_the_part_of_the_line_the_model_keeps():
+    """The model's history keeps the first RECENT_CHARS of each line: "do it another way" was cut off after the
+    method detail, so it saw only that the action needed the cursor (UAT round 1, bug 7)."""
+    from wingman.live.protocol import LiveContext
+
+    canvas = Target(pid=7, ref="canvas", role="AXImage", size=(600, 400), point=(300, 200))
+    ex = MacExecutor(backend=FakeBackend(canvas), watcher=lambda since: "")
+    runner = ActionRunner(ex, lambda d, r: True, "risky", None, log=lambda *_: None)
+    runner.mode = "background"
+    view = Observation("Google Chrome", [Element(1, "AXImage", "board", "", 0, 0, 600, 400, ref="canvas")], pid=7)
+    out = runner.run(Action("key", keys="cmd+space"), view)
+    line = f"[Google Chrome] Pressing cmd+space -> {out}"
+    shown = LiveContext(recent=[line]).parts()["recent"]
+    assert "do it another way" in shown, shown

@@ -57,7 +57,8 @@ Each prompt went through the real `OllamaClient` the way the live brain sends it
 - the volatile part;
 - JSON mode off;
 - temperature 0, or 0.7 where the round had sampled warmer after a reminder;
-- no output cap (the round's profile had none either; see "Other findings").
+- the live output cap, 300 tokens (`live_max_tokens`; the profile's unset `max_tokens` becomes 600 and the cap
+  takes the smaller), as in the round.
 
 Two repetitions per prompt, so 60 replies per variant. Each reply was scored with `protocol.lines` and
 `parse_line`:
@@ -157,10 +158,3 @@ next step, and the replies stopped before it (bug 4 above). Replayed with the co
 All Clear, and a later prompt keys 3, 7, ×, 4, 9 in one reply. What remains is the model's choice of "Mode"
 first, which is its judgment: three clicks on a popup button that changes nothing in the background, then the loop
 guard.
-
-## Other findings
-
-- **The live output cap does not apply to `qwen3-vl-fast`.** `protocol.reactive_profile` caps the live brain at
-  `min(profile.max_tokens, live_max_tokens)`. The profile's `max_tokens` is 0 ("the provider's default"), so the
-  result is 0, and `num_predict: 0` reaches Ollama as no cap. Replies in the round and in these replays ran to 114
-  tokens. This was not changed here, because it is outside these bugs.

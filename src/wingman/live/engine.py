@@ -96,6 +96,10 @@ class Metered:
     def __getattr__(self, name):
         return getattr(self.inner, name)
 
+    def rewrapped(self, inner) -> "Metered":
+        """The same wrapper around another client (author.plain_text)."""
+        return Metered(inner, self._role, self._engine)
+
     @contextlib.contextmanager
     def as_role(self, role: str):
         """Calls started inside the block are reported under `role` ("read-back" for a demonstration's wording)."""
