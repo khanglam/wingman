@@ -17,7 +17,9 @@ from wingman.live.brains import make_brain
 from wingman.live.click_through import ClickThrough
 from wingman.live.dictation import LiveWords
 from wingman.live.ears import Ears
+from wingman.live import events as ev
 from wingman.live.log_text import LogFile, Renderers
+from wingman.live.words import unmarked
 from wingman.live.protocol import reactive_profile
 from wingman.live.working_window import MacDesktop
 from wingman.live.speech import Speaker
@@ -88,7 +90,9 @@ def run_panel_app(s: Settings, model: str | None, dry_run: bool, confirm_flag: s
     control = Control(moves_pause=False, takeover_pauses=False)
     control.set_talk_key(talk_key)
     if not control.start():
-        log("⚠️  " + INPUT_MONITORING_OFF.format(also=", takeover-pause and the talk key"))
+        off = "⚠️  " + INPUT_MONITORING_OFF.format(also=", takeover-pause and the talk key")
+        renderers.publish(ev.Notice(what="input_monitoring", line=unmarked(off)))  # no engine yet: to the panel
+        log(off)
     control.ui_owns = panel.ui_owns
 
     foreground = ForegroundPolicy(control)
@@ -137,7 +141,8 @@ def run_panel_app(s: Settings, model: str | None, dry_run: bool, confirm_flag: s
 
         saved = load_state(s.home)
         if saved is not None:
-            log(f"⏯  An unfinished long task: {saved.get('goal')}. Type “resume” to carry on with it.")
+            session.notice("unfinished_task", f"⏯  An unfinished long task: {saved.get('goal')}. Type “resume” to "
+                           "carry on with it.")
         session.run_forever(stop)
 
     def on_talk_press():

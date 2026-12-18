@@ -8,6 +8,7 @@ the exact reply format; every parser accepts the usual sloppiness (fences, <thin
 
 from __future__ import annotations
 
+import contextvars
 import copy
 import inspect
 import json
@@ -470,7 +471,9 @@ class Interruptible:
                     spend.pop_role(role)
                 done.set()
 
-        threading.Thread(target=call, name="wingman-model-call", daemon=True).start()
+        # the caller's context goes with it (engine.Metered's role for this call, set by as_role)
+        threading.Thread(target=contextvars.copy_context().run, args=(call,), name="wingman-model-call",
+                         daemon=True).start()
         while not done.wait(self.POLL):
             if stopped():
                 cancel.set()

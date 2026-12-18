@@ -696,7 +696,7 @@ class FramesLoop:
             return "not done: waiting for you to stop using the mouse and keyboard"
         st.cursor_waiting = False
         if st.cursor_at is None:
-            self.log(f"🖱 Using your cursor for clicks in {read.app or 'this window'}: move the mouse or press a key "
+            self.notice("cursor", f"🖱 Using your cursor for clicks in {read.app or 'this window'}: move the mouse or press a key "
                      "to take it back")
             self.record({"event": "cursor", "stage": "take", "app": read.app})
         obs = event.obs if event is not None else None
@@ -725,7 +725,7 @@ class FramesLoop:
             if watched is not None and watched != task_window and not withheld:
                 return ("not done: the window I am watching is not the window I am working in now; I will watch "
                         "that one and decide again")
-        driver.background_only = False
+        self.runner.real_cursor_lane(True)
         driver.last_moment = blocked
         if self.desktop is None and watched is not None:
             driver.set_task_window(watched)  # no working window to follow: the watched window is the task's
@@ -733,7 +733,7 @@ class FramesLoop:
             with self.foreground.only_if(blocked) if self.foreground is not None else nullcontext():
                 outcome = self.runner.run(a, read)
         finally:
-            driver.background_only = True
+            self.runner.real_cursor_lane(False)
             driver.last_moment = None
             if self.desktop is None:
                 driver.set_task_window(task_window, withheld=withheld)
@@ -744,7 +744,7 @@ class FramesLoop:
         self.cursor_revoked = True
         st.cursor_gone = True
         st.cursor_at = None
-        self.log(f"🖱 Gave your cursor back ({why}). {then}")
+        self.notice("cursor", f"🖱 Gave your cursor back ({why}). {then}")
         self.record({"event": "cursor", "stage": "give_back", "why": why})
 
     # --- reporting

@@ -628,6 +628,8 @@ class _Replies:
     [(chunks, Usage)]. It keeps every stream it made, so only an explicit close closes one (not garbage collection),
     and `during(call, i)` runs before the i-th chunk of a call (to stop the reply there)."""
 
+    continues_turn = True  # as models.OllamaClient
+
     def __init__(self, *replies, during=None):
         from wingman.models import Usage  # noqa: F401 - replies are built with it
 
@@ -726,3 +728,37 @@ def test_a_continued_pass_records_both_calls_tokens_and_says_continued(tmp_path)
     assert (first["input_tokens"], first["output_tokens"]) == (1840, 37)  # both calls, not only the second's
     second = [e for e in events if e["event"] == "pass"][1]
     assert second["continued"] is False
+
+
+def test_live_continue_is_used_only_where_the_server_continues_an_assistant_turn(tmp_path):
+    """Set by configuration on an Anthropic or OpenAI profile, it would send a whole second call whose reply is
+    thrown away: it is ignored there, with one plain note at load, and the brain never continues without a server
+    that can."""
+    from dataclasses import replace
+
+    from wingman.config import load_settings
+    from wingman.live.brains import ClientBrain
+
+    config = tmp_path / "config.toml"
+    config.write_text('[models.cloud]\nprovider = "openai"\nmodel = "m"\nbase_url = "http://x/v1"\n'
+                      'live_continue = "\\n{\\"action\\":"\n')
+    s = load_settings(config)
+    assert s.models["cloud"].live_continue == ""
+    assert sum("live_continue on model 'cloud' is ignored" in n for n in s.load_notes) == 1
+    assert s.models["qwen3-vl-fast"].live_continue  # Ollama keeps it
+
+    client = _Replies(([CHECK_ONLY], _usage()), ([' "click", "label": "x"}'], _usage()))
+    client.continues_turn = False  # e.g. an OpenAI-compatible client
+    client.profile = replace(client.profile, provider="openai", base_url="http://x/v1")
+    brain = ClientBrain(client)
+    list(brain.stream("sys", "p", None, threading.Event()))
+    assert len(client.calls) == 1 and not brain.continued
+
+
+def test_a_continued_replys_charge_is_both_calls_cost():
+    from wingman.live.brains import ClientBrain
+
+    client = _Replies(([CHECK_ONLY], _usage(charged=0.003)), ([' "click", "label": "x"}', "\n"], _usage(charged=0.002)))
+    brain = ClientBrain(client)
+    list(brain.stream("sys", "p", None, threading.Event()))
+    assert brain.continued and client.last_usage.charged == pytest.approx(0.005)

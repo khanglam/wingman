@@ -70,7 +70,14 @@ Stage 1, the engine replaces the old loop:
 
 Stage 2, the S1 review items. No hosted model sees a real screenshot until the working-window items are done and
 reviewed (spend, closing models and wording come after):
-- [~] (built, reviewed 2026-12-18: not mergeable; second round under way) One working window per task, pinned by window number: the Planner reads and captures that window, not
+- [~] Third review of the working window (2026-12-18, 90 mutations, ~145 requests tried): the mechanics hold on the
+      real Mac (a new window in 0.1 s, a new tab told by identity, a save sheet as its own window), but the word
+      rules still default to his front window when they do not recognise a request ("Please do this: open
+      TextEdit…", "Open Text Edit", "summarize my Slack messages" going to Messages, "try again"). Third round
+      changes the shape: front window only on positive evidence, otherwise ask one question; follow-ups keep their
+      place; a change to a window of his that was not pointed at is confirmed first, whatever the wording; windows
+      and tabs he opens during a task are his; cloud pictures of adopted windows need his say per app
+- [~] One working window per task, pinned by window number: the Planner reads and captures that window, not
       whichever is focused (review: with a hosted Planner, clicking over to another window of the same app sent
       that window, e.g. mail, to the cloud)
 - [~] The guard rebuilt on identity: his other windows by number, his start-time tabs by title, except a tab he
@@ -140,22 +147,27 @@ Stage 3, before any real-cursor run (handoff section 7), in progress on `wip/s2-
 - [x] Read-back labelled as itself; U8 and U9 fixed (plain endings, nothing cut, one line per ending, a card takes
       only its own task's events)
 - [x] Seventeen off-screen renders in `docs/panel/` (no window shown); wording and layout pass done
-- [ ] Polish seen in the renders: "No reasoning returned" shown on every box that has none; the model chip ends in
-      a stray "·"; a refused human check ends red as "Couldn't finish", though it is a hand-over, not a failure
-- [~] Review of the combined main (2026-12-18; 35 mutations, 26 caught), fixes under way:
-  - Money: a cancelled or failed Anthropic stream is charged one output token, not an estimate (the Reactive
-    loop cancels calls routinely); must be fixed before any hosted call. Every hosted path is metered, the caps
-    fail closed, and no code path raises a cap
-  - Cursor: choosing "Never" during a Reactive run is undone when the run ends
-  - Pages: a new tab that does not show the page can be accepted early (his own cmd+t during the wait); a page
-    opens as a tab in his own front window, so the task works beside his tabs. Decision: a browser task gets its
-    own new window
-  - Any address scheme is handed to `open` with no allowlist
-- [ ] Spend: two Wingman processes at once can each overshoot by their calls in flight; learning left over from
-      the last task counts toward the next task's figure; compare the ledger with the provider's own total in UAT
-- [ ] Engine lines that never reach the panel (no event for them): using or giving back his cursor, budget pauses,
-      model errors mid-task, Input Monitoring off, "I didn't catch that". Add a notice event
-- [ ] Engine: late learner events are stamped with the next task; `Metered.as_role` is shared across threads
+- [x] Review of the combined main and its fixes merged (2026-12-18, 1825 passed): a hosted call that did not end
+      with its final usage is charged conservatively, for every provider; one function writes the cursor lane, so
+      "Never" chosen mid-run holds; a new tab is accepted only for the page's site, or at the deadline only if it
+      is the single new tab and he touched nothing; addresses go through an allowlist; engine notices reach the
+      panel; late learning is stamped with its own task; panel polish
+- [x] Spend ledger checked against real providers (2026-12-18, `eval/results/2026-12-18-spend-check/`; 314 calls,
+      about $0.06 OpenAI and $0.06 OpenRouter): never charged less than the provider billed; equal to list price
+      on all 90 normal calls; refused before sending at a cap with $0 overshoot; a restart and two processes
+      still refuse; corrupt or unreadable records fail closed; a cancelled call is charged its whole output cap
+      (10 to 18 times what was billed)
+- [ ] Moving or deleting `spend.json` resets the day to $0 (by design; a running process can also rewrite it
+      without another run's total). Decide whether a missing record after spend was seen should fail closed
+- [ ] OpenRouter: a model's catalog price can be below its dearest endpoint (qwen4: half), so the ledger could
+      under-count by up to twice if routing picked it; price at the dearest endpoint or pin providers
+- [ ] An unpriced model is charged 46 to 212 times its real cost, so cheap models need prices set to be usable;
+      ship prices for the models Wingman recommends
+- [ ] Not checked on real providers: images, cached-prompt pricing, hidden thinking, Anthropic, Google direct
+- [ ] A cancelled gpt-4.1-mini Reactive request is charged its whole output cap (safe, but it will make the
+      hourly figure run ahead of the real bill); a site that redirects to another domain is only accepted at the
+      8 s deadline
+- [ ] Spend: learning left over from the last task counts toward the next task's figure
 - [!] Khang looks at it on a real screen
 
 ## 3. S3: the Planner as supervisor
@@ -241,6 +253,9 @@ Results in `eval/results/<date>-uat/`; each failure becomes a bug below with its
       left for Khang to delete). Scenario 1 passed 3 of 3; scenario 2 0 of 3 typed, 1 of 1 through the panel;
       4, 5, 8, 10, 11 not run
 - [ ] Round 1 again after the fixes below, with none of Khang's documents or browser windows open
+  - Blocked while his own apps are open and the working-window third round is unmerged. The reaction bench also
+    gets no frames on that branch (its pinned window is withheld); being fixed with it
+  - Launching an app with `open -g` still brought it in front of his windows (seen in the review's probe)
 - [ ] Round 2 after S2 stages 2 and 3 and the panel: hosted candidates join; paid against local compared
 - [ ] Round 3 after S3
 

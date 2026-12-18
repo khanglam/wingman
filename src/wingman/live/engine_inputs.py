@@ -89,7 +89,7 @@ class Inputs:
             self._status("error", "speech-to-text failed")
             return ""
         if not text:
-            self.log("💬 I didn't catch that. Hold the talk key a little longer and try again.")
+            self.notice("not_heard", "💬 I didn't catch that. Hold the talk key a little longer and try again.")
             self._status("idle", "")
         return text
 

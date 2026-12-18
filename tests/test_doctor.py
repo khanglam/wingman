@@ -27,6 +27,7 @@ class FakeProbes:
     def microphone(self): return self.values["microphone"]
     def chrome_automation(self): return self.values["chrome_automation"]
 
+    def asked_for(self): return self.values.get("asked_for", "")
     def browser_automation(self, ask=False):
         self.asked = ask
         return self.values.get("browsers", [("Google Chrome", "allowed")])
@@ -296,3 +297,14 @@ def test_ask_automation_is_the_one_way_the_question_is_shown(tmp_path, capsys):
     probes = FakeProbes(browsers=[("Google Chrome", "allowed"), ("Safari", "not allowed")])
     assert cmd_doctor(Namespace(config=None, json=False, ask_automation=True), probes=probes) == 1
     assert probes.asked is True and capsys.readouterr().out == "Google Chrome: allowed\nSafari: not allowed\n"
+
+
+def test_ask_automation_from_a_terminal_says_macos_asks_for_the_terminal_not_wingman(capsys):
+    from wingman.cli import cmd_doctor
+
+    probes = FakeProbes(browsers=[("Google Chrome", "allowed")])
+    probes.values["asked_for"] = "iTerm2"
+    assert cmd_doctor(Namespace(config=None, json=False, ask_automation=True), probes=probes) == 0
+    out = capsys.readouterr().out
+    assert out.startswith("Wingman runs inside iTerm2, so macOS asks whether iTerm2 (not Wingman) may control")
+    assert "Privacy & Security ▸ Automation" in out and out.endswith("Google Chrome: allowed\n")

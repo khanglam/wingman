@@ -230,8 +230,9 @@ class Ongoing:
         self.unit = specs[0].name if specs else ""
         names = ", ".join(sp.name + (" (from the screen's pixels)" if sp.region else "") for sp in specs) or "nothing"
         limit = f" for {self.minutes:.0f} min" if self.minutes else " until you stop it"
-        sess.log(f"🔁 This task has no finish: working{limit}. Tracking {names}; a checkpoint every "
-                 f"{self.every / 60:.0f} min.")
+        said = f"🔁 This task has no finish: working{limit}. Tracking {names}; a checkpoint every {self.every / 60:.0f} min."
+        notice = getattr(sess, "notice", None)  # the engine: the panel hears it too
+        notice("no_finish", said) if notice is not None else sess.log(said)
         if self.strategy_text:
             sess.log(f"🧭 Strategy v{self.strategy_v} for here: {plain(self.strategy_text, 160)}")
         sess.record_event({"event": "ongoing", "stage": "start", "minutes": self.minutes, "app": self.app,

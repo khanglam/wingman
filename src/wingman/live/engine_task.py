@@ -462,6 +462,8 @@ class TaskSession:
                 self._say_spend(str(e))
             return
         self._fail_streak += 1
+        if self.task_active:  # mid-task: the panel hears of it too (the log keeps the line once)
+            self.events(ev.Notice(what="model_error", line=f"{what} failed ({self._fail_streak}× in a row): {e}"))
         self.detail(f"⚠️  {what} failed ({self._fail_streak}× in a row): {e}")
         if not self.task_active:
             self.log(f"❌ {what} failed: {plain(str(e), 160)}")
@@ -502,12 +504,13 @@ class TaskSession:
         base = getattr(profile, "base_url", "") or ""
         if getattr(profile, "provider", "") != "ollama" or not any(h in base for h in ("localhost", "127.0.0.1")):
             return False
-        self.log(f"⏳ The local model server is not answering; waiting for it (up to {self.s.model_wait_seconds:.0f} s)")
+        self.notice("model_server", f"⏳ The local model server is not answering; waiting for it (up to "
+                    f"{self.s.model_wait_seconds:.0f} s)")
         self._status("paused", "waiting for the local model server")
         deadline = self.clock() + self.s.model_wait_seconds
         while self.clock() < deadline and not self.control.killed.is_set():
             if self.model_server_up(base):
-                self.log("▶️  The local model server answers again; carrying on")
+                self.notice("model_server", "▶️  The local model server answers again; carrying on")
                 self.record_event({"event": "model_server", "back": True})
                 return True
             self._sleep_unless_stopped(2.0)
@@ -539,6 +542,7 @@ class TaskSession:
         if getattr(self, "_pause_why", "you") != "you":
             return f" (after a pause of {secs:.0f} s)"
         note = f"you took over for {secs:.0f} s"
+        self.events(ev.Notice(what="took_over", line=f"You took over for {secs:.0f} s"))
         self.recent.append(f"(the user took over for {secs:.0f} s; the screen may have changed: look before acting)")
         self.record_event({"event": "took_over", "seconds": round(secs, 1)})
         ongoing = self.skills.task.ongoing if self.skills.task is not None else None

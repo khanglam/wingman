@@ -1293,7 +1293,9 @@ class Demonstration:
         sess.record_event({"event": "demonstration", "stage": "start", "said": said})
         sess.log("👀 Watching you. Do it your way; say or type “done” when you're finished.")
         if not sess.control.tap_ok:
-            sess.log("   (Input Monitoring is off, so I can't see your clicks or keys: nothing you do will be recorded.)")
+            said = "   (Input Monitoring is off, so I can't see your clicks or keys: nothing you do will be recorded.)"
+            notice = getattr(sess, "notice", None)  # the engine: the panel hears it too
+            notice("input_monitoring", said) if notice is not None else sess.log(said)
         elif blind:
             sess.log("   (macOS only lets me listen to your input here, so I won't name anything on the screen.)")
         sess.say("OK, I'm watching.")

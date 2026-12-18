@@ -105,6 +105,21 @@ def money(usd: float) -> str:
     return f"${usd:.2f}" if usd >= 0.005 else "under $0.01"
 
 
+# A model call's role in the owner's words (the events' role names are internal and never shown).
+ROLE_WORDS = {"text brain": "Planner Model (Slow)", "reactive model": "Reactive Model (Fast)",
+              "careful": "Planner Model (Slow), second look", "advisor": "Advisor", "checking": "Result check",
+              "coder": "Script writer", "deep coder": "Script writer", "triage": "Request sorting",
+              "read-back": "Read-back"}
+
+
+def role_words(role: str) -> str:
+    """A model call's role in the owner's words; an unknown one capitalised, never as an internal name."""
+    if role in ROLE_WORDS:
+        return ROLE_WORDS[role]
+    words = re.sub(r"[_-]+", " ", str(role or "")).strip()
+    return words[:1].upper() + words[1:] if words else "Model call"
+
+
 def where_words(cloud: bool) -> str:
     """Where a model runs, written the same way everywhere: 'local' or '☁ cloud'."""
     return "☁ cloud" if cloud else "local"
@@ -243,6 +258,16 @@ _IDS = re.compile(r"\s*\((?:[^()]*\[\d+\][^()]*)\)|\s*\[\d+\]|\s*\bid \d+\b|\s*\
 _STOPPED = {"the last action changed what it acted on": "that changed what it acted on",
             "something new appeared on screen": "something new appeared on screen",
             "the next target is gone": "what it meant to act on next is gone"}
+
+
+def unmarked(line: str) -> str:
+    """A transcript line without its leading mark and indent ("🖱 Using your cursor …" -> "Using your cursor …"; a
+    line wholly in parentheses loses them), one line."""
+    text = " ".join(str(line or "").split())
+    text = re.sub(r"^[^\w“\"(]+", "", text)
+    if text.startswith("(") and text.endswith(")"):
+        text = text[1:-1].strip()
+    return text
 
 
 def plain(text: str, limit: int = 160) -> str:

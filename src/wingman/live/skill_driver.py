@@ -23,6 +23,7 @@ from wingman import author, grounding
 from wingman.actions import Action
 from wingman.develop import develop, loop_rate
 from wingman.lessons import TOLD, RunFacts, Step, explicit_lesson, scope_site, site_of
+from wingman.live import events as ev
 from wingman.live.protocol import step_elements
 from wingman.live.words import plain
 from wingman.models import thinking_of
@@ -59,8 +60,9 @@ class Learner:
     """One background thread for the slow, after-the-fact model calls (naming skills, writing lessons), so the
     session stays responsive. Failures are logged and dropped."""
 
-    def __init__(self, log: Callable[[str], None]):
+    def __init__(self, log: Callable[[str], None], task_of: Callable[[], int] = lambda: 0):
         self.log = log
+        self.task_of = task_of  # the task current when work is submitted: what it publishes is stamped with it
         self._jobs: queue.Queue = queue.Queue()
         self._thread: threading.Thread | None = None
 
@@ -68,7 +70,7 @@ class Learner:
         if self._thread is None:
             self._thread = threading.Thread(target=self._work, name="wingman-learner", daemon=True)
             self._thread.start()
-        self._jobs.put((label, fn))
+        self._jobs.put((label, fn, self.task_of()))
 
     def drain(self, timeout: float = 10.0) -> bool:
         """Wait until every submitted job has finished. True if it did in time."""
@@ -81,9 +83,10 @@ class Learner:
 
     def _work(self) -> None:
         while True:
-            label, fn = self._jobs.get()
+            label, fn, task = self._jobs.get()
             try:
-                fn()
+                with ev.from_task(task):
+                    fn()
             except Halt:  # you stopped: what was being learned is dropped, the thread lives on
                 self.log(f"(stopped {label})")
             except Exception as e:  # noqa: BLE001 - learning is best-effort
@@ -212,7 +215,7 @@ class SkillDriver:
         self.task: Task | None = None
         self.fast: tuple[Skill, dict] | None = None  # a known skill to run before the next pass
         self._start_obs: Observation | None = None  # the window the request found it in (for the skill's readiness)
-        self.learner = Learner(session.log)
+        self.learner = Learner(session.log, lambda: getattr(getattr(session, "events", None), "task", 0) or 0)
         self.finished = 0                  # tasks ended so far; last_score is the record of the newest one
         self.last_score: dict | None = None
         self._triage_app = ""  # the app triage last saw

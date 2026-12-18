@@ -193,7 +193,7 @@ def test_the_log_has_what_rows_leave_out_timings_models_and_full_reasoning():
     assert call[0] == "◆ Advisor · gpt-5 · ☁ cloud · 3.20 s:" and call[1] == "reply: Try the menu."
     assert call[2] == "reasoning: line one\nline two"
     assert lines_of(e.Call(id=2, role="checking", model="m", cloud=False, seconds=1,
-                           conclusion="ok"))[-1] == "reasoning: no reasoning returned"
+                           conclusion="ok")) == ["◆ Result check · m · local · 1.00 s:", "reply: ok"]  # no line
     assert lines_of(e.ActionStart(id=1, said="x")) == []
     block = render(e.Call(id=1, role="advisor", model="gpt-5", cloud=True, seconds=3.2, reasoning="a\nb", ts=0.5))
     assert block.split("\n")[1:] == [" " * 16 + "reasoning: a", " " * 16 + "b"]
@@ -216,6 +216,18 @@ def test_one_stream_feeds_both_renderers_and_a_broken_one_stops_nothing(tmp_path
     assert "✓ Opened Notes   0.30 s" in text and "✓ done: Notes is open." in text and "learned: Open it" in text
     assert face.card.ending.result == "Notes is open." and len(seen) == 3
     assert render(e.RunDir(path="x")) == ""
+
+
+def test_a_sink_that_raises_stops_neither_the_stream_nor_its_log(tmp_path):
+    written = []
+
+    def sink(ev):
+        raise RuntimeError("renderer hiccup")
+
+    stream = e.Stream(sink=sink, write=written.append)
+    got = stream(e.TaskStart(request="open notes", ts=1))  # no exception reaches the engine
+    stream(e.TaskEnd(outcome="done", result="Notes is open.", ts=2))
+    assert isinstance(got, e.TaskStart) and [r["event"] for r in written] == ["e:task_start", "e:task_end"]
 
 
 # ---------------------------------------------------------------- endings, repeats, and one task after another
@@ -291,7 +303,13 @@ def test_a_refused_human_check_ends_with_the_line_said_to_you():
     f = run(e.ActionStart(id=1, said="Clicking “I'm not a robot”", ts=2),
             e.ActionEnd(id=1, said="Clicking “I'm not a robot”", ok=False, cause=line, ts=2.1),
             e.TaskEnd(outcome="failed", result=line, ts=3))
-    assert f.card.ending.line == f"Couldn't finish: {line}" and not f.card.ending.evidence
+    # a hand-over, not a failure: the "needs you" look and words
+    assert f.card.ending.line == f"Your turn: {line}" and not f.card.ending.evidence
+    assert (f.card.ending.mark, f.card.ending.ok) == ("?", False)
+    assert f.header(3.5) == ("waiting", "Waiting for you") and f.marker(3.5).label == "Waiting for you"
+    assert lines_of(e.TaskEnd(outcome="failed", result=f"🛑 {line}"))[0] == f"? your turn: 🛑 {line}"
+    other = run(e.TaskEnd(outcome="failed", result="the page would not load", ts=3))
+    assert other.card.ending.line == "Couldn't finish: the page would not load"  # a real failure stays one
     assert (f.rows[-1].text, f.rows[-1].state, f.rows[-1].cause) == ("Click “I'm not a robot”", FAILED, "")  # once
 
 
@@ -472,3 +490,54 @@ def test_an_ending_that_carries_no_spend_keeps_the_running_cost():
     f.apply(budget(day=1.6, task_cost=0.02, ts=2))  # a hosted read-back
     f.apply(e.TaskEnd(outcome="done", result="ok", ts=3))  # an older engine's ending, with no spend in it
     assert f.cost_line() == "$0.02 this task · $1.60 of $10.00 today"
+
+
+# ---------------------------------------------------------------- the engine's own lines (events.Notice)
+
+
+def test_notices_from_a_recorded_stream_reach_the_card_the_idle_panel_and_the_log_once(tmp_path):
+    import json
+
+    path = tmp_path / "run.jsonl"
+    stream = e.Stream(write=lambda r: path.open("a").write(json.dumps(r) + "\n"))
+    stream(e.Notice(what="input_monitoring", line="Input Monitoring is off: Esc Esc, takeover-pause and the talk "
+                                                  "key won't work.", ts=0.5))
+    stream.task = 1
+    for ev in (e.Model(role="reactive model", name="holo", where="local", ts=1),
+               e.TaskStart(request="play the reaction test", app="Google Chrome", ts=1),
+               e.RunDir(path=str(tmp_path), ts=1),
+               e.Notice(what="cursor", line="Using your cursor for clicks in Google Chrome: move the mouse or press "
+                                            "a key to take it back", ts=2),
+               e.Notice(what="model_error", line="the model failed (1× in a row): connection refused", ts=3),
+               e.Notice(what="took_over", line="You took over for 12 s", ts=4),
+               e.Notice(what="no_finish", line="This task has no finish: working until you stop it.", ts=5),
+               e.TaskEnd(outcome="stopped", result="stopped: you said stop", ts=6)):
+        stream(ev)
+    stream.task = 0
+    stream(e.Notice(what="unfinished_task", line="An unfinished long task: farm gold. Type “resume” to carry on "
+                                                 "with it.", ts=7))
+    replay = e.read_jsonl(path)
+    assert [x.task for x in replay if x.kind == "notice"] == [0, 1, 1, 1, 1, 0]
+
+    f = Face(clock=lambda: 100.0)
+    f.apply(replay[0])
+    assert f.idle_notice.startswith("Input Monitoring is off")  # no task yet: in place of the hint
+    for ev in replay[1:-1]:
+        f.apply(ev)
+    assert f.idle_notice == ""
+    notes = [r.text for r in f.rows if r.kind == "note"]
+    assert notes == ["Using your cursor for clicks in Google Chrome: move the mouse or press a key to take it back",
+                     "The model failed (1× in a row): connection refused", "You took over for 12 s",
+                     "This task has no finish: working until you stop it."]
+    f.apply(replay[-1])
+    assert f.idle_notice.startswith("An unfinished long task: farm gold") and len(f.rows) == len(notes)
+
+    log = LogFile()
+    for ev in replay:
+        log(ev)
+    log.note("🖱 Using your cursor for clicks in Google Chrome: move the mouse or press a key to take it back")
+    text = (tmp_path / "agent.log").read_text()
+    assert text.count("Using your cursor for clicks") == 1  # the engine's own line after the notice: once
+    assert "🖱 Using your cursor" in text and "⚠️  the model failed (1× in a row)" in text
+    assert "▶️  You took over for 12 s" in text and "🔁 This task has no finish" in text
+    assert lines_of(replay[-1]) == ["⏯  An unfinished long task: farm gold. Type “resume” to carry on with it."]

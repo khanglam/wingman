@@ -24,23 +24,22 @@ other renderer of the same events (log_text.py).
 Everything shown comes from an event: nothing here guesses what the engine did not say. Text is never cut here (the
 view wraps it). Each event carries its task's number: one stamped with another task's number (the next task's
 folder, announced before that task starts) never lands on this task's card, and a call box needs its start seen on
-this card. The engine stamps an event with the task current when it is published, so learning that finishes after
-the next task has started is stamped with that task (docs/events.md has no way to say otherwise). Growth is
+this card. The engine stamps an event with the task current when it is published, and background learning with the
+task it was submitted for, so learning that finishes after the next task has started stays on its own card. Growth is
 bounded: the last LIVE_ROWS rows stay as rows; older ones fold into one summary per checkpoint stretch (the full
 detail is in the log). Times are the events' own wall-clock `ts`, so a run.jsonl read back gives the same rows.
 """
 
 from __future__ import annotations
 
-import re
 import time
 from dataclasses import dataclass, field
 from typing import Callable
 
 from wingman.live.dictation import Dictation
 from wingman.live.spend import soft_line
-from wingman.live.words import (Marker, duration, imperative, looks_raw, money, past, plain, readable_evidence,
-                                reason, reply_words, title_of, where_words)
+from wingman.live.words import (ROLE_WORDS, Marker, duration, imperative, looks_raw, money, past,  # noqa: F401
+                                plain, readable_evidence, reason, reply_words, role_words, title_of, where_words)
 
 OK, FAILED, RUNNING, WAITING, NOTE = "ok", "failed", "running", "waiting", "note"
 LIVE_ROWS = 120         # rows kept as rows; older ones fold into a summary per checkpoint stretch
@@ -56,15 +55,13 @@ STATE_WORDS = {"idle": "Idle", "listening": "Listening", "thinking": "Thinking",
 RESULT_SHOWN_S = 6.0    # "Done" / "Error" stay in the header and on the marker this long
 
 ACTING_ROLES = ("text brain", "reactive model")   # their calls are the actions; every other call gets a box
-# A model call's role in the owner's words (the events' role names are internal and never shown).
-ROLE_WORDS = {"text brain": "Planner Model (Slow)", "reactive model": "Reactive Model (Fast)",
-              "careful": "Planner Model (Slow)", "advisor": "Advisor", "checking": "Result check",
-              "coder": "Script writer", "deep coder": "Script writer", "triage": "Request sorting",
-              "read-back": "Read-back"}
 OK_OUTCOMES = ("done", "answered", "already_done", "dry_run")
+# your_turn: not an outcome the engine sends; a task that ended at a human-verification check it refused (a
+# hand-over to you, not a failure) is shown that way (shown_outcome)
 ENDING_WORDS = {"done": "Done", "answered": "Answered", "already_done": "Already done", "dry_run": "Dry run",
-                "failed": "Couldn't finish", "stopped": "Stopped", "waiting": "Waiting for your answer"}
-ENDING_MARKS = {"failed": "✗", "stopped": "■", "waiting": "?"}   # every other outcome: ✓
+                "failed": "Couldn't finish", "stopped": "Stopped", "waiting": "Waiting for your answer",
+                "your_turn": "Your turn"}
+ENDING_MARKS = {"failed": "✗", "stopped": "■", "waiting": "?", "your_turn": "?"}   # every other outcome: ✓
 # The engine's end messages start with the outcome's own word ("answered: …", "stopped: you pressed Stop"): said
 # once, by the ending's words, not twice.
 SAID_FIRST = {"done": ("done",), "answered": ("answered",), "already_done": ("already done",),
@@ -241,6 +238,8 @@ class Face:
         self._claim = ""                     # the working model's last check line that said the task is done
         self._folders: dict[int, str] = {}   # run folders announced for a task that has not started yet
         self.budget = None                   # the last events.Budget: spend against the caps (not per task)
+        self.idle_notice = ""                # the engine's last notice with no task on the card (shown instead of
+                                             # the hint until a task starts)
 
     # ------------------------------------------------------------------ input
 
@@ -274,6 +273,7 @@ class Face:
         self.rows, self.summaries, self._open = [], [], {}
         self.point, self.confirm = None, None
         self._result_at, self._result, self._claim = None, "", ""
+        self.idle_notice = ""
         self.dictation.clear()
 
     def _on_target(self, ev, at):
@@ -355,6 +355,16 @@ class Face:
         if self._live(ev):
             self._said(" ".join(ev.text.split()), WAITING if ev.asking else NOTE, at)
 
+    def _on_notice(self, ev, at):
+        text = plain(ev.line, WHOLE)
+        if not text:
+            return
+        text = text[:1].upper() + text[1:]
+        if self._live(ev):
+            self._add(Row("note", text, NOTE, at))
+        else:  # between tasks (Input Monitoring off, an unfinished long task at startup)
+            self.idle_notice = text
+
     def _said(self, text: str, state: str, at: float) -> None:
         """Wingman's words to you. When they are what the model call just before concluded (a read-back), they are
         shown once, as said, and the call's box keeps its role, model and timing."""
@@ -424,7 +434,7 @@ class Face:
     def _ending(self, ev) -> Ending:
         """The ending in plain words: the outcome's words once; an element dump from the result check becomes the
         working model's own claim (or the dump made readable), the dump itself kept to open."""
-        outcome = ev.outcome
+        outcome = shown_outcome(ev.outcome, ev.result)
         result = said_once(outcome, " ".join(str(ev.result or "").split()))
         evidence = ""
         if looks_raw(result):
@@ -457,8 +467,8 @@ class Face:
         card.now = card.next = ""
         self.confirm = None
         self._result_at = at
-        self._result = "done" if ending.ok else {"waiting": "waiting", "stopped": "idle"}.get(ending.outcome,
-                                                                                               "error")
+        self._result = "done" if ending.ok else {"waiting": "waiting", "your_turn": "waiting",
+                                                 "stopped": "idle"}.get(ending.outcome, "error")
 
     # ------------------------------------------------------------------ output
 
@@ -585,12 +595,16 @@ def budget_words(b) -> tuple[str, str] | None:
     return (head, sep + rest) if sep else (line, "")
 
 
-def role_words(role: str) -> str:
-    """A model call's role in the owner's words; an unknown one capitalised, never as an internal name."""
-    if role in ROLE_WORDS:
-        return ROLE_WORDS[role]
-    words = re.sub(r"[_-]+", " ", str(role or "")).strip()
-    return words[:1].upper() + words[1:] if words else "Model call"
+def shown_outcome(outcome: str, result: str) -> str:
+    """The ending to show: "your_turn" for a task that ended at a human-verification check it refused (the runner's
+    HUMAN_CHECK line: a hand-over, not a failure), else the outcome as sent."""
+    from wingman.runner import HUMAN_CHECK
+
+    head, _, tail = HUMAN_CHECK.partition("{what}")
+    text = " ".join(str(result or "").split()).lstrip("🛑 ").strip()
+    if outcome == "failed" and text.startswith(head) and text.endswith(tail.strip()):
+        return "your_turn"
+    return outcome
 
 
 def said_once(outcome: str, result: str) -> str:
