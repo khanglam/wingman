@@ -330,24 +330,44 @@ class PlaceParts:
         if not succeeded(outcome) or not self.task_active:
             return
         pid, deadline = None, self.clock() + LAUNCH_WAIT_S
-        while pid is None and self.clock() < deadline and not self.control.killed.is_set():
+        while pid is None and self.clock() < deadline and not self._input_waiting():
             pid = self._pid_for_app(app)
             if pid is None:
                 self.sleep(0.2)
         if pid is None:
+            if self._input_waiting():
+                self._stopped_waiting(f"for {app} to start")
+                return
             self._ask_for_a_window(f"I opened {app}, but it did not start. Open it and say resume.", "launching")
             return
         self.target_pid = pid
         self._withhold_window(pid)  # nothing of it is read until its own place is made
         numbers = self._windows_appearing(pid, deadline)
+        if self._input_waiting():
+            self._stopped_waiting(f"for {app}'s first window")
+            return
         self.working.start_windows[pid] = numbers  # shown at launch, not after an action of its own: his
         self._own_place_in(pid, launched=True)
+
+    def _input_waiting(self) -> bool:
+        """A wait of its own (a launch, a new window or tab) stops between polls when he stopped the task or wrote or
+        said something meanwhile (the engine's input queue): the engine's thread takes it next (a typed "stop"
+        too)."""
+        return self.control.killed.is_set() or not self.inputs.empty()
+
+    def _stopped_waiting(self, what: str) -> None:
+        """A wait of its own was cut short by his input: said in one line, and the task waits for him (nothing of a
+        window of his is used meanwhile: still withheld)."""
+        if self.control.killed.is_set():
+            return
+        self._ask_for_a_window(f"I stopped waiting {what} to take what you said. Say resume to work in the window in "
+                               "front, or say which window to use.", "waiting for you")
 
     def _windows_appearing(self, pid: int, deadline: float) -> set:
         """The app's window numbers once its first window shows and no more appear for SETTLE_WINDOWS_S (or the
         deadline passes)."""
         seen, quiet_from = set(), None
-        while self.clock() < deadline and not self.control.killed.is_set():
+        while self.clock() < deadline and not self._input_waiting():
             try:
                 now = {w.number for w in self.desktop.windows(pid)}
             except Exception:  # noqa: BLE001
@@ -502,10 +522,13 @@ class PlaceParts:
         if pid is not None and succeeded(outcome):
             deadline = self.clock() + (LAUNCH_WAIT_S if launched else OWN_WAIT_S)
             while (found is None and self.clock() < deadline and self.task_active
-                   and not self.control.killed.is_set()):
+                   and not self._input_waiting()):
                 found = self._new_tab_or_window(pid, before)
                 if found is None:
                     self.sleep(0.1)
+        if found is None and self._input_waiting():
+            self._stopped_waiting("for my new window or tab")
+            return
         if found is None:
             self._ask_for_a_window(f"I asked {app} for a new window or tab of my own and none appeared, so I did not "
                                    "work in yours. Open one and say resume, or say which window to use.",

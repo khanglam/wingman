@@ -1539,3 +1539,48 @@ def test_a_key_with_no_element_goes_only_to_the_working_window_and_none_while_no
     assert "another of your windows has the keyboard" in why and "aim them at an element" in why
     app.focus = None  # which window has the keyboard cannot be told
     assert "cannot tell which" in sess._guard_pages(Action("key", keys="space"), None, obs)
+
+
+def test_a_stop_typed_while_it_waits_for_a_launch_is_taken_between_polls(tmp_path):
+    """A launch waits up to LAUNCH_WAIT_S for the app; a "stop" typed meanwhile ends the wait at the next poll and the
+    task, instead of after the wait."""
+    chrome = _his_chrome()
+    calc = Windows(name="Calculator", pid=11, browser=False, running=False)
+    sess, brain, logs = multi_session(tmp_path, [], chrome, calc)
+    polls = []
+
+    def never_starts(name):
+        polls.append(name)
+        if len(polls) == 2:
+            sess.submit_text("stop")  # he types stop while it waits
+        return None
+
+    sess._pid_for_app = never_starts
+    run(sess, "In Calculator, work out 2 plus 2")
+    assert 2 <= len(polls) <= 3  # not polled for the whole 15 s
+    assert not any("did not start" in line for line in logs)
+    assert not sess.task_active and chrome.reads == []
+
+
+def test_a_message_typed_while_it_waits_for_its_new_tab_is_taken_and_said(tmp_path):
+    from wingman.live import place
+
+    chrome = Windows()
+    chrome.window(1, "Mail", tabs=["Mail"], selected="Mail")
+    sess, brain, logs = session(tmp_path, [], chrome)
+    looks = []
+    real = sess._new_tab_or_window
+
+    def never_appears(pid, before):
+        looks.append(1)
+        if len(looks) == 2:
+            sess.inputs.put(("text", "actually use the window in front"))
+        return None
+
+    sess._new_tab_or_window = never_appears
+    sess.submit_text("open example.com")
+    sess.tick(0)
+    assert 2 <= len(looks) <= 3 and len(looks) * 0.1 < place.OWN_WAIT_S
+    assert any("I stopped waiting for my new window or tab" in line for line in logs)
+    assert not any("none appeared" in line for line in logs)
+    assert real is not None
