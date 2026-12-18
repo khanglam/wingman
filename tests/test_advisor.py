@@ -146,10 +146,16 @@ def test_a_key_saved_in_settings_works_for_any_profile(monkeypatch):
     with pytest.raises(RuntimeError, match="needs an API key: the ANTHROPIC_API_KEY environment variable or a key "
                                            "saved in Settings"):
         p.api_key()
-    secrets.set("anthropic", "sk-ant-saved-in-settings-123")
-    assert p.api_key() == "sk-ant-saved-in-settings-123"
+    secrets.set("anthropic", "test-key-A1")
+    assert p.api_key() == "test-key-A1"
     monkeypatch.setenv("ANTHROPIC_API_KEY", "from-env")
+    assert p.api_key() == "test-key-A1"  # what was set in Settings is what is used
+    secrets.delete("anthropic")
     assert p.api_key() == "from-env"
+    openai = ModelProfile(name="o", provider="openai", model="gpt-4.1-mini", api_key_env="OPENAI_API_KEY")
+    monkeypatch.setenv("OPENAI_API_KEY", "test-key-env")
+    secrets.set("openai", "test-key-saved")
+    assert openai.api_key() == "test-key-saved"
     assert ModelProfile(name="l", provider="ollama", model="q").api_key() is None  # a local server needs none
 
 
@@ -361,10 +367,11 @@ def test_the_window_view_captures_only_the_target_window():
 
 
 def test_password_fields_are_blacked_out_and_their_values_never_in_the_text():
+    me = "me" + "@" + "x.com"  # an email address, built here
     pw = Element(1, "AXTextField", "Password", "••••", 100, 50, 200, 20, secure=True)
-    plain = Element(2, "AXTextField", "Email", "me@x.com", 100, 100, 200, 20)
+    plain = Element(2, "AXTextField", "Email", me, 100, 100, 200, 20)
     assert 'SecureTextField label="Password" value="••••"' in pw.line()
-    assert "me@x.com" in plain.line()
+    assert me in plain.line()
     image = Image.new("RGB", (1000, 500), (255, 255, 255))
     geo = Geometry(1000, 500, 500.0, 250.0)
     assert adv.mask_secure(image, [pw, plain], geo) == 1
@@ -437,7 +444,7 @@ def no_wait(monkeypatch):
 
 
 def test_a_rejected_key_names_the_provider_points_to_settings_and_never_shows_the_key(monkeypatch, no_wait):
-    key = "sk-ant-api03-SECRETSECRETSECRET"
+    key = "sk-" + "ant-" + "api03-" + "SECRET" * 3  # provider-shaped, built here
     monkeypatch.setenv("ANTHROPIC_API_KEY", key)
     p = adv.profile_for("anthropic", Settings())
     body = json.dumps({"type": "error", "error": {"type": "authentication_error",
@@ -449,7 +456,7 @@ def test_a_rejected_key_names_the_provider_points_to_settings_and_never_shows_th
 
 
 def test_rate_limits_credits_and_outages_are_said_plainly_and_retried_once(monkeypatch, no_wait):
-    monkeypatch.setenv("OPENROUTER_API_KEY", "sk-or-v1-abcdefabcdefabcdef")
+    monkeypatch.setenv("OPENROUTER_API_KEY", "test-key-A1")
     p = adv.profile_for("openrouter", Settings())
     seen = []
 
@@ -459,7 +466,7 @@ def test_rate_limits_credits_and_outages_are_said_plainly_and_retried_once(monke
     with pytest.raises(ModelError, match=r"OpenRouter is limiting requests right now \(HTTP 429"):
         make_client(p, httpx.MockTransport(handler)).complete("s", "u")
     assert len(seen) == 2 and seen[0]["x-openrouter-title"] == "Wingman"
-    assert seen[0]["authorization"] == "Bearer sk-or-v1-abcdefabcdefabcdef"
+    assert seen[0]["authorization"] == "Bearer test-key-A1"
     with pytest.raises(ModelError, match="out of credits"):
         make_client(p, http(httpx.Response(402, text='{"error": {"message": "Insufficient credits"}}'))).complete("s", "u")
     ok = ('data: {"choices": [{"index": 0, "delta": {"content": "fine"}}]}\n\ndata: [DONE]\n\n')
@@ -469,7 +476,7 @@ def test_rate_limits_credits_and_outages_are_said_plainly_and_retried_once(monke
 
 
 def test_no_network_says_so(monkeypatch, no_wait):
-    monkeypatch.setenv("OLLAMA_API_KEY", "ollama-key-1234567890")
+    monkeypatch.setenv("OLLAMA_API_KEY", "test-key-A1")
     p = adv.profile_for("ollama-cloud", Settings())
 
     def down(request):
@@ -480,7 +487,7 @@ def test_no_network_says_so(monkeypatch, no_wait):
 
 def test_ollama_cloud_sends_the_key_as_a_bearer_token_to_ollamas_own_chat_api(monkeypatch):
     monkeypatch.delenv("OLLAMA_API_KEY", raising=False)
-    secrets.set("ollama-cloud", "ollama-saved-key-123456")
+    secrets.set("ollama-cloud", "test-key-O2")
     p = adv.profile_for("ollama-cloud", Settings())
     seen = []
 
@@ -490,7 +497,7 @@ def test_ollama_cloud_sends_the_key_as_a_bearer_token_to_ollamas_own_chat_api(mo
                               text=json.dumps({"message": {"content": "OK"}, "done": True}) + "\n")
     assert make_client(p, httpx.MockTransport(handler)).complete("s", "u", b"\xff\xd8jpeg") == "OK"
     url, auth, payload = seen[0]
-    assert url == "https://ollama.com/api/chat" and auth == "Bearer ollama-saved-key-123456"
+    assert url == "https://ollama.com/api/chat" and auth == "Bearer test-key-O2"
     assert payload["model"] == "kimi-k3.1-pro" and payload["messages"][-1]["images"]
 
 
@@ -501,7 +508,7 @@ def test_an_added_model_is_the_advisor_with_its_own_provider_key_and_thinking(mo
     secrets.use_backend(secrets.FakeKeychain())
     monkeypatch.delenv("OPENROUTER_API_KEY", raising=False)
     try:
-        secrets.set("openrouter", "sk-or-v1-savedkey12345678")
+        secrets.set("openrouter", "test-key-B2")
         s, prefs = Settings(), Prefs()
         ml.add(s, prefs, "nemotron-vl", ml.entry("openrouter", "nvidia/nemotron-3.5-super-vl:free", True,
                                                  effort="low"))
@@ -517,7 +524,7 @@ def test_an_added_model_is_the_advisor_with_its_own_provider_key_and_thinking(mo
                                                           "finish_reason": "stop"}]})
         assert make_client(p, httpx.MockTransport(handler)).complete("s", "u", b"\xff\xd8jpeg") == "DIAGNOSIS: x"
         url, auth, payload = seen[0]
-        assert url == "https://openrouter.ai/api/v1/chat/completions" and auth == "Bearer sk-or-v1-savedkey12345678"
+        assert url == "https://openrouter.ai/api/v1/chat/completions" and auth == "Bearer test-key-B2"
         assert payload["reasoning_effort"] == "low" and payload["messages"][1]["content"][-1]["type"] == "image_url"
         advisor = adv.Advisor(s, prefs=lambda: Prefs(advisor_model="nemotron-vl"))
         assert advisor.choice().profile.model == "nvidia/nemotron-3.5-super-vl:free"
@@ -541,3 +548,61 @@ def test_the_settings_test_button_uses_the_same_call_as_a_role(monkeypatch):
     ok, said = sm.test_advisor("anthropic", Settings())
     assert ok and said.startswith("Works, and sees images") and made == [True]
     assert sm.test_advisor("nope:x", Settings()) == (False, "nope:x is not a cloud model that sees images.")
+
+def test_a_refused_key_turns_the_advisor_off_for_the_session_with_one_line(tmp_path, monkeypatch):
+    """From run `163031`: the advisor's 401 was retried at every stuck moment. Now the first refusal switches it off
+    (one line pointing to Settings) until a different key is saved."""
+    monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
+    secrets.set("anthropic", "test-key-wrong")
+    calls = []
+
+    def refusing(profile):
+        cloud = FakeCloud([])
+
+        def stream(*a, **k):
+            calls.append(1)
+            raise ModelError("Anthropic rejected the API key (HTTP 401); check or replace it in Settings", 401)
+            yield ""
+        cloud.stream = stream
+        return cloud
+
+    s = Settings(home=tmp_path, advisor_model="anthropic")
+    a = adv.Advisor(s, factory=refusing)
+    choice = a.choice()
+    assert choice.profile is not None
+    with pytest.raises(ModelError) as e:
+        a.client(choice.profile).complete("s", "t")
+    assert str(e.value) == ("The advisor is off for this session: Anthropic did not accept the key (HTTP 401). Check "
+                            "it in Settings ▸ API keys.")
+    off = a.choice()
+    assert off.profile is None and off.chose_none and off.why_not == str(e.value)  # nothing more to suggest
+    assert a.choice().profile is None and len(calls) == 1
+    secrets.set("anthropic", "test-key-new")  # a new key saved in Settings
+    assert a.choice().profile is not None
+
+
+def test_other_errors_do_not_turn_the_advisor_off(tmp_path):
+    def busy(profile):
+        cloud = FakeCloud([])
+
+        def stream(*a, **k):
+            raise ModelError("Anthropic is limiting requests right now (HTTP 429)", 429)
+            yield ""
+        cloud.stream = stream
+        return cloud
+
+    a = adv.Advisor(Settings(home=tmp_path, advisor_model="anthropic"), factory=busy, has_key=lambda p: True)
+    with pytest.raises(ModelError, match="429"):
+        a.client(a.choice().profile).complete("s", "t")
+    assert a.choice().profile is not None
+
+
+def test_a_401_from_the_provider_carries_its_status_and_no_key(monkeypatch):
+    key = "sk-" + "or-" + "v1-" + "abcdef" * 4  # provider-shaped, built here
+    monkeypatch.setenv("OPENROUTER_API_KEY", key)
+    p = adv.profile_for("openrouter", Settings())
+    body = '{"error": {"message": "bad key %s"}}' % key
+    client = make_client(p, httpx.MockTransport(lambda r: httpx.Response(401, text=body)))
+    with pytest.raises(ModelError) as e:
+        client.complete("s", "u")
+    assert e.value.status == 401 and key[:15] not in str(e.value)

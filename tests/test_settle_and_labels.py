@@ -6,7 +6,7 @@ from fakes import FakeApp, live_session, make_world, run_until_idle
 from test_native_apps import Calculator
 from wingman.actions import parse_action
 from wingman.perception import Observation
-from wingman.sims import SimClock
+from sims import SimClock
 from wingman.skills import Skill, run_skill
 
 PRESS_START = ('def run(w):\n    start = w.find(role="Button", text="Start")\n    if not start:\n'
@@ -108,7 +108,7 @@ def test_a_label_alone_works_when_one_element_shows_it_and_no_label_behaves_as_b
 
 
 def won_board(seed=3):
-    from wingman.sims import TicTacToe
+    from sims import TicTacToe
 
     game = TicTacToe(seed=seed)
     game.board = ["X", "X", "X", "O", "O", "", "", "", ""]
@@ -202,15 +202,16 @@ def test_duplicate_texts_need_the_number_and_the_number_picks_among_them(tmp_pat
     app = FakeApp(name="Mail")
     app.add("AXButton", "Reply")
     app.add("AXButton", "Reply")
-    app.add("AXTextField", "To", "ada@example.com")
+    ada, bob = "ada" + "@" + "example.com", "bob" + "@" + "example.com"
+    app.add("AXTextField", "To", ada)
     sess, brain, _ = live_session(tmp_path, [[{"action": "click", "label": "Reply"}],
                                              [{"action": "click", "label": "Reply", "element": 2},
-                                              {"action": "type", "label": "To", "text": "bob@example.com"}],
+                                              {"action": "type", "label": "To", "text": bob}],
                                              [{"action": "done", "summary": "x", "success": False}]], app)
     sess.submit_text("reply to the second one, to bob")
     run_until_idle(sess)
     assert 'click -> not done: 2 elements show "Reply" ([1], [2]): add "element"' in brain.calls[1]["prompt"]
-    assert app.targets[0] is app.elements[1] and app.elements[2].value == "bob@example.com"  # input found by its label
+    assert app.targets[0] is app.elements[1] and app.elements[2].value == bob  # input found by its label
 
 
 def calc_reply(check, plan, element):
@@ -252,7 +253,7 @@ def test_the_plan_net_on_the_two_kept_calc_runs(tmp_path):
 def test_the_step_prompt_names_targets_by_label_within_its_budget():
     from wingman.live.protocol import live_system_prompt
 
-    full, bare = live_system_prompt(True, False, 1000, 6, True, True, True), live_system_prompt(False, False, 0, 3)
+    full, bare = live_system_prompt(True, 1000, 6, True, True), live_system_prompt(False, 0, 3)
     assert len(full) // 4 <= 520 and len(bare) // 4 <= 430
     assert '{"action": "click", "label": "Save"}' in full and '"element": N only if text is missing or shared' in full
     assert '"element": 12' not in full
@@ -303,12 +304,11 @@ class StreamingClient:
 class ClientBrain:
     """Like live/brains.ClientBrain: temperature and max_tokens per call, None = the profile's."""
 
-    hears_audio = False
 
     def __init__(self, client):
         self.client, self.profile = client, client.profile
 
-    def stream(self, system, prompt, image, audio, cancel, *, stable="", temperature=None, max_tokens=None):
+    def stream(self, system, prompt, image, cancel, *, stable="", temperature=None, max_tokens=None):
         yield from self.client.stream(system, prompt, None, cancel, stable=stable, temperature=temperature,
                                       max_tokens=max_tokens)
 

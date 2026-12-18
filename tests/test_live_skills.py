@@ -245,7 +245,7 @@ def test_a_run_that_worked_is_saved_as_a_macro_and_replayed_next_time(tmp_path):
     assert [s["action"] for s in skill.steps] == [{"kind": "click"}, {"kind": "key", "keys": "left"},
                                                   {"kind": "type", "text": "{title}"}]
     assert skill.steps[2]["target"] == {"role": "AXTextField", "label": "Title", "index": 0}
-    assert [l.prompt_line() for l in Memory(tmp_path).lesson_store.for_prompt("Notes", off_machine=False)] == ["In Notes, “Untitled draft” shows once a note is made"], logs
+    assert [l.prompt_line() for l in Memory(tmp_path).lesson_store.for_prompt("Notes")] == ["In Notes, “Untitled draft” shows once a note is made"], logs
     assert any("saved skill make_note(title)" in l for l in logs) and "📝 learned for Notes:" in logs
     assert "   · In Notes, “Untitled draft” shows once a note is made" in logs
 

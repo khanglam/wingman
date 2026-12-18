@@ -58,6 +58,7 @@ class Control:
         self.talk_key: TalkKey = PRESETS["right_option"]
         self.on_talk_key = lambda down: None  # talk key pressed (True) / released (False)
         self.observe: Callable[[dict], None] | None = None  # set only while you show it how: your input, as dicts
+        self._dragged = False  # the mouse button held down has moved since it went down
         self._talk_key_down = False
         self._capture = None  # set by record_talk_key(): the next key / modifier / extra button becomes the talk key
         self.moves_pause = moves_pause
@@ -212,8 +213,12 @@ class Control:
                     dy = field(event, Quartz.kCGScrollWheelEventDeltaAxis1)
                     self.observed_pointer({"kind": "scroll", "dy": dy}, (loc.x, loc.y), tagged)
                 elif self.observe is not None and (right or etype == Quartz.kCGEventLeftMouseDown):
+                    self._dragged = False
                     clicks = field(event, Quartz.kCGMouseEventClickState)
                     self.observed_pointer({"kind": "click", "right": right, "clicks": clicks}, (loc.x, loc.y), tagged)
+                elif self.observe is not None and etype == Quartz.kCGEventLeftMouseDragged and not self._dragged:
+                    self._dragged = True  # once per drag: something may be dropped into a field
+                    self.observed_pointer({"kind": "drag"}, (loc.x, loc.y), tagged)
         except Exception:  # noqa: BLE001 - never let an exception kill the tap thread
             pass
         return None if swallow else event

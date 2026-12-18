@@ -22,7 +22,7 @@ from pathlib import Path
 
 from wingman.actions import Action
 from wingman.grounding import find_targets
-from wingman.lessons import ADDRESS_LABEL, host_of, site_matches
+from wingman.lessons import ADDRESS_LABEL, back_up_unknown, host_of, site_matches
 from wingman.routines import run_routine
 from wingman.runner import succeeded
 from wingman.world import Halt, Locator, World
@@ -59,9 +59,6 @@ class Skill:
     window: str = ""           # the window title it was learned in
     # Where it was learned: a page's host or "*.ext" (lessons.site_of), "" = anywhere in its app, None = not recorded
     site: str | None = None
-    # Written by a model whose prompt held something kept local (lessons.Lesson.local), or from such a run: its code,
-    # steps, name and description never go to a model off this Mac (files from before: False)
-    local: bool = False
     setup: str = ""            # the goal that got its subject on screen first, when that was needed
     runs: int = 0
     successes: int = 0
@@ -81,17 +78,18 @@ class Skill:
         first = self.steps[0]["action"] if self.kind == "macro" and self.steps else {}
         return first.get("kind") in ("open_app", "open_url")
 
-    def fits(self, app: str, site: str, title: str) -> bool:
-        """May it run in this app, on this site? A skill learned on one site is for that site: on another the page is
-        different even when it does the same job (two sites can share a title, so a title says nothing). A skill from
-        before sites were recorded stays away from pages with a site until its site is known (backfill_sites);
-        elsewhere it keeps to its app, as before."""
+    def fits(self, app: str, site: str, page: bool) -> bool:
+        """May it run in this app, on this site (page: the window shows a browser page)? A skill learned on one site
+        is for that site: on another the page is different even when it does the same job (two sites can share a
+        title, so a title says nothing). A skill from before sites were recorded stays off browser pages until its
+        site is known (backfill_sites), even where the page's address cannot be read; elsewhere it keeps to its app,
+        as before."""
         if self.starts_anywhere:
             return True
         if self.app and app and self.app.lower() != app.lower():
             return False
         if self.site is None:
-            return not site
+            return not page
         return site_matches(self.site, site)
 
     def where(self) -> str:
@@ -305,7 +303,15 @@ class SkillStore:
             return None
 
     def _write(self, skill: Skill) -> None:
+        """Write the skill's file; one with fields this version does not know is copied to skills/.backup-<date>/
+        first (lessons.back_up_unknown)."""
         self.dir.mkdir(parents=True, exist_ok=True)
+        path = self._path(skill.name)
+        try:
+            old = json.loads(path.read_text())
+        except (OSError, ValueError):
+            old = None
+        back_up_unknown(path, [old], {f.name for f in fields(Skill)}, self.dir / f".backup-{time.strftime('%Y%m%d')}")
         data = asdict(skill)
         data["memory"] = json.loads(json.dumps(skill.memory, default=str))  # routines may store anything
         fd, tmp = tempfile.mkstemp(dir=self.dir, prefix=f".{skill.name}.", suffix=".tmp")
@@ -331,7 +337,6 @@ class SkillStore:
                 skill.created = old.created
                 skill.runs, skill.successes, skill.total_seconds = old.runs, old.successes, old.total_seconds
                 skill.memory = skill.memory or old.memory
-                skill.local = skill.local or old.local  # its history keeps the old code
                 skill.history = list(old.history)
                 skill.scores = list(old.scores) + list(skill.scores)
                 if old.kind == "routine" and old.code and old.code != skill.code:
@@ -387,16 +392,13 @@ class SkillStore:
         return skill
 
     @_locked
-    def rewrite(self, name: str, code: str, note: str = "", needs: list | None = None,
-                local: bool = False) -> Skill | None:
+    def rewrite(self, name: str, code: str, note: str = "", needs: list | None = None) -> Skill | None:
         """A repaired routine replaces the skill's code as a new version; the old code goes into its history (the
         last HISTORY_KEEP versions), so `wingman skills rollback NAME` can bring it back. needs: what the new code
-        looks for and was seen on screen (else it is read off the code when it replays). local: written from a
-        prompt with something kept local in it (a local skill stays local: its history keeps the old code)."""
+        looks for and was seen on screen (else it is read off the code when it replays)."""
         skill = self.get(name)
         if skill is None:
             return None
-        skill.local = skill.local or local
         skill.history = (skill.history + [{"version": skill.version, "code": skill.code, "replaced": time.time(),
                                            "why": note}])[-HISTORY_KEEP:]
         skill.code = code
@@ -530,16 +532,14 @@ class SkillStore:
         return None
 
     def candidates(self, request: str, app: str = "", limit: int = 6,
-                   here: tuple[str, str] | None = None, *, off_machine: bool = False) -> list[Skill]:
+                   here: tuple[str, bool] | None = None) -> list[Skill]:
         """Enabled skills that look relevant to the request: words shared with the skill's request,
-        description and name, with a bonus for the same app. here: (site, window title) to offer only the skills
-        that fit this app, site and window (Skill.fits). off_machine: for a model off this Mac, so none kept local."""
+        description and name, with a bonus for the same app. here: (site, a browser page or not) to offer only the
+        skills that fit this app and site (Skill.fits)."""
         words = _tokens(request)
         scored = []
         for skill in self.all():
             if not skill.enabled or skill.exact_only:  # it would repeat its own values for another request
-                continue
-            if off_machine and skill.local:
                 continue
             if here is not None and not skill.fits(app, *here):
                 continue
@@ -552,10 +552,9 @@ class SkillStore:
         scored.sort(key=lambda t: (-t[0], -t[1], t[2]))
         return [t[3] for t in scored[:limit]]
 
-    def for_prompt(self, request: str, app: str = "", limit: int = 6, here: tuple[str, str] | None = None, *,
-                   off_machine: bool) -> list[str]:
+    def for_prompt(self, request: str, app: str = "", limit: int = 6, here: tuple[str, bool] | None = None) -> list[str]:
         return [f"{s.signature()}: {s.description or s.request} [{s.kind}, {s.record()}]"
-                for s in self.candidates(request, app, limit, here, off_machine=off_machine)]
+                for s in self.candidates(request, app, limit, here)]
 
 
 def version_history(skill: Skill) -> list[str]:

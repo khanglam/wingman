@@ -31,14 +31,15 @@ ROLE_SETTING = {"reactive": "live_model", "deliberate": "deliberate_model", "cod
                 "triage": "triage_model", "verify": "verify_model"}
 NOT_LISTED = "not in the list"
 SAME_AS = {"triage": "Same as the Everyday brain", "verify": "Same as the Careful brain"}  # the empty choice
-# What a role sends to the model at each call, for the line under a cloud choice.
-LESSONS_CLOUD = "Lessons reach it only in their cloud form, never one kept local"
-SENDS = {"reactive": "a screenshot and the screen's text at every step: whatever is on screen, in any app it works in "
-                     f"(password fields blacked out). {LESSONS_CLOUD}",
+# What a role sends to the model at each call, for the line under a cloud choice. A cloud model gets exactly what a
+# local model in the same role would: nothing is held back from it.
+SAME = "the same lessons, step history and check lines a model on this Mac would get"
+SENDS = {"reactive": "your request, a screenshot and the text of the screen it works on at every step (password "
+                     f"fields blacked out), and {SAME}",
          "advisor": "screenshots and the screen's text when it is asked",
-         "deliberate": "your request and the screen's text whenever it is used (in a long task also one screenshot, "
-                       f"if it sees images, to find the numbers to track). {LESSONS_CLOUD}"}
-SENDS_OTHER = f"your request and the screen's text, no screenshots, whenever it is used. {LESSONS_CLOUD}"
+         "deliberate": f"your request, the screen's text and {SAME} whenever it is used (in a long task also one "
+                       "screenshot, if it sees images, to find the numbers to track)"}
+SENDS_OTHER = f"your request, the screen's text and {SAME}, no screenshots, whenever it is used"
 CURSOR_LABELS = [("fallback", "When nothing else works"), ("never", "Never")]
 ADVISOR_WHEN_LABELS = [("auto", "Automatically when stuck"), ("ask", "Ask me first"), ("never", "Never")]
 ADVISOR_VIEW_LABELS = [("screen", "Whole screen"), ("window", "Only the window being worked in")]
@@ -97,13 +98,23 @@ def provider_name(profile: ModelProfile) -> str:
     return urlsplit(profile.base_url).hostname or profile.name
 
 
+def leaves_mac(profile: ModelProfile, local: list[Available] = ()) -> bool:
+    """Whether what this model is sent leaves the Mac, for the labels and notes: it is not ModelProfile.local, or the
+    local Ollama's /api/tags (`local`) gives its tag a remote_host, as for a cloud model renamed with `ollama cp
+    glm-4.6:cloud myglm`. A server on localhost is taken as local, so a localhost proxy to a cloud API reads as local."""
+    if not profile.local:
+        return True
+    tag = disk_tag(profile, local)
+    return tag is not None and tag.cloud
+
+
 def where(profile: ModelProfile, local: list[Available]) -> str:
     """Where a model runs, for its label: "local, 19.6 GB", "cloud · Ollama", "local server"."""
     if profile.provider == "mlx-omni":
         return "local, hears audio"
     if retired(profile, local):
         return "retired by Ollama"
-    if not profile.local:
+    if leaves_mac(profile, local):
         return f"cloud · {provider_name(profile)}"
     if profile.provider != "ollama":
         return "local server"
@@ -319,13 +330,14 @@ def key_status(provider: str, source: Callable[[str], str | None] = secrets.sour
     return "Not set"
 
 
-def role_note(role: str, option: ModelOption | None, source: Callable[[str], str | None] = secrets.source) -> str:
+def role_note(role: str, option: ModelOption | None, source: Callable[[str], str | None] = secrets.source,
+              local: list[Available] = ()) -> str:
     """The line under a role's menu: where its model runs, what is sent there if that is not this Mac, and whether
-    its key is saved."""
+    its key is saved. local: the local Ollama's models (leaves_mac)."""
     if option is None or not (option.value or option.profile):
         return ""
     p = option.profile
-    if p is not None and p.local:
+    if p is not None and not leaves_mac(p, local):
         return "Runs on this Mac. Nothing leaves it."
     who = provider_name(p) if p is not None else secrets.PROVIDERS[option.key_provider].label
     said = f"Runs at {who}, which gets {SENDS.get(role, SENDS_OTHER)}."
@@ -339,13 +351,13 @@ def role_note(role: str, option: ModelOption | None, source: Callable[[str], str
     return f"{said} Needs an API key from {label}: add it in the API keys tab."
 
 
-def cloud_roles(s: Settings) -> str:
+def cloud_roles(s: Settings, local: list[Available] = ()) -> str:
     """The roles whose model runs in the cloud, in words ("the Everyday brain (Ollama)"), or ""."""
     titles = {r: t for r, t, _ in ROLES}
     out = []
     for role in ROLE_SETTING:
         p = s.role_profile(role)
-        if not p.local:
+        if leaves_mac(p, local):
             out.append(f"{'the ' if role in ('reactive', 'deliberate', 'coder') else ''}{titles[role]} "
                        f"({provider_name(p)})")
     return ", ".join(out[:-1]) + " and " + out[-1] if len(out) > 1 else "".join(out)
@@ -363,10 +375,9 @@ def leaves_the_mac(enabled: bool, when: str, view: str, option: ModelOption | No
         "a screenshot of only the window it is working in"
     ask = " It asks you before each time." if when == "ask" else ""
     return (f"When it is used, {seen}, the text of the window it works in, your request, what was tried and the "
-            f"lessons for that page (in their cloud form: never one kept local, addresses cut down) are sent to "
-            f"{who}. It may also drive a few steps itself or write a program, sending the same each time. Password "
-            f"fields are blacked out and Wingman's own windows are never in the picture; keys, audio and your files "
-            f"are never sent. Every call is listed in the task's log.{ask}{roles}")
+            f"lessons for that page are sent to {who}. It may also drive a few steps itself or write a program, "
+            f"sending the same each time. Password fields are blacked out and Wingman's own windows are never in the "
+            f"picture; keys, audio and your files are never sent. Every call is listed in the task's log.{ask}{roles}")
 
 
 def test_picture() -> bytes:

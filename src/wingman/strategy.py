@@ -7,9 +7,6 @@ numbers and the notes. Every version is kept with the rate the tracked number gr
 (per minute of work, summed over every session that used it), so a version that does worse than an earlier one is
 rolled back to that one automatically.
 
-A version written by a model that read something kept local (lessons.Lesson.local) is itself local: it is never shown
-to a model off this Mac (live/ongoing.Ongoing.strategy_block).
-
 Stored in <home>/strategies.json: {"version": 1, "pages": {key: {...}}}, key = "<app> · <site> · <goal kind>".
 """
 
@@ -41,7 +38,6 @@ class Version:
     why: str = ""
     gain: float = 0.0     # what the tracked number grew by while this version was current
     seconds: float = 0.0  # ... over this much active time
-    local: bool = False   # written from a prompt with something kept local in it: never sent off this Mac
 
     @property
     def rate(self) -> float:
@@ -117,20 +113,19 @@ class StrategyBook:
     def get(self, key: str) -> Page | None:
         return self._load().get(key)
 
-    def current(self, key: str) -> Version | None:
+    def current_text(self, key: str) -> tuple[str, int]:
         page = self.get(key)
-        return page.current() if page is not None else None
+        cur = page.current() if page is not None else None
+        return (cur.text, cur.v) if cur is not None else ("", 0)
 
-    def write(self, key: str, scope: str, kind: str, text: str, by: str, why: str = "", unit: str = "",
-              local: bool = False) -> Version:
-        """A new version, made current (local: written from a prompt with something kept local in it)."""
+    def write(self, key: str, scope: str, kind: str, text: str, by: str, why: str = "", unit: str = "") -> Version:
+        """A new version, made current."""
         text = " ".join(text.split())[:MAX_CHARS]
         with _LOCK:
             pages = self._load()
             page = pages.setdefault(key, Page(scope, kind, unit))
             page.unit = unit or page.unit
-            v = Version(max((x.v for x in page.versions), default=0) + 1, text, self.clock(), by, why[:200],
-                        local=local)
+            v = Version(max((x.v for x in page.versions), default=0) + 1, text, self.clock(), by, why[:200])
             page.versions.append(v)
             page.current_v = v.v
             page.versions = _keep(page.versions, page.current_v)

@@ -2006,6 +2006,14 @@ also have to press Enter at the end" and "not that one, the second Next button" 
 "Actually, open my calendar", "no, now check my email" and "actually what time is it" as new requests. In the session
 "you also have to press Enter" never reaches the judge: it does not start like a correction.
 
+**Run 3, the two-state wording, four demonstrations, `qwen4-think`.** After the first entry an element is named only
+when it is a control whose label was seen before, else by role and place ("the fourth Button from the top"), and
+what changed is a kind only ("a new page opened", "the list grew"). 2.0-4.1 s a call; no rejected wording. It kept to
+the record: "You clicked 'Use email instead', typed an email address into 'Email', pressed 'Tab', typed into a
+password field and pressed 'Return', which opened a new page; then you clicked the first Link from the top." It never
+guessed a name for an element given by its place (the "Billing" link clicked after entry stayed "the first Link").
+One lesson added a reading of its own ("…opens a new page, which is the signed-in state").
+
 **Not measured:** recording on the real desktop (the input watcher, secure input, the light Accessibility reads, the
 page address read in Chrome, Safari, Firefox and Arc). One read-only timing: a light focus read of Chrome in front took
 0.18 ms median, 0.88 ms p99 and 22 ms at worst in 200, which is what `LAG_S` (100 ms) is set from.
@@ -2035,3 +2043,26 @@ no cloud form, its strategy version as local (`strategy.Version.local`, left out
 its own summary out of the step history and the task's ending. **Not covered:** a program a local coder writes after
 reading a local lesson (saved as a skill), and the local step brain's own check lines and plan, which the advisor
 reads as "what it tried". Fakes only (`tests/test_cloud_safety.py`).
+
+**Correction: the real skill file was changed with no backup.** The first version of the site backfill (before it
+made a backup) ran when `wingman live` started at 15:46 and rewrote `~/.wingman/skills/play_tictactoe_until_win.json`,
+adding `"site": "data.bangtech.com"`. No copy of the file as it was exists (there is no `skills/.backup-*` folder; the
+backup was added afterwards). Nothing else in the file was changed by the backfill. It can be undone by hand: delete
+the `"site"` line (the skill then reads as one from before sites were recorded, and stays off browser pages until its
+site is known again). Later runs have rewritten the file for their own records (16:29). The backfill now copies every
+file it will change to `skills/.backup-<date>/` first, tested through the session start-up path.
+
+## 2026-12-17 (night, later): one form of data
+
+The local/cloud layer above is gone. Demonstrations now record nothing derived from what you typed, so there is one
+form of every lesson, note, strategy page and skill, and a cloud model in any role gets what a local model in that
+role gets: the request, the screen it works on, and the same lessons, notes, history and check lines. Removed:
+`Lesson.local` and `Lesson.cloud`, `Lesson.seen_by`, `lessons.Judge`, the `off_machine` arguments of
+`LessonStore.for_prompt`, `Notebook.retrieve` and `SkillStore.for_prompt`, `Task.shown_cloud` and `shown_for`,
+`Retrieved.local`, `strategy.Version.local`, the checkpoint taint, `Task.local`, `Skill.local` and its gates,
+`said_by`, `author.local_only` and `models.leaves_mac`. `settings_model.leaves_mac(profile, local)` is now only for the
+labels and the "what leaves this Mac" notes, and it also reads Ollama's `remote_host` from `/api/tags`, so a cloud
+model copied under another name (`ollama cp glm-4.6:cloud myglm`) is labelled cloud. A localhost proxy is labelled
+local. Files that still have the old fields load (the fields are ignored), and each is copied to `.backup-<date>/`
+(`~/.wingman/.backup-<date>/lessons.json`, `skills/.backup-<date>/`) before the first rewrite drops them
+(`tests/test_old_data.py`).

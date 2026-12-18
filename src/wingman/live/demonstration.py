@@ -1,27 +1,26 @@
 """Watch how I do it: you show Wingman how to do something, and it learns from what it saw.
 
     "watch me", "let me show you"   ──► it stops acting. Each click, key and scroll of yours is recorded with the
-                                       element under it (role and label), the app, window and page, and what changed
+                                       element under it, the app and the page, and what kind of change followed
     "done", "your turn", Resume     ──► it says what it understood, keeps lessons for that app and site (source
                                        "shown", ranked with what you told it), a macro when the steps replay cleanly,
                                        and carries on with the task it was doing, with your steps in its prompt
 
 The phrases are matched on the whole utterance (no model call; a request that only mentions watching is a request).
-Each event is read as it arrives, on a thread of its own, in light Accessibility reads bounded in time (never a field's
-value): the element under a click, the focused field and whether it is a password field for a key, the app, window
-and page address. One read of the window once you pause says what your steps changed. No screenshots.
 
-Default deny for what you type. What you type is never kept as you typed it: a typing step says what kind of thing
-went where ("typed an email address into 'Email'"). Only an address typed into the field known to be a browser's
-address bar is kept, reduced to host and the plain words of its path. Nothing typed into a password field reaches the
-recorder at all while macOS's secure input is on; a field that is a password field, or that could not be told apart
-in time, keeps nothing. The characters live only in memory, to recognise what you typed when it shows up again: any
-new text on screen or window title that overlaps it, appears near the field, or follows typing that could not be read
-is told only as "the page showed what was typed" / "the window title changed". Window titles are kept only as they
-were before you typed. Everything from a demonstration is local: what a cloud model may be told of it is built from a
-whitelist (the kind of each step, labels that were on screen before any typing, the host), not by redacting the rest.
+Safe by construction: it records what you did, never what the screen said once you began entering text. A
+demonstration has two states. CLEAN runs from the start until your own first entry: a click or Tab into a text field,
+a printable key, macOS's secure input coming on, a paste, drag or fill, or a read that failed or came too late. While
+it is clean, elements are named by their labels, what changed may name new labels, and every label seen joins the
+clean set. From the first entry on (AFTER-ENTRY, to the end) an element is named only when its exact label is in the
+clean set and it is a control; anything else is described by role and position, and what changed is a kind only ("a
+new page opened", "the list grew"). No text and no window title read after entry is stored. Typing is a kind of
+thing ("an email address") and the field; the one text kept is an address typed into the browser's own address bar,
+reduced to its host and a few plain path words (reduce_url). Typed characters are held only while one field is being
+typed in, to classify them, and are dropped when it closes; nothing compares them with the screen.
 
-Nothing is recorded at any other time, nor what you do in Wingman's own panel.
+Each event is read as it arrives, on a thread of its own, in light Accessibility reads bounded in time. Nothing is
+recorded at any other time, nor what you do in Wingman's own panel.
 """
 
 from __future__ import annotations
@@ -37,31 +36,28 @@ from urllib.parse import urlsplit
 
 from wingman import author
 from wingman.executor import KEYCODES, MODIFIER_FLAGS
-from wingman.lessons import MAX_CHARS, SHOWN, SUPERSEDE_SIMILARITY, host_of, plain_words, rejection, similarity
+from wingman.lessons import MAX_CHARS, SHOWN, SUPERSEDE_SIMILARITY, host_of, plain_words, rejection, similarity, site_of
 from wingman.live.instant import control_intent, normalize
 from wingman.live.skill_driver import MACRO_MAX_STEPS, MACRO_MIN_STEPS
-from wingman.models import leaves_mac
 from wingman.perception import TEXT_INPUT_ROLES, Element, Observation
 from wingman.skills import page_title, slugify
 from wingman.world import Halt
 
 MAX_STEPS = 200         # steps kept per demonstration; past it the rest is not kept, and the end says so
 RAW_CAP = 5000          # input events waiting to be read; past it they are counted, not kept
-TYPED_CAP = 200         # characters held per field while it is typed in
-VIEW_TEXTS = 300        # texts kept from one read of the window, to tell what a step changed
+VIEW_TEXTS = 300        # labels kept from one clean read of the window, to tell what a step changed
 SETTLE_S = 0.8          # you paused this long: the window is read to see what your steps changed
 SCROLL_GAP_S = 1.5      # scrolls closer together than this are one step
 DOUBLE_CLICK_PT = 6     # a second click this close to the first, counted by macOS as a double click
 IDLE_END_S = 300.0      # nothing from you for this long ends the demonstration (what was shown is kept)
 CORRECT_S = 120.0       # after one with no task running, a reply may correct what it understood this long
 LINES_SHOWN = 12        # steps the step brain is shown when the task carries on
-# A key or click read more than this after it happened may see what came after it (the focus moved on): typing read
-# that late keeps nothing. Measured on an M3 Max (2026-12-17, Chrome in front): a light focus read takes 0.18 ms
-# median, 0.88 ms p99, 22 ms at worst in 200; a fast typist's keys come 50-120 ms apart. A reader 100 ms behind is far
-# past any normal read, and a next key (Tab, Return) may already have moved the focus.
+# A key or click read more than this after it happened may see what came after it (the focus moved on): it counts as
+# unreadable. Measured on an M3 Max (2026-12-17, Chrome in front): a light focus read takes 0.18 ms median, 0.88 ms
+# p99, 22 ms at worst in 200; a fast typist's keys come 50-120 ms apart.
 LAG_S = 0.1
+WHERE_BUDGET_S = 0.3    # all the reads for one event's app, window and address: past it the event is unreadable
 ESC_HOLD_S = 1.2        # Esc keys at the end are held back this long: Esc Esc ends watching and is not a step
-NEAR_FIELD_PT = 40      # new text this close to a field you typed into is taken for what you typed
 
 START = re.compile(r"(?:(?:no|wait|hold on|here|look|just|stop|actually)[,\s]+)*"
                    r"(?:let me show you|i'?ll show you|i will show you|watch me(?: do it)?"
@@ -85,18 +81,28 @@ TLDS = {"com", "org", "net", "edu", "gov", "mil", "int", "io", "dev", "app", "ai
         "live", "media", "social", "tools", "studio", "network", "systems", "software", "email", "photos", "video"}
 FILE_LIKE = {"py", "md", "js", "ts", "rs", "sh", "pl", "rb", "cs", "cc", "hs", "ml", "mm", "kt", "db", "gz", "so",
              "ps", "ai", "tf", "in", "am", "pm", "rc", "sql", "csv", "txt", "doc", "pdf", "log", "json", "yaml", "toml"}
-SEGMENT = re.compile(r"[a-z]+(?:-[a-z]+)*")  # a path segment kept as it is: lowercase words and hyphens
-WORD_LABEL = re.compile(r"[a-z]+(?:-[a-z]+)*")  # a host label kept as it is
-# Each browser's address bar, as Accessibility names it (role, label): only text typed there may be kept, as an address
+PLAIN = re.compile(r"[a-z]+(?:-[a-z]+)*")  # a host label or path segment kept as it is: lowercase words and hyphens
+PATH_SEGMENTS = 3       # path words kept at most
+# A path word after which comes who or what a link is for: it and the rest are never kept
+DENY_SEGMENTS = {"reset", "join", "invite", "share", "token", "auth", "verify", "confirm", "login", "signin", "u",
+                 "user", "users", "in", "to", "pay", "transfer", "s", "d"}
+# Each browser's address bar, as Accessibility names it (role, label): only text typed there may be kept, as an
+# address, and only when the field is in the window's toolbar, not inside the page
 ADDRESS_BARS = {
-    "Google Chrome": ({"AXTextField"}, re.compile(r"address and search bar", re.IGNORECASE)),
-    "Microsoft Edge": ({"AXTextField"}, re.compile(r"address and search bar", re.IGNORECASE)),
-    "Brave Browser": ({"AXTextField"}, re.compile(r"address and search bar", re.IGNORECASE)),
-    "Safari": ({"AXTextField"}, re.compile(r"smart search field|address and search", re.IGNORECASE)),
-    "Firefox": ({"AXTextField", "AXComboBox"}, re.compile(r"search with .+ or enter address|enter address",
-                                                          re.IGNORECASE)),
-    "Arc": ({"AXTextField"}, re.compile(r"search or enter url|command bar|address bar", re.IGNORECASE)),
+    "Google Chrome": ({"AXTextField"}, re.compile(r"^address and search bar$", re.IGNORECASE)),
+    "Microsoft Edge": ({"AXTextField"}, re.compile(r"^address and search bar$", re.IGNORECASE)),
+    "Brave Browser": ({"AXTextField"}, re.compile(r"^address and search bar$", re.IGNORECASE)),
+    "Safari": ({"AXTextField"}, re.compile(r"^smart search field$", re.IGNORECASE)),
+    "Firefox": ({"AXTextField", "AXComboBox"}, re.compile(r"^search with .+ or enter address$", re.IGNORECASE)),
+    "Arc": ({"AXTextField"}, re.compile(r"^search or enter url$", re.IGNORECASE)),
 }
+EDITABLE = TEXT_INPUT_ROLES | {"AXSearchField"}
+# Roles named by their label after entry, when that label was seen before it
+CONTROLS = {"AXButton", "AXLink", "AXTab", "AXTabButton", "AXMenuItem", "AXCheckBox", "AXRadioButton",
+            "AXPopUpButton", "AXMenuButton"}
+POPUP_ITEMS = {"AXMenuItem", "AXRow", "AXCell", "AXStaticText"}  # what an autofill or autocomplete list is made of
+LISTS = {"AXRow", "AXCell"}
+FILL_SHORTCUTS = {"\\"}  # cmd+\: a password manager filling the form
 
 MODS = (("cmd", MODIFIER_FLAGS["Command"]), ("ctrl", MODIFIER_FLAGS["Control"]), ("alt", MODIFIER_FLAGS["Alternate"]),
         ("shift", MODIFIER_FLAGS["Shift"]))
@@ -109,8 +115,7 @@ MOVES_FOCUS = {"return", "tab", "escape"}  # keys after which the focused field 
 EDIT_SHORTCUTS = {"l", "a", "c", "x", "v", "z"}  # cmd+these stay on the page (cmd+l only moves to the address bar)
 POINTER = {"click", "double_click", "right_click"}
 PAST = {"click": "clicked", "double_click": "double-clicked", "right_click": "right-clicked"}
-TYPED_SHOWN = "the page showed what was typed"
-TITLE_CHANGED = "the window title changed"
+ORDINALS = ("first", "second", "third", "fourth", "fifth", "sixth", "seventh", "eighth", "ninth", "tenth")
 
 
 def _said(text: str) -> str:
@@ -155,59 +160,41 @@ def key_variants(keys: str) -> list[str]:
 # ---------------------------------------------------------------------------------------------- addresses
 
 
-def address_bar(app: str, role: str, label: str) -> bool:
-    """The field is the browser's own address bar (ADDRESS_BARS): the only place typed text may be kept, as an address.
-    An app or field not known there is not one."""
+def address_bar(app: str, role: str, label: str, in_page: bool) -> bool:
+    """The field is the browser's own address bar (ADDRESS_BARS, and not inside the page): the only place typed text
+    may be kept, as an address. An app or field not known there is not one."""
     known = ADDRESS_BARS.get(app)
-    return known is not None and role in known[0] and bool(known[1].search(label or ""))
+    return not in_page and known is not None and role in known[0] and bool(known[1].search(label or ""))
 
 
 def reduce_url(text: str) -> str:
     """An address as it may be kept, or "" when `text` is not taken for one. Kept: the host without labels that look
-    like ids (and without "www."), then the path's segments while they are lowercase words and hyphens of at most 15
-    characters; at the first other one (a capital, a digit, longer) the rest becomes "…". No scheme, query string or
-    fragment. Taken for an address: no spaces, and a scheme, or a host of plain lowercase labels ending in a known
-    top-level domain (a two-letter one only if it is not also a file extension, unless a path follows)."""
-    value = (text or "").strip()
-    m = URLISH.fullmatch(value)
+    like ids (and without "www."), then at most PATH_SEGMENTS path words while each is lowercase letters and hyphens
+    of at most 15 characters and not in DENY_SEGMENTS; at the first other one the rest becomes "…". No scheme, query
+    string or fragment. Taken for an address: no spaces, and a scheme, or a host of plain lowercase labels ending in a
+    known top-level domain (a two-letter one only if it is not also a file extension, unless a path follows)."""
+    m = URLISH.fullmatch((text or "").strip())
     if m is None:
         return ""
     labels = m.group("host").split(".")
     scheme, rest, tld = m.group("scheme"), m.group("rest") or "", m.group("tld")
     if not scheme:
-        plain = all(WORD_LABEL.fullmatch(label) for label in labels)
+        plain = all(PLAIN.fullmatch(label) for label in labels)
         known = tld in TLDS or (len(tld) == 2 and (rest or tld not in FILE_LIKE))
         if not plain or not known or (not rest and tld in FILE_LIKE):
             return ""
-    labels = [label.lower() for label in labels if WORD_LABEL.fullmatch(label.lower()) and len(label) < 16]
+    labels = [label.lower() for label in labels if PLAIN.fullmatch(label.lower()) and len(label) < 16]
     if labels and labels[0] == "www":
         labels = labels[1:]
     if len(labels) < 2:
         return ""
     kept = []
     for segment in (s for s in urlsplit("//x" + rest).path.split("/") if s):
-        if len(segment) > 15 or not SEGMENT.fullmatch(segment):
+        if len(kept) == PATH_SEGMENTS or len(segment) > 15 or not PLAIN.fullmatch(segment) or segment in DENY_SEGMENTS:
             kept.append("…")
             break
         kept.append(segment)
     return "/".join([".".join(labels), *kept])
-
-
-def _norm(text: str) -> str:
-    return re.sub(r"[^a-z0-9]", "", (text or "").lower())
-
-
-def typed_derived(text: str, typed: list[str]) -> bool:
-    """`text` may carry something you typed: once normalised (letters and digits only), one holds the other, or the
-    digits in it hold, or are held in, the digits of something typed ("(555) 123-4567" for "5551234567")."""
-    flat, digits = _norm(text), re.sub(r"\D", "", text or "")
-    for literal in typed:
-        lit, lit_digits = _norm(literal), re.sub(r"\D", "", literal)
-        if len(flat) >= 3 and len(lit) >= 3 and (flat in lit or lit in flat):
-            return True
-        if len(digits) >= 3 and len(lit_digits) >= 3 and (digits in lit_digits or lit_digits in digits):
-            return True
-    return False
 
 
 def _luhn(digits: str) -> bool:
@@ -237,7 +224,7 @@ def typed_kind(text: str) -> str:
 
 def changes_page(step: Shown) -> bool:
     """After this step the page (and what is where on it) may be another: a click, Return or Escape, a shortcut."""
-    if step.kind in POINTER or step.kind == "paste":
+    if step.kind in POINTER or step.kind in ("paste", "drag"):
         return True
     if step.kind != "key":
         return False
@@ -250,38 +237,41 @@ def changes_page(step: Shown) -> bool:
 
 @dataclass
 class Shown:
-    """One step of a demonstration. Nothing in it is what you typed, except an address typed into the address bar,
-    reduced (reduce_url)."""
+    """One step of a demonstration: what you did, never what the screen said after you began entering text."""
 
-    kind: str                   # click | double_click | right_click | type | paste | key | scroll | said
+    kind: str                   # click | double_click | right_click | type | paste | drag | key | scroll | said
     at: float = 0.0             # seconds since it began watching
     app: str = ""
     pid: int | None = None
-    window: str = ""            # the window's title as the page names itself (skills.page_title), if seen before typing
-    site: str = ""              # the page's host in a browser, "*.ext" for a document window, else ""
-    url: str = ""               # the address the browser showed at the step (reduce_url)
+    window: str = ""            # the window's title as the page names itself (skills.page_title), while clean only
+    site: str = ""              # the page's host as the browser shows it, "*.ext" for a document window (clean only)
     role: str = ""              # the element acted on
-    label: str = ""
-    known: bool = False         # its label was on screen before anything was typed: it may be told to a cloud model
+    label: str = ""             # its label: one seen while clean, and after entry only for a control
+    place: str = ""             # where it is, when it has no label to name it by ("the second AXRow from the top")
+    clean: bool = False         # `label` was seen before your first entry: a macro may look for it
     text: str = ""              # an address typed into the address bar (reduced), the keys ("cmd+l"), what you said
     typed: str = ""             # what kind of thing was typed ("an email address"); the text itself is not kept
     secure: bool = False        # a password field (role or subrole AXSecureTextField, or secure input was on)
-    withheld: bool = False      # nothing typed here is kept: a password field, or the field could not be told in time
+    withheld: bool = False      # the field could not be told for sure: a password field, or a read too late
     from_request: str = ""      # what was typed, where the request itself names it (a macro fills it from there)
     dy: int = 0                 # scroll: lines, positive up
     point: tuple | None = None
     target: dict | None = None  # world.Locator of the element, to find it again when a macro replays
     unsettled: bool = False     # no read of this same page backs its target: a macro would not find it again
-    changed: str = ""           # what changed, read when you paused
+    changed: str = ""           # what changed, read when you paused (a kind only after entry)
     together: int = 0           # ... after this many steps before it as well (no pause between them)
-    reached: str = ""           # the address the browser showed after it, when that changed
+    reached: str = ""           # the host a new page opened on, when it came from an address typed (reduce_url)
 
     def _what(self) -> str:
         role = self.role.removeprefix("AX")
-        return f"{role} '{self.label}'" if self.label else f"an unnamed {role}" if role else "a point in the window"
+        if self.label:
+            return f"{role} '{self.label}'"
+        if self.place:
+            return f"the {self.place}"
+        return f"an unnamed {role}" if role else "a point in the window"
 
     def phrase(self) -> str:
-        """The step in a few words, every name exactly as it was on screen."""
+        """The step in a few words."""
         into = f" into {self._what()}" if self.label or self.role else ""
         if self.kind in POINTER:
             return f"{PAST[self.kind]} the password field" if self.secure else f"{PAST[self.kind]} {self._what()}"
@@ -293,6 +283,8 @@ class Shown:
             return f"typed '{self.text}'{into}" if self.text else f"typed {self.typed}{into}"
         if self.kind == "paste":
             return f"pasted{into}"
+        if self.kind == "drag":
+            return "dragged something in"
         if self.kind == "key":
             return f"pressed '{keys_shown(self.text)}'"
         if self.kind == "scroll":
@@ -314,18 +306,16 @@ class Shown:
             return f"{PAST[self.kind]} '{self.label}'"
         return self.phrase()
 
-    def imperative(self, cloud: bool = False) -> str:
-        """The step as an instruction for next time. cloud: only what a cloud model may be told (the kind of step,
-        a label that was on screen before any typing, the keys)."""
-        label = self.label if (self.known or not cloud) else ""
-        into = f" into '{label}'" if label else ""
+    def imperative(self) -> str:
+        """The step as an instruction for next time."""
+        into = f" into '{self.label}'" if self.label else ""
         if self.kind in POINTER:
             verb = {"click": "click", "double_click": "double-click", "right_click": "right-click"}[self.kind]
-            return f"{verb} '{label}'" if label else f"{verb} on the page"
+            return f"{verb} '{self.label}'" if self.label else f"{verb} {self._what()}"
         if self.kind == "type":
             if self.secure:
                 return "type into the password field"
-            if self.withheld or cloud:
+            if self.withheld:
                 return f"type{into}"
             return f"type '{self.text}'{into}" if self.text else f"type {self.typed}{into}"
         if self.kind == "paste":
@@ -340,58 +330,48 @@ class Shown:
 
 @dataclass
 class View:
-    """One read of an app's window: what steps changed is told by comparing two."""
+    """One read of an app's window, in memory only: what steps changed is told by comparing two. Its labels are used
+    only while clean; after entry only its address, title and element roles are compared, and nothing of it is kept."""
 
     app: str
     title: str
-    url: str
-    items: list[tuple[str, Element]]  # each text on screen (a field's own text left out) and the element showing it
+    url: str                    # the address as read, unreduced: only compared
     obs: Observation
 
     @property
-    def texts(self) -> set[str]:
-        return {t for t, _ in self.items}
+    def labels(self) -> list[str]:
+        seen: list[str] = []
+        for e in self.obs.elements:
+            label = " ".join((e.label or "").split())
+            if label and label not in seen:
+                seen.append(label)
+        return seen[:VIEW_TEXTS]
 
 
-def view_of(obs: Observation, title: str, url: str) -> View:
-    items: list[tuple[str, Element]] = []
-    seen: set[str] = set()
-    for e in obs.elements:
-        for t in (e.label, "" if e.role in TEXT_INPUT_ROLES else e.value):  # a field's text is yours, not the app's
-            t = " ".join((t or "").split())
-            if t and t not in seen:
-                seen.add(t)
-                items.append((t, e))
-    return View(obs.app, title, url, items[:VIEW_TEXTS], obs)
-
-
-def _near(e: Element, areas: list[tuple]) -> bool:
-    return any(e.x + e.w >= x - NEAR_FIELD_PT and e.x <= x + w + NEAR_FIELD_PT and e.y + e.h >= y - NEAR_FIELD_PT
-               and e.y <= y + h + NEAR_FIELD_PT for x, y, w, h in areas)
-
-
-def change(before: View, after: View, typed: list[str] = (), blind: bool = False, areas: list[tuple] = ()) -> str:
-    """What differs between two reads of one window, in a few words: "now at x.com/y; shows 'Start', 'Score'". A new
-    text or title that may carry what you typed (typed_derived, near a field you typed into, or anything new after
-    typing that could not be read: `blind`) is told only as such."""
+def change(before: View, after: View, clean: bool, reached: str = "") -> str:
+    """What differs between two reads of one window, in a few words. While clean: "now at x.com/y; shows 'Start'".
+    After entry a kind only: a new page opened (on `reached`, the host of an address you typed into the address bar),
+    the window title changed, the list grew, the page changed, nothing visible changed."""
+    if not clean:
+        if after.url != before.url:
+            return f"a new page opened on {reached}" if reached else "a new page opened"
+        if after.title != before.title:
+            return "the window title changed"
+        roles_before = Counter(e.role for e in before.obs.elements)
+        roles_after = Counter(e.role for e in after.obs.elements)
+        if sum(roles_after[r] for r in LISTS) > sum(roles_before[r] for r in LISTS):
+            return "the list grew"
+        return "the page changed" if roles_after != roles_before else "nothing visible changed"
     parts = []
-    if after.url and after.url != before.url:
-        parts.append(f"now at {after.url}")
+    host = host_of(after.url)
+    if after.url != before.url and host:
+        parts.append(f"now on {host}")
     elif after.title and after.title != before.title:
-        parts.append(TITLE_CHANGED if blind or typed_derived(after.title, typed) else
-                     f"window now '{page_title(after.title)[:60]}'")
-    old, new, hidden = before.texts, [], False
-    for text, e in after.items:
-        if text in old or not 2 <= len(text) <= 60 or text == after.title:
-            continue
-        if blind or typed_derived(text, typed) or _near(e, areas):
-            hidden = True
-        elif len(new) < 3:
-            new.append(text)
+        parts.append(f"window now '{page_title(after.title)[:60]}'")
+    old = set(before.labels)
+    new = [t for t in after.labels if t not in old and 2 <= len(t) <= 60 and t != after.title][:3]
     if new:
         parts.append("shows " + ", ".join(f"'{t}'" for t in new))
-    if hidden:
-        parts.append(TYPED_SHOWN)
     return "; ".join(parts) or "nothing visible changed"
 
 
@@ -404,6 +384,18 @@ def locator(view: View | None, el: Element | None, point: tuple | None) -> dict 
     index = min(range(len(twins)), key=lambda i: (twins[i].center[0] - x) ** 2 + (twins[i].center[1] - y) ** 2,
                 default=0)
     return {"role": el.role, "label": el.label, "index": index}
+
+
+def position(view: View | None, el: Element) -> str:
+    """Where an element is among the others of its role, by role and place only: "second AXRow from the top"."""
+    twins = sorted((e for e in view.obs.elements if e.role == el.role), key=lambda e: (round(e.y), e.x)) \
+        if view is not None else []
+    if not twins:
+        return ""
+    i = min(range(len(twins)), key=lambda n: abs(twins[n].center[0] - el.center[0]) + abs(twins[n].center[1] -
+                                                                                           el.center[1]))
+    nth = ORDINALS[i] if i < len(ORDINALS) else f"{i + 1}th"
+    return f"{nth} {el.role.removeprefix('AX')} from the top"
 
 
 class MacProbe:
@@ -423,10 +415,20 @@ class MacProbe:
 
         return focused_field()
 
-    def where(self, pid: int, near: Element | None = None) -> tuple[str, str, str]:
+    def where(self, pid: int, near: Element | None = None, budget: float = WHERE_BUDGET_S) -> tuple[str, str, str]:
         from wingman.perception import window_context
 
-        return window_context(pid, near.ref if near is not None else None)
+        return window_context(pid, near.ref if near is not None else None, budget)
+
+    def in_page(self, el: Element) -> bool:
+        from wingman.perception import in_web_area
+
+        return in_web_area(el.ref)
+
+    def pastes(self, el: Element) -> bool:
+        from wingman.perception import menu_command_char
+
+        return menu_command_char(el.ref).upper() == "V"
 
     def read(self, pid: int) -> Observation:
         return self.observer.observe(vision=False, pid=pid)
@@ -441,9 +443,9 @@ class MacProbe:
 class Recorder:
     """Turns your input into steps. feed() takes events from the input watcher's thread (control.Control.observe).
     Each is read as it arrives, on a thread of its own once started: what was under a click or had the focus, and the
-    app, window and address then. A read made more than LAG_S after the event, or while a later click or focus-moving
-    key was already waiting, may have seen what came after it: it is stale, the element is not trusted, and typing
-    read that way keeps nothing. pump(), on the session's thread, makes the steps."""
+    app, window and address then. A read made more than LAG_S after the event, past WHERE_BUDGET_S, or while a later
+    click or focus-moving key was already waiting, is unreadable: its element is not trusted, typing read that way is
+    not told apart, and it ends CLEAN. pump(), on the session's thread, makes the steps."""
 
     def __init__(self, probe, clock: Callable[[], float], own_pids: set | frozenset = frozenset(),
                  log: Callable[[str], None] = lambda line: None, request: str = ""):
@@ -455,20 +457,23 @@ class Recorder:
         self.views: dict[int, View] = {}
         self.dropped = 0              # steps past MAX_STEPS, not kept
         self.overflow = 0             # input events that came too fast to be read, not kept
+        self.clean = True             # no entry of yours yet: what the screen shows may be named
+        self.clean_labels: set[str] = set()  # labels seen while clean, by the rule of _clean_in
+        self._pages_read: set[tuple] = set()  # (pid, address) of the pages read at least once
+        self.filled = False           # a paste, drag or fill: what a field holds is not known, so no macro
         self._typing: Shown | None = None
-        self._literal = ""            # what is being typed into the open field: in memory only, until it closes
-        self._typed: list[str] = []   # everything typed but an address in the address bar: to recognise it on screen
-        self._typed_any = False       # something was typed or pasted: labels and titles seen from now on may hold it
-        self._blind = False           # since the last read, typing not read, or a paste: all that is new may hold it
-        self._areas: list[tuple] = []  # where the fields typed into since the last read are (x, y, w, h)
-        self._clean_labels: set[str] = set()  # labels on screen before anything was typed
-        self._clean_titles: set[str] = set()  # window titles seen before anything was typed
+        self._literal = ""            # what is being typed into the open field: held only to classify it on close
         self._field: tuple | None = None
+        self._entered_field = False   # the last thing you did was enter a text field: a list now is its autofill
+        self._reached = ""            # the host of an address you just typed into the address bar
         self._since: list[Shown] = []  # steps since the window was last read
+        self._urls: dict[int, str] = {}  # id(step) -> the address read at it, in memory only: to confirm its target
         self._last_click = ""         # what the last click hit: "password", "unknown" (not read) or ""
         self._scroll_at = 0.0
         self._read_scroll_at: float | None = None  # the reader's last scroll: the next one close to it needs no read
         self._read_focus: tuple | None = None      # the field the reader last saw focused
+        self._read_in_page = True                  # ... whether it lies inside the page (not the browser's toolbar)
+        self._read_url = ""           # the address read for the step being made
         self._lock = threading.Lock()
         self._inbox: queue.Queue | None = None
         self._reader: threading.Thread | None = None
@@ -502,7 +507,7 @@ class Recorder:
         return True
 
     def look(self, pid: int | None) -> View | None:
-        """Read the app's window now, and keep it as the state the next steps start from."""
+        """Read the app's window now, and keep it (in memory) as the state the next steps start from."""
         if pid is None or pid in self.own:
             return None
         try:
@@ -511,17 +516,33 @@ class Recorder:
         except Exception as e:  # noqa: BLE001 - an app that quit or does not answer: the steps still count
             self.log(f"(could not read the window while watching: {e})")
             return None
-        view = view_of(obs, title, self._safe_url(reduce_url(url)))
-        if not self._typed_any:
-            self._clean_labels |= {e.label for e in obs.elements if e.label}
-            self._clean_titles.add(title)
+        view = View(obs.app, title, url, obs)
+        if self.clean:
+            self.clean_labels.update(self._clean_in(view, pid))
         self.views[pid] = view
         return view
+
+    def _clean_in(self, view: View, pid: int) -> set[str]:
+        """The labels of a read that join the clean set: all of the first read of a page, and later only those that
+        appeared while the focus was not in a text field (what appears while it is, autofocus included, may come from
+        what goes in it). A list item, menu item or text shown while the focus is in a text field (its autofill or
+        autocomplete) is never clean."""
+        try:
+            focus = self.probe.focused()[0]
+        except Exception:  # noqa: BLE001 - a focus that cannot be read counts as a text field
+            focus = Element(0, "AXTextField", "", "", 0, 0, 0, 0)
+        editing = focus is not None and (focus.role in EDITABLE or focus.masked)
+        first = (pid, view.url) not in self._pages_read
+        self._pages_read.add((pid, view.url))
+        if editing and not first:
+            return set()
+        return {" ".join(e.label.split()) for e in view.obs.elements
+                if e.label and not (editing and e.role in POPUP_ITEMS)}
 
     def pump(self, final: bool = False, esc_end: bool = False) -> None:
         """Make steps of the events read so far. Esc keys at the end, and what was read while they waited, are held
         back until ESC_HOLD_S has passed or something follows them (Esc Esc ends watching). final: the end; esc_end:
-        it ended on Esc Esc, so those Escs are not steps and do not make earlier reads stale."""
+        it ended on Esc Esc, so those Escs are not steps and do not make earlier reads unreadable."""
         with self._lock:
             events, self.raw = self.raw, []
         if esc_end:
@@ -539,16 +560,21 @@ class Recorder:
         for at, event in events:
             if event.get("stale_esc") and not esc_end:
                 event["stale"] = True
+            if event.get("stale"):
+                self._close_typing()  # a field typed in until now is told by what was read when it began
             kind = event.get("kind")
             try:
                 if kind == "click":
                     self._click(at, event)
                 elif kind == "scroll":
                     self._scroll(at, event)
+                elif kind == "drag":
+                    self._drag(at, event)
                 elif kind == "key":
                     self._key(at, event)
             except Exception as e:  # noqa: BLE001 - one unreadable step must not end the demonstration
                 self.log(f"(a step could not be read while watching: {e})")
+                self.clean = False
         if self._since and self._typing is None and self.clock() - self.last_input >= SETTLE_S:
             self._settle()
 
@@ -558,20 +584,23 @@ class Recorder:
         self._add(Shown("said", at=round(self.clock() - self.began, 2), text=" ".join(text.split())[:200]))
 
     def finish(self, esc_end: bool = False) -> list[Shown]:
-        """The steps. Events the reader had not reached within a moment are counted as lost (overflow); what you typed
-        is dropped from memory."""
-        if self._inbox is not None:
-            if not self.drain():
-                self.overflow += self._inbox.unfinished_tasks
+        """The steps. Events the reader had not reached within a moment are counted as lost (overflow). Whatever
+        happens, the reader stops and nothing typed stays in memory."""
+        try:
+            if self._inbox is not None:
+                if not self.drain():
+                    self.overflow += self._inbox.unfinished_tasks
+                self._stopping.set()
+                self._reader.join(timeout=1.0)
+                self._inbox = None
+            self.pump(final=True, esc_end=esc_end)
+            self._close_typing()
+            if self._since:
+                self._settle()
+            return list(self.steps)
+        finally:
             self._stopping.set()
-            self._reader.join(timeout=1.0)
-            self._inbox = None
-        self.pump(final=True, esc_end=esc_end)
-        self._close_typing()
-        if self._since:
-            self._settle()
-        self._typed, self._literal = [], ""
-        return list(self.steps)
+            self._inbox, self._literal, self.raw, self.views, self._urls = None, "", [], {}, {}
 
     # ------------------------------------------------------------------ reading events as they arrive
 
@@ -589,21 +618,30 @@ class Recorder:
     def _read(self, at: float, event: dict) -> None:
         kind = event.get("kind")
         try:
-            if kind == "click" or (kind == "scroll" and (self._read_scroll_at is None
+            if kind in ("click", "drag") or (kind == "scroll" and (self._read_scroll_at is None
                                                          or at - self._read_scroll_at > SCROLL_GAP_S)):
                 hit = self.probe.element_at(float(event["x"]), float(event["y"]))
-                event = {**event, "hit": hit, "where": self._where(hit[1], hit[0])}
+                event = {**event, "hit": hit, "where": self._where(hit[1], hit[0], at)}
+                if hit[0] is not None and hit[0].role == "AXMenuItem":
+                    event["paste"] = self.probe.pastes(hit[0])
+                if kind == "click":
+                    focus = self.probe.focused()[0]
+                    event["editing"] = focus is None or focus.role in EDITABLE or focus.masked
                 self._read_focus = None
             elif kind == "key":
                 focus = self.probe.focused()
                 event = {**event, "focus": focus}
                 key = self._focus_key(focus)
+                if key != self._read_focus:
+                    self._read_in_page = focus[0] is None or self.probe.in_page(focus[0])
                 if key != self._read_focus or not _printable(event):
-                    event["where"] = self._where(focus[1], focus[0])
+                    event["where"] = self._where(focus[1], focus[0], at)
+                event["in_page"] = self._read_in_page
                 self._read_focus = key
             if kind in ("click", "key"):
                 movers = self._waiting_movers()
-                event["stale"] = self.clock() - at > LAG_S or any(not _escape(m) for m in movers)
+                late = self.clock() - at > LAG_S or event.get("where", ()) is None and "where" in event
+                event["stale"] = late or any(not _escape(m) for m in movers)
                 event["stale_esc"] = not event["stale"] and bool(movers)
         except Exception as e:  # noqa: BLE001 - an app that does not answer: the event is still a step
             self.log(f"(could not read what you acted on: {e})")
@@ -615,8 +653,13 @@ class Recorder:
             else:
                 self.raw.append((at, event))
 
-    def _where(self, pid: int | None, near: Element | None) -> tuple | None:
-        return self.probe.where(pid, near) if pid is not None and pid not in self.own else None
+    def _where(self, pid: int | None, near: Element | None, at: float) -> tuple | None:
+        """The app, window title and address for an event, or None when reading them took past WHERE_BUDGET_S."""
+        if pid is None or pid in self.own:
+            return ("", "", "")
+        started = time.monotonic()
+        where = self.probe.where(pid, near)
+        return where if time.monotonic() - started <= WHERE_BUDGET_S else None
 
     def _waiting_movers(self) -> list[dict]:
         """The clicks and focus-moving keys already waiting behind the event just read."""
@@ -629,7 +672,7 @@ class Recorder:
     @staticmethod
     def _focus_key(focus: tuple) -> tuple:
         el, pid = focus
-        return (pid, el.role, el.label, round(el.x), round(el.y)) if el is not None else (pid,)
+        return (pid, el.role, round(el.x), round(el.y)) if el is not None else (pid,)
 
     # ------------------------------------------------------------------ events
 
@@ -647,11 +690,20 @@ class Recorder:
             return
         if event.get("stale"):
             el = None  # read after the page may have moved on: what was hit is not known
+            self.clean = False
         self._last_click = "unknown" if el is None else "password" if el.masked else ""
-        if el is not None and el.role == "AXMenuItem" and el.label.lower() == "paste":
+        if el is not None and event.get("paste"):
             self._paste(at, (None, pid), event.get("where"))
             return
-        self._add(self._step("right_click" if event.get("right") else "click", at, pid, el, point, event.get("where")))
+        if el is not None and el.role in POPUP_ITEMS and self._entered_field and el.label not in self.clean_labels:
+            self.filled = True  # a suggestion from the field's autofill or autocomplete
+        if self.clean and el is not None and el.label and event.get("editing") is False:
+            self.clean_labels.add(el.label)  # on screen while the focus was not in a text field
+        step = self._step("right_click" if event.get("right") else "click", at, pid, el, point, event.get("where"))
+        self._add(step)
+        self._entered_field = el is not None and (el.role in EDITABLE or el.masked)
+        if self._entered_field:
+            self.clean = False
 
     def _scroll(self, at: float, event: dict) -> None:
         dy = int(event.get("dy") or 0)
@@ -671,6 +723,15 @@ class Recorder:
         self._scroll_at = at
         self._add(step)
 
+    def _drag(self, at: float, event: dict) -> None:
+        """Something dragged: it may have been dropped into a field."""
+        self._close_typing()
+        _, pid = event.get("hit") or (None, None)
+        if pid in self.own:
+            return
+        self.filled, self.clean = True, False
+        self._add(self._step("drag", at, pid, None, None, event.get("where")))
+
     def _key(self, at: float, event: dict) -> None:
         flags, chars = int(event.get("flags") or 0), str(event.get("chars") or "")
         name = KEY_NAMES.get(int(event.get("keycode", -1)), "")
@@ -682,7 +743,7 @@ class Recorder:
         if name == "delete" and not command and self._typing is not None:
             self._literal = self._literal[:-1]
             return
-        if command and name == "v":
+        if command and (name == "v" or chars in FILL_SHORTCUTS or name in FILL_SHORTCUTS):
             self._paste(at, event.get("focus") or (None, None), event.get("where"))
             return
         if command or name in SPECIAL_KEYS:
@@ -693,6 +754,9 @@ class Recorder:
             _, pid = event.get("focus") or (None, None)
             if pid in self.own:
                 return
+            if name == "tab" or event.get("stale"):
+                self.clean = False  # Tab may land in a text field; a late read is not trusted
+            self._entered_field = False
             step = self._step("key", at, pid, None, None, event.get("where"))
             step.text = "+".join([*mods, key])
             self._add(step)
@@ -700,12 +764,12 @@ class Recorder:
             self._type(at, chars, event)
 
     def _paste(self, at: float, focus: tuple, where: tuple | None) -> None:
-        """Pasted: what went in is not known, so everything new until the next read is taken for it."""
+        """Pasted or filled: what went in is not known."""
         self._close_typing()
         el, pid = focus
         if pid in self.own:
             return
-        self._typed_any = self._blind = True
+        self.filled, self.clean = True, False
         self._add(self._step("paste", at, pid, el, None, where))
 
     def _type(self, at: float, chars: str, event: dict, secure: bool = False) -> None:
@@ -715,62 +779,50 @@ class Recorder:
         where = self._focus_key((el, pid))
         stale = bool(event.get("stale"))
         moved = self._typing is not None and self._field != where
-        if moved:  # the focus moved with no click or key in between: neither field's typing can be trusted
+        if moved:  # the focus moved with no click or key in between: neither field's typing can be told for sure
             self._typing.withheld = True
         if self._typing is None or moved:
             self._close_typing()
             step = self._step("type", at, pid, el, None, event.get("where"))
             step.secure = secure or (el is not None and el.masked) or (el is None and self._last_click == "password")
             step.withheld = step.secure or stale or moved or (el is None and self._last_click == "unknown")
+            bar = el is not None and address_bar(step.app, el.role, el.label, bool(event.get("in_page", True)))
+            step.text = "address bar" if bar and not step.withheld else ""  # replaced by the address on close
             self._typing, self._field = self._add(step), where
-            self._typed_any = True
-            if el is not None:
-                self._areas.append((el.x, el.y, el.w, el.h))
+        self.clean, self._entered_field = False, True
         if self._typing is None:
             return
         if secure or stale:
             self._typing.secure = self._typing.secure or secure
             self._typing.withheld = True
-        if self._typing.withheld:
-            self._literal = ""
-            self._blind = True
-        else:
-            self._literal = (self._literal + chars)[:TYPED_CAP]
+        self._literal = "" if self._typing.withheld else self._literal + chars
 
     # ------------------------------------------------------------------ helpers
 
-    def _safe_url(self, url: str) -> str:
-        """An address as kept, cut to its host when its path holds something you typed (a search in the page)."""
-        host, _, path = url.partition("/")
-        return host if path and typed_derived(path.replace("-", " "), self._typed) else url
-
     def _step(self, kind: str, at: float, pid: int | None, el: Element | None, point: tuple | None,
               where: tuple | None) -> Shown:
-        """A step with the app, window and address read when it happened (`where`), and its target's locator from the
-        last read of the window when that read is of the same page and nothing since could have changed it."""
+        """A step with what may be told of it now: while clean the app, window, address and the element's label; after
+        entry the app, and the label only of a control whose label was seen while clean (else its role and place)."""
         view = self.views.get(pid) if pid is not None else None
         if view is None and pid is not None:
             view = self.look(pid)
-        app, title, url = where if where is not None else (
-            (view.app, view.title, view.url) if view is not None else ("", "", ""))
-        url = self._safe_url(reduce_url(url) if where is not None else url)
-        if not self._typed_any:
-            self._clean_titles.add(title)
-            if el is not None and el.label:
-                self._clean_labels.add(el.label)
+        app, title, url = where if where is not None else ((view.app, view.title, view.url) if view else ("", "", ""))
         if point is None and el is not None:
             point = el.center
+        label = " ".join(el.label.split())[:80] if el is not None else ""
+        clean = bool(label) and label in self.clean_labels
+        named = clean and (self.clean or el.role in CONTROLS or (kind == "type" and el.role in EDITABLE))
         prev = self._since[-1] if self._since else None
         same_page = view is not None and view.url == url and (prev is None or not changes_page(prev))
-        label = " ".join(el.label.split())[:80] if el is not None else ""
-        site = host_of(url) or (_doc_site(title) if title in self._clean_titles else "")
+        self._read_url = url
         return Shown(kind, at=round(at - self.began, 2), app=app, pid=pid,
-                     window=page_title(title) if title in self._clean_titles else "", site=site, url=url,
-                     role=el.role if el is not None else "", label=label,
-                     known=bool(label) and el.label in self._clean_labels,
+                     window=page_title(title) if self.clean else "",
+                     site=(host_of(url) or site_of(None, title)) if self.clean else "",
+                     role=el.role if el is not None else "", label=label if named else "",
+                     place=position(view, el) if el is not None and not named else "", clean=named,
                      secure=el is not None and el.masked, point=point,
-                     target=locator(view if same_page else None, el, point),
-                     unsettled=el is not None and bool(el.label) and not same_page)
+                     target=locator(view if same_page else None, el, point) if named else None,
+                     unsettled=named and not same_page)
 
     def _add(self, step: Shown) -> Shown | None:
         if len(self.steps) >= MAX_STEPS:
@@ -779,6 +831,7 @@ class Recorder:
         self.steps.append(step)
         if step.kind != "said":
             self._since.append(step)
+            self._urls[id(step)] = self._read_url
         return step
 
     def _close_typing(self) -> None:
@@ -790,17 +843,12 @@ class Recorder:
             self._drop(typing)  # typed, then deleted it all
             return
         named = re.search(re.escape(literal.strip()), self.request, re.IGNORECASE) if self.request else None
-        address = reduce_url(literal) if address_bar(typing.app, typing.role, typing.label) else ""
-        if not address:
-            self._typed.append(literal.strip())
-        if address:
-            typing.text, typing.typed = address, "an address"
-            if "…" in address:  # a link with an id in it: a macro needs it whole, from the request
-                typing.from_request = named.group(0) if named else ""
-            return
-        in_bar = address_bar(typing.app, typing.role, typing.label)
-        typing.typed = "a search" if in_bar else typed_kind(literal)
         typing.from_request = named.group(0) if named else ""
+        bar = typing.text == "address bar"
+        typing.text = reduce_url(literal) if bar else ""
+        typing.typed = "an address" if typing.text else "a search" if bar else typed_kind(literal)
+        if typing.text:
+            self._reached = typing.text.split("/", 1)[0]
 
     def _drop(self, step: Shown) -> None:
         if step in self.steps:
@@ -812,30 +860,25 @@ class Recorder:
         """Read the window once you paused: what the steps since the last read changed, and the targets that this read
         backs (a step's own page, with nothing after it that could have changed the page)."""
         since, self._since = self._since, []
-        blind, areas, self._blind, self._areas = self._blind, self._areas, False, []
         last = since[-1]
         before = self.views.get(last.pid) if last.pid is not None else None
+        clean = self.clean
         after = self.look(last.pid)
         if after is not None:
-            for i, step in enumerate(since):
-                later = since[i + 1:]
-                if step.unsettled and step.pid == last.pid and step.url == after.url \
-                        and not any(changes_page(s) for s in later):
+            for i, step in enumerate(since):  # only a step that changed nothing, with nothing after it that could
+                if step.unsettled and step.pid == last.pid and self._urls.get(id(step)) == after.url \
+                        and not any(changes_page(s) for s in since[i:]):
                     step.target, step.unsettled = locator(after, Element(0, step.role, step.label, "", 0, 0, 0, 0),
                                                           step.point), False
         if before is None or after is None:
             return
-        said = change(before, after, self._typed, blind, areas)
-        if last.kind != "type" or said != "nothing visible changed":  # a field's own text is left out of a read
+        reached, self._reached = (self._reached, "") if after.url != before.url else ("", self._reached)
+        said = change(before, after, clean, reached)
+        if last.kind != "type" or said != "nothing visible changed":
             last.changed = said
             last.together = len(since) - 1
-        if after.url and after.url != before.url:
-            last.reached = after.url
-
-
-def _doc_site(title: str) -> str:
-    m = re.search(r"\.([A-Za-z0-9]{1,6})\b", title or "")
-    return f"*.{m.group(1).lower()}" if m and not m.group(1).isdigit() else ""
+        if reached and after.url != before.url:
+            last.reached = reached
 
 
 def _printable(event: dict) -> bool:
@@ -879,38 +922,6 @@ def lines(steps: list[Shown]) -> list[str]:
             changed = f" -> after steps {n - s.together}-{n}: {s.changed}" if s.together else f" -> {s.changed}"
         out.append(f"{n}. {s.phrase()}{where}{changed}")
     return out
-
-
-def cloud_lines(steps: list[Shown]) -> list[str]:
-    """The steps as a cloud model may see them: the kind of each, labels that were on screen before anything was
-    typed, keys, and the host. Nothing read after typing, nothing typed, no titles."""
-    out, host = [], None
-    for n, s in enumerate(acts(steps), start=1):
-        where = ""
-        site = host_of(s.url)
-        if site and site != host:
-            where, host = f" (on {site})", site
-        reached = host_of(s.reached)
-        if reached and reached != host:
-            where, host = f"{where} -> on {reached}", reached
-        out.append(f"{n}. {s.imperative(cloud=True)}{where}")
-    return out
-
-
-def cloud_lesson(steps: list[Shown], app: str, site: str) -> str:
-    """The demonstration as one rule a cloud model may be told, built from the whitelist (cloud_lines) rather than by
-    taking anything out of the local lesson. "" when no step has anything safe to say."""
-    host = host_of(site) if site and not site.startswith("*.") else ""
-    head = f"{'On ' + host if host else 'In ' + app}, as the user showed: "
-    text = ""
-    for s in acts(steps):
-        if s.kind == "scroll":
-            continue
-        more = (", then " if text else "") + s.imperative(cloud=True)
-        if len(head) + len(text) + len(more) > MAX_CHARS:
-            break
-        text += more
-    return head + text if text and app else ""
 
 
 def scope(steps: list[Shown]) -> tuple[str, str]:
@@ -998,9 +1009,9 @@ def understood(reply: dict, steps: list[Shown], app: str, site: str) -> Understa
 
 
 def macro_steps(steps: list[Shown]) -> tuple[list[dict], dict, str]:
-    """The demonstration as macro steps (skills.py's format) and their parameters, or why it would not replay. What
-    you typed is a parameter, {name}, with its value where the request names it, else "" (the brain supplies one); an
-    address typed into the address bar stays as kept. Scrolls are left out: a macro finds its targets by role and
+    """The demonstration as macro steps (skills.py's format) and their parameters, or why it would not replay. Every
+    target is found by a label seen while clean; what you typed is a parameter, {name}, with its value where the
+    request names it, else "" (the brain supplies one). Scrolls are left out: a macro finds its targets by role and
     label wherever they are."""
     todo = [s for s in acts(steps) if s.kind != "scroll"]
     if not MACRO_MIN_STEPS <= len(todo) <= MACRO_MAX_STEPS:
@@ -1009,8 +1020,8 @@ def macro_steps(steps: list[Shown]) -> tuple[list[dict], dict, str]:
         return [], {}, "it went through more than one app"
     out, params, typed = [], {}, []
     for s in todo:
-        if s.kind == "paste":
-            return [], {}, "it pasted something, and what was pasted is not known"
+        if s.kind in ("paste", "drag"):
+            return [], {}, "something was pasted, dragged or filled in, and what went in is not known"
         if s.secure:
             return [], {}, "it typed into a password field"
         if s.withheld:
@@ -1018,23 +1029,20 @@ def macro_steps(steps: list[Shown]) -> tuple[list[dict], dict, str]:
         if s.unsettled:
             return [], {}, f"it {s.phrase()} before the page could be read again"
         if s.kind in POINTER or s.kind == "type":
-            if s.target is None:
-                return [], {}, f"it {s.phrase()}, which has no name to find it by again"
+            if s.target is None or not s.clean:
+                return [], {}, f"it {s.phrase()}, which has no name seen before you typed to find it by again"
             action = {"kind": s.kind}
             if s.kind == "type":
                 if s.target in typed:
                     return [], {}, "it typed into the same field twice"
                 typed.append(s.target)
-                if s.text and "…" not in s.text:  # an address kept whole; a cut one comes from the request
-                    action["text"] = s.text
-                else:
-                    name = base = slugify(s.label or s.typed.split(" ", 1)[-1], 30)
-                    n = 1
-                    while name in params:
-                        n += 1
-                        name = f"{base}_{n}"
-                    params[name] = s.from_request
-                    action["text"] = "{" + name + "}"
+                name = base = slugify(s.label or s.typed.split(" ", 1)[-1], 30)
+                n = 1
+                while name in params:
+                    n += 1
+                    name = f"{base}_{n}"
+                params[name] = s.from_request
+                action["text"] = "{" + name + "}"
             out.append({"action": action, "target": s.target})
         else:
             out.append({"action": {"kind": "key", "keys": s.text}, "target": None})
@@ -1159,9 +1167,11 @@ class Demonstration:
             u.readback += " Some of what you did came too fast for me to keep, so I saved no skill from it."
         if recorder.dropped:
             u.readback += f" I kept only your first {MAX_STEPS} steps, so I saved no skill from it."
+        if recorder.filled and not (recorder.overflow or recorder.dropped):
+            u.readback += " Something was pasted or filled in, so I saved no skill from it."
         sess.log(f"💬 {u.readback}")
         sess.say(u.readback)
-        self._keep(u, steps, app, site, macro=not (recorder.overflow or recorder.dropped))
+        self._keep(u, steps, app, site, macro=not (recorder.overflow or recorder.dropped or recorder.filled))
         self._after(u.readback, (steps, u))
 
     # ------------------------------------------------------------------ helpers
@@ -1174,7 +1184,7 @@ class Demonstration:
     def _understand(self, steps: list[Shown], app: str, site: str) -> Understanding:
         sess = self.session
         k = sess.skills
-        client = _local_client(k)
+        client = k.deliberate or k.triager
         reply: dict = {}
         if client is not None:
             sess._status("thinking", "understanding what you showed")
@@ -1192,7 +1202,7 @@ class Demonstration:
         return u
 
     def _keep(self, u: Understanding, steps: list[Shown], app: str, site: str, macro: bool) -> None:
-        """The lessons ("shown by you", local, the first with its cloud form from the whitelist), and a macro when the
+        """The lessons ("shown by you"), and a macro when the
         steps replay cleanly: nothing in a dry run or with learning off."""
         sess = self.session
         k = sess.skills
@@ -1201,11 +1211,8 @@ class Demonstration:
             return
         events = lines(steps)
         if k.memory is not None and app:
-            cloud = cloud_lesson(steps, app, site)
-            for n, text in enumerate(u.lessons):  # local, but for the first: its whitelist form may leave the Mac
-                safe = n == 0 and bool(cloud)
-                k._noted(app, site, text, f"shown: {len(acts(steps))} steps", events[:8], None, source=SHOWN,
-                         local=not safe, cloud=cloud if safe else "")
+            for text in u.lessons:
+                k._noted(app, site, text, f"shown: {len(acts(steps))} steps", events[:8], None, source=SHOWN)
         if k.skills is None or not macro:
             return
         todo, slots, why = macro_steps(steps)
@@ -1216,8 +1223,7 @@ class Demonstration:
             sess.detail(f"(no macro from what you showed: {why or 'nothing to call it by'})")
             return
         window = next((s.window for s in reversed(acts(steps)) if s.window), "")
-        k.learner.submit("learning a skill",  # local: built from what you did, like everything a demonstration keeps
-                         lambda: k.save_macro(request, app, todo, window, site, slots=slots, local=True))
+        k.learner.submit("learning a skill", lambda: k.save_macro(request, app, todo, window, site, slots=slots))
 
     def _after(self, readback: str, kept: tuple | None) -> None:
         sess = self.session
@@ -1234,16 +1240,13 @@ class Demonstration:
             self.correcting = (sess.clock() + CORRECT_S, app, site, lines(steps), u.readback)
 
     def _carry_on(self, kept: tuple | None) -> None:
-        """The task resumes from the screen as you left it, with your steps in its prompt (their whitelist form for a
-        cloud model driving it)."""
+        """The task resumes from the screen as you left it, with your steps in its prompt."""
         sess = self.session
         task = sess.skills.task
         if kept is not None:
             steps, u = kept
             if task is not None:
                 task.shown = "\n".join(lines(steps)[:LINES_SHOWN] + [f"Rule: {l}" for l in u.lessons])
-                rule = cloud_lesson(steps, *scope(steps))
-                task.shown_cloud = "\n".join(cloud_lines(steps)[:LINES_SHOWN] + ([f"Rule: {rule}"] if rule else []))
                 task.unclean = task.unclean or "you showed it how midway"
             sess.recent.append("(the user showed you how while you watched; the screen has changed: look before "
                                "acting, and do it their way)")
@@ -1257,8 +1260,8 @@ class Demonstration:
 
     def _correction(self, text: str) -> bool:
         """With no task running, shortly after a demonstration: a reply that starts like a correction and that the
-        model reads as being about what you showed ("no, I used the search box") is kept as a lesson (local, like
-        the demonstration's) and starts no task. Anything else ("actually, open my calendar") is a request."""
+        model reads as being about what you showed ("no, I used the search box") is kept as a lesson and starts no
+        task. Anything else ("actually, open my calendar") is a request."""
         if self.correcting is None:
             return False
         sess = self.session
@@ -1267,7 +1270,7 @@ class Demonstration:
             self.correcting = None
             return False
         k = sess.skills
-        client = _local_client(k)
+        client = k.deliberate or k.triager
         if client is None or k.memory is None or not sess.s.learn:
             return False
         sess.cancel.clear()
@@ -1280,11 +1283,6 @@ class Demonstration:
         if not lesson:
             return False
         sess.log(f"⌨️  {text}")
-        k._noted(app or "*", site, lesson, text, shown[-4:], None, local=True)
+        k._noted(app or "*", site, lesson, text, shown[-4:], None)
         return True
 
-
-def _local_client(skills):
-    """The careful brain, else triage, when it runs on this Mac: a demonstration is never worded by a model elsewhere.
-    None when neither does (the steps' own wording stands in)."""
-    return next((c for c in (skills.deliberate, skills.triager) if c is not None and not leaves_mac(c)), None)

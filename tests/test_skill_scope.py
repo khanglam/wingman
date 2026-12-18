@@ -56,30 +56,30 @@ def judge(done: bool = False):
 
 def test_a_skill_fits_its_own_site_and_its_subdomains_only():
     s = Skill(name="s", kind="routine", app="Google Chrome", site="playtictactoe.org")
-    assert s.fits("Google Chrome", "playtictactoe.org", "") and s.fits("Google Chrome", "m.playtictactoe.org", "")
-    assert not s.fits("Google Chrome", "tictactoe.example.com", "")
-    assert not s.fits("Google Chrome", "", "")  # a page whose site cannot be told is not its site
-    assert not s.fits("Safari", "playtictactoe.org", "")
+    assert s.fits("Google Chrome", "playtictactoe.org", True) and s.fits("Google Chrome", "m.playtictactoe.org", True)
+    assert not s.fits("Google Chrome", "tictactoe.example.com", True)
+    assert not s.fits("Google Chrome", "", True)  # a page whose site cannot be told is not its site
+    assert not s.fits("Safari", "playtictactoe.org", True)
 
 
 def test_a_skill_learned_with_no_site_fits_anywhere_in_its_app():
     s = Skill(name="s", kind="macro", app="Calculator", site="")
-    assert s.fits("Calculator", "", "") and not s.fits("Notes", "", "")
+    assert s.fits("Calculator", "", False) and not s.fits("Notes", "", False)
 
 
 def test_a_skill_that_opens_its_own_page_fits_anywhere():
     s = Skill(name="s", kind="macro", app="Google Chrome", site="example.com",
               steps=[{"action": {"kind": "open_url", "url": "example.com"}, "target": None}])
-    assert s.fits("Notes", "", "") and s.fits("Google Chrome", "other.org", "")
+    assert s.fits("Notes", "", False) and s.fits("Google Chrome", "other.org", True)
 
 
 def test_a_skill_from_before_sites_were_recorded_stays_off_pages_with_a_site_whatever_their_title():
     s = Skill(name="s", kind="routine", app="", window=LEARNED_WINDOW)  # the real file: no app, no site
     assert s.site is None
-    assert not s.fits("Google Chrome", "playtictactoe.org", OTHER_WINDOW)
-    assert not s.fits("Google Chrome", "other.org", LEARNED_WINDOW)  # two sites can share a title
-    assert s.fits("Google Chrome", "", OTHER_WINDOW)  # no site to tell (a local page): its app, as before
-    assert Skill(name="t", kind="routine", app="Notes").fits("Notes", "", "anything")  # nothing recorded: its app
+    assert not s.fits("Google Chrome", "playtictactoe.org", True)
+    assert not s.fits("Google Chrome", "", True)  # a page whose address cannot be read: still a browser page
+    assert s.fits("Google Chrome", "", False)  # not a page (the browser's own window): its app, as before
+    assert Skill(name="t", kind="routine", app="Notes").fits("Notes", "", False)  # nothing recorded: its app
 
 
 def test_only_skills_that_fit_here_are_offered(tmp_path):
@@ -89,8 +89,7 @@ def test_only_skills_that_fit_here_are_offered(tmp_path):
     store.save(Skill(name="play_there", kind="routine", app="Google Chrome", site="tictactoe.example.com",
                      request="play tic tac toe and win"))
     names = [line.split("(")[0] for line in store.for_prompt("play tic tac toe", "Google Chrome",
-                                                             here=("playtictactoe.org", OTHER_WINDOW),
-                                                             off_machine=False)]
+                                                             here=("playtictactoe.org", True))]
     assert names == ["play_here"]
 
 
@@ -215,13 +214,15 @@ def test_skills_from_before_get_their_site_from_the_run_logs_when_the_session_st
     write_run(tmp_path / "runs", "a", [("Play Tic-Tac-Toe against an AI", "data.bangtech.com/x.htm")] * 2)
     saved(tmp_path, app="", window=LEARNED_WINDOW)
     SkillStore(tmp_path).save(Skill(name="unknown", kind="routine", window="Somewhere - Google Chrome"))
-    sess, brain, logs = live_session(tmp_path, [], browser("data.bangtech.com/x.htm"))
+    before = (tmp_path / "skills" / "play_tictactoe_until_win.json").read_bytes()
+    sess, brain, logs = live_session(tmp_path, [], browser("data.bangtech.com/x.htm"))  # the real start-up path
     store = SkillStore(tmp_path)
     assert store.get("play_tictactoe_until_win").site == "data.bangtech.com"
     assert store.get("unknown").site is None  # no evidence: left as it was
     assert "🧰 skill play_tictactoe_until_win: learned on data.bangtech.com (read from the run logs)" in logs
     backup = tmp_path / "skills" / f".backup-{time.strftime('%Y%m%d')}"
-    assert json.loads((backup / "play_tictactoe_until_win.json").read_text())["site"] is None  # as it was
+    assert (backup / "play_tictactoe_until_win.json").read_bytes() == before  # the file as it was, byte for byte
+    assert (backup / "unknown.json").exists()  # every file it might change, copied before the first write
 
 
 def test_run_logs_that_did_not_change_are_not_read_again_for_skills_still_unknown(tmp_path, monkeypatch):

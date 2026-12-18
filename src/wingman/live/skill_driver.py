@@ -22,10 +22,10 @@ from typing import Callable
 from wingman import author, grounding
 from wingman.actions import Action
 from wingman.develop import blind, develop, loop_rate
-from wingman.lessons import TOLD, Judge, RunFacts, Step, explicit_lesson, scope_site, site_of
+from wingman.lessons import TOLD, RunFacts, Step, explicit_lesson, scope_site, site_of
 from wingman.live.protocol import step_elements
 from wingman.live.timeline import plain
-from wingman.models import leaves_mac, thinking_of
+from wingman.models import thinking_of
 from wingman.perception import Observation
 from wingman.practice import Trial
 from wingman.routines import API_DOC
@@ -144,7 +144,7 @@ class Task:
     fast_fails: int = 0                   # failed fast-coder attempts in a row, toward the next deep attempt
     deep_off: bool = False                # the deep coder ran out of room once: no more deep attempts
     activity: str = ""                    # what the last saved routine did (keys, clicks, typing), for the verifier
-    prompt_cache: dict = field(default_factory=dict)  # (app, site, off machine) -> (lessons, skills) in its prompts
+    prompt_cache: dict = field(default_factory=dict)  # app -> (lessons, skills) shown in its step prompts
     used_skills: list = field(default_factory=list)  # saved skills that ran (not one written in this task)
     ready: bool = True                    # triage: what a routine acts on is on screen now
     setup: str = ""                       # ... if not, the goal that puts it there first (triage's words)
@@ -162,12 +162,9 @@ class Task:
     advisor_advice: object = None         # advisor.Advice: shown to the brain on every pass, points in its pixels
     takeover_left: int = 0                # passes the advisor still drives
     ongoing: object = None                # live/ongoing.Ongoing: the task has no finish
-    notes_shown: dict = field(default_factory=dict)  # (app, site, off machine) -> [ids, lines, pass]: its notes
+    notes_shown: dict = field(default_factory=dict)  # (app, site) -> [ids, lines, pass]: notes in its prompt
     used_notes: list = field(default_factory=list)   # ids of notebook entries its prompts showed
     shown: str = ""                       # the steps you showed it mid-task (live/demonstration.py), for its prompts
-    shown_cloud: str = ""                 # ... as a model off this Mac may be told them ("": nothing)
-    local: bool = False                   # something kept local reached one of its prompts, or a local skill ran:
-                                          # what it saves (a routine, a macro, a repair) is kept local too
 
     @property
     def goal(self) -> str:
@@ -184,10 +181,6 @@ class Task:
     def app(self) -> str:
         """The app it worked in: the one announced last (an open_app moves it), else the one its passes read most."""
         return self.target_app or next((a for a, _ in self.apps.most_common() if a), "")
-
-    def shown_for(self, off_machine: bool) -> str:
-        """The steps you showed it, as the model the prompt is for may be told them (models.leaves_mac)."""
-        return self.shown_cloud if off_machine else self.shown
 
     @property
     def withheld(self) -> str:
@@ -364,16 +357,14 @@ class SkillDriver:
             sess.detail(f"(could not add what you asked to track: {e})")
 
     def _noted(self, app: str, site: str, text: str, said: str, after: list[str], record: dict | None,
-               source: str = TOLD, local: bool = False, cloud: str = "") -> None:
-        judge = getattr(self.deliberate, "inner", self.deliberate)
-
+               source: str = TOLD) -> None:
         def same_point(a, b):
-            return author.same_meaning(judge, a, b, author.SAME_POINT_SYSTEM)
+            return author.same_meaning(getattr(self.deliberate, "inner", self.deliberate), a, b,
+                                       author.SAME_POINT_SYSTEM)
         run_dir = getattr(self.session, "run_dir", None)
         lesson, replaced = self.memory.lesson_store.tell(
             app, site, text, said, run=run_dir.name if run_dir is not None else "", events=after,
-            same_point=Judge(same_point, leaves_mac(judge)) if judge is not None else None, source=source,
-            local=local, cloud=cloud)
+            same_point=same_point if self.deliberate is not None else None, source=source)
         if record is not None:
             record["lesson"] = lesson.id
         where = site or (app if app != "*" else "every app")
@@ -459,8 +450,7 @@ class SkillDriver:
         if task.candidate_for and task.candidate is not None and self._trusted(task, success) and self.skills:
             code, world, goal, routine_seconds = task.candidate
             why = " ".join((task.repair_reason or "a failed run").split())[:160]
-            fixed = self.skills.rewrite(task.candidate_for, code, f"repaired: {why}", needs=seen_targets(code, world),
-                                        local=task.local)
+            fixed = self.skills.rewrite(task.candidate_for, code, f"repaired: {why}", needs=seen_targets(code, world))
             if fixed is not None:
                 self.session.log(f"💾 repaired skill {fixed.name} (v{fixed.version}; the previous version is kept)")
                 task.skill_runs[fixed.name] = [True, routine_seconds]
@@ -476,7 +466,7 @@ class SkillDriver:
             saved = self.skills.save(Skill(name=short_name(goal), kind="routine", description=goal, app=task.app,
                                            request=task.goal or goal, code=code, memory=memory,
                                            needs=seen_targets(code, world), window=task.window, site=task.site,
-                                           setup=task.setup if task.setup_state == "done" else "", local=task.local))
+                                           setup=task.setup if task.setup_state == "done" else ""))
             self.session.log(f"💾 saved skill {saved.name} (routine)")
             task.skill_runs[saved.name] = [True, routine_seconds]
             if world.scores:
@@ -542,21 +532,18 @@ class SkillDriver:
         if obs is not None and not own:
             task.site = site
             task.final_texts = [t for e in obs.elements for t in (e.label, e.value) if t][:200]
-        off_machine = leaves_mac(self.session.brain)  # the advisor while it drives
-        key = (app, site, off_machine)
-        if key not in task.prompt_cache:  # once per task, app, site and brain: the stable part must not drift
+        key = (app, site)
+        if key not in task.prompt_cache:  # once per task, app and site: the stable part must not drift
             request = " ".join(self.session.requests[-2:] + self.session.typed) or task.goal
             lessons, skills = [], []
             try:
                 if self.memory is not None and self._learning and app:
-                    picked = self.memory.lesson_store.for_prompt(app, site, limit=4, off_machine=off_machine)
-                    task.local = task.local or any(l.local for l in picked)
+                    picked = self.memory.lesson_store.for_prompt(app, site, limit=4)
                     task.shown_lessons.extend(l.id for l in picked if l.id not in task.shown_lessons)
                     lessons = [l.prompt_line() for l in picked]
                 if self.skills is not None and app:
                     skills = self.skills.for_prompt(request, app, limit=4,
-                                                    here=(site, self.session.target_title or ""),
-                                                    off_machine=off_machine)
+                                                    here=(site, obs is not None and obs.page is not None))
             except Exception as e:  # noqa: BLE001 - a half-written file must not stop the pass
                 self.session.log(f"(skipped lessons/skills: {e})")
             task.prompt_cache[key] = (lessons, skills)
@@ -580,15 +567,12 @@ class SkillDriver:
         place has no notes and the task has an end."""
         task = self._task()
         out: dict = {}
-        off_machine = leaves_mac(self.session.brain)  # the advisor while it drives
-        shown = task.shown_for(off_machine)
-        if shown:
-            out["shown"] = shown
-            task.local = task.local or shown != task.shown_cloud
+        if task.shown:
+            out["shown"] = task.shown
         ongoing = task.ongoing
         if ongoing is not None:
             out["ongoing"] = ongoing.rule()
-            out["strategy"] = ongoing.strategy_block(off_machine)
+            out["strategy"] = ongoing.strategy_block()
             out["tracked"] = ongoing.tracked_line()
         if obs is None or not app or self.memory is None or not self._learning:
             return out
@@ -601,15 +585,13 @@ class SkillDriver:
     def _notes(self, task: Task, obs: Observation, app: str, force: bool) -> list[str]:
         """Notes for what is on screen now and the current sub-goal, ranked lexically (notebook.Notebook.retrieve).
         They sit in the prompt's stable part: replaced only when most of the new top ones are not shown already
-        (notebook.sticky), at most every NOTES_EVERY passes, or at a checkpoint (force). As the step brain may be
-        told them."""
+        (notebook.sticky), at most every NOTES_EVERY passes, or at a checkpoint (force)."""
         from wingman.notebook import notebook_for, sticky
 
         sess = self.session
         site = scope_site(obs, sess.target_title or "")
         nb = notebook_for(self._s.home)
-        off_machine = leaves_mac(sess.brain)  # the advisor while it drives
-        key = (app, site, off_machine)
+        key = (app, site)
         shown = task.notes_shown.get(key)
         if shown is None and not nb.has_notes(app, site) and task.ongoing is None:
             return []
@@ -618,15 +600,13 @@ class SkillDriver:
         texts = [t for e in obs.elements[:40] for t in (e.label, e.value) if t]
         query = [sess.target_title or "", " ".join(texts), task.last_check, sess.plan, task.aim,
                  getattr(task.ongoing, "strategy_text", "") if task.ongoing is not None else ""]
-        got = nb.retrieve(app, site, query, self._s.notes_tokens, self._s.notes_max, set(task.shown_lessons),
-                          off_machine=off_machine)
+        got = nb.retrieve(app, site, query, self._s.notes_tokens, self._s.notes_max, set(task.shown_lessons))
         if shown is None or force or sticky(shown[0], got.ids):
             if shown is None or got.ids != shown[0]:
                 sess.record_event({"event": "notes", "app": app, "site": site, "ids": got.ids, "tokens": got.tokens})
             shown = [got.ids, got.lines, task.passes]
             task.notes_shown[key] = shown
             task.used_notes.extend(i for i in got.ids if i not in task.used_notes)
-            task.local = task.local or got.local
             if len(task.notes_shown) > 20:
                 task.notes_shown.pop(next(iter(task.notes_shown)))
         else:
@@ -946,8 +926,8 @@ class SkillDriver:
         if obs is not None and obs.pid not in self._own_pids():
             self._task().site = site_of(obs, self.session.target_title or "")
 
-    def _here(self, obs: Observation | None = None) -> tuple[str, str, str] | None:
-        """(app, site, window title) of the target window now; None when it cannot be read."""
+    def _here(self, obs: Observation | None = None) -> tuple[str, str, bool, str] | None:
+        """(app, site, a browser page or not, window title) of the target window now; None when it cannot be read."""
         sess = self.session
         if obs is None:
             try:
@@ -956,7 +936,7 @@ class SkillDriver:
                 sess.log(f"(could not read the window: {e})")
                 return None
         title = sess.target_title or ""
-        return obs.app or "", site_of(obs, title), title
+        return obs.app or "", site_of(obs, title), obs.page is not None, title
 
     def _off_scope(self, skill: Skill, obs: Observation | None = None) -> str:
         """Why the skill does not belong here ("" = it does): it was learned in another app or on another site, its site
@@ -964,9 +944,9 @@ class SkillDriver:
         here = self._here(obs)
         if here is None:
             return "the window could not be read to tell where this is"
-        if skill.fits(*here):
+        app, site, page, title = here
+        if skill.fits(app, site, page):
             return ""
-        app, site, title = here
         return f"it was learned on {skill.where()}, and this is {site or (f'the window {title!r}' if title else app)}"
 
     def after_ready(self) -> int:
@@ -1247,8 +1227,7 @@ class SkillDriver:
         if world.scores:
             task.skill_scores[skill.name] = world.scores[-1]
         task.activity = world.activity_line() if skill.kind == "routine" else ""
-        task.local = task.local or skill.local
-        line = f"ran skill {skill.name} -> {said_by(skill, result)}"
+        line = f"ran skill {skill.name} -> {result.describe()}"
         sess.recent.append(line)
         sess.log(f"⚡ {line}  ({result.seconds:.1f}s, {result.actions} actions)")
         return max(result.actions, 1) + self._repair_saved(skill, result, world)
@@ -1266,10 +1245,10 @@ class SkillDriver:
         screen = app = ""
         try:
             result = run_skill(skill, {}, world)
-            sess.recent.append(f"ran skill {skill.name} -> {said_by(skill, result)}")
+            sess.recent.append(f"ran skill {skill.name} -> {result.describe()}")
             unseen = blind(world) if result.success else ""
             verified = result.success and not unseen and self.verify(
-                f"the skill {skill.name} {said_by(skill, result)}", world.activity_line())["complete"]
+                f"the skill {skill.name} did it: {result.summary}", world.activity_line())["complete"]
             halted = result.halted or sess._interrupted()
             score, label = world.scores[-1] if world.scores else (None, "")
             if not halted:
@@ -1311,7 +1290,7 @@ class SkillDriver:
         task.repair_reason = result.reason
         goal = skill.description or skill.request or task.goal
         if self.verifier is not None and result.ended != "did nothing":  # a stale screen would only confirm it
-            verdict = self.verify(f"the skill {skill.name} ran and {said_by(skill, result)}")
+            verdict = self.verify(f"the skill {skill.name} ran, though it reported: {result.reason}")
             if verdict["complete"]:  # done anyway: don't make you wait for the repair
                 try:
                     look = self.world()
@@ -1319,23 +1298,18 @@ class SkillDriver:
                 except Halt:
                     return 0
                 sess._end_task(f"✅ {verdict['evidence'] or 'done'}")  # first: this failed run is counted, then
-                if task.realtime and not (skill.local and leaves_mac(self.coder)):  # the repair resets the streak
+                if task.realtime:  # the repair resets the streak
                     self.learner.submit(f"repairing skill {skill.name}",
                                         lambda: self._repair_offline(skill, goal, evidence, screen, app))
                 return 0
         if not task.realtime:
             sess.log(f"   (not repairing {skill.name}: {STEPPED})")
             return 0
-        if skill.local and leaves_mac(self.coder):
-            sess.log(f"   (not repairing {skill.name}: it is kept on this Mac, and the coder is not)")
-            return 0
         left = self._s.routine_attempts + task.extra_attempts - task.routine_attempts
         if left <= 0:
             return 0
         sess.log(f"🔧 the skill {skill.name} failed ({result.ended}): repairing it")
         deep, deep_after, coder_first = self._coders()
-        if skill.local and leaves_mac(deep):  # the advisor, or a cloud deep coder: never sees its code
-            deep = None
         verify = None
         if self.verifier is not None:
             def verify(world):
@@ -1378,8 +1352,7 @@ class SkillDriver:
             return
         if same_program(code, skill.code):
             return
-        fixed = self.skills.rewrite(skill.name, code, f"repaired in the background after: {evidence['problem']}",
-                                    local=skill.local)
+        fixed = self.skills.rewrite(skill.name, code, f"repaired in the background after: {evidence['problem']}")
         if fixed is not None:
             self.session.log(f"💾 repaired skill {fixed.name} in the background (v{fixed.version}, not yet run; "
                              "the previous version is kept)")
@@ -1524,7 +1497,7 @@ class SkillDriver:
             screen, app = look.describe(), look.app()
             advice = author.rethink(self.deliberate, task.aim or "; ".join(sess.requests[-1:]), screen,
                                     sess.recent[task.recent_start:], task.last_check, app,
-                                    self._problem_for(self.deliberate),
+                                    task.routine_problem,
                                     api=API_DOC if for_routine else "")
         except Halt:
             return 0
@@ -1557,9 +1530,8 @@ class SkillDriver:
             obs = sess.observer.observe(vision=False, pid=sess.target_pid)
             image, geo, what, masked = self.advisor.screenshot(choice.view, sess, obs)
             client = author.Interruptible(self.advisor.client(choice.profile), sess.interrupter)
-            lessons = [l.prompt_line() for l in self.memory.lesson_store.for_prompt(
-                task.app, task.site, limit=6, off_machine=leaves_mac(client))] if self.memory is not None and task.app \
-                else []
+            lessons = [l.prompt_line() for l in self.memory.lesson_store.for_prompt(task.app, task.site, limit=6)] \
+                if self.memory is not None and task.app else []
             elements = [e.line(geo) for e in obs.elements[:adv.MAX_ELEMENTS]]
             note = (f"THE SCREENSHOT ({image.width} x {image.height} px) shows {what}"
                     + (", Wingman's own panel left out" if choice.view == "screen" else "")
@@ -1568,7 +1540,7 @@ class SkillDriver:
             request = "; ".join(task.requests) or "; ".join(sess.requests[-1:])
             text = adv.advice_prompt(request, task.aim, obs.app or task.app, sess.target_title or "",
                                      sess.recent[task.recent_start:], task.last_check,
-                                     "" if task.local else task.routine_problem, lessons,
+                                     task.routine_problem, lessons,
                                      earlier, note, elements, api=API_DOC if for_routine else "")
             started = time.monotonic()
             try:
@@ -1659,12 +1631,6 @@ class SkillDriver:
             self.session.log(f"📝 learned from the advisor: {plain(text, 160)}")
             self.session.record_event({"event": "lessons", "app": task.app, "site": task.site, "added": [text],
                                        "source": "advisor"})
-
-    def _problem_for(self, client) -> str:
-        """Why the last routine failed, for `client`: nothing for a model off this Mac when the task is kept local
-        (the failure is a local program's own words)."""
-        task = self._task()
-        return "" if task.local and leaves_mac(client) else task.routine_problem
 
     def stuck_message(self, reason: str = "") -> str:
         """What it is stuck on, in plain words: its last look at the screen, why it stopped (reason), the last tries
@@ -1764,9 +1730,8 @@ class SkillDriver:
             sess.recent.append(f"automate -> not done: no routine attempts left for this request ({problem})")
             return 1
         deep, deep_after, coder_first = self._coders()
-        off_machine = any(leaves_mac(c) for c in (self.coder, deep) if c is not None)  # both may be shown them
-        lessons = [l.prompt_line() for l in self.memory.lesson_store.for_prompt(
-            task.app, task.site, limit=6, off_machine=off_machine)] if self.memory is not None and task.app else []
+        lessons = [l.prompt_line() for l in self.memory.lesson_store.for_prompt(task.app, task.site, limit=6)] \
+            if self.memory is not None and task.app else []
         sess.check_covered()
         verify = None
         if self.verifier is not None:
@@ -1849,16 +1814,14 @@ class SkillDriver:
     # ------------------------------------------------------------------ learning (learner thread)
 
     def _learn_macro(self, task: Task) -> None:
-        self.save_macro(task.goal, task.app, task.steps, task.window, task.site, local=task.local)
+        self.save_macro(task.goal, task.app, task.steps, task.window, task.site)
 
     def save_macro(self, request: str, app: str, steps: list[dict], window: str, site: str | None = None,
-                   slots: dict | None = None, local: bool = False) -> None:
+                   slots: dict | None = None) -> None:
         """Learner thread: recorded steps that did `request` saved as a macro, its values that a user would change made
         parameters (author.generalize); nothing when the model reads them as not reusable. slots: parameters the steps
-        already carry as {name} (what you typed in a demonstration), each with its value in the request or "".
-        local: the steps came from a run with something kept local in its prompts, so a deliberate model off this Mac
-        does not see them (the macro is kept as recorded, with no parameters) and the macro is kept local."""
-        if self.deliberate is None or (local and leaves_mac(self.deliberate)):
+        already carry as {name} (what you typed in a demonstration), each with its value in the request or ""."""
+        if self.deliberate is None:
             info = {"reusable": True, "name": slugify(request), "description": request, "params": {}}
         else:
             info = author.generalize(self.deliberate, request, app, steps)
@@ -1872,7 +1835,7 @@ class SkillDriver:
         name = short_name(request, words=8) if exact else info["name"]
         saved = self.skills.save(Skill(name=name, kind="macro", description=request if exact else info["description"],
                                        app=app, request=request, params=params, steps=steps, exact_only=exact,
-                                       needs=macro_targets(steps), window=window, site=site, local=local))
+                                       needs=macro_targets(steps), window=window, site=site))
         self.session.log(f"💾 saved skill {saved.signature()} (macro, {len(steps)} steps"
                          + (", only for this exact request)" if exact else ")"))
 
@@ -1894,9 +1857,8 @@ class SkillDriver:
             def phrase(r, facts):
                 return author.phrase_lessons(self.deliberate, r.goal, r.outcome, facts)
 
-            def ask(a, b):
+            def same(a, b):
                 return author.same_meaning(self.deliberate, a, b)
-            same = Judge(ask, leaves_mac(self.deliberate))
         store = self.memory.lesson_store
         for lesson_id, then in run_then(run):
             store.add_evidence(lesson_id, then)
@@ -1942,14 +1904,6 @@ def _jpeg(image, quality: int = 80) -> bytes:
     buf = io.BytesIO()
     image.convert("RGB").save(buf, "JPEG", quality=quality)
     return buf.getvalue()
-
-
-def said_by(skill: Skill, result: SkillRunResult) -> str:
-    """How a skill run ended, as later prompts are told it: for a skill kept local, without its program's own words
-    (a summary or a failure message written from something local), since those prompts may leave this Mac."""
-    if not skill.local:
-        return result.describe()
-    return "finished" if result.success else "was stopped" if result.halted else f"failed ({result.ended or 'error'})"
 
 
 def run_then(run: RunFacts) -> list[tuple[str, list[str]]]:

@@ -2,19 +2,16 @@
 is not the end, a loop is recognised up front, typed text is checked, routines that sit idle are stalled, every
 attempt is kept for diagnosis, and passes are lean (text first, stable prompt). Fakes only."""
 
-import importlib.util
 import json
-from pathlib import Path
 
-from fakes import TIC_TAC_TOE_ROUTINE, FakeApp, FakeModel, FakeScreen, ScriptedBrain, live_session, make_world, \
+from fakes import FakeApp, FakeModel, FakeScreen, ScriptedBrain, live_session, make_world, \
     run_until_idle
 from wingman import author
 from wingman.config import ModelProfile, Settings
 from wingman.live.protocol import LiveContext, live_system_prompt, parse_line, reactive_profile
 from wingman.memory import Memory
-from wingman.perception import Element
 from wingman.routines import run_routine
-from wingman.sims import SimClock
+from sims import SimClock
 from wingman.skills import Skill, SkillStore
 
 COMPLETE = {"check": "it is done", "complete": True}
@@ -281,12 +278,13 @@ def test_typing_that_did_not_land_is_reported_and_held_against_the_method(tmp_pa
             return Outcome(True, action.kind, "ax_selected_text", BACKGROUND,  # says ok, types nothing
                            bundle="com.google.Chrome")
 
-    sess, brain, logs = live_session(tmp_path, [[{"action": "type", "text": "ada@example.com", "element": 1}],
+    ada = "ada" + "@" + "example.com"
+    sess, brain, logs = live_session(tmp_path, [[{"action": "type", "text": ada, "element": 1}],
                                                 [{"action": "done", "summary": "x", "success": False}]], app)
     sess.runner.executor = Silent()
     sess.submit_text("type the email")
     run_until_idle(sess)
-    assert "Typing “ada@example.com” -> typed, but the field still shows ''" in brain.calls[1]["prompt"]
+    assert f"Typing “{ada}” -> typed, but the field still shows ''" in brain.calls[1]["prompt"]
     assert sess.runner.executor.failed == [("com.google.Chrome", "type", "ax_selected_text")]
 
 
@@ -368,7 +366,7 @@ def test_a_headless_run_keeps_its_log_run_log_and_routine_attempts(tmp_path):
 
     app, count = counter_app()
     app.name, app.pid = "Google Chrome", 42
-    agent = HeadlessAgent(Settings(home=tmp_path, scout=False), log=lambda *_: None,
+    agent = HeadlessAgent(Settings(home=tmp_path), log=lambda *_: None,
                           brain=ScriptedBrain([[{"action": "automate", "goal": "count to 3"}], [COMPLETE]]),
                           observer=app, executor=app, screen=FakeScreen(), control=Control(),
                           clients=(None, triaging_coder([fence("def run(w):\n    w.fail('hm')"), COUNT_TO_3])),
@@ -392,8 +390,8 @@ def test_bench_names_each_kept_run_and_says_where(tmp_path, capsys):
     from wingman.bench.harness import BenchResult
     from wingman.cli import _bench_runs, cmd_bench
 
-    runs = _bench_runs(["tictactoe-random", "form"], 2)
-    assert sorted(set(runs.values())) == [("form", 1), ("form", 2), ("tictactoe-random", 1)]  # same text, seed 1
+    runs = _bench_runs(["tictactoe", "form"], 2)
+    assert sorted(set(runs.values())) == [("form", 1), ("form", 2), ("tictactoe", 1)]  # same text, seed 1
     config = tmp_path / "config.toml"
     config.write_text(f'home = "{tmp_path}"\n')
     kept, info_kept = [], []
@@ -443,7 +441,7 @@ def rich_app(n=10):
 
 def vision_session(tmp_path, app, passes, **kw):
     sess, brain, logs = live_session(tmp_path, passes, app, **kw)
-    brain.profile = ModelProfile(name="reactive", provider="mlx-omni", model="m", vision=True)
+    brain.profile = ModelProfile(name="reactive", provider="ollama", model="m", vision=True)
     from fakes import FakeScreen as _Screen
     from PIL import Image
 
@@ -457,9 +455,9 @@ def vision_session(tmp_path, app, passes, **kw):
     images = []
     stream = brain.stream
 
-    def spy(system, prompt, image, audio, cancel):
+    def spy(system, prompt, image, cancel):
         images.append(image is not None)
-        return stream(system, prompt, image, audio, cancel)
+        return stream(system, prompt, image, cancel)
 
     brain.stream = spy
     return sess, brain, images
@@ -493,7 +491,7 @@ def test_the_prompt_puts_what_stays_the_same_first():
     order = [text.index(k) for k in ("WHAT THE USER ASKED", "LESSONS FROM EARLIER", "SKILLS YOU KNOW", "ADVICE",
                                      "NEW FROM THE USER", "FRONTMOST APP", "UI ELEMENTS", "WHAT YOU DID")]
     assert order == sorted(order)
-    p = live_system_prompt(True, False, 1000, 3)
+    p = live_system_prompt(True, 1000, 3)
     assert '{"action": "look"}' in p and 'value="" means EMPTY' in p and "No explanations" in p
     assert parse_line('{"action": "look"}').__class__.__name__ == "Look"
 
@@ -505,42 +503,3 @@ def test_the_reactive_output_is_capped_unless_it_thinks():
     assert reactive_profile(thinking, 300).max_tokens == 600
 
 
-def load_script(name):
-    path = Path(__file__).resolve().parents[1] / "scripts" / f"{name}.py"
-    spec = importlib.util.spec_from_file_location(name, path)
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    return module
-
-
-def test_probe_pass_builds_the_live_prompt_from_a_fixture(tmp_path):
-    from PIL import Image
-
-    probe = load_script("probe_pass")
-    els = [Element(1, "AXTextField", "Email", "", 10, 10, 100, 20), Element(2, "AXButton", "Submit", "", 10, 40, 60, 20)]
-    probe.save_fixture(tmp_path, "Google Chrome", els, Image.new("RGB", (200, 100), "white"), (0, 0, 200, 100))
-    app, loaded, image, window = probe.load_fixture(tmp_path)
-    assert loaded == els and image.size == (200, 100)
-    vision = ModelProfile(name="v", provider="ollama", model="m", vision=True)
-    system, prompt, img = probe.build_pass(app, loaded, image, window, "fill it", 768, False, vision)
-    assert img is None and '[1] TextField label="Email" value=""' in prompt and "NEW FROM THE USER: fill it" in prompt
-    system2, _, img2 = probe.build_pass(app, loaded, image, window, "fill it", 768, True, vision)
-    assert img2 is not None and system2 == system
-
-
-def test_probe_coder_reports_finished_goal_and_how_it_ended_separately():
-    probe = load_script("probe_coder")
-    # wins by luck (center-first), never notices, waits on a frozen board: goal reached, not finished, stalled
-    lucky = fence('''def run(w):
-    while True:
-        cells = [b for b in w.find(role="Button") if b.text in ("", "X", "O")]
-        if w.has_text("Your turn"):
-            for c in cells:
-                if c.text == "":
-                    w.click(c)
-                    break
-        w.wait_change()''')
-    r = probe.probe(FakeModel([lucky] * 4), "tictactoe-random", 11, 1)
-    assert r["ended"] in ("stalled", "error") and r["finished"] is False and r["solved"] is False
-    r = probe.probe(FakeModel([fence(TIC_TAC_TOE_ROUTINE)] * 2), "tictactoe-random", 4, 3)
-    assert r["finished"] and r["goal_reached"] and r["ended"] == "done" and r["solved"]

@@ -17,15 +17,11 @@ against what is on screen (notebook.Notebook.retrieve), and are kept up to NOTES
 pushed out of the per-app cap becomes a note instead of being retired. Notes come from long tasks' checkpoints (the
 model's notes, which must cite what was observed), from facts read off the run, and from the advisor.
 
-What leaves the Mac: a lesson kept local (Lesson.local: it comes from what you typed while showing it) never reaches a
-model that runs elsewhere, and one with a cloud form (Lesson.cloud) reaches such a model only in that form. Every way
-a lesson is read for a prompt (LessonStore.for_prompt, notebook.Notebook.retrieve, a Judge) takes whether the model it
-is for leaves the Mac (models.leaves_mac) and applies Lesson.seen_by.
-
 Stored in <home>/lessons.json as {"version": 3, "lessons": [...]}. Version 2 files load as they are (every entry is a
 lesson). The old format (a list of {app, text, success, ts}) still loads: each becomes an "unverified" legacy lesson,
 which reaches a prompt only if it names something specific (a quoted text, a site or a key combination) and passes the
-same rules.
+same rules. Fields a file has that a Lesson does not (an older version's `local` and `cloud`) are ignored, and the
+file is copied to <home>/.backup-<date>/ before the first save drops them (back_up_unknown).
 """
 
 from __future__ import annotations
@@ -34,10 +30,11 @@ import hashlib
 import json
 import os
 import re
+import shutil
 import tempfile
 import threading
 import time
-from dataclasses import asdict, dataclass, field, replace
+from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Callable
 from urllib.parse import urlsplit
@@ -108,9 +105,6 @@ class Lesson:
     tier: str = LESSON                   # lesson (the short block every prompt gets) | note (retrieved only)
     tags: list = field(default_factory=list)  # a few words it is about ("cave", "shop"), ranked with its text
     topic: str = ""                      # what part of the task it is about ("where to fight", "money")
-    local: bool = False                  # `text` never goes to a model off this Mac (what you typed while showing it,
-                                         # or written by a model from a prompt with something local in it)
-    cloud: str = ""                      # what a model off this Mac is told instead ("": `text`, unless local)
 
     @property
     def success(self) -> bool:  # older callers
@@ -132,35 +126,19 @@ class Lesson:
     def touched(self) -> float:
         return max(self.created, self.last_confirmed or 0.0, self.last_used or 0.0)
 
-    def seen_by(self, off_machine: bool) -> Lesson | None:
-        """This lesson as a model may be told it: itself for a model on this Mac; for one that leaves it (off_machine),
-        a copy whose text is its cloud form when it has one (built from a whitelist, not redacted: then not local),
-        else itself unless it is kept local (then nothing). Whatever is handed out is local only when its text is the
-        one kept local, so a prompt that got any local lesson is known (Retrieved.local) and what a model writes from
-        it is kept local too."""
-        if not off_machine:
-            return self
-        if self.cloud:
-            return replace(self, text=self.cloud, cloud="", local=False)
-        return None if self.local else self
-
     def prompt_line(self) -> str:
         where = self.site or self.app
         return self.text if where and where.lower() in self.text.lower() else f"({where}) {self.text}"
 
 
-@dataclass(frozen=True)
-class Judge:
-    """A model that breaks ties on whether two lessons say the same (author.same_meaning), and whether it leaves the
-    Mac (models.leaves_mac): it is shown each lesson as Lesson.seen_by allows, and never asked about one it may not
-    be told (then they are not the same)."""
-
-    ask: Callable[[str, str], bool]
-    off_machine: bool
-
-    def __call__(self, old: Lesson, new: Lesson) -> bool:
-        a, b = old.seen_by(self.off_machine), new.seen_by(self.off_machine)
-        return a is not None and b is not None and bool(self.ask(a.text, b.text))
+def back_up_unknown(path: Path, records: list, known: set[str], backup_dir: Path) -> None:
+    """Before `path` is rewritten: when one of its records has a field this version does not know (and so would drop),
+    copy the file into backup_dir, once."""
+    target = backup_dir / path.name
+    if target.exists() or not any(isinstance(r, dict) and set(r) - known for r in records):
+        return
+    backup_dir.mkdir(parents=True, exist_ok=True)
+    shutil.copy2(path, target)
 
 
 def explicit_lesson(text: str) -> str:
@@ -464,6 +442,13 @@ class LessonStore:
 
     def save(self, lessons: list[Lesson]) -> None:
         self.home.mkdir(parents=True, exist_ok=True)
+        try:
+            data = json.loads(self.path.read_text())
+        except (OSError, ValueError):
+            data = None
+        records = data.get("lessons", []) if isinstance(data, dict) else data if isinstance(data, list) else []
+        back_up_unknown(self.path, records, set(Lesson.__dataclass_fields__),
+                        self.home / f".backup-{time.strftime('%Y%m%d')}")
         fd, tmp = tempfile.mkstemp(dir=self.home, prefix=".lessons.", suffix=".tmp")
         with os.fdopen(fd, "w") as f:
             json.dump({"version": VERSION, "lessons": [asdict(l) for l in lessons]}, f, indent=1,
@@ -473,18 +458,16 @@ class LessonStore:
     # ----------------------------------------------------------------- reading for a prompt
 
     def for_prompt(self, app: str, site: str = "", kind: str = "", budget: int = PROMPT_TOKENS,
-                   limit: int = 8, *, off_machine: bool) -> list[Lesson]:
+                   limit: int = 8) -> list[Lesson]:
         """Lessons for this app, site and task kind: the most specific first (this site, then the whole app), then
         the most recently confirmed; within `budget` tokens. Legacy lessons with nothing specific in them are left
-        out, and so is anything filed under another site. Each as the model the prompt is for may be told it
-        (Lesson.seen_by: off_machine is models.leaves_mac of that model)."""
+        out, and so is anything filed under another site."""
         if not app:
             return []
         now = self.clock()
-        picked = [seen for l in self.all() if l.tier == LESSON and prompt_eligible(l) and not self._stale(l, now)
+        picked = [l for l in self.all() if l.tier == LESSON and prompt_eligible(l) and not self._stale(l, now)
                   and (l.app.lower() == app.lower() or (l.app == "*" and l.status == ACTIVE))
-                  and site_matches(l.site, site) and (not l.kind or l.kind == kind)
-                  and (seen := l.seen_by(off_machine)) is not None]
+                  and site_matches(l.site, site) and (not l.kind or l.kind == kind)]
         picked.sort(key=lambda l: (l.told, bool(l.site), bool(l.kind), l.status == ACTIVE, l.app != "*",
                                    l.last_confirmed or 0.0, l.confirmed, l.created), reverse=True)
         out, used, seen = [], 0, set()
@@ -525,18 +508,13 @@ class LessonStore:
         return added
 
     def tell(self, app: str, site: str, text: str, utterance: str, run: str = "", events: list[str] | None = None,
-             same_point: Judge | None = None, source: str = TOLD,
-             local: bool = False, cloud: str = "") -> tuple[Lesson, list[Lesson]]:
+             same_point: Callable[[str, str], bool] | None = None, source: str = TOLD) -> tuple[Lesson, list[Lesson]]:
         """A lesson you said or typed (source TOLD), or one worded from what you showed it (SHOWN). It is never retired
         by a run: only a later one from you on the same point (same scope; word overlap, the model breaking ties)
         replaces it, or `wingman lessons --forget`. Returns (the lesson, the ones it replaced)."""
         with self.lock:
             lessons, now = self.all(), self.clock()
             text = " ".join(text.split())[:300]
-            lesson = Lesson(id=lesson_id(app, site, f"{text}|{now}"), app=app, site=site, text=text, source=source,
-                            created=now, last_confirmed=now, local=local, cloud=cloud if cloud != text else "",
-                            evidence=[{"run": run, "at": round(now, 3), "said": utterance,
-                                       "events": list(events or [])}])
             replaced = []
             for l in lessons:
                 if not l.told or l.status == RETIRED or l.app.lower() != app.lower() or l.site != site:
@@ -545,12 +523,15 @@ class LessonStore:
                 hit = score >= SUPERSEDE_SIMILARITY or _plain(l.text) == _plain(text)
                 if not hit and score >= ASK_SUPERSEDE and same_point is not None:
                     try:
-                        hit = same_point(l, lesson)
+                        hit = bool(same_point(l.text, text))
                     except Exception:  # noqa: BLE001
                         hit = False
                 if hit:
                     l.status, l.retired_why = RETIRED, f"replaced by what you said later: {text[:80]}"
                     replaced.append(l)
+            lesson = Lesson(id=lesson_id(app, site, f"{text}|{now}"), app=app, site=site, text=text, source=source,
+                            created=now, last_confirmed=now, evidence=[{"run": run, "at": round(now, 3),
+                                                                        "said": utterance, "events": list(events or [])}])
             lessons.append(lesson)
             self.save(lessons)
             return lesson, replaced
@@ -583,7 +564,7 @@ class LessonStore:
             return self._learn(run, phrase, same)
 
     def _learn(self, run: RunFacts, phrase: Callable[[RunFacts, list[dict]], dict[int, str]] | None = None,
-              same: Judge | None = None) -> Learned:
+              same: Callable[[str, str], bool] | None = None) -> Learned:
         """After a task: credit the lessons it was shown, retire contradicted and stale ones, and add lessons for
         the facts observed in it (phrased by `phrase` when given, else from the fact's template)."""
         now, out = self.clock(), Learned()
@@ -654,10 +635,10 @@ class LessonStore:
 
     def add_note(self, app: str, site: str, text: str, tags: list[str] | None = None, topic: str = "",
                  source: str = "note", run: str = "", events: list[str] | None = None,
-                 same: Judge | None = None, local: bool = False) -> tuple[Lesson | None, bool]:
+                 same: Callable[[str, str], bool] | None = None) -> tuple[Lesson | None, bool]:
         """A note for the notebook tier: (the note, True) when new, (the entry it repeats, False) when one in the
         same scope already says it (word overlap, `same` breaking ties), which is then confirmed. (None, False) if
-        it breaks the rules (lessons.rejection). local: written from a prompt with something kept local in it."""
+        it breaks the rules (lessons.rejection)."""
         text = " ".join((text or "").split())
         if rejection(text):
             return None, False
@@ -675,7 +656,7 @@ class LessonStore:
                 return twin, False
             note = Lesson(id=lesson_id(app, site, text), app=app, site=site, text=text, source=source, tier=NOTE,
                           tags=[str(t)[:30] for t in (tags or [])][:8], topic=topic[:60], created=now,
-                          evidence=[evidence], local=local)
+                          evidence=[evidence])
             lessons.append(note)
             cap_tiers(lessons, Learned())
             self.save(lessons)
@@ -731,7 +712,7 @@ class LessonStore:
         return ("", why) if why else (f["template"], "")
 
     @staticmethod
-    def _twin(lessons: list[Lesson], f: dict, text: str, same: Judge | None) -> Lesson | None:
+    def _twin(lessons: list[Lesson], f: dict, text: str, same: Callable[[str, str], bool] | None) -> Lesson | None:
         """An existing lesson in the same scope that says the same: by word overlap, the model breaking ties."""
         best, score = None, 0.0
         for l in lessons:
@@ -745,8 +726,7 @@ class LessonStore:
         if score >= MERGE_SIMILARITY:
             return best
         try:
-            return best if same is not None and same(best, Lesson(id="", app=f["app"], site=f["site"], text=text)) \
-                else None
+            return best if same is not None and same(best.text, text) else None
         except Exception:  # noqa: BLE001
             return None
 

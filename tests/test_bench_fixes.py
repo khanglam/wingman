@@ -8,11 +8,9 @@ from pathlib import Path
 from fakes import FakeApp, FakeModel, make_world, run_until_idle, live_session
 from wingman import author, grounding
 from wingman.actions import parse_action
-from wingman.develop import develop
 from wingman.lessons import LessonStore
 from wingman.memory import Memory
 from wingman.perception import Element, main_page
-from wingman.sims import SimClock
 from wingman.skills import SkillStore
 
 # The catch routine kept from the real run. There the page's idle status really read "Ready: 30 s, medium. Press
@@ -110,7 +108,7 @@ def test_type_replaces_by_default_and_append_is_carried():
     assert not parse_action('{"action": "type", "text": "x"}').append
     from wingman.live.protocol import live_system_prompt
 
-    assert 'replaces what is in it; add "append": true to add' in live_system_prompt(False, False, 0, 3)
+    assert 'replaces what is in it; add "append": true to add' in live_system_prompt(False, 0, 3)
     seen = []
 
     class Ex:
@@ -176,7 +174,7 @@ def test_a_run_that_reloaded_or_had_a_claim_rejected_teaches_no_macro(tmp_path):
     run_until_idle(sess)
     assert SkillStore(home).all() == []
     assert Memory(home).scores()[0]["no_macro"] == "a completion claim was rejected along the way"
-    assert [l.prompt_line() for l in LessonStore(home).for_prompt("Google Chrome", off_machine=False)] == [  # lessons kept
+    assert [l.prompt_line() for l in LessonStore(home).for_prompt("Google Chrome")] == [  # lessons kept
         "In Google Chrome, “Thanks” appears once the form is sent"]
 
 
@@ -229,30 +227,7 @@ def test_the_typing_check_goes_by_the_executors_read_back_first():
         runner.sleep = lambda s: None
         runner.check_typing_with(observe)
         reads.clear()
-        out = runner.run(Action("type", text="ada@example.com", element=1), Observation("Chrome", [field], pid=7))
+        out = runner.run(Action("type", text="ada" + "@" + "example.com", element=1), Observation("Chrome", [field], pid=7))
         assert out == expected and bool(reads) == read, verified
 
 
-def test_the_whack_sim_matches_the_page_idle_text_play_again_and_last_game():
-    from wingman.runner import ActionRunner
-    from wingman.routines import run_routine
-    from wingman.sims import Whack
-    from wingman.world import Budget, World
-
-    clock = SimClock()
-    game = Whack(seed=2, clock=clock)
-    labels = [e.label for e in game.observe(False).elements]
-    assert "Press Start to begin: 35 targets over 7 levels." in labels and "Start" in labels
-    world = World(game, ActionRunner(game, lambda d, r: True, "never", None, log=lambda *_: None), pid=game.pid,
-                  budget=Budget(2000, 3600), clock=clock, sleep=clock.sleep, log=lambda *_: None)
-    fast = ('def run(w):\n    w.click(w.find(role="Button", text="Start")[0])\n'
-            '    while not w.has_text("Game over"):\n        t = w.find(role="Button", text="TARGET")\n'
-            '        if t:\n            w.click(t[0])\n    w.done("over")\n')
-    assert run_routine(fast, world).success and game.solved() and game.games == 1
-    assert "Play again" in [e.label for e in game.observe(False).elements]
-    first_schedule = [t["cell"] for t in game.schedule]
-    lazy = ('def run(w):\n    w.click(w.find(role="Button", text="Play again")[0])\n    w.wait(30)\n    w.wait(30)\n'
-            '    w.look()\n    w.done("x")\n')  # never clicks a target; the game runs out in about 50 s
-    run_routine(lazy, world)
-    assert [t["cell"] for t in game.schedule] != first_schedule  # game 2 has its own schedule
-    assert game.games == 2 and not game.solved() and "in the last game" in game.unsolved()

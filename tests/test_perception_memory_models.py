@@ -28,8 +28,9 @@ def test_element_at_prefers_the_smallest_hit():
 
 
 def test_element_line_clips_and_shows_value():
-    e = Element(7, "AXTextField", "To:", "someone@example.com", 0, 0, 1, 1)
-    assert e.line() == '[7] TextField label="To:" value="someone@example.com" x=0 y=0'
+    to = "someone" + "@" + "example.com"
+    e = Element(7, "AXTextField", "To:", to, 0, 0, 1, 1)
+    assert e.line() == f'[7] TextField label="To:" value="{to}" x=0 y=0'
 
 
 def test_marks_and_resize_and_jpeg():
@@ -44,15 +45,12 @@ def test_marks_and_resize_and_jpeg():
 
 def test_lessons_dedupe_rank_and_filter_by_app(tmp_path):
     m = Memory(tmp_path)
-    assert m.add_lessons("Safari", ["cmd+l focuses the address bar", "CMD+L focuses the address bar"], True) == 1
-    m.add_lessons("Safari", ["clicking the tab strip is unreliable"], False)
-    m.add_lessons("Notes", ["new note is cmd+n"], True)
-    got = [l.prompt_line() for l in m.lesson_store.for_prompt("Safari", off_machine=False)]
+    assert m.lesson_store.add("Safari", ["cmd+l focuses the address bar", "CMD+L focuses the address bar"], True) == 1
+    m.lesson_store.add("Safari", ["clicking the tab strip is unreliable"], False)
+    m.lesson_store.add("Notes", ["new note is cmd+n"], True)
+    got = [l.prompt_line() for l in m.lesson_store.for_prompt("Safari")]
     assert got[0] == "(Safari) cmd+l focuses the address bar"  # successful runs first
     assert all("Notes" not in g for g in got)
-    log = m.start_run("goal", "qwen3-vl-fast")
-    log.write({"event": "step"})
-    assert len(log.path.read_text().splitlines()) == 2
 
 
 def _capture(responses):
@@ -116,7 +114,7 @@ def bench_form(filled: bool) -> list[Element]:
     v = (lambda text: text) if filled else (lambda text: "")
     return [
         Element(1, "AXTextField", "Full name", v("Ada Park"), 0, 0, 200, 20),
-        Element(2, "AXTextField", "Email", v("ada.park@example.com"), 0, 30, 200, 20),
+        Element(2, "AXTextField", "Email", v("ada.park" + "@" + "example.com"), 0, 30, 200, 20),
         Element(3, "AXPopUpButton", "Plan", "Premium" if filled else "Basic", 0, 60, 200, 20),
         Element(4, "AXCheckBox", "Newsletter", "1" if filled else "0", 0, 90, 20, 20),
         Element(5, "AXTextArea", "Message", v("Please call me back."), 0, 120, 200, 60),

@@ -185,7 +185,7 @@ class SettingsWindow(NSObject):
             f.button("Test", f"test:{role}", "test:", CTRL_X + CTRL_W - 62, 62)
             f.y += 30
             chosen = next((o for o in options if o.value == current), options[0] if options else None)
-            note = " ".join(w for w in (what, sm.role_note(role, chosen, self.key_source)) if w)
+            note = " ".join(w for w in (what, sm.role_note(role, chosen, self.key_source, local)) if w)
             self._labels[f"test:{role}"] = f.note(note, lines=5)
 
     @objc.python_method
@@ -295,7 +295,7 @@ class SettingsWindow(NSObject):
         chosen = next((o for o in options if o.value == pr.advisor_model), None)
         f.section("What leaves this Mac")
         f.note(sm.leaves_the_mac(pr.advisor_enabled, pr.advisor_when, pr.advisor_view, chosen,
-                                 sm.cloud_roles(self.actions.settings)), X0, lines=6)
+                                 sm.cloud_roles(self.actions.settings, self.local_models or [])), X0, lines=6)
 
     @objc.python_method
     def _behaviour(self, f: Form):

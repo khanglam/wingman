@@ -21,7 +21,7 @@ OPEN_COUNTER = [[{"action": "open_url", "url": "https://example.com/counter"}],
 
 def saved(tmp_path, **fields):
     skill = Skill(name="count_to_3", kind="routine", description=REQUEST, app="Google Chrome", request=REQUEST,
-                  code=CODE, **fields)
+                  code=CODE, **{"site": "", **fields})  # learned on a page with no address to read: all of Chrome
     return SkillStore(tmp_path).save(skill)
 
 
@@ -154,7 +154,9 @@ def old_file(tmp_path):
 def test_an_old_skill_file_loads_and_replays_at_once_from_what_its_program_looks_for(tmp_path):
     old_file(tmp_path)
     s = SkillStore(tmp_path).get("count_to_3")
-    assert s.needs is None and s.window == "" and s.setup == "" and s.targets == NEEDS
+    assert s.needs is None and s.window == "" and s.setup == "" and s.targets == NEEDS and s.site is None
+    assert not s.fits("Google Chrome", "", True)  # no site recorded: kept off browser pages until it is known
+    SkillStore(tmp_path).remember("count_to_3", site="")  # as backfill_sites or a verified run records it
     browser = Browser(counter_open=True)
     deliberate = judge({"kind": "routine"}, verdicts=[(True, "it says Count 3", "")])
     sess, brain, logs = session(tmp_path, browser, [], deliberate, FakeModel([]))
@@ -165,6 +167,7 @@ def test_an_old_skill_file_loads_and_replays_at_once_from_what_its_program_looks
 
 def test_an_old_skill_file_off_its_page_is_set_up_first(tmp_path):
     old_file(tmp_path)
+    SkillStore(tmp_path).remember("count_to_3", site="")
     browser = Browser()
     deliberate = judge({"kind": "routine", "reason": "a loop", "ready": False, "setup": SETUP},
                        verdicts=[(True, "a counter page is open", ""), (True, "it says Count 3", "")])

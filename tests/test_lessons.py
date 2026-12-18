@@ -123,12 +123,12 @@ def test_only_lessons_for_this_app_and_site_reach_the_prompt_most_specific_first
     clock.now += 10
     store.add("Google Chrome", ["In Google Chrome, cmd+l focuses the address bar"])
     store.add("Notes", ["In Notes, cmd+n makes a note"])
-    on_hb = [l.text for l in store.for_prompt("Google Chrome", HB, off_machine=False)]
+    on_hb = [l.text for l in store.for_prompt("Google Chrome", HB)]
     assert on_hb[0].startswith(f"On {HB}") and on_hb[-1] == "In Google Chrome, cmd+l focuses the address bar"
-    elsewhere = [l.text for l in store.for_prompt("Google Chrome", "data.bangtech.com", off_machine=False)]
+    elsewhere = [l.text for l in store.for_prompt("Google Chrome", "data.bangtech.com")]
     assert elsewhere == ["In Google Chrome, cmd+l focuses the address bar"]
     assert all("Notes" not in t for t in on_hb)
-    assert len(store.for_prompt("Google Chrome", HB, budget=20, off_machine=False)) == 1  # the token budget
+    assert len(store.for_prompt("Google Chrome", HB, budget=20)) == 1  # the token budget
 
 
 def test_the_prompt_shows_the_lessons_for_the_page_it_is_on(tmp_path):
@@ -203,7 +203,7 @@ def test_stale_lessons_retire_but_stay_in_the_file(tmp_path):
     store = LessonStore(tmp_path, clock)
     store.add("Notes", ["In Notes, cmd+n makes a note"])
     clock.now += 91 * 86400
-    assert store.for_prompt("Notes", off_machine=False) == []
+    assert store.for_prompt("Notes") == []
     store.learn(RunFacts(run="later", app="Notes", goal="x", success=True, steps=[
         Step(1, "Notes", "", "click", "New", changed=False), Step(2, "Notes", "", "click", "New", changed=False)]))
     old = next(l for l in store.all() if "cmd+n" in l.text)
@@ -220,8 +220,8 @@ def test_the_old_file_loads_flagged_unverified_and_generic_ones_stay_out_of_prom
     loaded = store.all()
     assert [l.status for l in loaded] == [UNVERIFIED, RETIRED, UNVERIFIED]
     assert all(l.source == "legacy" for l in loaded)
-    assert store.for_prompt("Notes", off_machine=False) == [loaded[2]]  # specific (a key combination)
-    assert store.for_prompt("Google Chrome", off_machine=False) == []  # generic, or from a failed run
+    assert store.for_prompt("Notes") == [loaded[2]]  # specific (a key combination)
+    assert store.for_prompt("Google Chrome") == []  # generic, or from a failed run
     store.add("Notes", ["In Notes, the pencil icon is New Note"])  # saving writes the new format, keeps the old ones
     data = json.loads((tmp_path / "lessons.json").read_text())
     assert data["version"] == 3 and len(data["lessons"]) == 4
@@ -322,7 +322,7 @@ def test_told_lessons_rank_first_are_never_retired_by_runs_and_a_later_one_repla
     store = LessonStore(tmp_path, clock)
     store.learn(reaction_run())
     told, _ = store.tell("Google Chrome", HB, "On humanbenchmark.com, wait for green before clicking", "wait")
-    assert told.source == TOLD and store.for_prompt("Google Chrome", HB, off_machine=False)[0].id == told.id
+    assert told.source == TOLD and store.for_prompt("Google Chrome", HB)[0].id == told.id
     for n in range(4):  # shown in failed runs and not used for months: still there
         clock.now += 40 * 86400
         store.learn(RunFacts(run=f"bad{n}", app="Google Chrome", goal="x", success=False, shown=[told.id]))

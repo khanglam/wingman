@@ -49,9 +49,31 @@ def retired_show(url, model):
 
 
 def local():
-    found, problem = ml.available("ollama", get=lambda url, headers, timeout: LOCAL_TAGS, show=retired_show)
+    found, problem = ml.available("ollama", get=lambda url, headers, timeout: LOCAL_TAGS, show=retired_show,
+                                  cloud_lookups=True)
     assert problem == ""
     return found
+
+
+def test_reading_the_local_list_asks_ollama_nothing_it_relays_to_ollama_com():
+    """Opening Settings reads the local Ollama's tags; the per-cloud-tag /api/show (relayed to ollama.com) is only done
+    when he presses List models."""
+    def no_show(url, model):
+        raise AssertionError("/api/show relays a cloud tag to ollama.com")
+    found, problem = ml.available("ollama", get=lambda url, headers, timeout: LOCAL_TAGS, show=no_show)
+    assert problem == "" and any(m.cloud for m in found) and not any(m.retired for m in found)
+
+
+def test_hidden_providers_are_left_out_of_the_sheet_and_the_advisor_menu():
+    from wingman import settings_model as sm
+    from wingman.prefs import Prefs
+
+    prefs = Prefs(hidden_providers=["openrouter", "ollama-cloud"])
+    assert [k.id for k in ml.offered(prefs)] == ["ollama", "anthropic", "openai"]
+    values = [o.value for o in sm.advisor_options(Settings(), prefs, "", defaults={"openrouter": "a/b"})]
+    assert not any(v.startswith(("openrouter", "ollama-cloud")) for v in values) and "anthropic" in values
+    assert "openrouter:a/b" in [o.value for o in sm.advisor_options(Settings(), prefs, "openrouter:a/b",
+                                                                   defaults={})]  # the current choice still shows
 
 
 # ---------------------------------------------------------------- where a model runs
@@ -94,18 +116,35 @@ def test_the_line_under_a_cloud_choice_says_what_is_sent_and_never_that_nothing_
     options = {o.value: o for o in sm.role_options(s, Prefs(), "reactive", [])}
     assert sm.role_note("reactive", options["qwen4"]) == "Runs on this Mac. Nothing leaves it."
     tag = sm.role_note("reactive", options["tag"])
-    assert "Nothing leaves" not in tag and "a screenshot and the screen's text at every step" in tag
+    assert "Nothing leaves" not in tag and "a screenshot and the text of the screen it works on at every step" in tag
+    assert "the same lessons, step history and check lines a model on this Mac would get" in tag
     assert "through the Ollama app" in tag
     oc = sm.role_note("reactive", options["oc"])
     assert oc.startswith("Runs at Ollama, which gets") and "Needs an API key from Ollama Cloud" in oc
-    secrets.set("ollama-cloud", "ollama-key-abcdefghijkl")
+    secrets.set("ollama-cloud", "test-key-O1")
     assert sm.role_note("reactive", options["oc"]).endswith("Uses your Ollama Cloud key.")
     careful = {o.value: o for o in sm.role_options(s, Prefs(), "deliberate", [])}
     assert "one screenshot, if it sees images, to find the numbers to track" in sm.role_note("deliberate",
                                                                                            careful["oc"])
     for role in ("coder", "verify", "triage"):
         options = {o.value: o for o in sm.role_options(s, Prefs(), role, [])}
-        assert "the screen's text, no screenshots" in sm.role_note(role, options["oc"])
+        note = sm.role_note(role, options["oc"])
+        assert "no screenshots" in note and "the same lessons, step history and check lines" in note
+
+
+def test_a_cloud_model_renamed_in_the_local_ollama_still_counts_as_cloud():
+    """`ollama cp glm-4.6:cloud myglm`: the name has no -cloud tag, but /api/tags gives it a remote_host."""
+    s = settings()
+    s.models["mine"] = ModelProfile(name="mine", provider="ollama", model="myglm")
+    tags = sm.model_list._parse("ollama", {"models": [{"name": "myglm:latest", "size": 380,
+                                                       "remote_host": "https://ollama.com:443"}]})
+    p = s.models["mine"]
+    assert p.local and sm.leaves_mac(p, tags) and not sm.leaves_mac(p, [])
+    assert sm.where(p, tags) == "cloud · Ollama"
+    options = {o.value: o for o in sm.role_options(s, Prefs(), "triage", tags)}
+    assert sm.role_note("triage", options["mine"], local=tags).startswith("Runs at Ollama")
+    s.triage_model = "mine"
+    assert "Deciding (Ollama)" in sm.cloud_roles(s, tags) and "Deciding" not in sm.cloud_roles(s)
 
 
 # ---------------------------------------------------------------- menus per role
@@ -124,14 +163,14 @@ def test_the_everyday_brain_is_offered_only_models_that_see_images():
 
 def test_hidden_models_leave_the_menus_and_deciding_and_checking_start_with_same_as():
     s = settings()
-    prefs = Prefs(hidden_models=["qwen3-vl-fast"])
+    prefs = Prefs(hidden_models=["claude"])
     triage = sm.role_options(s, prefs, "triage", [])
     assert triage[0].value == "" and triage[0].label == "Same as the Everyday brain"
-    assert "qwen3-vl-fast" not in [o.value for o in triage]
+    assert "claude" not in [o.value for o in triage]
     verify = sm.role_options(s, prefs, "verify", [])[0]
     assert verify.label == "Same as the Careful brain" and sm.role_note("verify", verify).startswith("Runs on this Mac")
     rows = {r.name: r for r in sm.list_rows(s, prefs, [])}
-    assert rows["qwen3-vl-fast"].hidden and rows["qwen4"].source == "built in"
+    assert rows["claude"].hidden and rows["qwen4"].source == "built in"
 
 
 # ---------------------------------------------------------------- add, edit, remove, hide
@@ -164,10 +203,11 @@ def test_a_model_in_use_cannot_be_removed_or_hidden():
     assert "gemma" in s.models
     assert ml.remove(s, prefs, "claude").endswith("then remove it.") and "the Advisor" in ml.remove(s, prefs, "claude")
     assert "the Careful brain" in ml.remove(s, prefs, "qwen4-think")
-    assert ml.remove(s, prefs, "qwen3-vl-fast") == "" and prefs.hidden_models == ["qwen3-vl-fast"]
-    assert "qwen3-vl-fast" in s.models  # a built-in is hidden, never deleted
-    ml.unhide(prefs, "qwen3-vl-fast")
-    assert prefs.hidden_models == []
+    free = Prefs()
+    assert ml.remove(s, free, "claude") == "" and free.hidden_models == ["claude"]
+    assert "claude" in s.models  # a built-in is hidden, never deleted
+    ml.unhide(free, "claude")
+    assert free.hidden_models == []
 
 
 def test_an_entry_that_clashes_with_the_config_file_or_cannot_be_read_is_skipped_with_a_note():
@@ -216,34 +256,34 @@ def test_each_provider_is_listed_from_its_own_api_with_the_saved_key(keychain):
         }[url]
 
     assert ml.available("ollama-cloud", get=get)[1].startswith("No Ollama Cloud key is saved")
-    secrets.set("ollama-cloud", "ollama-key-abcdefghijkl")
-    secrets.set("openai", "sk-proj-abcdefghijklmnopqrstu")
-    secrets.set("anthropic", "sk-ant-api03-abcdefghijklmnop")
+    secrets.set("ollama-cloud", "test-key-O1")
+    secrets.set("openai", "test-key-A1")
+    secrets.set("anthropic", "test-key-C3")
     cloud, _ = ml.available("ollama-cloud", get=get)
     assert [(m.id, m.vision, m.thinks) for m in cloud if m.answers] == [("gemma4:31b", True, True),
                                                                         ("gpt-oss:120b", False, True)]
-    assert seen[-1][1] == {"Authorization": "Bearer ollama-key-abcdefghijkl"}
+    assert seen[-1][1] == {"Authorization": "Bearer test-key-O1"}
     router, _ = ml.available("openrouter", get=get)
     assert [(m.id, m.vision, m.thinks, m.input_usd_per_mtok, m.output_usd_per_mtok) for m in router] == [
         ("a/vision", True, True, 2.0, 10.0)]
     openai, _ = ml.available("openai", get=get)
     assert [(m.id, m.vision) for m in openai] == [("gpt-6.3-astra", None)]  # the list does not say: the user does
     claude, _ = ml.available("anthropic", get=get)
-    assert claude[0].vision is True and seen[-1][1]["x-api-key"] == "sk-ant-api03-abcdefghijklmnop"
+    assert claude[0].vision is True and seen[-1][1]["x-api-key"] == "test-key-C3"
 
 
 def test_listing_failures_are_said_plainly_without_the_key(keychain):
-    secrets.set("ollama-cloud", "ollama-key-abcdefghijkl")
+    secrets.set("ollama-cloud", "test-key-O1")
     request = httpx.Request("GET", "https://ollama.com/api/tags")
 
     def rejected(url, headers, timeout):
         raise httpx.HTTPStatusError("401", request=request, response=httpx.Response(401, request=request))
 
     def down(url, headers, timeout):
-        raise httpx.ConnectError("boom ollama-key-abcdefghijkl")
+        raise httpx.ConnectError("boom test-key-O1")
     assert ml.available("ollama-cloud", get=rejected)[1] == "The saved key was not accepted. Check it under API keys."
     said = ml.available("ollama-cloud", get=down)[1]
-    assert "ollama.com" in said and "abcdefghijkl" not in said
+    assert "ollama.com" in said and "test-key-O1" not in said
     assert ml.available("ollama", get=down) == ([], "Ollama is not running on this Mac (nothing answers at "
                                                      "localhost:11434).")
 
@@ -329,7 +369,7 @@ def settings_home(tmp_path):
     return config
 
 
-def test_run_chat_and_resume_use_the_models_and_roles_chosen_in_settings(tmp_path, monkeypatch, capsys):
+def test_run_uses_the_models_and_roles_chosen_in_settings(tmp_path, monkeypatch, capsys):
     from types import SimpleNamespace
 
     import wingman.cli as cli
@@ -345,9 +385,7 @@ def test_run_chat_and_resume_use_the_models_and_roles_chosen_in_settings(tmp_pat
 
     monkeypatch.setattr(cli, "_engine", lambda s, args: seen.append(s) or Engine())
     monkeypatch.setattr("wingman.live.console.Console.run_one", lambda self, request: {"success": True})
-    monkeypatch.setattr("wingman.live.console.Console.chat", lambda self: 0)
     assert cli.main(["run", "open", "notes", "--config", str(config)]) == 0
-    assert cli.main(["chat", "--config", str(config)]) == 0
     for s in seen:
         assert s.role_profile("reactive").model == "gemma4:31b" and not s.role_profile("reactive").local
         assert s.role_profile("verify").name == "gemma" and s.role_profile("deliberate").model == "llama3.2:3b"
@@ -357,24 +395,52 @@ def test_run_chat_and_resume_use_the_models_and_roles_chosen_in_settings(tmp_pat
     assert seen[-1].live_model == "qwen4"  # a flag still wins for that run
 
 
-def test_doctor_and_models_check_the_roles_chosen_in_settings(tmp_path, monkeypatch, capsys):
+def test_run_resume_says_when_there_is_nothing_to_resume_and_run_mentions_a_saved_task(tmp_path, monkeypatch, capsys):
+    from types import SimpleNamespace
+
+    import wingman.cli as cli
+    from wingman.live import ongoing
+
+    config = settings_home(tmp_path)
+    engines, timeouts = [], []
+
+    class Engine:
+        session = SimpleNamespace(stop_task=lambda: None)
+
+        def close(self):
+            pass
+
+    monkeypatch.setattr(cli, "_engine", lambda s, args: engines.append(1) or Engine())
+    monkeypatch.setattr("wingman.live.console.Console.run_one",
+                        lambda self, request: timeouts.append((request, self.timeout)) or {"success": True})
+    assert cli.main(["run", "resume", "--config", str(config)]) == 1  # nothing saved: never sent to a model
+    assert "no unfinished long task to resume" in capsys.readouterr().err and engines == []
+    ongoing.atomic_write(ongoing.state_path(tmp_path), {"goal": "grind XP"})
+    assert cli.main(["run", "open", "notes", "--config", str(config)]) == 0
+    assert capsys.readouterr().out.count("an unfinished long task is saved (grind XP)") == 1
+    assert cli.main(["run", "Resume.", "--config", str(config)]) == 0
+    assert timeouts[-1] == ("Resume.", cli.RESUME_HOURS * 3600) and cli.RESUME_HOURS == 12
+
+
+def test_doctor_checks_the_roles_chosen_in_settings_and_lists_the_models(tmp_path, monkeypatch, capsys):
     from argparse import Namespace
 
     from test_doctor import FakeProbes
-    from wingman.cli import cmd_doctor, cmd_models
+    from wingman.cli import cmd_doctor
 
     config = settings_home(tmp_path)
     secrets.use_backend(secrets.FakeKeychain())
     try:
-        cmd_doctor(Namespace(config=config, json=True), probes=FakeProbes())
+        cmd_doctor(Namespace(config=config, json=True, models=False), probes=FakeProbes())
         doctor = json.loads(capsys.readouterr().out)
+        monkeypatch.setattr("wingman.models.check_reachable", lambda p: "ok")
+        cmd_doctor(Namespace(config=config, json=False, models=True), probes=FakeProbes())
+        listed = capsys.readouterr().out
     finally:
         secrets.use_backend(None)
     text = json.dumps(doctor)
     assert "gemma (ollama-cloud, gemma4:31b)" in text and "llama3.2:3b" in text
-    monkeypatch.setattr("wingman.models.check_reachable", lambda p: "ok")
-    cmd_models(Namespace(config=config))
-    assert "gemma" in capsys.readouterr().out
+    assert "\nmodels\n" in listed and any(l.split()[:1] == ["gemma"] and l.endswith("ok") for l in listed.splitlines())
 
 
 def test_the_benchmark_reads_the_config_file_alone(tmp_path):

@@ -485,32 +485,60 @@ def focused_field() -> tuple[Element | None, int | None]:
     return light_element(_ax(_app_element(pid), "AXFocusedUIElement")), pid
 
 
-def window_context(pid: int, near=None) -> tuple[str, str, str]:
-    """(app name, focused window title, page address) of an app now, in light reads: the address is the AXURL of the
-    web area `near` (an element's AX ref) lies in, found by walking up from it; without one, of the first web area a
-    small breadth-first search of the window finds (a browser), else ""."""
+def window_context(pid: int, near=None, budget_s: float = 0.3) -> tuple[str, str, str]:
+    """(app name, focused window title, page address) of an app now, in light reads within `budget_s` in all: the
+    address is the AXURL of the web area `near` (an element's AX ref) lies in, found by walking up from it; without
+    one, of the first web area a small breadth-first search of the window finds (a browser), else ""."""
+    deadline = time.monotonic() + budget_s
     window = _ax(_app_element(pid), "AXFocusedWindow")
     if window is None:
         return app_name_for(pid), "", ""
     title = str(_ax(_timed(window), "AXTitle") or "")
-    el = near
-    for _ in range(40 if near is not None else 0):  # a click on the page: its web area is an ancestor
-        el = _timed(el)
-        role = _ax(el, "AXRole")
-        if role == "AXWebArea":
-            return app_name_for(pid), title, _url_of(el)
-        if role in ("AXWindow", "AXApplication", None):
-            break
-        el = _ax(el, "AXParent")
+    area = _web_area_above(near, deadline) if near is not None else None
     queue, seen = [(window, 0)], 0
-    while queue and seen < 150:  # the web area sits a few levels below the window, the page's tree below it
-        el, depth = queue.pop(0)
+    while area is None and queue and seen < 150 and time.monotonic() < deadline:
+        el, depth = queue.pop(0)  # the web area sits a few levels below the window, the page's tree below it
         seen += 1
         if _ax(_timed(el), "AXRole") == "AXWebArea":
-            return app_name_for(pid), title, _url_of(el)
-        if depth < 8:
+            area = el
+        elif depth < 8:
             queue.extend((c, depth + 1) for c in _ax(el, "AXChildren") or [])
-    return app_name_for(pid), title, ""
+    return app_name_for(pid), title, _url_of(area) if area is not None else ""
+
+
+def _web_area_above(el, deadline: float):
+    """The web area `el` lies in (walking up its parents), or None: it is in the browser's own toolbar or not a page."""
+    for _ in range(40):
+        if el is None or time.monotonic() >= deadline:
+            return None
+        role = _ax(_timed(el), "AXRole")
+        if role == "AXWebArea":
+            return el
+        if role in ("AXWindow", "AXApplication", None):
+            return None
+        el = _ax(el, "AXParent")
+    return None
+
+
+def in_web_area(el) -> bool:
+    """Whether an element lies inside a page (a web area), not in the browser's toolbar. Unknown counts as inside."""
+    deadline = time.monotonic() + LIGHT_READ_TIMEOUT_S
+    node = el
+    for _ in range(40):
+        if node is None or time.monotonic() >= deadline:
+            return True
+        role = _ax(_timed(node), "AXRole")
+        if role == "AXWebArea":
+            return True
+        if role in ("AXWindow", "AXApplication"):
+            return False
+        node = _ax(node, "AXParent")
+    return True
+
+
+def menu_command_char(el) -> str:
+    """A menu item's shortcut key ("V" for Paste and Paste and Match Style, in any language), or ""."""
+    return str(_ax(_timed(el), "AXMenuItemCmdChar") or "") if el is not None else ""
 
 
 def _url_of(web_area) -> str:

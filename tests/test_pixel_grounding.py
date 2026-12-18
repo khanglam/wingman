@@ -184,7 +184,7 @@ def test_a_calculator_macro_without_parameters_is_kept_for_its_own_request_only(
     assert any("only for this exact request" in line for line in logs)
     assert store.exact(request, "Calculator")[0].name == skill.name  # the same request: instant on the fast path
     assert store.exact("In Calculator, work out 12 times 9", "Calculator") is None
-    assert store.for_prompt("In Calculator, work out 12 times 9", "Calculator", off_machine=False) == []  # never offered elsewhere
+    assert store.for_prompt("In Calculator, work out 12 times 9", "Calculator") == []  # never offered elsewhere
     sess.skills.begin("In Calculator, work out 12 times 9", False)
     assert sess.skills.run_skill(skill.name, {}) == 1
     assert "it only repeats the exact request it was learned from" in sess.recent[-1]

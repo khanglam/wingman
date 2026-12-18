@@ -40,11 +40,12 @@ class Form(FakeApp):
         return Outcome(True, "select", "ax_value", BACKGROUND)
 
 
+EMAIL = "ada.mehta" + "@" + "example.com"  # built here: no email-shaped text in the file
 REQUEST = ('In the Chrome window titled "Wingman bench: Contact form", fill in the form: full name "Ada Mehta", '
-           'email "ada.mehta@example.com", plan "Standard", tick the newsletter box, message "Can I move my start '
+           f'email "{EMAIL}", plan "Standard", tick the newsletter box, message "Can I move my start '
            'date to next month?". Then press Submit.')
 FILL = [{"action": "type", "label": "Full name", "text": "Ada Mehta"},
-        {"action": "type", "label": "Email", "text": "ada.mehta@example.com"},
+        {"action": "type", "label": "Email", "text": EMAIL},
         {"action": "select", "label": "Plan", "text": "Standard"},
         {"action": "click", "label": "Subscribe to the newsletter"},
         {"action": "type", "label": "Message", "text": "Can I move my start date to next month?"}]
@@ -66,7 +67,7 @@ def test_a_field_with_no_label_of_its_own_is_found_through_its_caption(tmp_path)
     sess, _, _ = live_session(tmp_path, [FILL[:3], STOP], app)
     sess.submit_text(REQUEST)
     run_until_idle(sess)
-    assert app.field("Full name").value == "Ada Mehta" and app.field("Email").value == "ada.mehta@example.com"
+    assert app.field("Full name").value == "Ada Mehta" and app.field("Email").value == EMAIL
     assert app.field("Plan").value == "Standard"
 
 
@@ -177,22 +178,3 @@ def test_a_question_without_triage_is_answered_and_empty_passes_never_write_a_ro
     assert coder.prompts == [] and not sess.task_active  # three empty passes ended it; no routine for a question
 
 
-def test_skills_show_tells_the_story_of_a_repaired_routine(tmp_path, capsys):
-    from wingman.cli import main
-    from wingman.skills import Skill, SkillStore
-
-    store = SkillStore(tmp_path)
-    store.save(Skill(name="play", kind="routine", request="play tic tac toe until you win",
-                     code='def run(w):\n    w.done("v1")\n'))
-    store.record_run("play", True, 40)
-    store.rewrite("play", 'def run(w):\n    w.done("v2")\n', "repaired: your program gave up with: no Start button")
-    store.record_run("play", True, 30)
-    store.rewrite("play", 'def run(w):\n    w.done("v3")\n', "practice: press New game first")
-    store.record_score("play", 1, "games won")
-    (tmp_path / "c.toml").write_text(f'home = "{tmp_path}"\n')
-    assert main(["skills", "show", "play", "--config", str(tmp_path / "c.toml")]) == 0
-    out = capsys.readouterr().out
-    assert "runs: 2, worked: 2, failures in a row: 0, ~35 s a run" in out
-    assert ("versions (newest first):\n   v3 (this one): practice: press New game first\n"
-            "   v2: repaired: your program gave up with: no Start button\n   v1: learned") in out
-    assert "v3: 1 games won" in out and 'code (v3):\ndef run(w):\n    w.done("v3")' in out

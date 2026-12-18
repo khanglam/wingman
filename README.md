@@ -106,13 +106,6 @@ itself: no browser name, no unread count ("(3) "), no Chrome "High memory usage"
 its site is known such a skill is not offered or run on any page with a site (two sites can share a title; the log
 says so once per session), and elsewhere keeps to its app. A skill also does not run when the window cannot be read.
 
-**A skill written from something kept local is kept local.** When any prompt of a task held something kept local
-(a lesson from what you typed while showing it, a local note, the steps you showed), or a local skill ran in it, what
-the task saves (a routine, a macro, a repair) has `local: true`. A model off this Mac is never offered it in "SKILLS
-YOU KNOW", never repairs or practises it (with only a cloud coder it is not repaired; a cloud deep coder or the
-advisor is left out), never generalises its steps, and is told how its runs ended without its program's own words.
-Files from before read as not local.
-
 A saved routine that fails in a task being stepped (the brain called it) is not repaired there: the failure is
 counted and the brain carries on step by step. It is repaired at once only in a task that needs a routine (above);
 when the task got done anyway, the repair is written in the background.
@@ -205,22 +198,16 @@ Where a model runs decides what leaves the Mac, and Settings says so under each 
 | Ollama Cloud (`provider = "ollama-cloud"`) | on ollama.com, with your Ollama API key, through `https://ollama.com/api/chat` | `(cloud · Ollama, …)` |
 | Anthropic, OpenAI, OpenRouter | at that provider, with its key | `(cloud · Anthropic, …)` |
 
-A cloud model as the Everyday brain gets a screenshot and the screen's text at every step (password fields
-blacked out); in the other roles, your request and the screen's text whenever the role is used. A cloud call is
-retried once on a transient failure, its errors name the provider (a rejected key, no credits, a retired model, an
-Ollama app that is not signed in), and it skips the extra prompt-prefix call a local Ollama model gets (that cache
-is on this Mac only).
-
-**What is kept local stays local, whichever role a cloud model fills.** A lesson kept local (one from a demonstration
-in which you typed something other than an address) and the steps you showed it mid-task are never sent to a model
-that runs off this Mac, in any role or as the advisor: every prompt is built for the model that reads it
-(`models.leaves_mac`), so such a model gets lessons and notes only in their cloud form (built from a whitelist of step
-kinds, labels, keys and hosts; none when a lesson kept local has no such form), the shown steps only in their
-whitelist form (or not at all), and is never asked to compare a lesson kept local. A note or strategy page that a
-model on this Mac writes from a prompt holding something kept local is kept local too. Wording a
-demonstration (what it understood, a correction right after) is done only by a model on this Mac; with none, the
-steps' own words stand in. What a cloud Everyday brain sees on screen (the screenshot and the screen's text) is the
-price of choosing one, and Settings says so under that role.
+**What a cloud model is sent.** A model in the cloud, in any role, gets what a local model in that role gets, with
+nothing held back: your request, the screen it works on (the Everyday brain a screenshot and the screen's text at every
+step, password fields blacked out; the other roles the screen's text), and the same lessons, notes, step history and
+check lines. That holds for the Careful brain, Deciding and Checking too: they get the task's history and check lines
+whenever they are used. Keys stay in the Keychain and are never sent. Whether a model leaves the Mac is read from its
+provider and address, and for a tag in the local Ollama from `/api/tags`: a tag with a `remote_host` (a `-cloud` tag,
+or one copied from it under another name with `ollama cp`) runs on ollama.com. A server on localhost is taken as local,
+so a localhost proxy to a cloud API is labelled local. A cloud call is retried once on a transient failure, its errors
+name the provider (a rejected key, no credits, a retired model, an Ollama app that is not signed in), and it skips the
+extra prompt-prefix call a local Ollama model gets (that cache is on this Mac only).
 
 **Where the list lives.** Built-in profiles (below) and the config file's `[models.*]` tables can be edited in
 Settings too: the edit is an override in `~/.wingman/prefs.json` (`model_overrides`: only the fields changed: model
@@ -513,37 +500,35 @@ matched on the whole utterance (no model call; "watch me play and tell me who wi
 hears audio itself, a short utterance (under 3 s) is transcribed first so "watch me", "done" and "stop" said aloud
 work the same. Anything else you say or type meanwhile is kept with the steps as narration and starts no task.
 
-**What it records,** from the same input watcher that notices you taking over, only while it watches and never what
-you do in Wingman's own panel. Nothing is read inside the input watcher itself (a slow app would hold up every key on
-the Mac); each event is read as it arrives on a thread of its own, in light Accessibility reads of that one app,
-each bounded to 0.25 s, never a field's value: for a click the element hit (role and label), for a key the focused
-field (role, subrole, name), and the app, window and page address at that moment. Then shortcuts and keys (⌘L,
-Return, Tab), pastes, scrolls (merged), and typing as one step per field. When you pause, the window is read once to
-say what your steps since the last pause changed ("after steps 2-3: now at x.com/y; shows 'Start'"). No
-screenshots. At most 200 steps, and input that comes faster than it can be read is counted; the read-back says which
-happened, and no skill is saved from it. The two Escs that end it are not steps.
+**What it records: what you did, never what the screen said after you began entering text.** Only while it watches,
+and never what you do in Wingman's own panel. A demonstration has two states. *Clean* lasts until your own first
+entry: a click or Tab into a text field, a printable key, macOS's secure input coming on, a paste (⌘V, or any menu
+item whose shortcut is V, in any language), a drag, a password manager's fill (⌘\), or a read that failed or came
+more than 100 ms late (a light read takes 0.2 ms; a fast typist's next key comes 50-120 ms later). While clean,
+clicked elements are named by their labels and what changed may name new labels ("now on x.com; shows 'Start'"). A
+label is clean only if it was in the first read of its page, or appeared while the focus was not in a text field:
+what appears while it is (a field the page focused by itself included) never is. *After entry*, to the end, an element is named only when its exact label is in
+the clean set and it is a control (button, link, tab, menu item, checkbox, radio button, pop-up); anything else is
+told by role and place ("the second Row from the top"), and what changed is a kind only (a new page opened, the
+window title changed, the list grew, the page changed, nothing visible changed). No text, address or window title
+read after entry is stored; a suggestion picked from a field's autofill list is never named. The site lessons and
+macros are kept for is the page's own host as the browser shows it (`user-8f3a.github.io`, not `github.io`).
 
-**What you type is not kept (default deny).** A typing step says what kind of thing went into which field ("typed an
-email address into 'Email'", "a card number", "a date", "an address", "some text"); a paste says "pasted into 'X'".
-The characters stay in memory only, to recognise them, and are dropped when it stops watching. The one exception is
-an address typed into the browser's own address bar (Chrome, Edge, Brave, Safari, Firefox and Arc, known by role and
-label; any other field gets no exception): it must have a scheme, or be a host of plain lowercase labels ending in a
-known top-level domain (a two-letter one that is also a file extension, like `.py` or `.md`, only with a path after
-it), so `secrets.py`, `notes.md`, `John.Li` and `hunter2.de` are searches. It is kept as its host without labels that
-look like ids, and the path's segments while they are lowercase words and hyphens of at most 15 characters; at the
-first other one the rest becomes "…" (`docs.google.com/document/d/…`; `humanbenchmark.com/tests/reactiontime`
-whole).
-Anything else typed there is "typed a search into" it. Addresses read off the screen are cut the same way, and to
-their host when the path holds something you typed. **What you typed showing up again is not kept either**: a new text
-on screen or window title that overlaps it (compared on letters and digits, so "(555) 123-4567" matches "5551234567"),
-appears next to the field you typed into, or follows typing that could not be read or a paste, is told only as "the
-page showed what was typed" or "the window title changed". Window titles are kept only as they were before you typed
-anything, as the page names itself. **Password fields keep nothing**: while macOS's secure input is on the input
-watcher passes on no characters at all, a field whose role or subrole is `AXSecureTextField` is a password field, and
-typing whose field could not be told for sure keeps nothing: read more than 100 ms after the key (a light read takes
-0.2 ms; a fast typist's next key comes 50-120 ms later), read after a later click or focus-moving key was already
-waiting, the focus moving with no key or click between, or an unreadable field after a click on a password field or
-on something that was not read.
+Typing is a kind of thing and the field ("typed an email address into 'Email'", "a card number", "a date", "some
+text"); the characters are held only while one field is being typed in, to classify them, and nothing compares them
+with the screen. The one text kept is an address typed into the browser's own address bar (Chrome, Edge, Brave,
+Safari, Firefox, Arc: known by role and label, and in the window's toolbar, not inside the page): it must have a
+scheme, or be a host of plain lowercase labels ending in a known top-level domain (`secrets.py`, `notes.md`,
+`John.Li`, `hunter2.de` are searches), and it is kept as its host and at most three path words of lowercase letters
+and hyphens, stopping before a word such as `reset`, `invite`, `u`, `in`, `to` or `transfer` (`x.com/reset/…`,
+`venmo.com/u/…`; `humanbenchmark.com/tests/reactiontime` whole). Anything else typed there is "typed a search into" it.
+**Password fields keep nothing**: while secure input is on no characters reach it at all, and a field whose role or
+subrole is `AXSecureTextField` is a password field.
+
+Each event is read as it arrives on a thread of its own (nothing inside the input watcher, which would hold up every
+key on the Mac), in light Accessibility reads of that one app, each bounded to 0.25 s and 0.3 s in all per event,
+never a field's value. No screenshots. At most 200 steps, and input that comes faster than it can be read is counted;
+the read-back says which happened, and no skill is saved from it. The two Escs that end it are not steps.
 
 **When it ends** it says in a sentence or two what it understood, in the log and aloud when speech is on: "You pressed
 'cmd+L', typed 'humanbenchmark.com/tests/reactiontime' into 'Address and search bar' and pressed 'Return'. Next time
@@ -552,32 +537,24 @@ keeps:
 - **Lessons** (source "shown", ranked and kept like the ones you told it) for the app and site where you began, through
   the lessons pipeline's rules: the deliberate model words them from the recorded steps, and a wording that names
   nothing you clicked, pressed, or typed or reached as an address is dropped; the steps' own wording stands in when
-  none is left. Their text never leaves this Mac. What a model off this Mac (the cloud advisor) may be told of a
-  demonstration is built from a whitelist, not by taking things out: the kind of each step, labels that were on screen
-  before you typed anything, keys and hosts ("In Google Chrome, as the user showed: press 'cmd+L', then type into
-  'Address and search bar', then press 'Return'"), in place of the first lesson and of your steps while it drives;
-  the other lessons, and a correction of a demonstration, are kept local. The read-back, the lessons and a
-  correction are worded only by a model on this Mac (the steps' own wording when there is none).
-- **A macro** (the usual recorded-macro format) when the steps replay cleanly: 2 to 25 steps in one app, every click
-  and field with a name to find it by and backed by a read of the same page (a click right after the page moved on,
-  with no pause, is not), no password, nothing typed that could not be told, no field typed into twice, nothing lost.
-  What you typed becomes a parameter: filled from the request when the request names the value, else left for the
-  brain to supply when it calls the skill (such a skill is never replayed straight from a request). An address stays
-  in it as kept (host and path); one cut at an id is a parameter too, filled from the request. A demonstration with a
-  paste in it gives no macro. It is filed under the running task's request when the task had done nothing yet, else
-  under what the model says the steps do.
+  none is left. They are worded only by a model on this Mac (the steps' own wording when there is none), and so is a
+  correction.
+- **A macro** (the usual recorded-macro format) when the steps replay cleanly: 2 to 25 steps in one app, every
+  target found by a label seen while clean and backed by a read of the same page with nothing after it that could
+  change the page, no password, no paste or fill, nothing lost. Everything typed becomes a parameter: filled from the
+  request when the request names the value, else left for the brain to supply when it calls the skill (such a skill
+  is never replayed straight from a request). It is filed under the running task's request when the task had done
+  nothing yet, else under what the model says the steps do.
 - If a task was running, it carries on from the screen as you left it, with your steps and the lessons in its prompt
   ("THE USER JUST SHOWED YOU HOW"), and its own run is no longer taken as a clean macro.
 
 Reply to correct what it understood: while the task runs this is the usual "told by you" path; with no task, a reply
 in the next 2 minutes that starts like a correction is kept as a lesson only if the model reads it as being about the
 demonstration ("no, I used the search box"); anything else ("actually, open my calendar") is a request as usual.
-Everything stays in `~/.wingman` (the lessons, the macro, the run folder whose `run.jsonl` holds every step as above).
-A model off this Mac (a cloud role or the advisor) is never told a lesson kept local, gets other lessons and the steps
-you showed only in their cloud form, and never words a demonstration (see "What is kept local stays local"). The
-wording and correction prompts were checked on the real local model, text only (2026-12-17, Qwen4 thinking, four
-demonstrations with typed values redacted and six replies: 2-5 s, all six replies judged right); recording on the
-real desktop has not run yet.
+Everything stays in `~/.wingman` (the lessons, the macro, the run folder whose `run.jsonl` holds every step as above);
+a model in the cloud gets them as any model does (see "What a cloud model is sent"). The wording and correction
+prompts were checked on the real local model, text only (`docs/experiments.md`, "watch how I do it"); recording on
+the real desktop has not run yet.
 
 ## What it learns, and where
 

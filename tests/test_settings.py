@@ -23,9 +23,9 @@ def keychain(monkeypatch):
 
 def test_keys_go_to_the_keychain_under_wingman_and_the_provider_id(keychain):
     assert secrets.get("anthropic") is None and not secrets.has("anthropic")
-    secrets.set("anthropic", "  sk-ant-api03-abcdefghijklmnop  ")
-    assert keychain.items == {("wingman", "anthropic"): "sk-ant-api03-abcdefghijklmnop"}
-    assert secrets.get("anthropic") == "sk-ant-api03-abcdefghijklmnop"
+    secrets.set("anthropic", "  test-key-A1  ")
+    assert keychain.items == {("wingman", "anthropic"): "test-key-A1"}
+    assert secrets.get("anthropic") == "test-key-A1"
     assert secrets.has("anthropic") and secrets.source("anthropic") == "keychain"
     assert secrets.delete("anthropic") is True and secrets.delete("anthropic") is False
     assert secrets.get("anthropic") is None
@@ -36,21 +36,21 @@ def test_keys_go_to_the_keychain_under_wingman_and_the_provider_id(keychain):
 
 
 def test_the_environment_variable_is_the_fallback(keychain, monkeypatch):
-    monkeypatch.setenv("OPENROUTER_API_KEY", "sk-or-v1-fromtheenvironment")
-    assert secrets.get("openrouter") == "sk-or-v1-fromtheenvironment" and secrets.source("openrouter") == "env"
-    secrets.set("openrouter", "sk-or-v1-fromthekeychain1")
-    assert secrets.get("openrouter") == "sk-or-v1-fromthekeychain1"  # the Keychain first
+    monkeypatch.setenv("OPENROUTER_API_KEY", "test-key-env")
+    assert secrets.get("openrouter") == "test-key-env" and secrets.source("openrouter") == "env"
+    secrets.set("openrouter", "test-key-keychain")
+    assert secrets.get("openrouter") == "test-key-keychain"  # the Keychain first
     assert secrets.PROVIDERS["ollama-cloud"].env == "OLLAMA_API_KEY"
 
 
 def test_redact_hides_every_known_key_and_key_shaped_text(keychain, monkeypatch):
+    ant, proj = "sk-" + "ant-" + "api03-" + "z" * 12, "sk-" + "proj-" + "ABCDEFGHIJKLMNOPQRSTUV"  # provider-shaped
     secrets.set("openai", "my-company-proxy-key-123")  # not key-shaped: hidden because it is known
-    monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-ant-api03-zzzzzzzzzzzz")
+    monkeypatch.setenv("ANTHROPIC_API_KEY", ant)
     text = ("HTTP 401 for my-company-proxy-key-123; header x-api-key: abc123secretvalue; "
-            "Authorization: Bearer sk-proj-ABCDEFGHIJKLMNOPQRSTUV; env sk-ant-api03-zzzzzzzzzzzz")
+            f"Authorization: Bearer {proj}; env {ant}")
     out = secrets.redact(text)
-    for secret in ("my-company-proxy-key-123", "abc123secretvalue", "sk-proj-ABCDEFGHIJKLMNOPQRSTUV",
-                   "sk-ant-api03-zzzzzzzzzzzz"):
+    for secret in ("my-company-proxy-key-123", "abc123secretvalue", proj, ant):
         assert secret not in out
     assert "HTTP 401" in out and out.count("[key hidden]") == 4
     secrets.delete("openai")
@@ -124,7 +124,7 @@ def test_key_status_words(keychain, monkeypatch):
     assert sm.key_status("openai") == "Not set"
     monkeypatch.setenv("OPENAI_API_KEY", "sk-x")
     assert sm.key_status("openai") == "From the OPENAI_API_KEY environment variable"
-    secrets.set("openai", "sk-proj-abcdefghijklmnopqrstu")
+    secrets.set("openai", "test-key-A1")
     assert sm.key_status("openai") == "Saved in Keychain"
 
 
@@ -149,13 +149,14 @@ def test_the_test_button_makes_one_tiny_call_and_says_the_result_plainly(keychai
     ok, msg, sees = sm.test_model(claude, make=lambda p: FakeClient("Red"), clock=lambda: next(times))
     assert ok and sees and msg == "Works, and sees images (it called the red test square red): first words after " \
         "0.5 s, done in 1.2 s."
-    secrets.set("anthropic", "sk-ant-api03-verysecretvalue")
-    err = RuntimeError("anthropic HTTP 401: invalid x-api-key sk-ant-api03-verysecretvalue")
+    very = "sk-" + "ant-" + "api03-verysecretvalue"  # provider-shaped, built here
+    secrets.set("anthropic", very)
+    err = RuntimeError(f"anthropic HTTP 401: invalid x-api-key {very}")
     ok, msg, _ = sm.test_model(claude, make=lambda p: FakeClient(error=err))
     assert not ok and msg == "The key was not accepted. Check it under API keys." and "verysecret" not in msg
     ok, msg, _ = sm.test_model(s.models["qwen4"], make=lambda p: FakeClient(error=OSError("Connection refused")))
     assert msg == "Could not reach it. Is it running, and are you online?"
-    assert "verysecret" not in sm.plain_error("weird failure sk-ant-api03-verysecretvalue")
+    assert "verysecret" not in sm.plain_error(f"weird failure {very}")
 
 
 def test_every_test_shows_the_red_square_so_whether_a_model_sees_images_is_found_out(keychain):

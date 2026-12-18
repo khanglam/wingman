@@ -16,8 +16,7 @@ Settings with its key in the Keychain) is called at three points, never on a tas
 What leaves the Mac is logged every time: one plain line in the transcript, and in run.jsonl the whole request
 minus the image bytes, with the image saved beside it in the run folder. Password fields are masked in every
 screenshot (black boxes) and their values never appear in the text. Keys, audio and the files under ~/.wingman are
-never sent. The lessons matching the page are, as text, each as a model off this Mac may be told it: none kept local,
-addresses cut down (lessons.Lesson.seen_by); the steps you showed it mid-task likewise (Task.shown_for).
+never sent (the lessons matching the page are, as text).
 
 No advisor configured (or no key, or "never"): nothing here is called and the local models do everything, as before.
 """
