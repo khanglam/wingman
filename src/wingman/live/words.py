@@ -51,7 +51,7 @@ def would(said: str) -> str:
 
 
 _REASONS = [  # engine wording (written for the model) -> plain words for you
-    (re.compile(r"needs your real cursor or keyboard|Background mode never uses them"),
+    (re.compile(r"needs your real cursor or keyboard|Background mode never uses (?:them|your real cursor)"),
      "it needs your cursor, and cursor use is set to Never in Settings"),
     (re.compile(r"coordinates need a screenshot"), "it had to see the screen first, so it looks again"),
     (re.compile(r"(?:moved|changed|is gone) since you looked"), "the page changed while it was thinking"),

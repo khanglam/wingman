@@ -87,8 +87,9 @@ NOUNS = {"AXButton": "button", "AXPopUpButton": "menu", "AXMenuButton": "menu bu
 ELEMENT_KINDS = {"click", "double_click", "right_click", "type", "select", "adjust"}
 # Background mode (Driver.background_only): what only the real cursor or keyboard could do is refused, and the brain
 # is told so in these words. Nothing is tried in the foreground lane.
-NEEDS_CURSOR = ("that needs your real cursor or keyboard ({how}), and Background mode never uses them; do it another "
-                "way, or say what you could not do (Drive mode can)")
+# What to do comes first: the model's history keeps only the start of each line (protocol.RECENT_CHARS).
+NEEDS_CURSOR = ("Background mode never uses your real cursor or keyboard: do it another way, or say what you could not "
+                "do (that needed them: {how}; Drive mode can)")
 
 
 @dataclass

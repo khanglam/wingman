@@ -1,0 +1,333 @@
+"""Opening a web address in one particular browser process, and finding the window that shows it.
+
+`open <url>` lets LaunchServices pick the process. With two Chrome processes running (his own and one started with
+its own --user-data-dir for a test) that can be his, and the engine then had to guess which process got the page
+(UAT round 1, bug 3). Here a page for a task that already works in a browser is sent to that process only: the
+kAEGetURL ("GURL") Apple Event addressed by process id. That is the event LaunchServices itself sends a browser for
+`open <url>`, so every Mac browser handles it the way it handles a link from another app (a new tab; no existing tab
+is navigated), and because it is addressed by process id it reaches that process and no other, whichever profile
+or user-data-dir it runs. macOS asks him once per browser whether Wingman may send it Apple Events (Privacy &
+Security ▸ Automation). That question is never raised during a task: permission is checked first without asking,
+and if it is not given yet the action says what to allow and how (`wingman doctor --ask-automation`). The event is
+sent with a short timeout and no interaction, and a stop ends the wait. Afterwards the windows are read through
+Accessibility to see which one shows the page; an event that arrived late, after the action gave up, is found on
+the next try for the same page instead of being sent again.
+
+The engine works only in a tab or window that the action itself made: one whose window number was not there before
+(a new window), or a window whose tab count went up and whose front tab is another element than before (a new tab
+in front). A window that already showed the same site, his own, is never taken for the new one.
+"""
+
+from __future__ import annotations
+
+import re
+import struct
+import time
+from typing import Callable, NamedTuple
+from urllib.parse import urlsplit
+
+SCHEME = re.compile(r"^[a-zA-Z][a-zA-Z0-9+.\-]*:(//|(?=[^0-9]))")  # "https://", "mailto:x"; not "localhost:8080"
+SHOWN_TIMEOUT = 8.0  # s: how long a page may take to show in a window (a browser that was not running launches)
+SEND_TIMEOUT = 2.0  # s: how long a send waits for the browser to take the event (it never shows a question)
+EVENT_NOT_PERMITTED = -1743  # errAEEventNotPermitted: he said no (or the app's setting is off)
+CONSENT_NEEDED = -1744  # errAEEventWouldRequireUserConsent: macOS has not asked him yet
+AE_TIMEOUT = -1712  # errAETimeout: no reply in time; the event may still arrive (the windows tell)
+ASK_HOW = "run `wingman doctor --ask-automation` while you are at the Mac and click OK"
+
+
+# Pages inside a browser: only the browser itself opens them, `open` cannot (they go to the task's browser).
+BROWSER_PAGES = {"about", "chrome", "chrome-extension", "edge", "brave", "vivaldi", "opera", "arc", "view-source"}
+
+
+def with_scheme(url: str) -> str:
+    """A web address with its scheme: "humanbenchmark.com/reaction" -> "https://humanbenchmark.com/reaction" (`open`
+    takes a bare one for a file path and fails). This Mac, a private network address, a .local name, and a host with
+    a port and no dot (a dev server: "localhost:3000", "devbox:8080") get http://, which is what they serve. A bare
+    word that is none of these is not an address: ValueError."""
+    url = url.strip()
+    if SCHEME.match(url):
+        return url
+    bare = url.lstrip("/")
+    authority = re.split(r"[/?#]", bare, maxsplit=1)[0].rpartition("@")[2]
+    host, port = authority, ""
+    if authority.startswith("["):  # [::1]:8080
+        host, _, rest = authority[1:].partition("]")
+        port = rest.removeprefix(":")
+    elif authority.count(":") == 1:
+        host, port = authority.split(":")
+    host = host.lower().rstrip(".")
+    if _private(host) or (port and "." not in host):
+        return f"http://{bare}"
+    if "." not in host:
+        raise ValueError(f"{url!r} is not a web address: it has no domain (such as example.com) and is not this Mac")
+    return f"https://{bare}"
+
+
+def _private(host: str) -> bool:
+    """This Mac or a private network: localhost, a .local or .localhost name, a loopback, private or link-local IP."""
+    import ipaddress
+
+    if host == "localhost" or host.endswith((".localhost", ".local")):
+        return True
+    try:
+        ip = ipaddress.ip_address(host)
+    except ValueError:
+        return False
+    return ip.is_private or ip.is_loopback or ip.is_link_local
+
+
+def is_browser_page(url: str) -> bool:
+    return urlsplit(url).scheme.lower() in BROWSER_PAGES
+
+
+def is_web(url: str) -> bool:
+    return urlsplit(url).scheme in ("http", "https")
+
+
+def _host(url: str) -> str:
+    host = (urlsplit(url).hostname or "").lower()
+    return host.removeprefix("www.")
+
+
+def same_page(shown: str, wanted: str) -> bool:
+    """Whether a window's address is the page asked for: the same site (www. aside, a subdomain either way: a site
+    that sends you on to m. or login. still counts), any scheme, path and query (a redirect may change those)."""
+    a, b = _host(shown), _host(wanted)
+    return bool(a and b) and (a == b or a.endswith("." + b) or b.endswith("." + a))
+
+
+class Win(NamedTuple):
+    """One window of a browser process as Accessibility shows it."""
+
+    number: int | None  # its window number (CGWindowID); None when it cannot be read
+    title: str
+    address: str        # the address its front tab shows ("" if none was read)
+    tabs: int           # its tabs (1 when it has no tab strip)
+    tab: object = None  # the front tab's element (compared with ==), None when it cannot be read
+
+
+def new_windows(before: list[Win] | None, now: list[Win], url: str = "") -> tuple[list[Win], bool]:
+    """(the windows in `now` that are new or show a new tab in front since `before`, whether some window could not be
+    told apart). before None: the process was not running before. Its windows may be his restored session, so only
+    one window with one tab, showing the site of `url`, counts as made by the action."""
+    if before is None:
+        if len(now) == 1 and now[0].tabs == 1 and now[0].number is not None and same_page(now[0].address, url):
+            return [now[0]], False
+        return [], bool(now)
+    old = {w.number: w for w in before if w.number is not None}
+    out, unclear = [], False
+    for w in now:
+        if w.number is None:
+            unclear = True  # cannot tell whether it is new
+            continue
+        b = old.get(w.number)
+        if b is None or (w.tabs > b.tabs and w.tab is not None and w.tab != b.tab):
+            out.append(w)
+    return out, unclear
+
+
+def _code(s: str) -> int:
+    return struct.unpack(">I", s.encode())[0]
+
+
+class MacBrowsers:
+    """The Mac side: which process is a browser, which processes would get a page, sending one, and reading the
+    addresses its windows show. Tests use a fake with the same methods."""
+
+    def is_browser(self, pid: int) -> bool:
+        """The app in this process opens web pages (it is one of the apps macOS offers for an https address)."""
+        from AppKit import NSURL, NSRunningApplication, NSWorkspace
+
+        app = NSRunningApplication.runningApplicationWithProcessIdentifier_(pid)
+        if app is None or app.bundleURL() is None:
+            return False
+        mine = app.bundleURL().path()
+        handlers = NSWorkspace.sharedWorkspace().URLsForApplicationsToOpenURL_(NSURL.URLWithString_("https://a.b"))
+        return any(h.path() == mine for h in handlers or [])
+
+    def handlers(self, url: str) -> list[int]:
+        """The running processes of the app macOS opens `url` with (the default browser), oldest first."""
+        from AppKit import NSURL, NSBundle, NSWorkspace
+
+        from wingman.perception import pids_of_bundle
+
+        target = NSURL.URLWithString_(url)
+        app_url = NSWorkspace.sharedWorkspace().URLForApplicationToOpenURL_(target) if target is not None else None
+        bundle = NSBundle.bundleWithURL_(app_url).bundleIdentifier() if app_url is not None else None
+        # the same process listing as perception's, current from any thread
+        return pids_of_bundle(str(bundle)) if bundle else []
+
+    def permission(self, pid: int, ask: bool = False) -> str:
+        """May Wingman send this process a web address: "allowed", "not allowed", "not asked" or "unknown". Asks him
+        (macOS's own question) only with ask=True, which only `wingman doctor --ask-automation` uses."""
+        import ctypes
+
+        class AEDesc(ctypes.Structure):
+            _fields_ = [("descriptorType", ctypes.c_uint32), ("dataHandle", ctypes.c_void_p)]
+
+        lib = ctypes.CDLL("/System/Library/Frameworks/CoreServices.framework/CoreServices")
+        lib.AECreateDesc.argtypes = [ctypes.c_uint32, ctypes.c_void_p, ctypes.c_long, ctypes.POINTER(AEDesc)]
+        lib.AECreateDesc.restype = ctypes.c_int16
+        lib.AEDisposeDesc.argtypes = [ctypes.POINTER(AEDesc)]
+        determine = lib.AEDeterminePermissionToAutomateTarget
+        determine.argtypes = [ctypes.POINTER(AEDesc), ctypes.c_uint32, ctypes.c_uint32, ctypes.c_ubyte]
+        determine.restype = ctypes.c_int32
+        desc, target = AEDesc(), ctypes.c_int32(pid)
+        if lib.AECreateDesc(_code("kpid"), ctypes.byref(target), 4, ctypes.byref(desc)) != 0:  # typeKernelProcessID
+            return "unknown"
+        try:
+            status = determine(ctypes.byref(desc), _code("GURL"), _code("GURL"), 1 if ask else 0)
+        finally:
+            lib.AEDisposeDesc(ctypes.byref(desc))
+        return {0: "allowed", EVENT_NOT_PERMITTED: "not allowed", CONSENT_NEEDED: "not asked"}.get(status, "unknown")
+
+    def send(self, pid: int, url: str) -> None:
+        """Hand `url` to this process only (kAEGetURL addressed by process id), waiting at most SEND_TIMEOUT and never
+        letting macOS show a question. Raises with the reason in words; no reply in time is not an error (the windows
+        tell whether it arrived)."""
+        from Foundation import NSAppleEventDescriptor
+
+        target = NSAppleEventDescriptor.descriptorWithProcessIdentifier_(pid)
+        event = NSAppleEventDescriptor.appleEventWithEventClass_eventID_targetDescriptor_returnID_transactionID_(
+            _code("GURL"), _code("GURL"), target, -1, 0)  # kAutoGenerateReturnID, kAnyTransactionID
+        event.setParamDescriptor_forKeyword_(NSAppleEventDescriptor.descriptorWithString_(url), _code("----"))
+        _, error = event.sendEventWithOptions_timeout_error_(0x3 | 0x10, SEND_TIMEOUT, None)  # WaitReply, NeverInteract
+        if error is None or error.code() == AE_TIMEOUT:
+            return
+        if error.code() in (EVENT_NOT_PERMITTED, CONSENT_NEEDED):
+            raise PermissionError("macOS does not let Wingman send this browser a web address: " + (
+                ASK_HOW if error.code() == CONSENT_NEEDED else
+                "turn it on in System Settings ▸ Privacy & Security ▸ Automation"))
+        raise RuntimeError(f"the browser did not take the address: {error.localizedDescription()}")
+
+    def open(self, url: str, background: bool) -> None:
+        """Open `url` the usual way, in whichever process macOS picks (`open`)."""
+        import subprocess
+
+        subprocess.run(["open", *(["-g"] if background else []), url], check=True, capture_output=True)
+
+    def shown(self, pid: int, budget_s: float = 0.6) -> list[Win]:
+        """Each of the process's windows: its number, title, the address its front tab shows, its tabs and its front
+        tab (the tab strip's selected tab; without a strip, the window's one page)."""
+        from wingman.perception import _app_element, _ax, _timed, _url_of, window_number
+
+        deadline = time.monotonic() + budget_s
+        out = []
+        for window in list(_ax(_app_element(pid), "AXWindows") or []):
+            title = str(_ax(_timed(window), "AXTitle") or "")
+            queue, seen, area, strip = [(window, 0)], 0, None, None
+            while (area is None or strip is None) and queue and seen < 300 and time.monotonic() < deadline:
+                el, depth = queue.pop(0)  # the tab strip and the web area sit a few levels below the window
+                seen += 1
+                role = _ax(_timed(el), "AXRole")
+                if role == "AXWebArea" and area is None:
+                    area = el
+                elif role == "AXTabGroup" and strip is None:
+                    strip = el
+                elif depth < 8:
+                    queue.extend((c, depth + 1) for c in _ax(el, "AXChildren") or [])
+            tabs, front = 1, area
+            if strip is not None:
+                kids = [c for c in _ax(strip, "AXChildren") or [] if _ax(c, "AXRole") == "AXRadioButton"]
+                tabs = max(len(kids), 1)
+                front = next((c for c in kids if _ax(c, "AXValue") in (1, True)), None)
+            out.append(Win(window_number(window), title, _url_of(area) if area is not None else "", tabs, front))
+        return out
+
+
+def open_in(browsers, url: str, pid: int | None, background: bool, clock: Callable[[], float] = time.monotonic,
+            sleep: Callable[[float], None] = time.sleep, timeout: float = SHOWN_TIMEOUT,
+            stopped: Callable[[], bool] = lambda: False, late: dict | None = None
+            ) -> tuple[int | None, Win | None, str]:
+    """Open `url` and find where it went: (process, the new window or the window with the new tab, how it was
+    opened). With `pid` a browser (the task's working browser), a web page goes to that process only, in a new tab.
+    Otherwise it opens as `open` does, in the app macOS opens it with. Success is a tab or window that this action
+    made (new_windows), whatever address it ends up on (a site may send you on: gmail.com to mail.google.com); its
+    address is recorded as seen. A web page that no new tab or window shows in time raises: nothing is guessed, and a
+    tab that was there before is never used. An address for another app (mailto:) that shows no new window is
+    reported as handed to that app: (None, None, how). `stopped()`: a stop ends the wait at once. `late`: the
+    caller's record of pages sent that showed no new tab in time ({(pid, url): the windows before}); a tab that has
+    appeared for one since is used instead of sending it again, and one that gave up is recorded there."""
+    url = with_scheme(url)
+    web, inside = is_web(url), is_browser_page(url)
+    sent = pid is not None and (web or inside) and browsers.is_browser(pid)
+    if inside and not sent:
+        raise RuntimeError(f"{url} is a page inside a browser: it opens only in the task's browser, and this task is "
+                           "not working in one")
+    candidates = (lambda: [pid]) if sent else (lambda: browsers.handlers(url))
+    late = {} if late is None else late
+    if sent and (pid, url) in late:  # sent before and given up on: did it arrive after all?
+        arrived, _ = new_windows(late[(pid, url)], browsers.shown(pid), url)
+        arrived = [w for w in arrived if same_page(w.address, url)]  # not a tab another page of the task opened since
+        if arrived:
+            del late[(pid, url)]
+            return pid, arrived[0], "it had opened after the last try"
+    before = {p: browsers.shown(p) for p in candidates()}
+    if sent:
+        how = "sent to that browser process"
+        allowed = browsers.permission(pid)
+        if allowed in ("not asked", "not allowed"):  # never a question from macOS in the middle of a task
+            raise PermissionError(f"macOS does not let Wingman open pages in {_app_words([pid])} yet: " + (
+                ASK_HOW if allowed == "not asked" else
+                "turn it on in System Settings ▸ Privacy & Security ▸ Automation"))
+        _until_stopped(lambda: browsers.send(pid, url), stopped)
+    else:
+        how = "opened"
+        browsers.open(url, background)
+    deadline = clock() + timeout
+    while True:
+        if stopped():
+            if sent:
+                late[(pid, url)] = before[pid]
+            raise RuntimeError(f"stopped before a new tab or window showed {url}")
+        over = clock() >= deadline
+        found, unclear = [], False
+        for p in candidates():
+            new, unsure = new_windows(before.get(p), browsers.shown(p), url)
+            found += [(p, w) for w in new]
+            unclear = unclear or unsure
+        if found:
+            p, w = next(((p, w) for p, w in found if same_page(w.address, url)), found[0])
+            if w.address or over or not web:  # a new tab's address may take a moment to be readable
+                return p, w, how
+        if over:
+            if sent:
+                late[(pid, url)] = before[pid]  # it may still arrive: the next try for it looks first
+            if not (web or inside) and not found:
+                return None, None, f"handed {url} to {_app_words(candidates())}; no new window of it was seen"
+            if unclear:  # one plain line; the task stays where it was
+                raise RuntimeError(f"{how} {url} in {_app_words(candidates())}, but I could not tell which of its "
+                                   "tabs or windows is new, so I am not working in any of them")
+            raise RuntimeError(f"{how} {url}, but no new tab or window showed it within {timeout:.0f}s"
+                               + ("; if it shows later, asking for it again uses that tab" if sent else ""))
+        sleep(0.2)
+
+
+def _until_stopped(call: Callable[[], None], stopped: Callable[[], bool]) -> None:
+    """Run `call` on a thread of its own and wait for it in slices, leaving at once on a stop (the call ends on its
+    own within SEND_TIMEOUT). Its error is raised here."""
+    import threading
+
+    box: dict = {}
+
+    def run() -> None:
+        try:
+            call()
+        except BaseException as e:  # noqa: BLE001 - handed to the caller
+            box["error"] = e
+
+    worker = threading.Thread(target=run, name="wingman-send-url", daemon=True)
+    worker.start()
+    while worker.is_alive():
+        if stopped():
+            return  # the wait for the new tab sees the stop next
+        worker.join(0.05)
+    if "error" in box:
+        raise box["error"]
+
+
+def _app_words(pids: list[int]) -> str:
+    from wingman.perception import app_name_for
+
+    name = next((n for n in (app_name_for(p) for p in pids) if n), "")
+    return name or "the app macOS opens it with"

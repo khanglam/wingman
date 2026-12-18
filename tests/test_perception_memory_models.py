@@ -146,3 +146,116 @@ def test_the_world_shows_the_same_literal_lines():
 
     w = World(Form(), ActionRunner(None, lambda d, r: True, "risky", log=lambda *_: None), pid=1)
     assert w.describe().splitlines() == [e.line() for e in bench_form(False)]
+
+
+class _FakeRunningApp:
+    def __init__(self, name, policy=0):
+        self.name, self.policy = name, policy
+
+    def localizedName(self):
+        return self.name
+
+    def isTerminated(self):
+        return False
+
+    def activationPolicy(self):
+        return self.policy
+
+
+def test_an_app_launched_during_a_task_is_found_without_the_main_run_loop(monkeypatch):
+    """NSWorkspace's running-apps list only updates on the main thread's run loop, which `wingman run` and the
+    benchmark block: "open app Calculator → ok" and the target stayed on Chrome (UAT round 1). The lookup asks the
+    kernel for the processes and LaunchServices for each one instead, so a launch shows up from any thread."""
+    import threading
+
+    from wingman import perception
+
+    launched = {"now": False}
+    records = {900001: _FakeRunningApp("Wingman Test Calculator"), 900002: _FakeRunningApp("helper", policy=2)}
+    polls = []
+
+    def pids():
+        polls.append(1)
+        if len(polls) >= 2:
+            launched["now"] = True  # it finishes launching between two polls
+        return [900002] + ([900001] if launched["now"] else [])
+
+    monkeypatch.setattr(perception, "_all_pids", pids)
+    monkeypatch.setattr(perception, "_app_for_pid", records.get)
+    found = {}
+    worker = threading.Thread(target=lambda: found.update(pid=perception.pid_for_app("wingman test calculator.app")))
+    worker.start()
+    worker.join(5)
+    assert found["pid"] == 900001 and len(polls) >= 2
+    assert perception.running_apps() == [("Wingman Test Calculator", 900001)]  # the background-only helper is not
+
+
+def test_the_process_list_comes_from_the_kernel():
+    import os
+
+    from wingman import perception
+
+    pids = perception._all_pids()
+    assert os.getpid() in pids and pids == sorted(pids)
+
+
+class _FakeApp(_FakeRunningApp):
+    def __init__(self, name, active=False, bundle=""):
+        super().__init__(name)
+        self.active, self.bundle = active, bundle
+
+    def isActive(self):
+        return self.active
+
+    def bundleIdentifier(self):
+        return self.bundle
+
+
+def test_the_app_in_front_and_a_browsers_processes_come_from_the_kernel_listing_from_any_thread(monkeypatch,
+                                                                                         real_browser_code):
+    """NSWorkspace's frontmostApplication and runningApplicationsWithBundleIdentifier_ are updated by notifications
+    on the main thread's run loop, which `wingman run` blocks; the executor restores focus to what frontmost_app
+    says, and open_url sends pages to the processes handlers() lists. Both read the same fresh listing as
+    running_apps."""
+    import sys
+    import threading
+    import types
+
+    from wingman import perception
+    from wingman.browsers import MacBrowsers
+
+    records = {900001: _FakeApp("Wingman Test Browser", bundle="test.wingman.browser"),
+               900003: _FakeApp("Wingman Test Editor", active=True, bundle="test.wingman.editor"),
+               900004: _FakeApp("Wingman Test Browser", bundle="test.wingman.browser")}
+    monkeypatch.setattr(perception, "_all_pids", lambda: sorted(records))
+    monkeypatch.setattr(perception, "_app_for_pid", records.get)
+
+    class URL:
+        @staticmethod
+        def URLWithString_(s):
+            return s
+
+    class Workspace:
+        @staticmethod
+        def sharedWorkspace():
+            return Workspace
+
+        @staticmethod
+        def URLForApplicationToOpenURL_(url):
+            return "/Applications/Wingman Test Browser.app"
+
+    class Bundle:
+        @staticmethod
+        def bundleWithURL_(path):
+            return types.SimpleNamespace(bundleIdentifier=lambda: "test.wingman.browser")
+
+    fake = types.SimpleNamespace(NSURL=URL, NSWorkspace=Workspace, NSBundle=Bundle)
+    monkeypatch.setitem(sys.modules, "AppKit", fake)
+    got = {}
+    worker = threading.Thread(target=lambda: got.update(front=perception.frontmost_app(),
+                                                        handlers=MacBrowsers().handlers("https://example.com")))
+    worker.start()
+    worker.join(5)
+    assert got == {"front": ("Wingman Test Editor", 900003), "handlers": [900001, 900004]}
+    records[900003].active = False
+    assert perception.frontmost_app() == ("", None)

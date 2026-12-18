@@ -396,6 +396,31 @@ def test_a_call_on_its_own_thread_is_charged_under_the_callers_role():
     assert spend.role() == ""
 
 
+def test_the_plain_text_twin_of_a_json_mode_client_is_still_metered_under_its_role():
+    """author.plain_text (the second opinion's prose call) copies the client with JSON mode off, inside the same
+    wrappers: the copy still goes through the ledger, filed under the wrapper's role."""
+    from dataclasses import replace
+
+    from wingman.author import Interruptible, plain_text
+    from wingman.live.engine import Metered
+
+    class Eng:  # the engine's role hooks, as Metered uses them
+        def call_started(self, role, profile):
+            spend.push_role(role)
+            return role
+
+        def call_ended(self, call, *a, **k):
+            spend.pop_role(call)
+
+    raw = make_client(replace(HOSTED, json_mode=True), mock(lambda: answer(usage=(10, 1)))[1])
+    client = Interruptible(Metered(raw, "careful", Eng()), lambda: (lambda: False))
+    twin = plain_text(client)
+    assert twin is not client and twin.profile.json_mode is False and raw.profile.json_mode is True
+    assert twin.complete("s", "u") == "ok"
+    assert spend.ledger().calls == 1
+    assert [b["role"] for b in spend.ledger().task_spend()["by"]] == ["careful"]
+
+
 # ---------------------------------------------------------------------------------------------- hosted models' health
 
 

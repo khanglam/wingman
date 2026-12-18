@@ -165,12 +165,29 @@ class TaskSession:
             if pid is not None:
                 self.target_pid = pid
         elif action.kind == "open_url":
-            time.sleep(0.4)
-            name, pid = self._frontmost() if not self.background_only else ("", self._pid_for_url(action.url or ""))
-            if pid is not None and pid not in (self.runner.host_pid, os.getpid()):
-                self.target_pid = pid
+            # the process and window seen showing the page (browsers.open_in); never a guess from the app's name
+            last = getattr(self.runner, "last", None)
+            opened = last[2] if last and hasattr(last[2], "receiver") else None  # executor.Opened
+            pid = opened.receiver if opened is not None else None
+            if pid is None or pid in (self.runner.host_pid, os.getpid()):
+                how = opened.method if opened is not None and pid is None else ""  # handed to another app
+                self.log(f"   ({how or f'no new window could be seen showing {action.url}'}: still working in "
+                         f"{self._app_name()})")
+                return
+            self.target_pid = pid
         if action.kind in ("open_app", "open_url") and (self.target_pid != before or action.kind == "open_url"):
             self._announce_target("opened")
+        if action.kind == "open_url":
+            self.work_in_opened(opened.number, opened.window)
+
+    def work_in_opened(self, number: int | None, title: str) -> None:
+        """The task works in the window open_url's page appeared in (executor.Opened: the new window, or the one with
+        the new tab), not whichever window of that app has focus: its title becomes the target title and its number
+        is pinned (pin_task_window). The one way in for that window; the working-window code may call it."""
+        if title and title != self.target_title:
+            self.target_title = title
+            self.log(f"🎯 working in the new tab: {title}")
+        self.pin_task_window(number)
 
     def _resolve_target(self, request: str) -> None:
         """Hold a task to the window its request names: a quoted window or page title is looked for among that
@@ -523,12 +540,6 @@ class TaskSession:
 
         return pid_for_app(name)
 
-    def _pid_for_url(self, url: str) -> int | None:
-        """The running app that opens `url` (Background mode opens it behind, so it is not the app in front)."""
-        from wingman.perception import pid_for_url
-
-        return pid_for_url(url)
-
     def _grab_window(self, pid: int):
         from wingman.live.screen_stream import grab_app_window
 
@@ -572,6 +583,9 @@ class TaskSession:
         self.runner.release_keys()
         self._forget_click()
         self.pin_task_window(None)
+        forget = getattr(getattr(self.runner, "executor", None), "forget_task", None)
+        if callable(forget):
+            forget()  # the browser its pages went to belongs to this task only
         if self.keep_awake is not None:
             self.keep_awake.release()
         self._paused_at = None

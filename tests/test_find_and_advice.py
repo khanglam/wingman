@@ -113,3 +113,35 @@ def test_a_failed_scroll_says_what_works_and_is_not_tried_again_as_it_was(tmp_pa
             '"pagedown"') in brain.calls[1]["prompt"].lower()
     assert ('scroll -> not done: that scroll already failed to move the page; use find, or page down with the key '
             '"pagedown"') in brain.calls[2]["prompt"]
+
+
+def test_the_second_opinion_is_asked_for_plain_text_through_the_same_wrappers():
+    """Its prompt asks for plain sentences, but the Careful brain's profile has JSON mode on (Ollama's "format":
+    "json"), so the advice came back as an object and was often recorded as "". The call goes out with JSON mode
+    off, through the same stop and call-record wrappers; the client itself keeps JSON mode for its other calls."""
+    from wingman.live.engine import Metered
+
+    class Judge(FakeModel):
+        def complete(self, system, text, image_jpeg=None):
+            self.modes.append(self.profile.json_mode)
+            return super().complete(system, text, image_jpeg)
+
+    class Calls:
+        def __init__(self):
+            self.roles = []
+
+        def call_started(self, role, profile):
+            self.roles.append((role, profile.json_mode))
+
+        def call_ended(self, *a, **k):
+            pass
+
+    judge = Judge(["Press the Clear key first, then type the numbers.", '{"complete": true}'])
+    judge.modes = []
+    assert judge.profile.json_mode
+    calls = Calls()
+    client = author.Interruptible(Metered(judge, "careful", calls), lambda: (lambda: False))
+    assert author.rethink(client, "work out 37 x 49", "", []) == "Press the Clear key first, then type the numbers."
+    assert judge.modes == [False] and calls.roles == [("careful", False)]
+    author.verify_completion(client, "q", "", [])  # another call on the same client: still JSON
+    assert judge.modes == [False, True] and judge.profile.json_mode
