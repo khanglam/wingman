@@ -213,26 +213,27 @@ def test_the_session_reports_no_change_to_the_runner(tmp_path):
     assert seen == [False]
 
 
-def test_wingman_apps_lists_methods_lessons_and_skills(tmp_path, capsys):
+def test_wingman_memory_lists_input_methods_lessons_and_skills(tmp_path, capsys):
     from wingman.cli import main
     from wingman.memory import Memory
     from wingman.skills import Skill, SkillStore
 
     config = tmp_path / "config.toml"
     config.write_text(f'home = "{tmp_path}"\n')
-    assert main(["apps", "--config", str(config)]) == 0
-    assert "nothing learned yet" in capsys.readouterr().out
+    assert main(["memory", "--config", str(config)]) == 0
+    out = capsys.readouterr().out
+    assert "no lessons yet" in out and "saved skills: none yet" in out and "input methods" not in out
     CapabilityStore(tmp_path).merge([Capability("com.google.Chrome", "click", "ax_press", BACKGROUND, True, 1.0),
                                      Capability("com.google.Chrome", "type", "ax_selected_text", BACKGROUND, False, 2.0)],
                                     {"com.google.Chrome": "Google Chrome"})
     Memory(tmp_path).lesson_store.add("Google Chrome", ["Squares are buttons"], True)
     SkillStore(tmp_path).save(Skill(name="win", kind="routine", app="Google Chrome", request="win"))
     Memory(tmp_path).lesson_store.add("Notes", ["cmd+n makes a note"], True)
-    assert main(["apps", "--config", str(config)]) == 0
+    assert main(["memory", "--config", str(config)]) == 0
     out = capsys.readouterr().out
-    assert "Google Chrome  (com.google.Chrome)\n   works: click: ax_press\n   does nothing there: type: ax_selected_text\n" \
-           "   1 lesson(s), 1 skill(s)" in out
-    assert "Notes\n   works: -\n   1 lesson(s), 0 skill(s)" in out
+    assert "input methods, per app\n  Google Chrome: works: click: ax_press; does nothing there: type: ax_selected_text" \
+        in out
+    assert "Squares are buttons" in out and "cmd+n makes a note" in out and "  win " in out
 
 
 # ---------------------------------------------------------------- foreground etiquette

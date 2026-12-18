@@ -272,30 +272,30 @@ def test_a_finished_task_files_lessons_under_the_app_and_site_and_says_what_it_l
 # ---------------------------------------------------------------- D. seeing them
 
 
-def test_wingman_lessons_prints_a_summary_by_app_and_site(tmp_path, capsys):
+def test_wingman_memory_prints_lessons_by_app_and_site_and_forgets_one(tmp_path, capsys):
     from wingman.cli import main
 
     config = tmp_path / "config.toml"
     config.write_text(f'home = "{tmp_path}"\n')
-    assert main(["lessons", "--config", str(config)]) == 0
+    assert main(["memory", "--config", str(config)]) == 0
     assert "no lessons yet" in capsys.readouterr().out
     store = LessonStore(tmp_path)
     store.learn(reaction_run())
     store.add("*", ["Verify success by reading the page"], success=False)
     store.tell("Google Chrome", HB, "On humanbenchmark.com, wait for green before clicking", "no, wait for green")
-    assert main(["lessons", "--config", str(config)]) == 0
+    assert main(["memory", "--config", str(config)]) == 0
     out = capsys.readouterr().out
     assert out.startswith(f"Google Chrome\n  {HB}\n")
     assert "told by you, used never  On humanbenchmark.com, wait for green before clicking" in out
     assert "confirmed 0×, used never  On humanbenchmark.com, clicking “Click anywhere to start.” works" in out
     assert "Verify success" not in out and "1 more" in out and f"stored in {tmp_path / 'lessons.json'}" in out
-    assert main(["lessons", "--all", "--config", str(config)]) == 0
+    assert main(["memory", "--all", "--config", str(config)]) == 0
     assert "Verify success by reading the page [unverified, not shown to the model]" in capsys.readouterr().out
-    assert main(["lessons", "--path", "--config", str(config)]) == 0
-    assert capsys.readouterr().out.strip() == str(tmp_path / "lessons.json")
     lid = store.all()[0].id
-    assert main(["lessons", "--forget", lid[:5], "--config", str(config)]) == 0
+    assert main(["memory", "forget", lid[:5], "--config", str(config)]) == 0
     assert lid not in [l.id for l in store.all()]
+    assert main(["memory", "forget", "nope", "--config", str(config)]) == 1
+    assert main(["memory", "forget", "--config", str(config)]) == 2
 
 
 def test_the_summary_function_for_the_ui(tmp_path):

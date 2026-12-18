@@ -129,24 +129,13 @@ def test_without_a_deliberate_model_the_repair_is_saved_once_the_brain_confirms(
     assert skill.version == 2 and skill.code == COUNT_TO_3 and any("repaired skill count_three (v2" in l for l in logs)
 
 
-def test_a_repair_can_be_rolled_back(tmp_path, capsys):
-    from wingman.cli import main
-
+def test_a_repair_keeps_only_the_last_few_versions(tmp_path):
     save_counter_skill(tmp_path)
     store = SkillStore(tmp_path)
-    store.rewrite("count_three", COUNT_TO_3, "repaired")
-    store.rewrite("count_three", "def run(w):\n    w.done('x')\n", "repaired again")
-    assert len(store.get("count_three").history) == 2
-    config = tmp_path / "config.toml"
-    config.write_text(f'home = "{tmp_path}"\n')
-    assert main(["skills", "rollback", "count_three", "--config", str(config)]) == 0
+    for i in range(5):
+        store.rewrite("count_three", f"def run(w):\n    w.done('{i}')\n", "repaired")
     skill = store.get("count_three")
-    assert skill.code == COUNT_TO_3 and skill.version == 4 and len(skill.history) == 1
-    assert "back to its previous code (now v4, 1 older kept)" in capsys.readouterr().out
-    for _ in range(5):
-        store.rewrite("count_three", f"def run(w):\n    w.done('{_}')\n")
-    assert len(store.get("count_three").history) == 3  # only the last few are kept
-    assert main(["skills", "rollback", "nope", "--config", str(config)]) == 1
+    assert skill.version == 6 and len(skill.history) == 3  # only the last few are kept
 
 
 # ---------------------------------------------------------------- keeping the brain on the page

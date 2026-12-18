@@ -11,7 +11,7 @@ failure. While one runs:
   so the prompt does not grow with the session; the logs rotate; one plain line goes to the live log ("10 min: 420
   XP/min, up from 310. ...");
 - the state (goal, place, strategy version, trackers and their numbers, the last checkpoint, notes pending) is saved
-  atomically to <home>/ongoing.json, so `wingman resume` (or "resume" typed in the panel) carries on after a crash.
+  atomically to <home>/ongoing.json, so "resume" (offered when `wingman live` starts) carries on after a crash.
 
 Time counts only while it works: a pause (you took over, a failure) is not part of any rate.
 """

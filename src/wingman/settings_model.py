@@ -471,7 +471,7 @@ class MemoryView:
 
 def places_view(home: Path) -> list[dict]:
     """Per place (app and site) what the notebook holds, with the current strategy page for it, for Settings ▸
-    Memory and `wingman notebook`."""
+    Memory and `wingman memory`."""
     from wingman import strategy  # noqa: PLC0415
     from wingman.notebook import notebook_for  # noqa: PLC0415
 

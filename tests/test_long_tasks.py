@@ -571,9 +571,9 @@ def test_the_same_key_with_a_visible_effect_is_play_not_a_circle():
 # ---------------------------------------------------------------------------------------------- seeing it
 
 
-def test_settings_memory_and_the_notebook_command_show_places_strategy_and_tracked_numbers(tmp_path):
+def test_settings_memory_and_wingman_memory_show_places_strategy_and_tracked_numbers(tmp_path):
     from wingman import settings_model as sm
-    from wingman.notebook import describe
+    from wingman.cli import memory_report
 
     store = LessonStore(tmp_path)
     store.add_note("Game", "window:forest", "The east cave gives more XP per fight", ["cave"])
@@ -585,9 +585,9 @@ def test_settings_memory_and_the_notebook_command_show_places_strategy_and_track
     [place] = mem.places
     assert place["notes"] == 1 and place["strategy"] == "Fight in the east cave" and "Strategy v1" in place["words"]
     assert mem.tracked == ["XP 1240 (+420/min)"]
-    text = describe(tmp_path)
-    assert "Game · window:forest: 0 lessons, 1 notes" in text and "Fight in the east cave" in text
-    assert "unfinished long task: grind" in text
+    text = memory_report(tmp_path)
+    assert "Game\n  window:forest\n" in text and "· note, used never  The east cave gives more XP" in text
+    assert "Fight in the east cave" in text and "unfinished long task: grind (offered when `wingman live` starts" in text
     assert sm.reset_place(tmp_path, "Game", "window:forest") == 2
     assert sm.memory_view(tmp_path).places == []
 

@@ -9,7 +9,7 @@ Scope: app + site (the host in a browser, "*.ext" for a document window, "" for 
 kind. Only lessons in the current scope reach a prompt, most specific and most recently confirmed first, within a
 token budget. A lesson gains a confirmation when its fact is seen again or when it was shown in a run that succeeded
 (verified); one contradicted by a later run, used only in failed runs, or unused for STALE_DAYS is retired (kept in
-the file, shown with `wingman lessons --all`).
+the file, shown with `wingman memory --all`).
 
 Two tiers in one store (the notebook, notebook.py): "lesson" entries compete for the short block every prompt in their
 scope gets (MAX_ACTIVE_PER_APP per app, PROMPT_TOKENS); "note" entries are reached only by retrieval, ranked
@@ -511,7 +511,7 @@ class LessonStore:
              same_point: Callable[[str, str], bool] | None = None, source: str = TOLD) -> tuple[Lesson, list[Lesson]]:
         """A lesson you said or typed (source TOLD), or one worded from what you showed it (SHOWN). It is never retired
         by a run: only a later one from you on the same point (same scope; word overlap, the model breaking ties)
-        replaces it, or `wingman lessons --forget`. Returns (the lesson, the ones it replaced)."""
+        replaces it, or `wingman memory forget`. Returns (the lesson, the ones it replaced)."""
         with self.lock:
             lessons, now = self.all(), self.clock()
             text = " ".join(text.split())[:300]
@@ -782,7 +782,7 @@ def cap_tiers(lessons: list[Lesson], out: Learned) -> int:
 
 
 def summary(home: Path, include_all: bool = False, clock: Callable[[], float] = time.time) -> list[dict]:
-    """Lessons grouped by app, then site, for `wingman lessons` and the UI:
+    """Lessons grouped by app, then site, for `wingman memory` and the UI:
     [{"app": "Google Chrome", "sites": [{"site": "humanbenchmark.com", "lessons": [{"id", "text", "status",
     "confirmed", "misses", "last_used", "last_confirmed", "created", "retired_why", "in_prompts"}]}]}].
     Sites in alphabetical order with the whole app ("") last; lessons most confirmed first. Without include_all,
@@ -841,5 +841,5 @@ def format_summary(groups: list[dict], path: Path, include_all: bool = False, hi
     lines.append("")
     lines.append(f"stored in {path}")
     if hidden and not include_all:
-        lines.append(f"{hidden} more (retired, or unverified and not shown to the model): wingman lessons --all")
+        lines.append(f"{hidden} more (retired, or unverified and not shown to the model): wingman memory --all")
     return "\n".join(lines)

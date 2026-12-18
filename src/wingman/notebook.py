@@ -213,27 +213,15 @@ def sticky(shown: list[str], new: list[str], k: int = 3) -> bool:
 
 
 def describe(home: Path) -> str:
-    """`wingman notebook`: per scope, what it knows, the strategy pages, and the last tracked numbers."""
+    """For `wingman memory`: the strategy pages and an unfinished long task's tracked numbers ("" when none)."""
     from wingman import strategy
 
-    nb = notebook_for(home)
     lines = []
-    groups = nb.summary()
-    if not groups:
-        lines.append("nothing in the notebook yet")
-    for g in groups:
-        where = g["site"] or "(whole app)"
-        app = "any app" if g["app"] == "*" else g["app"]
-        told = f", {g['told']} told by you" if g["told"] else ""
-        lines.append(f"{app} · {where}: {g['lessons']} lessons, {g['notes']} notes{told}")
-    pages = strategy.StrategyBook(home).all()
+    pages = [p for p in strategy.StrategyBook(home).all() if p.current() is not None]
     if pages:
-        lines.append("")
         lines.append("strategy pages")
         for page in pages:
             cur = page.current()
-            if cur is None:
-                continue
             rate = f", {cur.rate:.0f} {page.unit}/min over {cur.seconds / 60:.0f} min" if cur.seconds else ""
             lines.append(f"  {page.scope} · {page.goal_kind}: v{cur.v} of {len(page.versions)}{rate}")
             lines.append(f"    {cur.text}")
@@ -241,12 +229,12 @@ def describe(home: Path) -> str:
     if state.exists():
         try:
             data = json.loads(state.read_text())
-            lines.append("")
-            lines.append(f"unfinished long task: {data.get('goal', '')} (`wingman resume` continues it)")
+        except (OSError, ValueError):
+            data = None
+        if isinstance(data, dict):
+            lines += [""] if lines else []
+            lines.append(f"unfinished long task: {data.get('goal', '')} (offered when `wingman live` starts: say or "
+                         "type “resume”)")
             for name, t in (data.get("trackers") or {}).items():
                 lines.append(f"  {name}: last {t.get('last')}, {t.get('rate', 0):.0f}/min")
-        except (OSError, ValueError):
-            pass
-    lines.append("")
-    lines.append(f"stored in {nb.store.path}")
     return "\n".join(lines)

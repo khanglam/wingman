@@ -50,7 +50,7 @@ class Skill:
     code: str = ""                                # routine
     steps: list = field(default_factory=list)    # macro: {"action": {...}, "target": Locator dict or None}
     memory: dict = field(default_factory=dict)   # kept between runs (World.memory)
-    history: list = field(default_factory=list)  # routine: the last few replaced versions, for a rollback
+    history: list = field(default_factory=list)  # routine: the last few replaced versions
     exact_only: bool = False  # a macro with specific values baked in: replayed only for the very request it came from
     # What must be on screen before it replays, recorded when it was learned (files from before have none):
     needs: list | None = None  # [{"text", "role"}] it looks for and that were on screen then; None = not recorded
@@ -379,8 +379,8 @@ class SkillStore:
     @_locked
     def rewrite(self, name: str, code: str, note: str = "", needs: list | None = None) -> Skill | None:
         """A repaired routine replaces the skill's code as a new version; the old code goes into its history (the
-        last HISTORY_KEEP versions), so `wingman skills rollback NAME` can bring it back. needs: what the new code
-        looks for and was seen on screen (else it is read off the code when it replays)."""
+        last HISTORY_KEEP versions). needs: what the new code looks for and was seen on screen (else it is read off
+        the code when it replays)."""
         skill = self.get(name)
         if skill is None:
             return None
@@ -388,21 +388,6 @@ class SkillStore:
                                            "why": note}])[-HISTORY_KEEP:]
         skill.code = code
         skill.needs = needs
-        skill.version += 1
-        skill.fail_streak = 0
-        skill.updated = time.time()
-        self._write(skill)
-        return skill
-
-    @_locked
-    def rollback(self, name: str) -> Skill | None:
-        """Back to the code before the last rewrite (as a new version). None if there is nothing to go back to."""
-        skill = self.get(name)
-        if skill is None or not skill.history:
-            return None
-        previous = skill.history.pop()
-        skill.code = previous["code"]
-        skill.needs = None  # recorded for the code it replaces
         skill.version += 1
         skill.fail_streak = 0
         skill.updated = time.time()
@@ -540,20 +525,6 @@ class SkillStore:
     def for_prompt(self, request: str, app: str = "", limit: int = 6, here: tuple[str, bool] | None = None) -> list[str]:
         return [f"{s.signature()}: {s.description or s.request} [{s.kind}, {s.record()}]"
                 for s in self.candidates(request, app, limit, here)]
-
-
-def version_history(skill: Skill) -> list[str]:
-    """Its versions, newest first, each with why it was written: learned, repaired (and the problem). Only the
-    versions still kept are listed by name."""
-    reasons = {h.get("version", 0) + 1: h.get("why") or "rewritten" for h in skill.history}
-    oldest = min((h.get("version", skill.version) for h in skill.history), default=skill.version)
-    lines = []
-    for v in range(skill.version, oldest - 1, -1):
-        why = "learned" if v == 1 else reasons.get(v, "rewritten or rolled back (no reason kept)")
-        lines.append(f"v{v}{' (this one)' if v == skill.version else ''}: {why}")
-    if oldest > 1:
-        lines.append(f"v1{f'-v{oldest - 1}' if oldest > 2 else ''}: older, not kept")
-    return lines
 
 
 def _original_case(request: str, args: dict) -> dict:

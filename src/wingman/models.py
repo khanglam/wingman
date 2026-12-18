@@ -654,7 +654,7 @@ def make_client(profile: ModelProfile, transport: httpx.BaseTransport | None = N
 
 
 def check_reachable(profile: ModelProfile, transport: httpx.BaseTransport | None = None) -> str:
-    """Return a one-line status for `wingman doctor` / `wingman models`. Never spends tokens: it only reads the
+    """Return a one-line status for `wingman doctor --models`. Never spends tokens: it only reads the
     provider's model list."""
     try:
         base = profile.base_url.rstrip("/")

@@ -208,7 +208,7 @@ left out (`hidden_models`) and "Show removed models" puts it back. A model that 
 cannot be removed until another takes its place; a
 name is unique across the three, and an older choice of a pulled model (`"ollama:<model>"`) became a list entry.
 Every entry point loads settings the same way (`prefs.user_settings`: the config file, then the models and roles
-chosen in Settings, then that command's flags): `live`, `run`, `resume`, `doctor`, and `models`.
+chosen in Settings, then that command's flags): `live`, `run` and `doctor`.
 Only `bench` reads the config file alone, on purpose, so its results compare the configured models run to run.
 
 To try another model by hand, add a profile to `~/.config/wingman/config.toml` (see `config.example.toml`; a file only
@@ -285,9 +285,11 @@ retried once. If the advisor fails, the local second opinion is asked instead.
 ```bash
 uv run wingman live                       # the menu-bar panel
 uv run wingman run "make a note titled groceries"   # one request; exit code 0 if it was done
-uv run wingman doctor                     # what is missing, and how to fix it (--json for scripts)
-uv run wingman resume                     # carry on with a long task a crash, a restart or quitting interrupted
-uv run wingman notebook                   # what it knows per place, its strategy pages, a long task's numbers
+uv run wingman doctor                     # what is missing, and how to fix it (--json; --models lists every profile)
+uv run wingman memory                     # what it remembers: lessons and notes, skills, input methods, strategy pages
+uv run wingman memory forget ID           # forget one lesson or note (--place APP [SITE]: a whole place)
+uv run wingman memory remove SKILL        # remove a saved skill
+uv run wingman bench [TASK ...]           # the benchmark (below)
 ```
 
 While it works, a line you type (or something you say) is a correction, and `--dry-run` decides without acting.
@@ -556,21 +558,21 @@ Everything is under `~/.wingman/`:
 
 | | What | Inspect |
 |---|---|---|
-| `skills/` | saved macros and routines, with their track record and the last 3 versions of a changed routine; a recorded run whose values cannot be changed (51 × 17) replays only for that exact request | `wingman skills`, `skills show NAME`, `skills rollback NAME`, `skills rm NAME` |
-| `lessons.json` | the notebook: short lessons and many more notes per app and site, each with the run and events it came from (see below and "Long tasks") | `wingman lessons` (`--all`, `--forget ID`, `--path`), `wingman notebook` |
-| `strategies.json` | one strategy page per place and kind of goal, every version with the rate it achieved | `wingman notebook` |
-| `ongoing.json` | the state of a long task while it runs (removed when it ends normally) | `wingman resume` |
-| `capabilities.json` | which background input method works in which app (so it is not relearned) | `wingman apps` |
+| `skills/` | saved macros and routines, with their track record and the last 3 versions of a changed routine; a recorded run whose values cannot be changed (51 × 17) replays only for that exact request | `wingman memory`, `memory remove NAME` |
+| `lessons.json` | the notebook: short lessons and many more notes per app and site, each with the run and events it came from (see below and "Long tasks") | `wingman memory` (`--all`, `forget ID`, `forget --place APP [SITE]`) |
+| `strategies.json` | one strategy page per place and kind of goal, every version with the rate it achieved | `wingman memory` |
+| `ongoing.json` | the state of a long task while it runs (removed when it ends normally) | offered when `wingman live` starts |
+| `capabilities.json` | which background input method works in which app (so it is not relearned) | `wingman memory` |
 | `scores.jsonl` | one line per task: how it was done, verified or not, seconds, passes | the file |
 | `runs/` | one folder per task: every pass with where its time went (`timing`: read, first token, first action, model, actions, settle), every action with its own timing and input lane, routine attempts (their code too), verdicts and escalation steps (`run.jsonl`); the printed log plus one `⏱` line per pass (`agent.log`); each routine attempt as a file (`routines/`); the newest 50 are kept (`keep_runs`) | `wingman run` prints the folder when a task fails |
 | `bench/` | benchmark results and each benchmark run's log and routine attempts | `wingman bench --table` |
 
 With a verifier (the default), only verified successes teach it skills. `--no-learn` turns learning off for a run.
 
-**Lessons.** `wingman lessons` prints what it has learned, grouped by app and then site, one line per lesson with how
+**Lessons.** `wingman memory` prints what it has learned, grouped by app and then site, one line per lesson with how
 many times it was confirmed and when it was last used; lessons you told it are marked "told by you", those from
 what you showed it "shown by you" (see "Watch how I do it"). They live in
-`~/.wingman/lessons.json` (`wingman lessons --path`).
+`~/.wingman/lessons.json`.
 - *Where they come from.* After each task, facts are read off what happened: an action that was refused or failed
   followed by one that worked, an action that changed nothing twice, a popup choice that worked, a click at a point
   where no element was listed, and (after a verified success only) the text the verifier quoted. The deliberate
@@ -582,7 +584,7 @@ what you showed it "shown by you" (see "Watch how I do it"). They live in
   now open Notes", "stop"), it is saved in your meaning and the log says `📝 Noted for <site>: …` at once. A
   sentence starting "remember", "note that", "next time" or "from now on" is always saved, even with no task running
   (and then starts no task). Lessons you told it come first in prompts and are never retired by a run: only a later
-  instruction from you on the same point replaces one, or `wingman lessons --forget ID`.
+  instruction from you on the same point replaces one, or `wingman memory forget ID`.
 - *Scope.* App, site (the page's host in a browser, `*.ext` for a document window, nothing for the rest of the app)
   and an optional task kind. A prompt gets only the lessons for the app and page it is on, the most specific and the
   most recently confirmed first, within about 150 tokens.
@@ -639,8 +641,9 @@ when the task ends or Wingman quits; macOS drops it if the process dies). A mode
 is retried with backoff (1, 2, 4 s); a local Ollama that stopped answering is waited for (`model_wait_seconds`,
 120); past `failure_retries` (3) a long task pauses with a plain message instead of ending, and Resume carries on.
 The state (goal, place, strategy version, trackers and their numbers, last checkpoint, notes pending) is written
-atomically to `~/.wingman/ongoing.json`; after a crash, `wingman resume`, or "resume" typed in the panel (or its
-Resume with nothing running), continues it. Logs rotate at checkpoints (the first and the newest `keep_segments`
+atomically to `~/.wingman/ongoing.json`; after a crash, `wingman live` offers it when it
+starts, and "resume" said or typed in the panel (or its Resume with nothing running) continues it; it never starts
+by itself. Logs rotate at checkpoints (the first and the newest `keep_segments`
 segments are kept), screenshots are kept only for checkpoints and failures, and everything the session keeps
 between passes is capped (a simulated 5,000-pass session is a test). When you take over, it pauses as before and
 says how long you did ("resuming (you took over for 40 s)"); paused time is not counted in any rate.

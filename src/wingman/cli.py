@@ -1,5 +1,4 @@
-"""wingman run "goal" | live | resume | skills | apps | lessons | notebook | bench | doctor |
-models"""
+"""wingman live | run "goal" | doctor | bench | memory"""
 
 from __future__ import annotations
 
@@ -12,28 +11,29 @@ from wingman.config import CONFIRM_MODES, Settings, load_settings
 
 
 def _common(p: argparse.ArgumentParser) -> None:
-    p.add_argument("-m", "--model", help="model profile to use (see: wingman models)")
+    p.add_argument("-m", "--model", help="model profile to use (see: wingman doctor --models)")
     p.add_argument("--config", type=Path, help="TOML config file (default ~/.config/wingman/config.toml)")
     p.add_argument("--max-steps", type=int, help="passes per request (default: unlimited, it stops when stuck)")
     p.add_argument("--confirm", choices=CONFIRM_MODES, help="which actions need your OK (default: risky)")
     p.add_argument("--dry-run", action="store_true", help="decide but don't act: print what it would do")
     p.add_argument("--no-learn", action="store_true", help="don't read or write lessons")
-    p.add_argument("--say", action="store_true", help="speak short replies aloud (questions, done, stuck, alerts)")
+    p.add_argument("--say", action="store_true", help="speak short replies aloud (questions, done, stuck)")
 
 
 def build_parser() -> argparse.ArgumentParser:
     ap = argparse.ArgumentParser(prog="wingman", description="A local, model-agnostic computer-use agent for macOS.")
     sub = ap.add_subparsers(dest="cmd", required=True)
+    live = sub.add_parser("live", help="the menu-bar panel: talk (or type) and it works while you watch; an "
+                                       "unfinished long task is offered at start (say or type \"resume\")")
+    _common(live)
     run = sub.add_parser("run", help="do one request and exit (type to correct it while it works)")
     run.add_argument("goal", nargs="+")
     _common(run)
-    live = sub.add_parser("live", help="Skydive-style live session: talk (or type) and it works while you watch")
-    _common(live)
     doc = sub.add_parser("doctor", help="is Wingman ready? permissions, models per role, memory, home, config")
     doc.add_argument("--config", type=Path)
     doc.add_argument("--json", action="store_true", help="print the checks as JSON")
-    mod = sub.add_parser("models", help="list model profiles and whether each is reachable")
-    mod.add_argument("--config", type=Path)
+    doc.add_argument("--models", action="store_true", help="also list every model profile and whether it is "
+                                                         "reachable (reads each provider's model list, no tokens)")
     bench = sub.add_parser("bench", help="run benchmark tasks through the live engine and record the scores")
     bench.add_argument("tasks", nargs="*", help="task ids (default: every task the engine can do)")
     bench.add_argument("-m", "--model", help="reactive model profile for this run")
@@ -50,26 +50,15 @@ def build_parser() -> argparse.ArgumentParser:
     bench.add_argument("--keep", type=Path, help="folder for each run's log, run log and routine attempts "
                                                  "(default: ~/.wingman/bench/runs/<date-time>/, kept with --fresh too)")
     bench.add_argument("--config", type=Path)
-    les = sub.add_parser("lessons", help="what it has learned, by app and site: each lesson, how often confirmed, "
-                                         "when last used; lessons you told it are marked")
-    les.add_argument("--all", action="store_true", help="include retired lessons and unverified ones it is not shown")
-    les.add_argument("--forget", metavar="ID", help="delete one lesson (its id, or the start of it)")
-    les.add_argument("--path", action="store_true", help="print where lessons are stored")
-    les.add_argument("--config", type=Path)
-    nb = sub.add_parser("notebook", help="what it knows per place (lessons and notes), the strategy pages, and the "
-                                         "numbers an unfinished long task tracks; --reset APP [SITE] forgets a place")
-    nb.add_argument("--reset", nargs="+", metavar="APP_OR_SITE", help="forget one place: the app, and its site")
-    nb.add_argument("--config", type=Path)
-    res = sub.add_parser("resume", help="carry on with a long task that was interrupted (a crash, a restart, quitting)")
-    _common(res)
-    res.add_argument("--hours", type=float, default=12.0, help="stop after this long at most (default 12)")
-    apps = sub.add_parser("apps", help="what Wingman knows per app: input methods that work, lessons, skills")
-    apps.add_argument("--config", type=Path)
-    sk = sub.add_parser("skills", help="list learned skills; `skills show NAME` prints one, `skills rm NAME` deletes "
-                                       "it, `skills rollback NAME` undoes its last repair")
-    sk.add_argument("op", nargs="?", choices=["list", "show", "rm", "rollback"], default="list")
-    sk.add_argument("name", nargs="?")
-    sk.add_argument("--config", type=Path)
+    mem = sub.add_parser("memory", help="what it remembers, per app and site: lessons and notes (with ids), saved "
+                                        "skills, input methods, strategy pages, an unfinished long task. "
+                                        "`memory forget ID`, `memory forget --place APP [SITE]`, `memory remove SKILL`")
+    mem.add_argument("op", nargs="?", choices=["show", "forget", "remove"], default="show")
+    mem.add_argument("what", nargs="*", help="forget: a lesson or note id (or its start), or with --place an app and "
+                                             "optionally its site; remove: a skill name")
+    mem.add_argument("--place", action="store_true", help="forget everything about one app (and site)")
+    mem.add_argument("--all", action="store_true", help="also show retired lessons and unverified ones it is not shown")
+    mem.add_argument("--config", type=Path)
     return ap
 
 
@@ -149,166 +138,93 @@ def cmd_doctor(args, probes=None) -> int:
     path = args.config or DEFAULT_CONFIG_PATH
     checks = run_checks(_user_settings(args), path, probes)
     print(json.dumps(as_json(checks), indent=1) if args.json else report(checks))
+    if getattr(args, "models", False):
+        print(models_report(_user_settings(args)))
     return 0 if all(c.ok is not False for c in checks) else 1
 
 
-def cmd_models(args) -> int:
-    from wingman.models import check_reachable
-
-    s = _user_settings(args)
+def models_report(s: Settings, reachable=None) -> str:
+    """Every model profile (* the default), what it is, and whether its provider answers."""
+    if reachable is None:
+        from wingman.models import check_reachable as reachable
+    lines = ["", "models"]
     for name, p in sorted(s.models.items()):
         mark = "*" if name == s.default_model else " "
         kind = "vision" if p.vision else "text-only"
-        print(f"{mark} {name:<12} {p.provider:<9} {p.model:<22} {kind:<9}  {check_reachable(p)}")
-    return 0
+        lines.append(f"{mark} {name:<12} {p.provider:<9} {p.model:<22} {kind:<9}  {reachable(p)}")
+    return "\n".join(lines)
 
 
-def cmd_skills(args) -> int:
-    from wingman.author import describe_step
-    from wingman.skills import SkillStore, version_history
+def cmd_memory(args) -> int:
+    """One view of what it remembers; `forget` a lesson or note, or a whole place; `remove` a saved skill."""
+    from wingman.lessons import LessonStore
 
-    store = SkillStore(load_settings(args.config).home)
-    if args.op in ("show", "rm", "rollback") and not args.name:
-        print(f"wingman: skills {args.op} needs a skill name", file=sys.stderr)
-        return 2
-    if args.op == "rollback":
-        skill = store.rollback(args.name)
-        if skill is None:
-            print(f"wingman: no earlier version of {args.name!r} to go back to", file=sys.stderr)
+    home = load_settings(args.config).home
+    if args.op == "remove":
+        from wingman.skills import SkillStore
+
+        if len(args.what) != 1:
+            print("wingman: memory remove needs one skill name", file=sys.stderr)
+            return 2
+        if not SkillStore(home).delete(args.what[0]):
+            print(f"wingman: no skill named {args.what[0]!r}", file=sys.stderr)
             return 1
-        print(f"{skill.name} is back to its previous code (now v{skill.version}, {len(skill.history)} older kept)")
+        print(f"removed skill {args.what[0]}")
         return 0
-    if args.op == "rm":
-        if not store.delete(args.name):
-            print(f"wingman: no skill named {args.name!r}", file=sys.stderr)
-            return 1
-        print(f"deleted {args.name}")
-        return 0
-    if args.op == "show":
-        skill = store.get(args.name)
-        if skill is None:
-            print(f"wingman: no skill named {args.name!r}", file=sys.stderr)
-            return 1
-        print(f"{skill.signature()}  [{skill.kind}, {skill.app or 'any app'}, v{skill.version}, {skill.record()}"
-              f"{'' if skill.enabled else ', disabled'}]")
-        print(f"learned from: {skill.request}")
-        if skill.description and skill.description != skill.request:
-            print(f"does: {skill.description}")
-        if skill.exact_only:
-            print("replays only for that exact request (its values are fixed)")
-        print(f"runs: {skill.runs}, worked: {skill.successes}, failures in a row: {skill.fail_streak}"
-              + (f", ~{skill.total_seconds / skill.runs:.0f} s a run" if skill.runs else ""))
-        if skill.kind == "routine":
-            print("versions (newest first):")
-            for line in version_history(skill):
-                print(f"   {line}")
-        for i, step in enumerate(skill.steps, start=1):
-            print(f"{i:>3}. {describe_step(step)}")
-        if skill.memory:
-            print(f"memory: {skill.memory}")
-        if skill.kind == "routine":
-            print(f"code (v{skill.version}):")
-            print(skill.code.rstrip())
-        if skill.history:
-            print(f"`wingman skills rollback {skill.name}` goes back to v{skill.history[-1].get('version')}")
-        return 0
-    skills = store.all()
-    if not skills:
-        print("no skills yet: they are learned in `wingman live` from tasks that worked")
-    for skill in skills:
-        params = ", ".join(f"{k}={v!r}" for k, v in skill.params.items())
-        state = ("" if skill.enabled else "  DISABLED") + ("  (this exact request only)" if skill.exact_only else "")
-        print(f"{skill.name:<28} {skill.kind:<8} {skill.app or 'any app':<16} {skill.record():<20} {params}{state}")
-    return 0
+    if args.op == "forget":
+        if args.place:
+            if not 1 <= len(args.what) <= 2:
+                print("wingman: memory forget --place needs an app, and optionally its site", file=sys.stderr)
+                return 2
+            from wingman.settings_model import reset_place
 
-
-# Tasks the engine cannot do yet; they run only when named.
-BENCH_UNSUPPORTED: dict[str, str] = {}
-
-
-def cmd_lessons(args) -> int:
-    from wingman.lessons import LessonStore, format_summary, summary
-
-    s = load_settings(args.config)
-    store = LessonStore(s.home)
-    if args.path:
-        print(store.path)
-        return 0
-    if args.forget:
-        gone = store.forget(args.forget)
+            app, site = args.what[0], (args.what[1] if len(args.what) > 1 else "")
+            print(f"forgot {reset_place(home, app, site)} entries for {app}" + (f" · {site}" if site else ""))
+            return 0
+        if len(args.what) != 1:
+            print("wingman: memory forget needs one lesson or note id (see: wingman memory)", file=sys.stderr)
+            return 2
+        gone = LessonStore(home).forget(args.what[0])
         if gone is None:
-            print(f"wingman: no lesson with id {args.forget}", file=sys.stderr)
+            print(f"wingman: nothing with id {args.what[0]}", file=sys.stderr)
             return 1
         print(f"forgot {gone.id}: {gone.text}")
         return 0
-    groups = summary(s.home, include_all=args.all)
-    shown = sum(len(site["lessons"]) for g in groups for site in g["sites"])
-    hidden = 0 if args.all else len(store.all()) - shown
-    print(format_summary(groups, store.path, include_all=args.all, hidden=hidden))
+    print(memory_report(home, args.all))
     return 0
 
 
-def cmd_notebook(args) -> int:
+def memory_report(home: Path, include_all: bool = False) -> str:
+    """Lessons and notes by app and site, then saved skills, input methods per app, and the long-task notebook."""
+    from wingman.lessons import LessonStore, format_summary, summary
+    from wingman.memory import CapabilityStore
     from wingman.notebook import describe
-    from wingman.settings_model import reset_place
-
-    s = load_settings(args.config)
-    if args.reset:
-        app, site = args.reset[0], (args.reset[1] if len(args.reset) > 1 else "")
-        print(f"forgot {reset_place(s.home, app, site)} entries for {app}" + (f" · {site}" if site else ""))
-        return 0
-    print(describe(s.home))
-    return 0
-
-
-def cmd_resume(args) -> int:
-    """The long task saved in <home>/ongoing.json, carried on in this terminal until it ends or you stop it."""
-    from wingman.live.ongoing import load_state
-
-    s = _settings(args)
-    state = load_state(s.home)
-    if state is None:
-        print("wingman: no unfinished long task to resume", file=sys.stderr)
-        return 1
-    agent = _engine(s, args)
-    print(f"resuming: {state.get('goal')} ({float(state.get('active_s') or 0) / 60:.0f} min done so far)")
-    try:
-        result = agent.run("resume", timeout=args.hours * 3600)
-    except KeyboardInterrupt:
-        agent.session.stop_task()
-        return 130
-    finally:
-        agent.close()
-    return 0 if result.get("success") else 1
-
-
-def cmd_apps(args) -> int:
-    from wingman.memory import CapabilityStore, Memory
     from wingman.skills import SkillStore
 
-    s = load_settings(args.config)
-    caps = CapabilityStore(s.home).apps()
-    lessons = Memory(s.home).lessons()
-    skills = SkillStore(s.home).all()
-    names = {entry.get("name") or bundle: bundle for bundle, entry in caps.items()}
-    names.update({l.app: names.get(l.app, "") for l in lessons if l.app not in names and l.app != "*"})
-    names.update({k.app: names.get(k.app, "") for k in skills if k.app and k.app not in names})
-    if not names:
-        print("nothing learned yet: it is learned in `wingman live` as it works in each app")
-        return 0
-    for name in sorted(names, key=str.lower):
-        bundle = names[name]
-        entry = caps.get(bundle, {})
+    store = LessonStore(home)
+    groups = summary(home, include_all=include_all)
+    shown = sum(len(site["lessons"]) for g in groups for site in g["sites"])
+    hidden = 0 if include_all else len(store.all()) - shown
+    parts = [format_summary(groups, store.path, include_all=include_all, hidden=hidden)]
+    skills = SkillStore(home).all()
+    lines = ["saved skills"] + [f"  {k.name:<28} {k.kind:<8} {k.app or 'any app':<16} {k.record()}"
+                                + ("" if k.enabled else "  DISABLED")
+                                + ("  (this exact request only)" if k.exact_only else "") for k in skills]
+    parts.append("\n".join(lines) if skills else
+                 "saved skills: none yet (learned in `wingman live` from tasks that worked)")
+    caps = CapabilityStore(home).apps()
+    lines = ["input methods, per app"]
+    for bundle, entry in sorted(caps.items(), key=lambda kv: (kv[1].get("name") or kv[0]).lower()):
         works = sorted({f"{c['kind']}: {c['method']}" for c in entry.get("capabilities", []) if c.get("ok")})
         fails = sorted({f"{c['kind']}: {c['method']}" for c in entry.get("capabilities", []) if not c.get("ok")})
-        n_lessons = sum(1 for l in lessons if l.app.lower() == name.lower())
-        n_skills = sum(1 for k in skills if k.app.lower() == name.lower())
-        print(f"{name}" + (f"  ({bundle})" if bundle and bundle != name else ""))
-        print(f"   works: {', '.join(works) or '-'}")
-        if fails:
-            print(f"   does nothing there: {', '.join(fails)}")
-        print(f"   {n_lessons} lesson(s), {n_skills} skill(s)")
-    return 0
+        lines.append(f"  {entry.get('name') or bundle}: works: {', '.join(works) or '-'}"
+                     + (f"; does nothing there: {', '.join(fails)}" if fails else ""))
+    if caps:
+        parts.append("\n".join(lines))
+    notebook = describe(home)
+    if notebook:
+        parts.append(notebook)
+    return "\n\n".join(parts)
 
 
 def cmd_bench(args, make_agent=None, suite=None, log=print) -> int:
@@ -332,11 +248,9 @@ def cmd_bench(args, make_agent=None, suite=None, log=print) -> int:
             s.profile(getattr(args, attr))
             setattr(s, role, getattr(args, attr))
     s.validate()
-    task_ids = args.tasks or [t for t in TASKS if t not in BENCH_UNSUPPORTED]
+    task_ids = args.tasks or list(TASKS)
     for tid in task_ids:
         get_task(tid)
-        if tid in BENCH_UNSUPPORTED:
-            log(f"⚠️  {tid}: the engine cannot do this yet ({BENCH_UNSUPPORTED[tid]})")
     label = args.label or f"{s.live_model}+{s.coder_model or s.deliberate_model}" + (" cold" if args.fresh else "")
     keep_root = Path(args.keep) if args.keep else s.home / "bench" / "runs" / time.strftime("%Y%m%d-%H%M%S")
     runs_by_request = _bench_runs(task_ids, args.repeats)
@@ -393,10 +307,8 @@ def _bench_runs(task_ids: list[str], repeats: int, first_seed: int = 1) -> dict[
 def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
     try:
-        return {"run": cmd_run, "live": cmd_live, "doctor": cmd_doctor,
-                "models": cmd_models, "skills": cmd_skills, "apps": cmd_apps, "lessons": cmd_lessons,
-                "notebook": cmd_notebook, "resume": cmd_resume,
-                "bench": cmd_bench}[args.cmd](args)
+        return {"live": cmd_live, "run": cmd_run, "doctor": cmd_doctor, "bench": cmd_bench,
+                "memory": cmd_memory}[args.cmd](args)
     except (KeyError, ValueError, FileNotFoundError, RuntimeError) as e:
         print(f"wingman: {e}", file=sys.stderr)
         return 2

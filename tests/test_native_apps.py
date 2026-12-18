@@ -132,9 +132,9 @@ def test_bench_runs_each_task_in_its_own_app(tmp_path):
 
     from wingman.bench.harness import BenchResult
     from wingman.bench.tasks import TASKS, get_task
-    from wingman.cli import BENCH_UNSUPPORTED, cmd_bench
+    from wingman.cli import cmd_bench
 
-    assert "calc" in TASKS and "textedit" in TASKS and not ({"calc", "textedit"} & set(BENCH_UNSUPPORTED))
+    assert "calc" in TASKS and "textedit" in TASKS
     config = tmp_path / "config.toml"
     config.write_text(f'home = "{tmp_path}"\n')
     apps = []

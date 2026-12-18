@@ -141,25 +141,20 @@ def test_parameterize_and_slugify():
     assert slugify("2048") == "skill_2048"
 
 
-def test_skills_command(tmp_path, capsys):
+def test_memory_lists_and_removes_skills(tmp_path, capsys):
     from wingman.cli import main
 
     config = tmp_path / "config.toml"
     config.write_text(f'home = "{tmp_path}"\n')
-    assert main(["skills", "--config", str(config)]) == 0
-    assert "no skills yet" in capsys.readouterr().out
+    assert main(["memory", "--config", str(config)]) == 0
+    assert "saved skills: none yet" in capsys.readouterr().out
     store = SkillStore(tmp_path)
     store.save(macro())
     store.save(Skill(name="count", kind="routine", request="count to 3", code="def run(w):\n    w.done()\n"))
-    assert main(["skills", "--config", str(config)]) == 0
+    assert main(["memory", "--config", str(config)]) == 0
     out = capsys.readouterr().out
-    assert "make_note" in out and "macro" in out and "title='groceries'" in out and "count" in out
-    assert main(["skills", "show", "make_note", "--config", str(config)]) == 0
-    out = capsys.readouterr().out
-    assert "make_note(title)  [macro, Notes, v1, new]" in out and '2. type {"text": "{title}"} on TextField "Title"' in out
-    assert main(["skills", "show", "count", "--config", str(config)]) == 0
-    assert "w.done()" in capsys.readouterr().out
-    assert main(["skills", "rm", "count", "--config", str(config)]) == 0
+    assert "saved skills\n" in out and "  make_note " in out and "macro" in out and "count" in out and "routine" in out
+    assert main(["memory", "remove", "count", "--config", str(config)]) == 0
     assert store.get("count") is None
-    assert main(["skills", "rm", "count", "--config", str(config)]) == 1
-    assert main(["skills", "show", "--config", str(config)]) == 2
+    assert main(["memory", "remove", "count", "--config", str(config)]) == 1
+    assert main(["memory", "remove", "--config", str(config)]) == 2

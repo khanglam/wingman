@@ -923,7 +923,7 @@ def glide(current: tuple[float, float], target: tuple[float, float], dt: float,
 
 
 # ---------------------------------------------------------------- the transcript's words (session logs, chat output)
-# Two levels: the transcript (the panel, the popover, `wingman chat`) says what happened in plain words; agent.log
+# Two levels: the transcript (the popover, `wingman run`) says what happened in plain words; agent.log
 # and run.jsonl keep the full detail (element ids, lanes, timings, raw replies, the whole evidence).
 
 _IDS = re.compile(r"\s*\((?:[^()]*\[\d+\][^()]*)\)|\s*\[\d+\]|\s*\bid \d+\b|\s*\b(?:element|tab|popup|button|"

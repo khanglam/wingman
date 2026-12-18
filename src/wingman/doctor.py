@@ -219,7 +219,7 @@ def _home_checks(home: Path) -> list[Check]:
         disabled = [s.name for s in skills if not s.enabled]
         if disabled:
             out.append(Check("Skills", None, f"disabled after failing: {', '.join(disabled)}",
-                             "`wingman skills rollback NAME` or `wingman skills rm NAME`", "home"))
+                             "`wingman memory remove NAME` (it is learned again from a task that works)", "home"))
     return out
 
 
