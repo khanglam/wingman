@@ -746,6 +746,7 @@ def _foreground_backend(monkeypatch, pointer):
     warped = []
     fake = types.SimpleNamespace(
         kCGEventSourceUserData=42, kCGHIDEventTap=0, kCGEventMouseMoved=5, kCGMouseButtonLeft=0,
+        kCGEventLeftMouseDown=1, kCGEventLeftMouseUp=2, kCGMouseEventClickState=1,
         CGEventCreate=lambda src: None,
         CGEventGetLocation=lambda ev: types.SimpleNamespace(x=pointer[0], y=pointer[1]),
         CGEventCreateMouseEvent=lambda src, kind, point, btn: [kind, point],
@@ -951,3 +952,23 @@ def test_the_caller_is_asked_before_the_app_is_brought_forward_and_nothing_is_do
     out = d.click_at(fb.inspect(7, "btn", (10, 10)))
     assert out.refused == "active" and "did not click" in out.detail
     assert announced == [] and not any(c[0] in ("foreground", "hid_click", "landing") for c in fb.calls)
+
+
+def test_a_double_click_stopped_between_its_presses_says_it_pressed_once(monkeypatch):
+    from wingman.lanes import Driver, Target
+
+    pointer = [80.0, 90.0]
+    b, warped = _foreground_backend(monkeypatch, pointer)
+    monkeypatch.setattr(time, "sleep", lambda s: None)
+    b.landing = lambda point, t, window=None: ("", "")
+    d = Driver(b)
+    presses = []
+
+    def he_moves_after_the_first_press(stage=""):
+        presses.append(stage)
+        return "you used the mouse or keyboard, so I did not click" if presses.count("press") == 2 else ""
+
+    d.last_moment = he_moves_after_the_first_press
+    out = d.click_at(Target(pid=7, ref="canvas", point=(300, 200), frontmost=True), count=2)
+    assert not out.ok and not out.refused  # something was done: not "nothing was tried"
+    assert out.detail.startswith("pressed 1 of 2 times, then stopped") and out.method == "hid_click"

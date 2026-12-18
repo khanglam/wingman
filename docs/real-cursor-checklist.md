@@ -49,7 +49,8 @@ the operator has to make sure of.
   pointer is moved and again before each press. For the Reactive model the window is also compared with the frame it
   decided on just before the pointer is moved (after the window reads and the activation that follow the decision;
   not after the move, where the pointer's hover would read as a change). If a click is called off, his pointer is
-  only put back if it is still exactly where Wingman moved it: if he moved it, it stays where he put it.
+  only put back if it is still exactly where Wingman moved it: if he moved it, it stays where he put it. A double
+  click stopped between its presses reports that it pressed once (not "did not click").
 - **No real cursor without the input watcher.** If the event tap is not running (no Input Monitoring), a click with
   his cursor is refused with one plain line and the run pauses until "resume". If macOS switches the tap off for a
   moment during a cursor run (a timeout, or a secure prompt), that counts as his input: a click in progress is called
@@ -59,8 +60,12 @@ the operator has to make sure of.
   check, the click is called off, at the latest just before the mouse-down is posted. There is no wait-then-click-anyway. The cursor is
   given back, and only "resume" returns it. Before the cursor is first taken in a run, it waits and says so.
 - **His input around Wingman's own clicks counts.** Only Wingman's tagged events, and untagged mouse-moved events
-  that did not move the pointer (at the point where Wingman put it), are ignored. His moves, clicks, scrolls and
-  trackpad gestures count at any time.
+  that did not move the pointer (no movement in the event, at the point where Wingman put it or where it already
+  was), are ignored as Wingman's. Apart from those, his moves, clicks, scrolls and trackpad gestures count, also
+  during a Wingman click, except: with the pointer over Wingman's own panel or marker, while one of Wingman's
+  dialogs is open, and (pointer moves, clicks and scrolls only) for 0.3 s after he answers one. His key presses
+  count except while one of Wingman's dialogs is open, the talk key itself, and a key pressed to record a new talk
+  key; a modifier pressed alone does not count.
 - **Every decision is checked against the window now,** the first decision of a run included, where the decision
   depends on it: around the action's point (40 points each way) when it has one, else the region the model was
   shown. A frame difference can only cancel a decision ("changed"), never cause one. A clock ticking elsewhere no
