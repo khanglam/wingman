@@ -61,7 +61,8 @@ class KeyBrain(RequestBrain):
         if self.on_decide:
             self.on_decide(len(self.seen))
         time.sleep(0.005)
-        ev = reactive.parse(self.script[len(self.seen) % len(self.script)], obs, self.key, words=self.words)
+        word = self.script[len(self.seen) // 3 % len(self.script)]  # runs of three: a reply right after an action is stale
+        ev = reactive.parse(word, obs, self.key, words=self.words)
         ev.first_token = time.monotonic()
         return ev
 
@@ -182,3 +183,42 @@ def test_a_step_task_that_never_reacts_loads_no_reactive_model(tmp_path, made):
     assert calls == [] and e.reactive is None and planner.look_prompts == []
     assert [x[2] for x in app.log if x[0] == "key"] == ["right"]
     assert not any("real-time phase" in p for p in planner.step_prompts[1:])
+
+
+class PageWindow(OneWindow):
+    """A Chrome window pinned by its page title, as the bench pins it."""
+
+    def titles(self, pid):
+        return ["Wingman bench: Wickvale"] if pid == 42 else []
+
+
+def test_page_key_leaves_out_the_app_name_before_a_browser_profile_name():
+    from wingman.live.engine_parts import _page_key
+
+    page = "Wingman bench: Wickvale"
+    for title in (page, f"{page} - Google Chrome", f"{page} - Google Chrome - Person 1"):
+        assert _page_key(title, "Google Chrome") == page, title
+    assert _page_key(f"{page} - Other", "Google Chrome") != page  # anything else is another page
+
+
+def test_a_phase_from_a_step_task_presses_keys_when_the_window_title_has_the_browser_suffix(tmp_path, made,
+                                                                                           monkeypatch):
+    """The real run: pinned "Page", the focused window read "Page - Google Chrome - <profile>": the same page."""
+    from wingman import perception
+
+    brain = KeyBrain(["right", "a"])
+    made(brain)
+    planner = Planner([[GOING, react(seconds=1)]])
+    a, app, e, logs, released = agent(tmp_path, planner)
+    a.session.windows = PageWindow()
+    frames = StartFrames(app, start=False)
+    frames.window_id = 7
+    e.frames_for = lambda pid, title, fps: frames
+    e.focused_window_id = lambda pid: 7
+    e.key_window = lambda pid: "Wingman bench: Wickvale - Google Chrome - Person 1"
+    monkeypatch.setattr(perception, "app_name_for", lambda pid: "Google Chrome")
+    result = run(a)
+    assert not result["timed_out"], logs
+    assert not any("another page" in line for line in logs), logs
+    assert {"right", "a"} <= {x[2] for x in app.log if x[0] == "key"}, (e.drop_counts, logs)
+    assert "the 1 s cap was reached" in planner.step_prompts[1]

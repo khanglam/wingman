@@ -264,7 +264,7 @@ COUNTER = re.compile(r"[(\[]\s*\d[\d,.]*\+?\s*[)\]]")  # "(3)", "[12]", "(1,234)
 
 def _page_key(title: str | None, app: str = "") -> str | None:
     """What identifies a window's page in its title, for keys: the whole title, less the app's own name at its end
-    (" - Google Chrome") and counter-like digit runs in parentheses or brackets ("(3) Inbox" is "Inbox"), whitespace
+    (" - Google Chrome", or before a browser profile's name: " - Google Chrome - Person 1") and counter-like digit runs in parentheses or brackets ("(3) Inbox" is "Inbox"), whitespace
     collapsed. Anything else that differs, in any script, is another page ("Game 1" and "Game 2", "Untitled-1" and
     "Untitled-2", two inboxes): a false pause is the safe direction. None when the title cannot be read or is
     empty: then no key."""
@@ -272,8 +272,11 @@ def _page_key(title: str | None, app: str = "") -> str | None:
         return None
     name = title.strip()
     for dash in (" - ", " — ", " – "):
-        if app and name.endswith(dash + app):
-            name = name[: -len(dash + app)]
+        cut = name.rfind(dash + app) if app else -1
+        rest = name[cut + len(dash + app):] if cut > 0 else None
+        # at the end, or before the browser profile's name ("Page - Google Chrome - Person 1", Accessibility)
+        if rest is not None and (not rest or any(rest.startswith(d) for d in (" - ", " — ", " – "))):
+            name = name[:cut]
             break
     return " ".join(COUNTER.sub(" ", name).split()) or None
 
