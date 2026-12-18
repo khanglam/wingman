@@ -24,6 +24,7 @@ PLANTED = {
     "apple_event_url": "def f(browsers, pid):\n    browsers.send(pid, 'https://example.com/delete?id=1')\n",
     "nsworkspace_open": "from AppKit import NSWorkspace\ndef f(url):\n    NSWorkspace.sharedWorkspace().openURL_(url)\n",
     "backend_b": "def f(driver, t):\n    driver.b.key_target(t)\n",
+    "nsapplescript_attr": "import Foundation\ndef f(src):\n    Foundation.NSAppleScript.alloc().initWithSource_(src)\n",
 }
 
 

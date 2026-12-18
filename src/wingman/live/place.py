@@ -60,6 +60,11 @@ SHOWS = {"com.apple.Notes": "your notes", "com.apple.MobileSMS": "your conversat
          "com.microsoft.teams2": "your messages", "us.zoom.xos": "your meetings", "com.spotify.client": "your music"}
 
 
+def whose(app: str) -> str:
+    """The app's name as a possessive, one way everywhere: "Notes'", "Stocks'", "TextEdit's"."""
+    return f"{app}'" if app.endswith("s") else f"{app}'s"
+
+
 def own_place(bundle: str) -> str | None:
     """How app `bundle` gives the task a place of its own: "cmd+n", "main", "ask:<why>"; None for an app not in the
     table (it never sends a New command there: it asks once whether to use its window, D6)."""
@@ -390,7 +395,7 @@ class PlaceParts(YoursParts):
         self._withhold_window(pid)  # nothing of it is read until its own place is made
         numbers = self._windows_appearing(pid, deadline)
         if self._input_waiting():
-            self._stopped_waiting(f"for {app}'s first window")
+            self._stopped_waiting(f"for {whose(app)} first window")
             return
         self.working.start_windows[pid] = numbers  # shown at launch, not after an action of its own: his
         self._own_place_in(pid, launched=True, making=making)
@@ -456,7 +461,7 @@ class PlaceParts(YoursParts):
             use = self._app_choice(bundle, app, "use_window", f"I haven't worked in {app} before. Use its window?",
                                    chose)
             if not use and self.task_active:
-                self._end_task(f"💬 OK, I won't work in {app}'s window; nothing was changed.")
+                self._end_task(f"💬 OK, I won't work in {whose(app)} window; nothing was changed.")
             if not use:
                 return
             how = MAIN
@@ -469,11 +474,10 @@ class PlaceParts(YoursParts):
             self._adopt(number)
             if chose:
                 self.working.pointed.add(number)  # he chose it answering "Use its window?" just now (A2)
-            whose = f"{app}'" if app.endswith("s") else f"{app}'s"
             if own_place(bundle) == MAIN or bundle not in OWN_PLACE:
                 shows = SHOWS.get(bundle) or ("" if bundle in OWN_PLACE else "whatever it shows of yours")
-                line = (f"Working in {whose} main window; it shows {shows}." if shows else
-                        f"Working in {whose} main window: it is the only one it has.")
+                line = (f"Working in {whose(app)} main window; it shows {shows}." if shows else
+                        f"Working in {whose(app)} main window: it is the only one it has.")
             else:
                 line = f"Working in your {app} window in front; I'll ask before changing anything in it."
             self.log(f"🪟 {line}")

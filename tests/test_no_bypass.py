@@ -66,6 +66,8 @@ def _calls():
                 yield rel, ast.unparse(node), node.lineno  # a bound method kept or passed on (an alias, a partial)
             elif isinstance(node, ast.Name) and node.id in RAW_CALLS | {"NSAppleScript"}:
                 yield rel, node.id, node.lineno
+            elif isinstance(node, ast.Attribute) and node.attr == "NSAppleScript":
+                yield rel, ast.unparse(node), node.lineno  # Foundation.NSAppleScript
             elif isinstance(node, ast.Constant) and isinstance(node.value, str) and SCRIPT_TEXT.search(node.value):
                 yield rel, repr(node.value[:40]), node.lineno  # osascript keystrokes
             if not isinstance(node, ast.Call):

@@ -206,6 +206,14 @@ def test_his_yes_to_use_its_window_carries_over_to_the_gate(tmp_path):
     assert asked == ["I'm about to type into your open window in Stocks. OK?"]
 
 
+def test_an_apps_name_ending_in_s_is_written_one_way(tmp_path):
+    from wingman.live.place import whose
+
+    assert (whose("Stocks"), whose("Notes"), whose("TextEdit")) == ("Stocks'", "Notes'", "TextEdit's")
+    sess, stocks, asked = _stocks(tmp_path, [False])
+    assert not sess.task_active and stocks.log == []
+
+
 def test_a_window_the_task_made_and_an_exempt_tool_are_changed_without_asking(tmp_path):
     sess, brain, logs, app, asked = _front_doc(tmp_path, [[{"action": "type", "element": 1, "text": "hi"}]],
                                                request="Open TextEdit and write hi")
