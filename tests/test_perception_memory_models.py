@@ -146,3 +146,54 @@ def test_the_world_shows_the_same_literal_lines():
 
     w = World(Form(), ActionRunner(None, lambda d, r: True, "risky", log=lambda *_: None), pid=1)
     assert w.describe().splitlines() == [e.line() for e in bench_form(False)]
+
+
+class _FakeRunningApp:
+    def __init__(self, name, policy=0):
+        self.name, self.policy = name, policy
+
+    def localizedName(self):
+        return self.name
+
+    def isTerminated(self):
+        return False
+
+    def activationPolicy(self):
+        return self.policy
+
+
+def test_an_app_launched_during_a_task_is_found_without_the_main_run_loop(monkeypatch):
+    """NSWorkspace's running-apps list only updates on the main thread's run loop, which `wingman run` and the
+    benchmark block: "open app Calculator → ok" and the target stayed on Chrome (UAT round 1). The lookup asks the
+    kernel for the processes and LaunchServices for each one instead, so a launch shows up from any thread."""
+    import threading
+
+    from wingman import perception
+
+    launched = {"now": False}
+    records = {900001: _FakeRunningApp("Wingman Test Calculator"), 900002: _FakeRunningApp("helper", policy=2)}
+    polls = []
+
+    def pids():
+        polls.append(1)
+        if len(polls) >= 2:
+            launched["now"] = True  # it finishes launching between two polls
+        return [900002] + ([900001] if launched["now"] else [])
+
+    monkeypatch.setattr(perception, "_all_pids", pids)
+    monkeypatch.setattr(perception, "_app_for_pid", records.get)
+    found = {}
+    worker = threading.Thread(target=lambda: found.update(pid=perception.pid_for_app("wingman test calculator.app")))
+    worker.start()
+    worker.join(5)
+    assert found["pid"] == 900001 and len(polls) >= 2
+    assert perception.running_apps() == [("Wingman Test Calculator", 900001)]  # the background-only helper is not
+
+
+def test_the_process_list_comes_from_the_kernel():
+    import os
+
+    from wingman import perception
+
+    pids = perception._all_pids()
+    assert os.getpid() in pids and pids == sorted(pids)
