@@ -371,3 +371,49 @@ def test_a_brain_without_the_per_call_keywords_still_works(tmp_path):
     sess.submit_text("search for Apollo 11")
     run_until_idle(sess)
     assert "NO ACTION LINE" in brain.calls[2]["prompt"] and ("click", "Search", None) in app.log
+
+
+def empty_document():
+    """A new TextEdit document: the text area has no label and no value, beside the format bar's controls."""
+    app = FakeApp(name="TextEdit")
+    app.add("AXTextArea", "", "", x=546, y=441)
+    app.add("AXCheckBox", "bold")
+    app.add("AXPopUpButton", "typeface", "Helvetica")
+    app.add("AXComboBox", "font size", "12")
+    app.add("AXMenuBarItem", "TextEdit")
+    return app
+
+
+def test_an_empty_text_area_is_found_by_its_role_word(tmp_path):
+    app = empty_document()
+    reply = [{"action": "type", "label": "TextArea", "text": "one"}, {"action": "key", "keys": "enter"},
+             {"action": "click", "label": "text area"}]
+    sess, brain, _ = live_session(tmp_path, [reply, [{"action": "done", "summary": "x", "success": False}]], app)
+    sess.submit_text("Open TextEdit and write one word")
+    run_until_idle(sess)
+    area = app.elements[0]
+    assert app.targets[0] is area and area.value == "one" and app.targets[-1] is area
+    assert "no element shows" not in brain.calls[1]["prompt"]
+
+
+def test_type_with_a_label_that_names_nothing_goes_to_the_one_text_input(tmp_path):
+    app = FakeApp(name="TextEdit")
+    app.add("AXTextArea", "", "")
+    app.add("AXCheckBox", "bold")
+    sess, brain, _ = live_session(tmp_path, [[{"action": "type", "label": "document body", "text": "one"}],
+                                             [{"action": "done", "summary": "x", "success": False}]], app)
+    sess.submit_text("write one word")
+    run_until_idle(sess)
+    assert app.elements[0].value == "one"
+
+
+def test_type_with_a_label_that_names_nothing_is_refused_among_two_inputs(tmp_path):
+    app = FakeApp(name="Mail")
+    app.add("AXTextField", "To", "")
+    app.add("AXTextArea", "", "")
+    sess, brain, _ = live_session(tmp_path, [[{"action": "type", "label": "document body", "text": "one"}],
+                                             [{"action": "done", "summary": "x", "success": False}]], app)
+    sess.submit_text("write one word")
+    run_until_idle(sess)
+    assert 'no element shows "document body"' in brain.calls[1]["prompt"]
+    assert all(e.value == "" for e in app.elements)

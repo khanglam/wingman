@@ -609,6 +609,21 @@ def labelled(obs: Read, label: str, kind: str = "click") -> list[Element]:
     return list({c.id: c for c in through}.values()) or hits
 
 
+def role_word(text: str) -> str:
+    return "".join(text.split()).lower().removeprefix("ax")
+
+
+def by_role(obs: Read, label: str, kind: str) -> list[Element]:
+    """The elements a label names by their role when no text shows it: an empty text area has no label or value,
+    so the model calls it "TextArea". For type, the window's one text input when the label names nothing."""
+    want = role_word(label)
+    hits = [e for e in obs.elements if role_word(e.role) == want]
+    if not hits and kind == "type":
+        inputs = [e for e in obs.elements if e.role in TEXT_INPUT_ROLES and e.enabled]
+        hits = inputs if len(inputs) == 1 else []
+    return hits
+
+
 def by_label(item: Action, obs: Read) -> tuple[str, str]:
     """Point at a target by its text ("label"), the number only where text cannot do it: small models confuse
     neighbouring numbers. Returns (a note for WHAT YOU DID when the number was overruled, why it was not done);
@@ -616,7 +631,7 @@ def by_label(item: Action, obs: Read) -> tuple[str, str]:
     if not item.label or item.kind not in POINTER_KINDS | {"type", "select", "adjust"}:
         return "", ""
     named = obs.element(item.element) if item.element is not None else None
-    hits = labelled(obs, item.label, item.kind)
+    hits = labelled(obs, item.label, item.kind) or by_role(obs, item.label, item.kind)
     if named is not None and any(e.id == named.id for e in hits):
         return "", ""  # the number agrees with the label, or picks one of several that show it
     was = f'element {item.element} is "{(texts_of(named) or [""])[0][:40]}"' if named is not None else ""
