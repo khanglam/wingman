@@ -656,14 +656,6 @@ class Engine(Inputs, FramesLoop, LooksLoop, TaskSession, WorkingWindowParts, Pla
         """Carry on with the current request after a takeover pause."""
         self.inputs.put(("resume", None))
 
-    def guide(self, line: str) -> int:
-        """Set the one guidance line for a Reactive model (single writer: the supervisor). Picked up at the next
-        frame boundary."""
-        with self._guidance_lock:
-            self.guidance, self.guidance_version = " ".join(line.split()), self.guidance_version + 1
-        self.events(ev.Guidance(text=self.guidance, source="engine"))
-        return self.guidance_version
-
     @property
     def plan(self) -> str:
         return self.text.plan

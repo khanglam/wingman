@@ -40,7 +40,7 @@ from pathlib import Path
 from typing import Callable
 
 import objc
-from AppKit import (NSApplication, NSAppearance, NSBackingStoreBuffered, NSColor, NSCursor, NSEvent, NSGradient,
+from AppKit import (NSApplication, NSBackingStoreBuffered, NSColor, NSCursor, NSEvent, NSGradient,
                     NSImage, NSImageSymbolConfiguration, NSMakeRect, NSMenu, NSMenuItem, NSObject, NSScreen,
                     NSScrollView, NSStatusBar, NSTextField, NSTimer, NSVariableStatusItemLength)
 from PyObjCTools import AppHelper
@@ -1490,6 +1490,3 @@ class Popover(NSObject):
         AppHelper.callAfter(run)
         done.wait(1.0)
 
-
-def appearance(dark: bool):
-    return NSAppearance.appearanceNamed_("NSAppearanceNameDarkAqua" if dark else "NSAppearanceNameAqua")

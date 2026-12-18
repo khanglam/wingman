@@ -11,8 +11,6 @@ import time
 from dataclasses import dataclass
 from pathlib import Path
 
-PROVIDER_NAMES = {"anthropic": "Anthropic", "openai": "OpenAI", "openrouter": "OpenRouter", "ollama": "Ollama Cloud"}
-
 # friendly() in text_brain.py words an action as "Clicking “Search”"; a finished one reads "Clicked “Search”", one not
 # carried out "Click “Search”", one in a dry run "Would click “Search”".
 VERBS = {"Clicking": ("Clicked", "Click"), "Double-clicking": ("Double-clicked", "Double-click"),
@@ -75,18 +73,6 @@ def reason(why: str, limit: int = 90) -> str:
     return plain(why.split(";")[0], limit)
 
 
-_AUTH = re.compile(r"\b(?:401|403)\b|invalid[ _-]?(?:x-)?api[ _-]?key|authenticat|unauthori[sz]ed|incorrect api key",
-                   re.I)
-
-
-def key_problem(text: str) -> str:
-    """The provider whose API key was rejected, when `text` reads like that ("" otherwise)."""
-    if not _AUTH.search(text or ""):
-        return ""
-    low = text.lower()
-    return next((name for key, name in PROVIDER_NAMES.items() if key in low), "The cloud provider")
-
-
 def duration(seconds: float) -> str:
     """The one way a duration is written for people (the panel, the History list): 0.84 -> '0.8 s', 12 -> '12 s',
     150 -> '3 min', 7200 -> '2 h'."""
@@ -123,12 +109,6 @@ def role_words(role: str) -> str:
 def where_words(cloud: bool) -> str:
     """Where a model runs, written the same way everywhere: 'local' or '☁ cloud'."""
     return "☁ cloud" if cloud else "local"
-
-
-def clock_text(seconds: float) -> str:
-    """The task card's running clock: '0:08', '12:03'."""
-    seconds = max(0, int(seconds))
-    return f"{seconds // 60}:{seconds % 60:02d}"
 
 
 def ago(then: float, now: float) -> str:

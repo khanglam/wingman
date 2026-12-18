@@ -844,24 +844,6 @@ class PlaceParts(YoursParts):
             self.working.pointed.add(number)  # he showed it there: pointing (D4)
         self._announce_target(why)
 
-    @staticmethod
-    def window_context(pid: int) -> tuple[str, str, str]:
-        from wingman.perception import window_context
-
-        return window_context(pid)
-
-    def _front_place(self, pid: int) -> tuple[str, str]:
-        """(app, site) of the app's window in front, for a lesson: from its name, its title and (a browser) its page's
-        address, never a read of what the window holds (D8)."""
-        from wingman.lessons import host_of, site_of
-
-        app = next((n for n, p in (self.windows.running() if self.windows is not None else []) if p == pid), "") \
-            or self._app_name()
-        if self._is_browser(pid):
-            return app, host_of(self.window_context(pid)[2])
-        titles = self.windows.titles(pid)[:1] if self.windows is not None else []
-        return app, site_of(None, titles[0] if titles else "")
-
     # --- windows that appear during the task (R4)
 
     def _before_action(self, action) -> dict | None:
