@@ -17,12 +17,16 @@ import threading
 import time
 from typing import Callable
 
-from wingman.executor import WINGMAN_TAG
+from wingman.executor import KEYCODES, MODIFIER_FLAGS, WINGMAN_TAG
 from wingman.talkkey import MODIFIER_MASKS, PRESETS, TalkKey
 
 ESC_KEYCODE = 53
 DOUBLE_ESC_WINDOW = 1.0
 TAKEOVER_PIXELS = 25
+DRAG_PT = 6  # the mouse moved this far with its button held: a drag, not a click's jitter
+COMMAND, CONTROL = MODIFIER_FLAGS["Command"], MODIFIER_FLAGS["Control"]
+NON_PRINTING = {KEYCODES[k] for k in ("return", "tab", "delete", "escape", "forwarddelete", "home", "end", "pageup",
+                                      "pagedown", "left", "right", "down", "up", *(f"f{i}" for i in range(1, 13)))}
 
 
 _SECURE_INPUT = None
@@ -58,7 +62,9 @@ class Control:
         self.talk_key: TalkKey = PRESETS["right_option"]
         self.on_talk_key = lambda down: None  # talk key pressed (True) / released (False)
         self.observe: Callable[[dict], None] | None = None  # set only while you show it how: your input, as dicts
-        self._dragged = False  # the mouse button held down has moved since it went down
+        self._dragged = False  # the mouse button held down has moved DRAG_PT since it went down
+        self._down_at: tuple[float, float] | None = None
+        self.last_typed: float | None = None  # when you last pressed a printable key (time.monotonic), anywhere
         self._talk_key_down = False
         self._capture = None  # set by record_talk_key(): the next key / modifier / extra button becomes the talk key
         self.moves_pause = moves_pause
@@ -213,12 +219,11 @@ class Control:
                     dy = field(event, Quartz.kCGScrollWheelEventDeltaAxis1)
                     self.observed_pointer({"kind": "scroll", "dy": dy}, (loc.x, loc.y), tagged)
                 elif self.observe is not None and (right or etype == Quartz.kCGEventLeftMouseDown):
-                    self._dragged = False
+                    self._dragged, self._down_at = False, (loc.x, loc.y)
                     clicks = field(event, Quartz.kCGMouseEventClickState)
                     self.observed_pointer({"kind": "click", "right": right, "clicks": clicks}, (loc.x, loc.y), tagged)
-                elif self.observe is not None and etype == Quartz.kCGEventLeftMouseDragged and not self._dragged:
-                    self._dragged = True  # once per drag: something may be dropped into a field
-                    self.observed_pointer({"kind": "drag"}, (loc.x, loc.y), tagged)
+                elif self.observe is not None and etype == Quartz.kCGEventLeftMouseDragged:
+                    self.observed_drag((loc.x, loc.y), tagged)
         except Exception:  # noqa: BLE001 - never let an exception kill the tap thread
             pass
         return None if swallow else event
@@ -289,6 +294,8 @@ class Control:
     def key_event(self, keycode: int, repeat: bool, chars: str, flags: int, tagged: bool, secure: bool = False) -> bool:
         """A key pressed, as the tap hands it on: Esc Esc, the talk key, taking over, and while it watches you, the key
         for the demonstration. Returns True to swallow it."""
+        if not tagged and keycode not in NON_PRINTING and not flags & (COMMAND | CONTROL):
+            self.last_typed = time.monotonic()  # a demonstration starting soon does not trust the page now on screen
         swallow = self.on_key_down(keycode, repeat, tagged)
         if not swallow:
             self.observed_key(keycode, chars, flags, tagged, secure)
@@ -302,6 +309,15 @@ class Control:
             return
         event = {"kind": "key", "keycode": keycode, "chars": "" if secure else chars, "flags": flags}
         observe({**event, "secure_input": True} if secure else event)
+
+    def observed_drag(self, pos: tuple[float, float], tagged: bool) -> None:
+        """The mouse moved with its button held: a drag once it has gone DRAG_PT from where the button went down (a
+        click's own jitter is not one), handed on once per drag."""
+        if self._dragged or self._down_at is None:
+            return
+        if abs(pos[0] - self._down_at[0]) + abs(pos[1] - self._down_at[1]) >= DRAG_PT:
+            self._dragged = True
+            self.observed_pointer({"kind": "drag"}, pos, tagged)
 
     def observed_pointer(self, event: dict, pos: tuple[float, float], tagged: bool) -> None:
         """A click or scroll of yours while it watches you: handed on unless it was on Wingman's own panel or marker."""

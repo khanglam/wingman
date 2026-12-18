@@ -502,12 +502,19 @@ work the same. Anything else you say or type meanwhile is kept with the steps as
 
 **What it records: what you did, never what the screen said after you began entering text.** Only while it watches,
 and never what you do in Wingman's own panel. A demonstration has two states. *Clean* lasts until your own first
-entry: a click or Tab into a text field, a printable key, macOS's secure input coming on, a paste (⌘V, or any menu
-item whose shortcut is V, in any language), a drag, a password manager's fill (⌘\), or a read that failed or came
-more than 100 ms late (a light read takes 0.2 ms; a fast typist's next key comes 50-120 ms later). While clean,
-clicked elements are named by their labels and what changed may name new labels ("now on x.com; shows 'Start'"). A
-label is clean only if it was in the first read of its page, or appeared while the focus was not in a text field:
-what appears while it is (a field the page focused by itself included) never is. *After entry*, to the end, an element is named only when its exact label is in
+entry: a click or Tab into a text field, a click on something it could not read or whose label is not known to be
+clean, a printable key, macOS's secure input coming on, a paste (⌘V, or any menu item whose shortcut is V, in any
+language), a drag (the mouse moving 6 points with its button held; a click's own jitter is not one), a password
+manager's fill (⌘\), or an event whose reads failed, came more than 100 ms late (a light read takes 0.2 ms; a fast
+typist's next key comes 50-120 ms later) or ran past 0.3 s in all. While clean, clicked elements are named by their
+labels and what changed may name new labels ("now on x.com; shows 'Start'"). A label is clean only if it was in the
+first read of its page, or appeared while the focus was not in a text field: what appears while it is (a field the
+page focused by itself included) never is, nor is a list item or menu item shown under a focused field. Every event
+is numbered as the input watcher sees it, and a read of the window counts only once every event before it has been
+taken in and that left it clean, so the threads' timing cannot let a read made after your first entry count. If you
+pressed a printable key in the 2 minutes before it began, the page on screen then adds nothing to the clean set
+(pages you reach later do); text you typed longer ago that is still on screen as a link, a button or a title can be
+named. *After entry*, to the end, an element is named only when its exact label is in
 the clean set and it is a control (button, link, tab, menu item, checkbox, radio button, pop-up); anything else is
 told by role and place ("the second Row from the top"), and what changed is a kind only (a new page opened, the
 window title changed, the list grew, the page changed, nothing visible changed). No text, address or window title
@@ -526,9 +533,11 @@ and hyphens, stopping before a word such as `reset`, `invite`, `u`, `in`, `to` o
 subrole is `AXSecureTextField` is a password field.
 
 Each event is read as it arrives on a thread of its own (nothing inside the input watcher, which would hold up every
-key on the Mac), in light Accessibility reads of that one app, each bounded to 0.25 s and 0.3 s in all per event,
-never a field's value. No screenshots. At most 200 steps, and input that comes faster than it can be read is counted;
-the read-back says which happened, and no skill is saved from it. The two Escs that end it are not steps.
+key on the Mac), in light Accessibility reads of that one app, each bounded to 0.25 s, all of one event's reads
+sharing one 0.3 s deadline, never a field's value. Typing is one step per visit to a field, however it was read: no
+count of keys anywhere. An error while watching ends it with a plain line and nothing kept. No screenshots. At most
+200 steps, and input that comes faster than it can be read is counted; the read-back says which happened, and no
+skill is saved from it. The two Escs that end it are not steps.
 
 **When it ends** it says in a sentence or two what it understood, in the log and aloud when speech is on: "You pressed
 'cmd+L', typed 'humanbenchmark.com/tests/reactiontime' into 'Address and search bar' and pressed 'Return'. Next time
@@ -537,8 +546,8 @@ keeps:
 - **Lessons** (source "shown", ranked and kept like the ones you told it) for the app and site where you began, through
   the lessons pipeline's rules: the deliberate model words them from the recorded steps, and a wording that names
   nothing you clicked, pressed, or typed or reached as an address is dropped; the steps' own wording stands in when
-  none is left. They are worded only by a model on this Mac (the steps' own wording when there is none), and so is a
-  correction.
+  none is left. They are worded by the careful brain (else triage), wherever that model runs (the steps' own
+  wording when there is none), and so is a correction.
 - **A macro** (the usual recorded-macro format) when the steps replay cleanly: 2 to 25 steps in one app, every
   target found by a label seen while clean and backed by a read of the same page with nothing after it that could
   change the page, no password, no paste or fill, nothing lost. Everything typed becomes a parameter: filled from the

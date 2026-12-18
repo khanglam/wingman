@@ -246,6 +246,8 @@ class HeadlessAgent:
             self.watching.stop(timeout=1.0)
         self._stop.set()
         self._thread.join(timeout=2.0)
+        if self.session.demo.active:  # never left watching your input
+            self.session.demo.cancel("Wingman closed")
         if self._owns_desktop:
             self.control.stop()
         if hasattr(self.screen, "stop"):
