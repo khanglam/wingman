@@ -112,11 +112,19 @@ Stage 3, before any real-cursor run (handoff section 7), in progress on `wip/s2-
 - [x] Seven gaps fixed on `wip/s2-cursor` and independently reviewed (2026-12-18): not mergeable yet
 - [x] First review fixes done and reviewed again (2026-12-18; 44 mutations, 39 caught): safe to merge with the
       real cursor off by default; a watched session is reasonable; unattended is not yet
-- [~] Third round, then merge main in: the watcher requirement and the landing rule cover only the Reactive
-      Model's click, not Planner, skill or controller clicks, real keys or the real scroll wheel; a skill's click
-      takes its target window from the point (circular with two windows of the app); a called-off click can switch
-      him back to his previous app; the frame check now misses changes away from the click point; page identity by
-      title words calls different pages the same
+- [x] Third round reviewed and merged to local main (2026-12-18, 1580 passed; 53 mutations, every one that matters
+      caught). The real cursor for the Reactive Model stays off by default
+- [ ] Before a watched real-cursor session: a refused key release leaves a key down for up to 5 s and its
+      auto-release can go to another app (`lanes.py`); typing is checked once per string, not per character; the
+      checklist wrongly says releases are never held back and that the window comes "from the task"
+- [ ] Before an unattended run: the task window given to the driver is the app's focused window when the target is
+      announced, which can be his document, and it is never re-pinned when the task opens a window (real input
+      into the task's own new window is then refused, into his allowed). Join it to the working window
+- [ ] Soon: refusals for menus, pop-ups and new windows should tell the model what to do instead; the startup
+      Input Monitoring warning should say real cursor and keys are off; the noise tolerance (a third) is
+      untested; delete the unused raw executor methods; back-off carries over between tasks
+- [ ] Animated game canvas: the whole region counts as noise, so the frame check protects nothing there (stated in
+      the checklist); a page whose title tracks the score pauses keys on every change
 - [!] Khang's call: with the watcher healthy, Planner tasks using his cursor still wait for a quiet moment and go
       ahead anyway after 5 s. On main today because Cursor use defaults to "fallback"; left as it is
 - [ ] Watched checks on a real Mac before the first real-cursor run (`docs/real-cursor-checklist.md`): panel under
