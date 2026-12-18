@@ -1423,7 +1423,6 @@ class Demonstration:
         sess.plan = sess.nudge = ""
         sess.skills.reset_ladder()
         sess.log("▶️  resuming" + sess._took_over_note())
-        sess._want_early = False
         sess._want_full = True
 
     def _correction(self, text: str) -> bool:
