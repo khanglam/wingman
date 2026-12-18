@@ -284,35 +284,43 @@ class FramesLoop:
             if why != "stopping":
                 self._stall(st, why)
             return
-        st.kept_at, st.dropped_row, st.stalled = self.clock(), {}, False
         if frame is not None:
             st.handled_ts = max(st.handled_ts, frame.ts)
+        if not self._act_on(st, event, entry, on_propose_done):
+            self._stall(st, "covered")  # refused where the click would land: dropped like a late decision
+        else:
+            st.kept_at, st.dropped_row, st.stalled = self.clock(), {}, False  # a kept decision ends the stretch
+
+    def _act_on(self, st, event: BrainEvent, entry: dict, on_propose_done) -> bool:
+        """A decision that passed the age and change checks, acted on. False when its action was refused because it
+        would not land in the task's window (a banner or another window over the point): for the stall signal that
+        is a dropped decision, not a kept one."""
         if event.invalid:
             st.invalid += 1
             entry["invalid"] = event.invalid
             if st.invalid in (1, 10) or st.invalid % 100 == 0:
                 self.log(f"   (the reactive model's answer was not acted on: {event.invalid}: {event.raw[:40]!r})")
-            return
+            return True
         if event.kind == "say" and event.text:
             self.log(f"💬 {event.text}")
             self.events(ev.Say(text=event.text))
-            return
+            return True
         if event.kind == "propose_done":
             entry["proposed_done"] = True
             if on_propose_done(event.text):
                 st.done = True
             else:
                 self._result(st, "you proposed done; not confirmed, carry on")
-            return
+            return True
         a = event.action
         if a is None or a.kind == "wait":
-            return
+            return True
         if st.hosted and not self.task_active:  # an earlier reply in this batch ended the task (a human check)
             self._drop(st, event, entry, "ended")
-            return
+            return True
         if st.cursor_gone or self._cursor_back(st):  # input of yours since a click with your cursor: no more
             self._drop(st, event, entry, "cursor")
-            return
+            return True
         if a.kind in ("key", "key_down", "key_up") and not self._set_key(a.keys or self._task_key(st), st):
             self._drop(st, event, entry, "not the set key")  # enforced here, whatever a model or parser emits
             if not st.wrong_key_said:
@@ -320,8 +328,12 @@ class FramesLoop:
                 key = self._task_key(st)
                 self.log(f"⌨️  not pressing {a.keys or 'a key'}: " +
                          (f"this task's key is {key}" if key else "this task has no key set"))
-            return
+            return True
+        before = getattr(self.runner, "last", None)
         self._act(st, a, event, entry)
+        last = getattr(self.runner, "last", None)
+        refused = getattr(last[2], "refused", "") if last is not None and last is not before and last[2] else ""
+        return refused != "covered"
 
     def _task_key(self, st=None) -> str:
         """The one key this task may press: the configured key, else the key the Reactive model's prompt offers

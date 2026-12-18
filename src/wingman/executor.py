@@ -15,6 +15,7 @@ its user-data field, so the input watcher (control.py) can tell the agent's inpu
 
 from __future__ import annotations
 
+import os
 import subprocess
 import time
 import unicodedata
@@ -445,6 +446,26 @@ class MacBackend:
         except Exception:  # noqa: BLE001 - cannot tell: no click
             return "I cannot read which window is on top at that point, so I did not click", ""
 
+    def landing_before(self, point: tuple[float, float], t: Target, window: int | None = None) -> str:
+        """Before the app is activated: why a real click at `point` will not land in the task's window however it is
+        brought forward, "" if it may (the app's element there in another window than the task's; a window that the
+        activation does not move: own_windows.unmoved_above). Cannot tell: "" (the check after activation decides)."""
+        import Quartz
+
+        from wingman.live import own_windows
+        from wingman.perception import window_number
+
+        if window is not None and t.ref is not None:
+            element_window = window_number(_ax(t.ref, "AXWindow"))
+            if element_window is not None and element_window != int(window):
+                return ("another window of the app is at that point, not the window I am working in, so I did not "
+                        "click")
+        try:
+            infos = Quartz.CGWindowListCopyWindowInfo(Quartz.kCGWindowListOptionOnScreenOnly, Quartz.kCGNullWindowID)
+        except Exception:  # noqa: BLE001 - the check after activation decides
+            return ""
+        return own_windows.unmoved_above(infos, point, os.getpid(), t.pid, t.frontmost)
+
     def key_landing(self, t: Target, window: int | None = None) -> tuple[str, str]:
         """(why real keys posted now would not go to the task's window, "" if they would; what was not checked). They
         go to the frontmost app's focused window: that must be the target app, and its focused window the task's
@@ -488,14 +509,18 @@ class MacBackend:
     def foreground(self, t: Target):
         """Bring the target (and its window, when known) to the front for real input. Afterwards put the app's main
         window back, the pointer back and, if you were in another app and nothing has moved focus since, return to
-        it."""
+        it; not when the action was called off because of your input (you may have brought the app forward
+        yourself to take over)."""
         import Quartz
 
         from wingman.perception import frontmost_app
 
+        from wingman.lanes import Yielded
+
         home = Quartz.CGEventGetLocation(Quartz.CGEventCreate(None))
         previous = frontmost_app()[1]
         activated = False
+        his = False  # called off because of his input (or input that could not be seen): his front app stays
         self._put = None
         try:
             window = _ax(t.ref, "AXWindow") if t.ref is not None else None
@@ -507,13 +532,16 @@ class MacBackend:
                     _activate(t.pid)
                     activated = True
                 yield
+        except Yielded as e:
+            his = e.refused in ("active", "watcher")
+            raise
         finally:
             if self.restore_cursor and self._still_where_put():
                 self._on_acting(FOREGROUND_ACTING_S, (home.x, home.y))  # the pointer put back is not you moving it
                 Quartz.CGWarpMouseCursorPosition((home.x, home.y))
                 Quartz.CGAssociateMouseAndMouseCursorPosition(True)
             self._put = None
-            if activated and self.restore_focus and previous is not None and _is_frontmost(t.pid):
+            if activated and self.restore_focus and previous is not None and not his and _is_frontmost(t.pid):
                 time.sleep(0.1)
                 _activate(previous, wait=0.0)
 

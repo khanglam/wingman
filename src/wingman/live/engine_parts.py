@@ -33,7 +33,8 @@ DROP_WORDS = {"stale": "its frame was from before the last action", "out of orde
               "changed": "the window changed since the frame it decided on", "old": "it came too late",
               "stopping": "the run was stopping", "other run": "it answered an earlier run",
               "ended": "the task had ended", "cursor": "you took your cursor back",
-              "not the set key": "it named a key other than this task's key"}
+              "not the set key": "it named a key other than this task's key",
+              "covered": "another window was over the point, so the click would not land in the window"}
 TYPED_QUIET_S = 2.0       # no cloud frame this long after you pressed a printable key (a password being typed)
 MASK_KEEP_READS = 3       # password fields seen in this many recent reads stay masked
 ERRORS_BACKOFF = (0.5, 1.0, 2.0, 4.0)  # seconds between asks after 1, 2, 3, 4+ failed calls in a row

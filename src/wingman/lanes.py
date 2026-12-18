@@ -48,6 +48,11 @@ TEXT_ROLES = {"AXTextField", "AXTextArea", "AXSearchField", "AXComboBox"}
 POINT_SENSITIVE_ROLES = {"AXImage", "AXWebArea", "AXScrollArea", "AXLayoutArea", "AXUnknown", "AXSplitGroup"}
 POINT_SENSITIVE_SIZE = 160.0  # points: a pressable element larger than this may care where it is clicked
 MAX_HOLD_S = 5.0  # a held key is released automatically after this, unless key_up comes first
+# After this many "covered" refusals in a row (a banner, another window over the point), real-cursor actions wait
+# before trying again: COVERED_BACKOFF_S, doubling with each further refusal, up to COVERED_BACKOFF_MAX_S. Without
+# it each refusal after an activation switched his front app at the Reactive model's rate.
+COVERED_ROW = 2
+COVERED_BACKOFF_S, COVERED_BACKOFF_MAX_S = 1.0, 8.0
 MAX_SCROLL_STEPS = 60
 LINES_PER_PAGE = 5  # scroll dy: every 5 lines is one PageDown/PageUp (~90 % of the view), the rest arrow keys (~40 px)
 SCROLL_SETTLE_S = 0.8  # how long to watch for the view to move
@@ -185,6 +190,7 @@ class Backend(Protocol):
     def scroll_focus(self, target: Target): ...
     def hid_click(self, point: tuple[float, float], button: str, count: int, check=None) -> None: ...
     def landing(self, point: tuple[float, float], t: Target, window: int | None = None) -> tuple[str, str]: ...
+    def landing_before(self, point: tuple[float, float], t: Target, window: int | None = None) -> str: ...
     def key_landing(self, t: Target, window: int | None = None) -> tuple[str, str]: ...
     def hid_wheel(self, point: tuple[float, float] | None, dy: int) -> None: ...
     def foreground(self, t: Target): ...  # context manager: activate, then restore cursor and front app
@@ -358,6 +364,10 @@ class Driver:
         self._since: float | None = None  # when the foreground action under way began
         self._target: Target | None = None  # ... and its target
         self._noted: set[str] = set()  # what its checks could not check, said once per action
+        self.clock: Callable[[], float] = time.monotonic
+        self._covered_row = 0  # "covered" refusals in a row (a real action that went through ends the row)
+        self._covered_until = 0.0  # no real-cursor action before this (clock), after COVERED_ROW of them
+        self._covered_why = ""
 
     def set_task_window(self, number: int | None) -> None:
         """The window the task works in (CGWindowID), from the task: every real click must land in it (Backend.landing).
@@ -377,19 +387,37 @@ class Driver:
         try:
             with self.b.foreground(t):
                 yield
+            self._covered_row = 0  # it went through: a later refusal starts a new row
         finally:
             self._since, self._target = None, None
             if self.on_exit_foreground is not None:
                 self.on_exit_foreground()
 
-    def _may_enter(self, t: Target) -> float:
+    def _may_enter(self, t: Target, point: tuple[float, float] | None = None) -> float:
         """Before the foreground lane is entered (before the etiquette's wait and the activation): the caller's rule
-        (last_moment) and the input watcher. Raises Yielded; returns when the action began."""
+        (last_moment), the input watcher, a back-off after repeated "covered" refusals, and for a click or a wheel
+        at `point` what the activation would not change at that point (Backend.landing_before: a banner, an
+        always-on-top window, the app's element there in another window than the task's), so a click refused anyway
+        does not switch his front app first. Raises Yielded; returns when the action began."""
         since = time.monotonic()
         if self.last_moment is not None and (why := self.last_moment()):
             raise Yielded(why)
         self._watch(since)
+        if self.clock() < self._covered_until:
+            raise Yielded(self._covered_why, "covered")  # the same line: said once
+        if point is not None and (why := self.b.landing_before(point, t, self.task_window)):
+            raise Yielded(why, "covered")
         return since
+
+    def _called_off(self, e: Yielded) -> None:
+        """A foreground action was called off: "covered" refusals in a row start the back-off."""
+        if e.refused != "covered":
+            return
+        self._covered_row += 1
+        self._covered_why = str(e)
+        if self._covered_row >= COVERED_ROW:
+            wait = min(COVERED_BACKOFF_S * 2 ** (self._covered_row - COVERED_ROW), COVERED_BACKOFF_MAX_S)
+            self._covered_until = self.clock() + wait
 
     def _watch(self, since: float | None = None) -> None:
         """Yielded ("watcher") when his input cannot be seen now, or was not seen at some moment since `since`."""
@@ -486,7 +514,8 @@ class Driver:
             activated = False
             try:
                 if lane == FOREGROUND:
-                    since = self._may_enter(t)
+                    clicks = m == "hid_click" or m == "hid_keys" and kind == "type" and t.ref is None
+                    since = self._may_enter(t, t.point if clicks else None)
                     self.on_foreground(kind, m)
                     activated = not t.frontmost
                     with self._foreground(t, since):
@@ -494,6 +523,7 @@ class Driver:
                 else:
                     ok = self._do(m, kind, t, text, code, mods, dy, button, count)
             except Yielded as e:  # called off before the cursor or keyboard was used (or between presses)
+                self._called_off(e)
                 if e.pressed:
                     return Outcome(False, kind, m, lane, activated,
                                    f"pressed {e.pressed} of {count} times, then stopped: {e}", t.bundle)
@@ -555,6 +585,7 @@ class Driver:
                 else:
                     ok, verified = self._replace_checked(m, t, body, enter)
             except Yielded as e:  # called off: not a method that failed
+                self._called_off(e)
                 return Outcome(False, "type", detail=str(e), bundle=t.bundle, refused=e.refused)
             except Exception as e:  # noqa: BLE001 - try the next method
                 tried.append(f"{m}: {e}")
@@ -689,7 +720,7 @@ class Driver:
             lane = lane_of(m)
             try:
                 if lane == FOREGROUND:
-                    since = self._may_enter(t)
+                    since = self._may_enter(t, t.point)
                     self.on_foreground("scroll", m)
                     with self._foreground(t, since):
                         # watch from here: a window that was covered reports stale positions until it is in front
@@ -702,6 +733,7 @@ class Driver:
                     moved = done and self._moved(probe, before)
                     background_ran = background_ran or done
             except Yielded as e:  # called off: not a method that failed
+                self._called_off(e)
                 return Outcome(False, "scroll", detail=str(e), bundle=t.bundle, refused=e.refused)
             except Exception as e:  # noqa: BLE001 - try the next method
                 tried.append(f"{m}: {e}")

@@ -120,6 +120,12 @@ class FakeBackend:
         self.calls.append(("landing", point, window))
         return self.landed
 
+    ahead = ""  # why a real click will not land however the app is brought forward (before the activation)
+
+    def landing_before(self, point, t, window=None):
+        self.calls.append(("landing_before", point, window))
+        return self.ahead
+
     keyed = ("", "")  # (why real keys would not go to the task's window, what was not checked)
 
     def key_landing(self, t, window=None):

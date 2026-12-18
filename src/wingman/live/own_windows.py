@@ -93,6 +93,26 @@ def windows_of(pid: int) -> int:
     return sum(1 for i in infos if i.get("kCGWindowOwnerPID") == pid and not i.get("kCGWindowLayer", 0))
 
 
+def unmoved_above(infos, point: tuple[float, float], own_pid: int, pid: int | None, frontmost: bool) -> str:
+    """Before the target app is brought forward: why a click at `point` will not land in it anyway, "" if it may. An
+    activation moves other apps' ordinary windows (layer 0) behind the app's, so only windows it does not move
+    refuse: other apps' windows above layer 0 (a notification banner, an always-on-top window), and with the app
+    already in front (no activation), any other app's window. Wingman's windows are left to the check after the
+    activation (its panel lets clicks through then). That check (landing_in) still decides."""
+    for info in infos or []:
+        if not contains(info.get("kCGWindowBounds") or {}, point):
+            continue
+        owner = info.get("kCGWindowOwnerPID")
+        if owner == own_pid:
+            continue
+        if pid is None or owner == pid:
+            return ""
+        if info.get("kCGWindowLayer", 0) or frontmost:
+            return (f"another window is on top at that point ({_describe(info)}) and stays there when the app is "
+                    "brought forward, so I did not click")
+    return ""
+
+
 def landing(point: tuple[float, float], window: int | None = None, pid: int | None = None) -> tuple[str, str]:
     """landing_in on the window list now. Raises when it cannot be read (the caller refuses the click: it cannot
     tell)."""

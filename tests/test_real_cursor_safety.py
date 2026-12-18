@@ -57,6 +57,7 @@ def test_a_click_on_wingmans_own_window_is_refused_with_one_plain_line():
     assert clicked(fb) == []
     assert sum("Wingman's own window" in line for line in logs) == 1
     fb.landed = ("", "")
+    e.runner.executor.driver.clock = lambda: time.monotonic() + 60  # after the back-off from those refusals
     assert e._cursor_click(st, Action("click_at", x=150, y=50), read, frame).startswith("ok")
     assert clicked(fb) == [(150.0, 50.0)]
 
@@ -686,6 +687,7 @@ def test_a_skills_click_at_and_the_text_brains_click_are_refused_where_the_click
     assert sum("Slack" in line for line in logs) == 1  # the same refusal is said once
     fb.landed = ("", "which of the app's windows is on top at the click point was not checked (the target "
                      "window's number is not known)")
+    runner.executor.driver.clock = lambda: time.monotonic() + 60  # after the back-off from those refusals
     assert runner.run(Action("click_at", x=50, y=50), obs).startswith("ok")
     assert runner.run(Action("click_at", x=60, y=50), obs).startswith("ok")
     assert sum("was not checked" in line for line in logs) == 1  # what it could not check is said
@@ -1244,6 +1246,7 @@ def test_real_keys_go_only_to_the_tasks_window_with_him_quiet():
         assert out.refused == "covered" and "another window has the keyboard" in out.detail, kind
     assert _posted(fb) == [] and {c[2] for c in fb.calls if c[0] == "key_landing"} == {10}
     fb.keyed = ("", "")
+    d.clock = lambda: time.monotonic() + 60  # after the back-off from those refusals
     d.last_moment = lambda stage="": "you used the mouse or keyboard, so I did not press keys" \
         if stage == "press" else ""
     out = d.run("key", fb.inspect(7, None, None), keys="space", only=("hid_keys",))
@@ -1293,3 +1296,129 @@ def test_the_key_window_check_reads_the_front_app_and_its_focused_window(monkeyp
     monkeypatch.setattr(own_windows, "windows_of", lambda pid: 1)
     why, unchecked = b.key_landing(t, None)
     assert why == "" and "not checked" in unchecked
+
+
+# --- a called-off click leaves his front app alone; refusals do not thrash focus and count toward a stall
+
+
+def test_a_click_called_off_for_his_input_never_switches_him_back_to_his_previous_app(monkeypatch):
+    import pytest
+
+    from wingman import executor, perception
+    from wingman.lanes import Target, Yielded
+
+    pointer = [80.0, 90.0]
+    b, warped = _foreground_backend(monkeypatch, pointer)
+    monkeypatch.setattr(perception, "frontmost_app", lambda: ("Terminal", 99))  # he was in the terminal
+    activated = []
+    monkeypatch.setattr(executor, "_activate", lambda pid, wait=0.25: activated.append(pid))
+    monkeypatch.setattr(executor, "_is_frontmost", lambda pid: True)
+    t = Target(pid=7)
+    with b.foreground(t):
+        pass
+    assert activated == [7, 99]  # a click done: back to the terminal
+    for refused in ("active", "watcher"):
+        activated.clear()
+        with pytest.raises(Yielded):
+            with b.foreground(t):
+                raise Yielded("you used the mouse or keyboard, so I did not click", refused)
+        assert activated == [7], refused  # he may have brought the app forward himself: it stays in front
+    activated.clear()
+    with pytest.raises(Yielded):
+        with b.foreground(t):
+            raise Yielded("another window is on top at that point (Slack), so I did not click", "covered")
+    assert activated == [7, 99]  # Wingman's own refusal: his app comes back
+
+
+def test_what_an_activation_would_not_move_refuses_the_click_before_the_app_is_activated():
+    from test_lanes import button
+
+    me, chrome = 9, 42
+    banner = win(5, 77, 0, 0, 300, 60, kCGWindowOwnerName="Notification Center", kCGWindowLayer=25)
+    slack = win(6, 78, 0, 0, 400, 300, kCGWindowOwnerName="Slack", kCGWindowLayer=0)
+    panel = win(3, me, 0, 0, 500, 500, kCGWindowName="Wingman", kCGWindowLayer=3)
+    target = win(10, chrome, 0, 0, 800, 600, kCGWindowLayer=0)
+    assert "Notification Center" in own_windows.unmoved_above([banner, target], (10, 10), me, chrome, False)
+    assert own_windows.unmoved_above([slack, target], (10, 10), me, chrome, False) == ""  # moved behind it
+    assert "Slack" in own_windows.unmoved_above([slack, target], (10, 10), me, chrome, True)  # no activation
+    assert own_windows.unmoved_above([panel, target], (10, 10), me, chrome, False) == ""  # checked afterwards
+    assert own_windows.unmoved_above([target, banner], (10, 10), me, chrome, False) == ""  # the banner behind
+
+    d, fb = _driver_over(button(role="AXGroup", actions=(), size=(800, 600)))
+    announced = []
+    d.on_foreground = lambda kind, m: announced.append(m)
+    fb.ahead = "another window is on top at that point (Notification Center) and stays there ..."
+    out = d.click_at(fb.inspect(7, "btn", (10, 10)))
+    assert out.refused == "covered" and "Notification Center" in out.detail
+    assert announced == [] and not any(c[0] in ("foreground", "hid_click") for c in fb.calls)
+
+
+def test_repeated_covered_refusals_back_off_instead_of_activating_the_app_each_time():
+    from test_lanes import button
+
+    d, fb = _driver_over(button(role="AXGroup", actions=(), size=(800, 600)))
+    now = [100.0]
+    d.clock = lambda: now[0]
+    fb.landed = ("another window is on top at that point (Slack), so I did not click", "")
+    for _ in range(2):  # refused after the activation (the window list after it): two activations
+        assert d.click_at(fb.inspect(7, "btn", (10, 10))).refused == "covered"
+    assert [c[0] for c in fb.calls].count("foreground") == 2
+    for _ in range(5):  # within the back-off: refused with the same line, nothing activated or read
+        out = d.click_at(fb.inspect(7, "btn", (10, 10)))
+        assert out.refused == "covered" and "Slack" in out.detail
+    assert [c[0] for c in fb.calls].count("foreground") == 2
+    now[0] += 9.0  # past the longest back-off
+    fb.landed = ("", "")
+    assert d.click_at(fb.inspect(7, "btn", (10, 10))).ok
+    fb.landed = ("another window is on top at that point (Slack), so I did not click", "")
+    for _ in range(2):
+        assert d.click_at(fb.inspect(7, "btn", (10, 10))).refused == "covered"
+    assert [c[0] for c in fb.calls].count("foreground") == 5  # a click that went through ended the row
+
+
+def _covered_run(e, fb, n, started_ago):
+    from test_engine import _reply
+
+    now = time.monotonic()
+    go = Shot(page(GREEN, 200, 120), 0, 0, 200, 120, now, 0)
+    st = _first_decision_state([go])
+    st.started = now - started_ago
+    for _ in range(n):
+        event = _reply(st, go, 0.05)
+        event.action = Action("click_at", x=100, y=60)
+        e._handle(st, event, lambda w: False, False)
+    return st
+
+
+def test_clicks_refused_as_covered_count_toward_the_stall_signal():
+    e, st, frame, fb, logs, records = cursor_engine()
+    fb.ahead = "another window is on top at that point (Notification Center) and stays there, so I did not click"
+    stalls = []
+    e.on_stall = stalls.append
+    st = _covered_run(e, fb, 12, started_ago=11)
+    assert clicked(fb) == [] and not any(c[0] == "foreground" for c in fb.calls)
+    assert len(stalls) == 1 and stalls[0]["reasons"] == {"covered": 10}
+
+
+def test_a_kept_decision_ends_the_stretch_of_dropped_ones():
+    from test_engine import _reply
+
+    e, st, frame, fb, logs, records = cursor_engine()
+    stalls = []
+    e.on_stall = stalls.append
+    fb.ahead = "another window is on top at that point (Notification Center) and stays there, so I did not click"
+    st = _covered_run(e, fb, 9, started_ago=11)
+    fb.ahead = ""
+    e.runner.executor.driver.clock = lambda: time.monotonic() + 60  # past the back-off
+    go = Shot(page(GREEN, 200, 120), 0, 0, 200, 120, time.monotonic(), 0)
+    event = _reply(st, go, 0.05)
+    event.action = Action("click_at", x=100, y=60)
+    e._handle(st, event, lambda w: False, False)
+    assert clicked(fb) == [(100.0, 60.0)] and st.dropped_row == {}  # kept and acted on: the stretch ends
+    fb.ahead = "another window is on top at that point (Notification Center) and stays there, so I did not click"
+    for _ in range(9):
+        later = Shot(page(GREEN, 200, 120), 0, 0, 200, 120, time.monotonic() + 1, 0)
+        event = _reply(st, later, 0.05)
+        event.action = Action("click_at", x=100, y=60)
+        e._handle(st, event, lambda w: False, False)
+    assert stalls == [] and st.dropped_row == {"covered": 9}
