@@ -101,6 +101,7 @@ class _TaskState:
     key_refused: str = ""
     wrong_key_said: bool = False     # a key other than the task's was dropped (said once)
     own_refused: str = ""            # a click with your cursor refused: it was on Wingman's own window (said once)
+    watcher_off: bool = False        # a click with your cursor refused: the input watcher is off (the run pauses)
 
     def latency(self) -> float:
         recent = self.latencies[-10:]

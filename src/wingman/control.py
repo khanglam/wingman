@@ -10,7 +10,9 @@
 Input the agent posts carries WINGMAN_TAG and is ignored; so is an untagged pointer event that Wingman's own input
 set off (a mouse-moved at the very point where Wingman put the pointer, in the moment it acts). Anything else is
 you, also during a Wingman click: your moves, clicks, scrolls and trackpad gestures. Needs Input Monitoring (or Accessibility) permission
-for the terminal app; without it the watcher is off and Ctrl+C in the terminal is the only stop.
+for the terminal app; without it the watcher is off (tap_ok False): Esc Esc does nothing anywhere, Ctrl+C in the
+terminal is the only stop, and a Reactive model never uses your cursor. When macOS switches the watcher off for a
+moment (lost_at), what you did then was not seen.
 """
 
 from __future__ import annotations
@@ -88,6 +90,7 @@ class Control:
         self.last_user_input = 0.0  # any input of yours: keys, clicks, mouse moves
         self._guard_until = 0.0  # while the agent uses your cursor/keyboard, your input pauses it
         self.tap_ok = False
+        self.lost_at = 0.0  # when macOS last switched the tap off for a moment (time.monotonic): input then unseen
         self._acting_until = 0.0
         self._answered_until = 0.0  # just after you answered one of Wingman's dialogs (confirm_via)
         self._ours: list[tuple[float, tuple[float, float]]] = []  # (until, point): where Wingman just put the pointer
@@ -222,9 +225,11 @@ class Control:
         import Quartz
 
         if etype in (Quartz.kCGEventTapDisabledByTimeout, Quartz.kCGEventTapDisabledByUserInput):
+            self.tap_lost()  # what you did meanwhile was not seen
             if self._tap is not None:
                 Quartz.CGEventTapEnable(self._tap, True)
-            self.tap_lost()  # what you did meanwhile was not seen
+            if self._tap is None or not Quartz.CGEventTapIsEnabled(self._tap):
+                self.tap_ok = False  # it did not come back: nothing you do is seen from now on
             return event
         swallow = False
         try:
@@ -340,7 +345,9 @@ class Control:
 
     def tap_lost(self) -> None:
         """macOS switched the tap off for a moment (it was slow, or a secure prompt took the keyboard): what you did
-        then was not seen, so a demonstration counts it as an entry."""
+        then was not seen. Noted in lost_at (a click with your cursor counts it as your input: it gives the cursor
+        back), and a demonstration counts it as an entry."""
+        self.lost_at = time.monotonic()
         if self.observe is not None:
             self.observe({"kind": "lost"})
 

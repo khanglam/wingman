@@ -14,9 +14,16 @@ from wingman.live.engine import Frame, Knobs, Shot, _TaskState
 from wingman.perception import Observation as Read
 
 
+def watching() -> Control:
+    """An input watcher whose event tap is running (start() succeeded), as on a Mac with Input Monitoring."""
+    c = Control()
+    c.tap_ok = True
+    return c
+
+
 def cursor_engine(**kw):
     clicks = []
-    e, app, logs, records = engine(ColourBrain(), knobs=Knobs(real_cursor=True), control=kw.pop("control", Control()),
+    e, app, logs, records = engine(ColourBrain(), knobs=Knobs(real_cursor=True), control=kw.pop("control", watching()),
                                    **kw)
     app.click_at = lambda point, pid, button="left", count=1: clicks.append(point)
     e.control.last_user_input = time.monotonic() - 10  # he has left the mouse alone
@@ -481,3 +488,64 @@ def test_the_watched_window_is_pinned_so_a_same_titled_window_brought_forward_ne
     assert pinned.window()[0] == 10 and loose.window()[0] == 11
     order.pop()  # the watched window closed: none, not the other one
     assert pinned.window() is None
+
+
+# --- the input watcher: without it, nothing could take the cursor back
+
+
+def test_with_the_input_watcher_off_the_cursor_is_refused_with_one_line_and_the_task_pauses():
+    c = Control()  # start() failed: no Input Monitoring
+    e, st, frame, clicks, logs, records = cursor_engine(control=c)
+    read = Read("Google Chrome", [], pid=42)
+    for _ in range(2):
+        out = e._cursor_click(st, Action("click_at", x=50, y=50), read, frame)
+        assert out.startswith("not done") and "input watcher is off" in out
+    assert clicks == [] and st.cursor_at is None
+    assert sum("input watcher is off" in line for line in logs) == 1
+    assert e._stop_reason(st, lambda: "") == "watcher"
+    e._after_run("watcher")
+    assert c.paused.is_set()  # paused and asking, not spinning on refused clicks
+
+
+def test_the_watcher_switched_off_by_macos_during_a_cursor_run_gives_the_cursor_back_and_says_so():
+    e, st, frame, clicks, logs, records = cursor_engine()
+    read = Read("Google Chrome", [], pid=42)
+    assert e._cursor_click(st, Action("click_at", x=50, y=50), read, frame) == "ok"
+    assert e._stop_reason(st, lambda: "") == ""
+    e.control.tap_lost()  # kCGEventTapDisabledByTimeout: what he did meanwhile was not seen
+    assert e._stop_reason(st, lambda: "") == "cursor" and e.cursor_revoked
+    assert any("input watcher off" in line for line in logs)
+    assert [r["stage"] for r in records if r.get("event") == "cursor"] == ["take", "give_back"]
+
+
+def test_the_watcher_switched_off_between_the_check_and_the_press_calls_the_click_off():
+    e, st, frame, fb, logs, records = _real_lane_engine()
+    inspect = fb.inspect
+
+    def lost_meanwhile(pid, ref, point, front=True):
+        e.control.tap_lost()
+        return inspect(pid, ref, point, front)
+
+    fb.inspect = lost_meanwhile
+    out = e._cursor_click(st, Action("click_at", x=10, y=10), Read("Google Chrome", [], pid=42), frame)
+    assert out.startswith("not done") and "input watcher" in out
+    assert not any(c[0] == "hid_click" for c in fb.calls)
+
+
+def test_the_tap_callback_notes_a_lost_tap_and_a_tap_that_does_not_come_back(monkeypatch):
+    import sys
+    import types
+
+    enabled = []
+    state = {"on": True}
+    fake = types.SimpleNamespace(kCGEventTapDisabledByTimeout=0xFFFFFFFE, kCGEventTapDisabledByUserInput=0xFFFFFFFF,
+                                 CGEventTapEnable=lambda tap, on: enabled.append(on),
+                                 CGEventTapIsEnabled=lambda tap: state["on"])
+    monkeypatch.setitem(sys.modules, "Quartz", fake)
+    c = Control()
+    c.tap_ok, c._tap = True, object()
+    c._callback(None, fake.kCGEventTapDisabledByTimeout, "event", None)
+    assert c.lost_at > 0 and enabled == [True] and c.tap_ok  # switched back on
+    state["on"] = False
+    c._callback(None, fake.kCGEventTapDisabledByUserInput, "event", None)
+    assert not c.tap_ok  # it stayed off: no click with his cursor from now on

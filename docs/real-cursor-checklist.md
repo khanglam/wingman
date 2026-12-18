@@ -20,8 +20,9 @@ the operator has to make sure of.
    windows are checked under a click point. A banner, a chat window or the terminal over the point would get the
    click.
 9. **Input Monitoring permission for the app running Wingman** (the panel warns "Input Monitoring is off" if not).
-   Without it, his moves, keys and gestures are not seen at all, so nothing can stop or give back the cursor except
-   Esc Esc in the terminal.
+   Without it, his moves, keys and gestures are not seen at all and Esc Esc does nothing, in the terminal too: only
+   Ctrl+C in the terminal stops a run. The code now refuses the real cursor in that case (see below), so a run
+   without the permission clicks nothing with his cursor; it pauses instead.
 10. **Wingman's panel moved off the target window.** It is no longer a safety condition (see below), but a click
     whose point is under the panel is refused, so the task stalls there.
 11. **Tell him first,** and on a machine he has left to you, say in the log that his cursor will be used (handoff
@@ -33,6 +34,11 @@ the operator has to make sure of.
   point refuses the click, with one plain line per run. The window is checked at the engine's check, before the
   app is brought forward, and again just before each mouse-down. If the window list cannot be read, the click is
   refused too.
+- **No real cursor without the input watcher.** If the event tap is not running (no Input Monitoring), a click with
+  his cursor is refused with one plain line and the run pauses until "resume". If macOS switches the tap off for a
+  moment during a cursor run (a timeout, or a secure prompt), that counts as his input: a click in progress is called
+  off before its mouse-down, the cursor is given back and the log says why. A tap that does not come back on counts
+  as off.
 - **One authority for "he is active".** If he has used the mouse, the keyboard or the trackpad since the engine's
   check, the click is called off, at the latest just before the mouse-down is posted. There is no wait-then-click-anyway. The cursor is
   given back, and only "resume" returns it. Before the cursor is first taken in a run, it waits and says so.

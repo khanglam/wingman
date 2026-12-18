@@ -356,8 +356,15 @@ class FramesLoop:
         return st.last_action is not None and self.clock() - st.last_action <= TIMED_WINDOW_S
 
     def _cursor_back(self, st) -> bool:
-        """You moved the mouse or pressed a key since a click with your cursor: it is given back at once."""
-        if st.cursor_at is not None and getattr(self.control, "last_user_input", 0.0) > st.cursor_at:
+        """You moved the mouse or pressed a key since a click with your cursor, or macOS switched the input watcher
+        off meanwhile (what you did then was not seen, so it counts as your input): it is given back at once."""
+        if st.cursor_at is None:
+            return False
+        if getattr(self.control, "lost_at", 0.0) > st.cursor_at or not getattr(self.control, "tap_ok", False):
+            self._give_back(st, "macOS switched the input watcher off for a moment, so I could not see whether you "
+                                "used the mouse or keyboard")
+            return True
+        if getattr(self.control, "last_user_input", 0.0) > st.cursor_at:
             self._give_back(st, "you moved the mouse or pressed a key")
             return True
         return False
@@ -464,8 +471,8 @@ class FramesLoop:
 
     def _cursor_click(self, st, a: Action, read: Read, frame: Frame | None) -> str:
         """A click with no element to press (a canvas, a game): only with the real-cursor switch on and cursor use
-        not Never, never while you are using the mouse or keyboard (before it first takes the cursor it says it
-        waits), never on Wingman's own window, said once, and given back the moment you move the mouse or press a
+        not Never, only with the input watcher running (else the run pauses and says why), never while you are
+        using the mouse or keyboard (before it first takes the cursor it says it waits), never on Wingman's own window, said once, and given back the moment you move the mouse or press a
         key, also between its check and the click (it never takes it again until you say resume)."""
         mode = getattr(self.runner, "mode", "drive")
         if mode == "background":  # cursor use "Never" in Settings wins over the reactive model's switch
@@ -480,6 +487,13 @@ class FramesLoop:
             a = Action("click_at", x=a.x, y=a.y)
         if mode == "dry_run":
             return self.runner.run(a, read)
+        if not getattr(self.control, "tap_ok", False):  # he could not take it back, and Esc Esc would do nothing
+            if not st.watcher_off:
+                st.watcher_off = True  # the run pauses (_stop_reason "watcher"); resume tries again
+                self.log("🖱 Not using your cursor: the input watcher is off (Input Monitoring is not allowed, or "
+                         "macOS switched it off), so I would not see you take it back and Esc Esc would not stop me. "
+                         "Paused: allow Input Monitoring for this app, then say resume.")
+            return "not done: the input watcher is off, so I do not use your cursor"
         checked = time.monotonic()  # the input watcher's clock: input of yours from here on calls the click off
         quiet = getattr(self.control, "user_quiet_for", None)
         if quiet is not None and quiet() < CURSOR_QUIET_S:  # never while you are using it
@@ -501,6 +515,8 @@ class FramesLoop:
             """Asked again before the foreground lane is entered (lanes.Driver.last_moment, and the etiquette's
             hook) and just before each mouse-down is posted: the engine's rule is the only one, so the old
             wait-for-a-quiet-moment-then-click-anyway can never decide."""
+            if getattr(self.control, "lost_at", 0.0) > checked or not getattr(self.control, "tap_ok", False):
+                return "macOS switched the input watcher off for a moment, so I did not click"
             if getattr(self.control, "last_user_input", 0.0) > checked:
                 return "you used the mouse or keyboard, so I did not click"
             return self._on_own_window(st, point)

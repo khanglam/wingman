@@ -589,11 +589,12 @@ class Engine(Inputs, FramesLoop, LooksLoop, TaskSession):
         stop_when ends the task with it (left alone, the next tick would run again and stop at once, forever)."""
         if why in ("idle", "paused", "new input", "stopped", "ended", "watching"):
             return  # the next look, the pause, the new instruction or Esc Esc is handled by the next tick
-        if why in ("budget", "cursor", "errors"):
+        if why in ("budget", "cursor", "errors", "watcher"):
             self.control.paused.set()  # paused with one plain line (already logged); resume carries on
             self._paused_announced = True
             self._status("paused", {"budget": "the reactive model's spend limit", "cursor": "you took the cursor back",
-                                    "errors": "the reactive model keeps failing"}[why])
+                                    "errors": "the reactive model keeps failing",
+                                    "watcher": "the input watcher is off: no clicks with your cursor"}[why])
             return
         if why == "auth":
             self._end_task("🛑 the reactive model's provider did not accept the key: check it in Settings ▸ API keys")
@@ -611,7 +612,7 @@ class Engine(Inputs, FramesLoop, LooksLoop, TaskSession):
         tasks). Each turn: why to stop, the brain's events, the next observation (a frame of the window for a
         Reactive model; a look of the app, once the last reply has settled, for the text brain), the brain asked.
         Returns why it stopped: "stopped", "paused", "new input", "ended", "idle", "watching", "budget", "cursor",
-        "done", "actions", "errors", "auth" or what should_stop / stop_when said."""
+        "done", "actions", "errors", "auth", "watcher" or what should_stop / stop_when said."""
         brain = brain if brain is not None else self.picked
         frames_brain = getattr(brain, "source", "frames") == "frames"
         self._open_brain(brain)
@@ -708,6 +709,8 @@ class Engine(Inputs, FramesLoop, LooksLoop, TaskSession):
                 return "idle"
         if st.cursor_gone:
             return "cursor"
+        if st.watcher_off:
+            return "watcher"
         why = should_stop() or self.stop_when()
         if why:
             return why

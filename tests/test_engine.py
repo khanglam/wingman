@@ -296,6 +296,7 @@ def test_a_click_with_no_element_needs_the_real_cursor_switch():
 
 def test_with_the_switch_on_it_says_so_once_and_gives_the_cursor_back_when_you_move():
     c = Control()
+    c.tap_ok = True  # the input watcher is running
     logs, records = [], []
     e, app, *_ = engine(ColourBrain(), control=c, knobs=Knobs(real_cursor=True), logs=logs, records=records)
     app.click_at = lambda point, pid, button="left", count=1: None
@@ -622,6 +623,7 @@ def test_real_cursor_never_wins_waits_for_quiet_and_gives_back_on_any_input():
     from wingman.live.engine import Frame, _TaskState
 
     control = Control()
+    control.tap_ok = True  # the input watcher is running
     e, app, logs, records = engine(ColourBrain(), knobs=Knobs(real_cursor=True), control=control)
     st = _TaskState("g", 42, "Google Chrome", time.monotonic(), run=1)
     read = Read("Google Chrome", [], pid=42)
