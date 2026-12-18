@@ -6,6 +6,7 @@ no window server, no input events, no model."""
 import time
 from types import SimpleNamespace
 
+import numpy as np
 from PIL import Image
 from test_engine import GREEN, RED, ColourBrain, clicked, engine, page, real_lane
 
@@ -1761,3 +1762,44 @@ def test_the_startup_line_without_input_monitoring_says_real_cursor_and_keys_are
     finally:
         a.close()
     assert "real cursor and keys are not used" in line and "restart Wingman" in line
+
+
+def test_a_clocks_small_ticks_below_the_change_tolerance_still_make_its_cell_noise():
+    """A clock's digit at a cell's edge moves the cell by less than the change tolerance at most ticks and by more at
+    some: the small ticks (a third of the tolerance and up) count toward noise, so the one big tick after the
+    decision does not cancel it; below a third they do not, and a lamp that flipped once still cancels."""
+    from wingman.live import change
+    from wingman.live.engine import FrameDiff
+
+    def frame(ts, clock=100.0, lamp=100.0):
+        img = np.full((change.ROWS * 10, change.COLS * 10, 3), 100, dtype=np.uint8)
+        img[0:10, 0:10] = clock  # the clock's cell, top left
+        img[100:110, 200:210] = lamp  # a status lamp, far from it
+        return Shot(Image.fromarray(img), 0, 0, 320, 200, ts, 0)
+
+    for tick, noise in ((4.0, True), (1.0, False)):  # 4 is above a third of the tolerance (2) and below it (6)
+        d = FrameDiff(lambda: 0.0)
+        for i, ts in enumerate((1.0, 1.5, 2.0, 2.5)):
+            d.update(frame(ts, clock=100.0 + tick * (i % 2)))
+        noisy = d.noisy(2.5, (change.ROWS, change.COLS))
+        assert bool(noisy[0, 0]) is noise, tick
+        assert not noisy[10, 20]  # the lamp's cell is not noise
+
+
+def test_the_covered_back_off_does_not_carry_over_into_the_next_task():
+    e, st, frame, fb, logs, _ = cursor_engine()
+    fb.landed = ("another window is on top at that point (Slack), so I did not click", "")
+    read = Read("Google Chrome", [], pid=42)
+    for _ in range(3):
+        e._cursor_click(st, Action("click_at", x=50, y=50), read, frame)
+    fb.landed = ("", "")
+    assert e._cursor_click(st, Action("click_at", x=50, y=50), read, frame).startswith("not done")  # backing off
+    e.runner.new_task()
+    assert e._cursor_click(st, Action("click_at", x=50, y=50), read, frame).startswith("ok")
+
+
+def test_the_executor_has_no_raw_input_around_the_drivers_checks():
+    from wingman.executor import MacExecutor
+
+    for name in ("click", "move", "scroll", "key", "type_text", "_post"):
+        assert not hasattr(MacExecutor, name), name

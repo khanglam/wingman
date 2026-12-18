@@ -110,7 +110,7 @@ class Inputs:
             self.events.task = self.task_no
             self.text.new_task()
             if hasattr(self.runner, "new_task"):
-                self.runner.new_task()  # what is said once per task (the watcher being off)
+                self.runner.new_task()  # once-per-task lines and the driver's back-off start over
             self._look_print = None
             self._dead_scrolls = set()
             self._user_pages = None

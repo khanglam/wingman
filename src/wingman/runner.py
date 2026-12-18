@@ -213,8 +213,11 @@ class ActionRunner:
         return line + ". Pick an element with a clear label on the page you meant"
 
     def new_task(self) -> None:
-        """A task begins: what is said once per task is said again."""
+        """A task begins: what is said once per task is said again, and the input driver's back-off is over."""
         self._watcher_said = False
+        driver = getattr(self.executor, "driver", None)
+        if driver is not None and hasattr(driver, "new_task"):
+            driver.new_task()
 
     def forget_click(self) -> None:
         """The last click is not checked against later reads (notice): the task ended, or you took over and may

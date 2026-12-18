@@ -386,6 +386,10 @@ class Driver:
         self.task_window = None if number is None else int(number)
         self.window_withheld = bool(withheld)
 
+    def new_task(self) -> None:
+        """A task begins: the back-off after "covered" refusals of the last task does not carry over."""
+        self._covered_row, self._covered_until, self._covered_why = 0, 0.0, ""
+
     def set_foreground_hooks(self, enter: Callable[[], None] | None, exit: Callable[[], None] | None) -> None:
         """Callbacks around each foreground action (e.g. the panel letting clicks pass through while the real cursor
         is used). exit runs after the target app and your pointer are put back, whatever happened."""

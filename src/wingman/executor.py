@@ -586,12 +586,10 @@ class MacExecutor:
         """on_foreground(kind, method) is called just before the foreground lane takes the real cursor/keyboard.
         watcher(since): why his input cannot be seen (control.Control.unobserved), asked before and during every use
         of the real cursor or keyboard; without one, none is made (NO_WATCHER)."""
-        self.restore_cursor = restore_cursor
         self.backend = backend or MacBackend(on_acting, restore_cursor, restore_focus)
         self.driver = Driver(self.backend, on_foreground)
         self.driver.watcher = watcher or (lambda since: NO_WATCHER)
         self.last_outcome: Outcome | None = None
-        self._key_pid: int | None = None  # raw key()/type_text(): send keystrokes to this process directly
         self._key_targets: dict[int, Target] = {}
 
     def set_foreground_hooks(self, enter, exit) -> None:
@@ -676,39 +674,6 @@ class MacExecutor:
 
     def load_capabilities(self, caps: list[Capability]) -> None:
         self.driver.load(caps)
-
-    # --- raw HID / pid input, kept for callers that drive it directly ---
-
-    def _post(self, event, keyboard: bool = False) -> None:
-        self.backend._post(event, self._key_pid if keyboard else None)
-
-    def move(self, x: float, y: float) -> None:
-        self.backend.hid_move((x, y))
-
-    def click(self, x: float, y: float, button: str = "left", count: int = 1) -> None:
-        import Quartz
-
-        home = Quartz.CGEventGetLocation(Quartz.CGEventCreate(None))
-        self.backend.hid_click((x, y), button, count)
-        if self.restore_cursor:
-            self.backend._on_acting(FOREGROUND_ACTING_S, (home.x, home.y))
-            Quartz.CGWarpMouseCursorPosition((home.x, home.y))  # your pointer goes back where you left it
-            Quartz.CGAssociateMouseAndMouseCursorPosition(True)
-
-    def scroll(self, dy: int) -> None:
-        self.backend.hid_wheel(None, dy)
-
-    def key(self, combo: str) -> None:
-        code, mods = parse_keys(combo)
-        flags = 0
-        for m in mods:
-            flags |= MODIFIER_FLAGS[m]
-        self.backend.key_event(self._key_pid, code, True, flags)
-        time.sleep(0.02)
-        self.backend.key_event(self._key_pid, code, False, flags)
-
-    def type_text(self, text: str) -> None:
-        self.backend.type_chars(self._key_pid, text)
 
 
 def element_at(app, point: tuple[float, float], budget_s: float = 0.4):
