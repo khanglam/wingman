@@ -357,10 +357,10 @@ class PlaceParts:
             return False
 
     def _input_waiting(self) -> bool:
-        """A wait of its own (a launch, a new window or tab) stops between polls when he stopped the task or wrote or
-        said something meanwhile (the engine's input queue): the engine's thread takes it next (a typed "stop"
-        too)."""
-        return self.control.killed.is_set() or not self.inputs.empty()
+        """A wait of its own (a launch, a new window or tab) stops between polls when he stopped the task or typed or
+        said something meanwhile (not the panel's resume or model menu): the engine's thread takes it next (a typed
+        "stop" too)."""
+        return self.control.killed.is_set() or self._said_count > self._said_seen
 
     def _stopped_waiting(self, what: str) -> None:
         """A wait of its own was cut short by his input: said in one line, and the task waits for him (nothing of a
@@ -464,6 +464,9 @@ class PlaceParts:
         opened = self._url_opened()
         pid = opened.receiver if opened is not None else None  # the process seen showing the page, never a guess
         ww = self.working
+        if ww.number is not None and not ww.withheld and ww.pid is not None and pid != ww.pid and pid is not None:
+            self._follow_page(opened, {}, outcome)  # its own window was made in another process: not followed
+            return
         if pid is not None and ww.pid == pid and ww.number is not None and not ww.withheld:
             self._follow_page(opened, before.get(pid) or {}, outcome)  # a running browser: its own window was made
             return
@@ -534,7 +537,7 @@ class PlaceParts:
         if not succeeded(outcome):
             return False
         pid, number = (opened.receiver, opened.number) if opened is not None else (ww.pid, None)
-        if pid == ww.pid and number in (None, ww.number):
+        if ww.number is not None and not ww.withheld and pid == ww.pid and number in (None, ww.number):
             found = None
             for _ in range(int(OWN_WAIT_S / 0.1)):
                 found = self._new_tab_or_window(ww.pid, before, only=ww.number)
@@ -548,6 +551,9 @@ class PlaceParts:
                 self._resolved_number = ww.number  # the same window: never re-pinned from the focused one
                 self._announce_target("the page it opened")
                 return True
+            if self._input_waiting():
+                self._stopped_waiting("for the page in my window")
+                return False
         where = "in another window, not the one I am working in" if pid == ww.pid else "in another app"
         line = (f"Say resume to carry on in my window: the page opened {where}, so I did not follow it there "
                 "(your windows stay as they are).")

@@ -890,7 +890,9 @@ class Driver:
             return b.set_attr(t.ref, "AXValue", text)
         if m == "ax_selected_text":
             return b.set_attr(t.ref, "AXSelectedText", text)
-        if m == "ax_menu":
+        if m == "ax_menu":  # a menu's shortcut acts on the app's key window: it must be the task's (when known)
+            if self.task_window is not None and (why := self.b.pid_key_landing(t, self.task_window)):
+                raise Yielded(why, "window")
             item = b.menu_item(t.pid, _menu_char(code), [x for x in mods if x != "Command"])
             return item is not None and b.perform(item, "AXPress")
         if m in ("pid_keys", "hid_keys"):

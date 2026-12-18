@@ -951,3 +951,13 @@ def test_replacing_a_fields_text_with_the_real_keyboard_says_how_much_it_typed_w
     fb.key_landing = key_landing
     out = d.set_text(t, "hello")
     assert not out.ok and "typed 1 of 5 characters ('h')" in out.detail
+
+
+def test_a_menu_shortcut_goes_only_while_the_task_window_has_the_keyboard():
+    d, fb = _keys_driver()
+    fb.menu = "item"
+    assert d.run("key", Target(pid=7, bundle="com.example"), keys="cmd+w").ok  # File ▸ Close of the task's window
+    fb.calls.clear()
+    fb.pid_keyed = "another window of the app has the keyboard"
+    out = d.run("key", Target(pid=7, bundle="com.example"), keys="cmd+w")
+    assert out.refused == "window" and not any(c[0] == "perform" for c in fb.calls)  # his window is not closed

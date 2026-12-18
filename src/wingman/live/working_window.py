@@ -29,7 +29,7 @@ from wingman.perception import Element, Geometry, Observation as Read
 
 TAB_ROLES = {"AXRadioButton", "AXTab", "AXTabButton"}  # a browser's tabs (outside the page)
 KEY_KINDS = {"key", "type", "key_down", "key_up", "hold"}
-NEW_PLACE_KEYS = {"cmd+t", "cmd+n"}  # a new tab or window: how a task makes a place of its own (place.py, R3)
+NEW_PLACE_KEYS = {"cmd+n"}  # a new window: how a task makes a place of its own (place.py, R3), browsers too
 HIS_TAB = "(one of your tabs)"  # what a read shows of a tab of his that the request does not name
 # keys that switch tabs: a browser's next / previous tab and tab by number
 TAB_SWITCH_KEYS = re.compile(r"(?:ctrl\+(?:shift\+)?tab|cmd\+[1-9]|cmd\+opt\+(?:left|right)|opt\+cmd\+(?:left|right)|"

@@ -584,8 +584,8 @@ class TaskSession:
 
     def _resume_place(self, pid: int | None, state: dict) -> None:
         """A resumed long task works in the window it had, never a new place of its own: the saved window number if
-        that window is still open with the saved title, else the one window of the app with that title; else it
-        asks (nothing of a window of his is read meanwhile)."""
+        that window is still open with the saved title; else it asks (nothing of a window of his is read meanwhile;
+        a title alone, "Untitled" or "New Tab", cannot tell a window apart, R6)."""
         from wingman.live.engine_parts import _window_name
 
         title = _window_name(str(state.get("title") or ""))
@@ -595,9 +595,7 @@ class TaskSession:
         except Exception:  # noqa: BLE001 - cannot tell: it asks
             windows = []
         same = [w for w in windows if title and _window_name(w.title) == title]
-        found = next((w.number for w in same if w.number == number), None)
-        if found is None and len(same) == 1:
-            found = same[0].number
+        found = next((w.number for w in same if w.number == number), None)  # never by title alone (R6)
         if found is not None:
             self.target_pid = pid
             self._resolved_number = found

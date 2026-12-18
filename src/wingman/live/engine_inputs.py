@@ -96,7 +96,11 @@ class Inputs:
     def _new_instruction(self, text: str) -> None:
         was_active = self.task_active
         self.taken += 1
-        self.aim()  # the app you were looking at when you asked
+        self._said_seen = self._said_count  # this and what queued with it; anything later stops its waits
+        if not was_active or self.desktop is None:
+            # the app you were looking at when you asked; a correction keeps the settled working window (R4: nothing
+            # moves the task to a window of his on its own)
+            self.aim()
         if not was_active:
             self._front = self._front_window()  # and its window in front: what "this" points at
         self._task_actions = 0

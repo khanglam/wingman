@@ -1561,7 +1561,8 @@ def test_a_key_with_no_element_goes_only_to_the_working_window_and_none_while_no
     why = sess._guard_pages(Action("key", keys="space"), None, obs)
     assert "not settled which window" in why
     assert "not settled" in sess._guard_pages(Action("key", keys="cmd+w"), None, obs)  # an app menu's key too
-    assert sess._guard_pages(Action("key", keys="cmd+t"), None, obs) == ""  # its own place: a new tab
+    assert sess._guard_pages(Action("key", keys="cmd+n"), None, obs) == ""  # its own place: a new window
+    assert "not settled" in sess._guard_pages(Action("key", keys="cmd+t"), None, obs)  # a tab in his window
     sess.working.withheld, sess.working.number, sess.working.title = False, 1, "Reaction"
     app.focus = 1
     assert sess._guard_pages(Action("key", keys="space"), None, obs) == ""
@@ -1602,10 +1603,10 @@ def test_a_message_typed_while_it_waits_for_its_new_tab_is_taken_and_said(tmp_pa
     looks = []
     real = sess._new_tab_or_window
 
-    def never_appears(pid, before):
+    def never_appears(pid, before, only=None):
         looks.append(1)
         if len(looks) == 2:
-            sess.inputs.put(("text", "actually use the window in front"))
+            sess.submit_text("actually use the window in front")
         return None
 
     sess._new_tab_or_window = never_appears
@@ -1614,7 +1615,37 @@ def test_a_message_typed_while_it_waits_for_its_new_tab_is_taken_and_said(tmp_pa
     assert 2 <= len(looks) <= 3 and len(looks) * 0.1 < place.OWN_WAIT_S
     assert any("I stopped waiting for my new window or tab" in line for line in logs)
     assert not any("none appeared" in line for line in logs)
-    assert real is not None
+    assert real is not None and not sess.inputs.empty()  # what he typed is taken next
+
+
+def test_the_panels_resume_or_model_menu_does_not_cut_a_wait_short(tmp_path):
+    chrome = Windows()
+    chrome.window(1, "Mail", tabs=["Mail"], selected="Mail")
+    sess, brain, logs = session(tmp_path, [], chrome)
+    looks = []
+
+    def never_appears(pid, before, only=None):
+        looks.append(1)
+        if len(looks) == 2:
+            sess.resume()  # the panel's resume button: not something he typed or said
+        return None
+
+    sess._new_tab_or_window = never_appears
+    sess.submit_text("open example.com")
+    sess.tick(0)
+    assert len(looks) > 3 and not any("I stopped waiting" in line for line in logs)
+    assert any("none appeared" in line for line in logs)
+
+
+def test_a_correction_keeps_the_settled_working_window_whatever_app_is_in_front(tmp_path):
+    app = Windows()
+    app.window(1, "Reaction", page=[("AXButton", "Start", "")])
+    sess, brain, logs = session(tmp_path, [[{"action": "wait", "seconds": 0.1}]] * 3, app)
+    run(sess, "press Start on the reaction page")
+    sess.task_active = True
+    sess._frontmost = lambda: ("Safari", 77)  # his Safari in front when he corrects it
+    sess._new_instruction("no, the other button")
+    assert sess.target_pid == 42 and sess.working.number == 1
 
 
 def _resume_session(tmp_path, app):
@@ -1642,10 +1673,11 @@ def test_a_resumed_long_task_carries_on_in_the_window_it_had_and_opens_no_new_pl
 def test_a_resumed_long_task_whose_window_cannot_be_found_asks_and_reads_nothing_of_his(tmp_path):
     app = Windows()
     app.window(1, "Mail", tabs=["Mail"], selected="Mail")
+    app.window(3, "Game", x=900, tabs=["Game"], selected="Game")  # the same title, another window: never by title
     sess, logs, opened = _resume_session(tmp_path, app)
     sess.resume_saved({"goal": "grind XP on example.com until I stop you", "minutes": 0, "app": "Google Chrome",
                        "title": "Game - Google Chrome", "window": 2})
-    assert opened == [] and len(app.wins) == 1 and len(app.wins[1]["tabs"]) == 1
+    assert opened == [] and len(app.wins) == 2 and len(app.wins[1]["tabs"]) == 1
     assert sess.working.withheld and sess.control.paused.is_set()
     assert any("I could not find the Google Chrome window “Game”" in line for line in logs)
     assert app.reads == []
@@ -1671,3 +1703,15 @@ def test_a_cloud_picture_of_his_window_with_his_tabs_has_the_tab_strip_blacked_o
     logs.clear()
     assert sess.picture_for(CLOUD) is None
     assert any("not sending" in line for line in logs)
+
+
+def test_a_page_is_never_followed_while_nothing_is_pinned(tmp_path):
+    from wingman.executor import Opened
+
+    app = Windows()
+    app.window(1, "Mail", tabs=["Mail"], selected="Mail")
+    sess, brain, logs = session(tmp_path, [], app)
+    sess.task_active, sess.target_pid = True, 42
+    sess._withhold_window(42)
+    assert sess._follow_page(Opened(True, "open_url", "sent", receiver=42), {}, "ok") is False
+    assert sess.working.withheld and sess.working.number is None
