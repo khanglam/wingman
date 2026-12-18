@@ -4,19 +4,49 @@ action through the ActionRunner, with the real cursor as one switch."""
 
 from __future__ import annotations
 
+import math
 import queue
 import time
+from contextlib import nullcontext
+
+import numpy as np
 
 from wingman.actions import Action
-from wingman.live import change
+from wingman.control import WATCHER_OFF
+from wingman.executor import parse_keys
+from wingman.live import change, engine_parts
 from wingman.live import events as ev
 from wingman.live.brains import BrainEvent, Frame, Observation
-from wingman.live.engine_parts import (AUTH_FAILURE, CURSOR_QUIET_S, ERRORS_BACKOFF, ERRORS_STOP, GATING_HEARTBEAT_S,
-                                       IDLE_AFTER_S, SETTLE_S, TIMED_WINDOW_S, TYPED_QUIET_S, _cause, _pct, _said,
+from wingman.live.engine_parts import (AUTH_FAILURE, CURSOR_QUIET_S, DROP_WORDS, ERRORS_BACKOFF, ERRORS_STOP,
+                                       GATING_HEARTBEAT_S, IDLE_AFTER_S, SETTLE_S, STALL_DROPS,
+                                       STALL_S, TIMED_WINDOW_S, TYPED_QUIET_S, _cause, _page_key, _pct, _said,
                                        _split, _TaskState, _window_name)
 from wingman.live.frames import Shot, pad, view_of
 from wingman.perception import Observation as Read
 from wingman.runner import succeeded
+
+
+def sorted_keys(combo: str) -> tuple[int, tuple[str, ...]]:
+    code, mods = parse_keys(combo)
+    return code, tuple(sorted(mods))
+
+
+def _shown(obs, shape) -> "np.ndarray":
+    """The grid cells (change.py, over the window box obs.box) of the region the model was shown (obs.frame.geometry):
+    what its decision can depend on. The whole window when the box or the shown region is not known."""
+    rows, cols = shape[:2]
+    mask = np.zeros((rows, cols), dtype=bool)
+    box = getattr(obs, "box", None)
+    geo = obs.frame.geometry if obs.frame is not None else None
+    if box is None or box[2] <= 0 or box[3] <= 0 or geo is None:
+        mask[:] = True
+        return mask
+    x, y, w, h = geo.origin_x, geo.origin_y, geo.points_w, geo.points_h
+    bx, by, bw, bh = box
+    c0, c1 = math.floor((x - bx) / bw * cols), math.ceil((x + w - bx) / bw * cols)
+    r0, r1 = math.floor((y - by) / bh * rows), math.ceil((y + h - by) / bh * rows)
+    mask[max(r0, 0):max(min(r1, rows), 0), max(c0, 0):max(min(c1, cols), 0)] = True
+    return mask
 
 
 class FramesLoop:
@@ -186,7 +216,8 @@ class FramesLoop:
         st.new_result = False
         els = st.elements.latest() if st.elements is not None and getattr(brain, "wants_elements", False) else None
         return Observation(st.goal, guidance, version, list(st.results[-self.k.results:]) if self.k.results else [],
-                           frame, els, sent=self.clock(), run=st.run, fp=st.diff._prev)
+                           frame, els, sent=self.clock(), run=st.run, fp=st.diff._prev,
+                           box=(shot.x, shot.y, shot.w, shot.h))
 
     def _drain(self, st, on_propose_done, final: bool = False) -> None:
         if st.brain is self.text:
@@ -206,7 +237,7 @@ class FramesLoop:
         cost = self._meter(event)
         frame = event.obs.frame
         if event.obs.run != st.run:  # a reply to an earlier (stopped, paused or replaced) run: never acted on
-            st.drops["other run"] = st.drops.get("other run", 0) + 1
+            self._drop(st, event, None, "other run")
             return
         if event.kind == "usage":  # the metered end of a call whose answer came earlier
             mine = next((e for e in reversed(list(self.trace)[-20:]) if e.get("sent") == event.obs.sent), None)
@@ -246,39 +277,106 @@ class FramesLoop:
         if event.first_token is not None:  # measured after the check: a reply never stretches its own limit
             self.decisions.append(event.decided - event.obs.sent)
         if why:
-            entry["dropped"] = why
-            st.drops[why] = st.drops.get(why, 0) + 1
+            self._drop(st, event, entry, why)
+            if why != "stopping":
+                self._stall(st, why)
             return
         if frame is not None:
             st.handled_ts = max(st.handled_ts, frame.ts)
+        if not self._act_on(st, event, entry, on_propose_done):
+            self._stall(st, "covered")  # refused where the click would land: dropped like a late decision
+        else:
+            st.kept_at, st.dropped_row, st.stalled = self.clock(), {}, False  # a kept decision ends the stretch
+
+    def _act_on(self, st, event: BrainEvent, entry: dict, on_propose_done) -> bool:
+        """A decision that passed the age and change checks, acted on. False when its action was refused because it
+        would not land in the task's window (a banner or another window over the point): for the stall signal that
+        is a dropped decision, not a kept one."""
         if event.invalid:
             st.invalid += 1
             entry["invalid"] = event.invalid
             if st.invalid in (1, 10) or st.invalid % 100 == 0:
                 self.log(f"   (the reactive model's answer was not acted on: {event.invalid}: {event.raw[:40]!r})")
-            return
+            return True
         if event.kind == "say" and event.text:
             self.log(f"💬 {event.text}")
             self.events(ev.Say(text=event.text))
-            return
+            return True
         if event.kind == "propose_done":
             entry["proposed_done"] = True
             if on_propose_done(event.text):
                 st.done = True
             else:
                 self._result(st, "you proposed done; not confirmed, carry on")
-            return
+            return True
         a = event.action
         if a is None or a.kind == "wait":
-            return
+            return True
         if st.hosted and not self.task_active:  # an earlier reply in this batch ended the task (a human check)
-            entry["dropped"] = "ended"
-            st.drops["ended"] = st.drops.get("ended", 0) + 1
-            return
+            self._drop(st, event, entry, "ended")
+            return True
         if st.cursor_gone or self._cursor_back(st):  # input of yours since a click with your cursor: no more
-            entry["dropped"] = "cursor"
-            return
+            self._drop(st, event, entry, "cursor")
+            return True
+        if a.kind in ("key", "key_down", "key_up") and not self._set_key(a.keys or self._task_key(st), st):
+            self._drop(st, event, entry, "not the set key")  # enforced here, whatever a model or parser emits
+            if not st.wrong_key_said:
+                st.wrong_key_said = True
+                key = self._task_key(st)
+                self.log(f"⌨️  not pressing {a.keys or 'a key'}: " +
+                         (f"this task's key is {key}" if key else "this task has no key set"))
+            return True
+        before = getattr(self.runner, "last", None)
         self._act(st, a, event, entry)
+        last = getattr(self.runner, "last", None)
+        refused = getattr(last[2], "refused", "") if last is not None and last is not before and last[2] else ""
+        return refused != "covered"
+
+    def _task_key(self, st=None) -> str:
+        """The one key this task may press: the configured key, else the key the Reactive model's prompt offers
+        (its `key`); "" when neither says one: then no key at all."""
+        brain = (st.brain if st is not None else None) or self.reactive
+        return self.k.key or str(getattr(brain, "key", "") or "")
+
+    def _set_key(self, keys: str, st=None) -> bool:
+        """`keys` is the task's key (_task_key: the same key and modifiers however written). With no key for the
+        task, no key is."""
+        key = self._task_key(st)
+        if not key or not keys:
+            return False
+        try:
+            return sorted_keys(keys) == sorted_keys(key)
+        except ValueError:  # not a key at all: not the set key
+            return False
+
+    def _drop(self, st, event: BrainEvent, entry: dict | None, why: str) -> None:
+        """A reply not acted on, counted by reason. A dropped action (a press, a click) is also written as it
+        happens, a "reactive_drop" record with the reason (run log, panel) and a line in agent.log, and counted for
+        the bench (st.dropped_actions; self.drop_counts, by action kind then reason, across runs, and
+        self.drops_by_run, per run): a dropped press can hide a false start. A reply to an earlier run is counted
+        against the run it answered (drops_by_run), never in this run's counts.
+        A dropped wait changes nothing and is only counted."""
+        if entry is not None:
+            entry["dropped"] = why
+        mine = event.obs.run == st.run  # a reply to an earlier run counts against that run, not this one
+        if mine:
+            st.drops[why] = st.drops.get(why, 0) + 1
+        a = event.action
+        if event.kind != "action" or a is None or a.kind == "wait" or event.invalid:
+            return
+        if mine:
+            st.dropped_actions[why] = st.dropped_actions.get(why, 0) + 1
+            if a.kind == "key":
+                st.dropped_presses += 1
+        for counts in (self.drop_counts, self.drops_by_run.setdefault(event.obs.run, {})):
+            kind = counts.setdefault(a.kind, {})
+            kind[why] = kind.get(why, 0) + 1
+        frame = event.obs.frame
+        age = round((event.decided - frame.ts) * 1000) if frame is not None and event.decided else None
+        self.record({"event": "reactive_drop", "reason": why, "action": a.kind, "keys": a.keys,
+                     "point": [a.x, a.y] if a.x is not None else None, "frame": frame.id if frame else None,
+                     "age_ms": age, "raw": (event.raw or "")[:60], "run": event.obs.run})
+        self.detail(f"   (the reactive model's {a.describe()} was not acted on: {DROP_WORDS.get(why, why)})")
 
     def max_age(self) -> float:
         """The backstop on a reply's age in a timed phase: the setting, or twice this brain's median decision time
@@ -289,9 +387,10 @@ class FramesLoop:
 
     def _too_late(self, st, event: BrainEvent) -> str:
         """Why a reply must not be acted on ("" if it may): its frame is from before the last action ("stale"), its
-        frame is older than one whose reply was already handled ("out of order"), or, in a timed phase, the window
-        has visibly changed since the frame it decided on ("changed": a GO that went back to Wait) or it is older
-        than max_age() ("old"). Frame differences are used only to reject a decision, never to make one."""
+        frame is older than one whose reply was already handled ("out of order"), the window has visibly changed
+        since the frame it decided on ("changed": a GO that went back to Wait; every reply, the first of a run
+        too), or, in a timed phase, it is older than max_age() ("old"). Frame differences are used only to reject
+        a decision, never to make one."""
         frame = event.obs.frame
         if frame is None:
             return ""
@@ -299,23 +398,73 @@ class FramesLoop:
             return "stale"
         if frame.ts < st.handled_ts:
             return "out of order"
+        if st.diff is not None and self._changed(st, event.obs, st.diff._prev):
+            return "changed"
         if not self._timed(st):
             return ""
-        diff = st.diff
-        if diff is not None and event.obs.fp is not None and diff._prev is not None:
-            moved = change.moving(event.obs.fp, diff._prev)
-            if moved is not None and (moved & ~diff.always()).any():
-                return "changed"
         if event.decided - frame.ts > self.max_age():
             return "old"
         return ""
+
+    def _changed(self, st, obs, now_fp) -> bool:
+        """The decision `obs` led to is stale: a cell of the region the model was shown (_shown) differs in the window
+        print `now_fp` from the frame it decided on, and that cell was stable before (FrameDiff.noisy: a clock, a
+        ticker or an animation that kept changing in the frames leading up to the decision is ignored). A cell that
+        was stable and then changed counts wherever it is in what the model saw (a status lamp far from the click
+        point). A constantly animated target cannot be protected this way. A difference only ever cancels."""
+        diff = st.diff
+        if diff is None or obs is None or obs.fp is None or now_fp is None or diff._prev is None:
+            return False
+        moved = change.moving(obs.fp, now_fp)
+        if moved is None:
+            return False
+        noise = diff.noisy(obs.frame.ts, moved.shape) if obs.frame is not None else np.zeros(moved.shape, bool)
+        return bool((moved & ~noise & _shown(obs, moved.shape)).any())
+
+    def _stall(self, st, why: str) -> None:
+        """A decision was dropped (`why`): once every decision of the run has been for STALL_S, STALL_DROPS or more
+        in a row, a stall is said in one line, written ("reactive" "stall"), shown as the status, and published
+        (on_stall) for the Planner side to act on; a cloud model's run pauses with one line instead of spending on it.
+        Once per stretch: a decision acted on ends it."""
+        st.dropped_row[why] = st.dropped_row.get(why, 0) + 1
+        n, since = sum(st.dropped_row.values()), st.started if st.kept_at is None else st.kept_at
+        seconds = self.clock() - since
+        if st.stalled or n < STALL_DROPS or seconds < STALL_S:
+            return
+        st.stalled = True
+        reasons = ", ".join(f"{DROP_WORDS.get(k, k)} ({v})" for k, v in sorted(st.dropped_row.items(),
+                                                                                key=lambda kv: -kv[1]))
+        stall = {"event": "reactive", "stage": "stall", "dropped": n, "seconds": round(seconds, 1),
+                 "reasons": dict(st.dropped_row), "run": st.run}
+        self.log(f"⚠️  stalled: none of the reactive model's last {n} decisions was acted on in {seconds:.0f}s: "
+                 f"{reasons}")
+        self.record(stall)
+        self._status("waiting", f"stalled: none of the last {n} decisions was acted on")
+        brain = st.brain or self.reactive
+        if brain is not None and brain.cloud:  # not spending on decisions that are all dropped
+            st.stall_paused = True  # the run pauses (_stop_reason "stalled"); resume carries on
+            self.log(f"⏸  Paused: the reactive model's decisions keep being dropped, so I am not spending more on "
+                     f"it ({brain.provider}). Say resume to carry on.")
+        self.on_stall(stall)
 
     def _timed(self, st) -> bool:
         return st.last_action is not None and self.clock() - st.last_action <= TIMED_WINDOW_S
 
     def _cursor_back(self, st) -> bool:
-        """You moved the mouse or pressed a key since a click with your cursor: it is given back at once."""
-        if st.cursor_at is not None and getattr(self.control, "last_user_input", 0.0) > st.cursor_at:
+        """You moved the mouse or pressed a key since a click with your cursor, or macOS switched the input watcher
+        off meanwhile (what you did then was not seen, so it counts as your input): it is given back at once."""
+        if st.cursor_at is None:
+            return False
+        if not getattr(self.control, "tap_ok", False):
+            self._give_back(st, "the input watcher is off now (macOS switched it off and it did not come back), so "
+                                "I cannot see whether you use the mouse or keyboard",
+                            then="Restart Wingman to let me use it again.")
+            return True
+        if getattr(self.control, "lost_at", 0.0) > st.cursor_at:
+            self._give_back(st, "macOS switched the input watcher off for a moment, so I could not see whether you "
+                                "used the mouse or keyboard")
+            return True
+        if getattr(self.control, "last_user_input", 0.0) > st.cursor_at:
             self._give_back(st, "you moved the mouse or pressed a key")
             return True
         return False
@@ -325,7 +474,7 @@ class FramesLoop:
         read = (st.elements.latest_read() if st.elements is not None else None) or Read(app=app, elements=[], pid=pid)
         frame = event.obs.frame
         kind = "click_at" if a.kind == "click" and a.element is None else a.kind
-        said = _said(a, self.k.key)
+        said = _said(a, self._task_key(st))
         aid = self.events.next_id()
         point = (a.x, a.y) if a.x is not None else None
         self.events(ev.ActionStart(id=aid, said=said, tool=a.kind, target="", point=point, model=brain.name,
@@ -335,12 +484,12 @@ class FramesLoop:
             if st.tools is not None and kind not in st.tools:  # only what its prompt offered, in code
                 outcome = f"not done: {a.kind} was not offered to the reactive model"
             elif kind == "click_at":
-                outcome = self._cursor_click(st, a, read, frame)
+                outcome = self._cursor_click(st, a, read, frame, event)
             elif a.kind == "key" and (why := self._not_key_window(st, pid)):
                 outcome = f"not done: {why}"
             else:
                 if a.kind == "key" and not a.keys:
-                    a.keys = self.k.key
+                    a.keys = self._task_key(st)
                 read.geometry = frame.geometry if frame is not None else None
                 outcome = self.runner.run(a, read)
                 entry["acting"], entry["acted"] = acting, self.clock()
@@ -379,32 +528,78 @@ class FramesLoop:
         st.new_result = True
 
     def _not_key_window(self, st, pid: int) -> str:
-        """A posted key goes to the app's focused window, which may not be the one being watched (two Chrome
-        windows): why not to press it now, or "". An unknown target never gets keys. Said once per run."""
+        """A posted key goes to the app's focused window, and in a browser to its selected tab, which may not be the
+        one being watched (two Chrome windows, even two with the same title; a new tab, or another tab selected,
+        in the watched window): why not to press it now, or "". The window is matched by identity, the focused
+        window's number against the captured window's (both of app `pid`), and its page by title: its title less
+        an unread counter in brackets (_page_key) must be the title pinned for the run; anything else differing is
+        another page. Another page there, or a title that cannot be read, stops the keys and pauses the run with one
+        line; resume re-establishes the target (announced), and the next run pins its title. Only when either number is unknown are windows
+        matched by title alone (said once). An unknown target never gets keys. Said once per run."""
         want = _window_name(st.title)
-        if not want:
+        watched = getattr(st.frames, "window_id", None)
+        pause = False
+        if not want and watched is None:
             why = "I do not know which window I am working in, so no key is sent"
         else:
+            try:
+                have_id = self.focused_window_id(pid) if watched is not None else None
+            except Exception:  # noqa: BLE001 - cannot read it: fall back to the title
+                have_id = None
             try:
                 have = self.key_window(pid)
             except Exception:  # noqa: BLE001 - cannot read it: cannot tell where the key would go
                 have = None
-            if have is not None and _window_name(have) == want:
-                st.key_refused = ""
-                return ""
-            why = (f'keys would go to "{_window_name(have)}", not the window I am watching ("{want}")' if have
-                   else f'cannot tell which window of the app would get the key; I am watching "{want}"')
+            if have_id is not None:
+                pinned = st.key_title or st.title or have or ""
+                if have_id != watched:
+                    why = f'keys would go to another window of the app, not the window I am watching ("{want}")'
+                elif _page_key(have, st.app) is None or _page_key(pinned, st.app) is None:
+                    why = ("cannot read which page the window I am watching shows now, so no key is sent; paused: say "
+                           "resume to carry on there")
+                    pause = True
+                elif _page_key(have, st.app) != _page_key(pinned, st.app):
+                    why = (f'the window I am watching shows another page now ("{_window_name(have)}", it showed '
+                           f'"{_window_name(pinned)}"), so no key is sent; paused: say resume to carry on there')
+                    pause = True
+                else:
+                    st.key_title = pinned
+                    st.key_refused = ""
+                    return ""
+            elif not want:
+                why = "I do not know which window I am working in, so no key is sent"
+            else:
+                if not st.title_only_said:
+                    st.title_only_said = True
+                    self.log(f'⌨️  matching the window I am watching by its title only ("{want}"): its window '
+                             "number is not known")
+                if have is not None and _window_name(have) == want:
+                    st.key_refused = ""
+                    return ""
+                why = (f'keys would go to "{_window_name(have)}", not the window I am watching ("{want}")' if have
+                       else f'cannot tell which window of the app would get the key; I am watching "{want}"')
+        if pause:
+            st.window_moved = why
         if st.key_refused != why:
             st.key_refused = why
             self.log(f"⌨️  not pressing: {why}")
         return why
 
+    def focused_window_id(self, pid: int) -> int | None:
+        """The number of app `pid`'s focused window (engine_parts._focused_window_id); a seam for tests."""
+        return engine_parts._focused_window_id(pid)
+
     # --- the real cursor: one switch, one place
 
-    def _cursor_click(self, st, a: Action, read: Read, frame: Frame | None) -> str:
+    def _cursor_click(self, st, a: Action, read: Read, frame: Frame | None, event: BrainEvent | None = None) -> str:
         """A click with no element to press (a canvas, a game): only with the real-cursor switch on and cursor use
-        not Never, never while you are using the mouse or keyboard (it says it waits), said once, and given back
-        the moment you move the mouse or press a key (it never takes it again until you say resume)."""
+        not Never, only with the input watcher running (else the run pauses and says why), never while you are
+        using the mouse or keyboard (before it first takes the cursor it says it waits), said once, and given back
+        the moment you move the mouse or press a key, also between its check and the click (it never takes it again
+        until you say resume). Where it lands is the driver's one rule (lanes.Driver._click_check: the watched
+        window, else the task's window, must be the topmost window at the point), checked with this rule just before the pointer is moved
+        and again before each mouse-down; the window is also checked for change since the decided frame (`event`)
+        just before the pointer is moved, after the window reads and the activation that follow the decision."""
         mode = getattr(self.runner, "mode", "drive")
         if mode == "background":  # cursor use "Never" in Settings wins over the reactive model's switch
             return "not done: it needs your cursor, and cursor use is set to Never in Settings"
@@ -416,35 +611,70 @@ class FramesLoop:
             if frame is None or a.x is None:
                 return "not done: no point to click"
             a = Action("click_at", x=a.x, y=a.y)
+        if mode == "dry_run":
+            return self.runner.run(a, read)
+        driver = getattr(self.runner.executor, "driver", None)
+        if driver is None or not hasattr(driver, "set_task_window"):  # nothing would check where the click lands
+            return "not done: this executor cannot check where a click with your cursor would land"
+        if not getattr(self.control, "tap_ok", False):  # he could not take it back, and Esc Esc would do nothing
+            if not st.watcher_off:
+                st.watcher_off = True  # the run pauses (_stop_reason "watcher"); resume tries again
+                self.log(f"🖱 Not using your cursor: {WATCHER_OFF}. Paused.")
+            return "not done: the input watcher is off, so I do not use your cursor"
+        checked = time.monotonic()  # the input watcher's clock: input of yours from here on calls the click off
         quiet = getattr(self.control, "user_quiet_for", None)
-        if mode != "dry_run" and quiet is not None and quiet() < CURSOR_QUIET_S:  # never while you are using it
+        if quiet is not None and quiet() < CURSOR_QUIET_S:  # never while you are using it
             if not st.cursor_waiting:
                 st.cursor_waiting = True
                 self.log("🖱 waiting for you to stop using the mouse and keyboard before I use your cursor")
                 self._status("waiting", "for you to stop using the mouse")
             return "not done: waiting for you to stop using the mouse and keyboard"
         st.cursor_waiting = False
-        if st.cursor_at is None and mode != "dry_run":
+        if st.cursor_at is None:
             self.log(f"🖱 Using your cursor for clicks in {read.app or 'this window'}: move the mouse or press a key "
                      "to take it back")
             self.record({"event": "cursor", "stage": "take", "app": read.app})
-        driver = getattr(self.runner.executor, "driver", None)
-        if driver is not None:
-            driver.background_only = False
+        obs = event.obs if event is not None else None
+
+        def blocked(stage: str = "") -> str:
+            """Asked before the foreground lane is entered (lanes.Driver.last_moment, and the etiquette's hook), just
+            before the pointer is moved ("move") and just before each mouse-down ("press"): the engine's rule is
+            the only one, so the old wait-for-a-quiet-moment-then-click-anyway can never decide. The window is
+            compared with the decided frame until the pointer moves; after that, what the pointer's hover changed
+            would be taken for a change."""
+            if not getattr(self.control, "tap_ok", False):
+                return f"{WATCHER_OFF}; I did not click"
+            if getattr(self.control, "lost_at", 0.0) > checked:
+                return "macOS switched the input watcher off for a moment, so I did not click"
+            if getattr(self.control, "last_user_input", 0.0) > checked:
+                return "you used the mouse or keyboard, so I did not click"
+            if stage != "press" and obs is not None and obs.frame is not None and st.frames is not None:
+                shot = st.frames.next(obs.frame.ts, 0.0)  # the newest frame since the one it decided on
+                if shot is not None and self._changed(st, obs, change.fingerprint(shot.image)):
+                    return "the window changed since the frame I decided on, so I did not click"
+            return ""
+
+        driver.background_only = False
+        driver.last_moment = blocked
+        task_window = driver.task_window
+        watched = getattr(st.frames, "window_id", None)
+        if watched is not None:
+            driver.set_task_window(watched)  # the watched window is the task's window for its clicks
         try:
-            outcome = self.runner.run(a, read)
+            with self.foreground.only_if(blocked) if self.foreground is not None else nullcontext():
+                outcome = self.runner.run(a, read)
         finally:
-            if driver is not None:
-                driver.background_only = True
-        if mode != "dry_run":
-            st.cursor_at = self.clock()  # Wingman's own events are tagged: anything after this is you
+            driver.background_only = True
+            driver.last_moment = None
+            driver.set_task_window(task_window)
+        st.cursor_at = checked  # Wingman's own events are tagged: any input of yours after the check is you
         return outcome
 
-    def _give_back(self, st, why: str) -> None:
+    def _give_back(self, st, why: str, then: str = "Say resume to let me use it again.") -> None:
         self.cursor_revoked = True
         st.cursor_gone = True
         st.cursor_at = None
-        self.log(f"🖱 Gave your cursor back ({why}). Say resume to let me use it again.")
+        self.log(f"🖱 Gave your cursor back ({why}). {then}")
         self.record({"event": "cursor", "stage": "give_back", "why": why})
 
     # --- reporting
@@ -473,7 +703,8 @@ class FramesLoop:
         rec = {"event": "reactive", "stage": "end", "reason": reason, "seconds": round(elapsed, 2),
                "frames": st.frame_count, "frames_changed": st.diff.changes, "asked": st.asked,
                "answered": st.answered, "actions": st.actions, "dropped_stale": st.drops.get("stale", 0),
-               "dropped": dict(st.drops), "max_age": round(self.max_age(), 3), "invalid": st.invalid,
+               "dropped": dict(st.drops), "dropped_actions": dict(st.dropped_actions),
+               "dropped_presses": st.dropped_presses, "max_age": round(self.max_age(), 3), "invalid": st.invalid,
                "errors": st.errors, "frames_per_s": round(st.frame_count / elapsed, 2),
                "answered_per_s": round(st.answered / elapsed, 2),
                "latency_p50": _pct(lat, 0.5), "latency_p90": _pct(lat, 0.9), **self.badge()}

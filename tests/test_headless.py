@@ -314,3 +314,23 @@ def test_the_config_file_can_say_never_too_and_either_never_wins(tmp_path):
     config.write_text(f'home = "{tmp_path}"\ncursor = "sometimes"\n')
     with pytest.raises(ValueError, match="cursor must be one of"):
         load_settings(config)
+
+
+def test_a_run_reports_the_presses_dropped_in_its_own_runs_only(tmp_path):
+    app = FakeApp(name="Google Chrome", pid=42)
+    a, _ = agent(tmp_path, [[{"action": "done", "summary": "ok"}]], app)
+    sess = a.session
+    submit = sess.submit_text
+
+    def with_drops(text):  # the drops the engine counted: an earlier request's run, and this request's
+        sess.drops_by_run[sess._run_no] = {"key": {"other run": 4}}
+        sess.drops_by_run[sess._run_no + 1] = {"key": {"changed": 2, "old": 1}, "click_at": {"stale": 1}}
+        submit(text)
+
+    sess.submit_text = with_drops
+    try:
+        result = a.run("do it", timeout=10)
+    finally:
+        a.close()
+    assert result["dropped_presses"] == 3
+    assert result["dropped_actions"] == {"key": {"changed": 2, "old": 1}, "click_at": {"stale": 1}}

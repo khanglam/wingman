@@ -2,6 +2,21 @@ import pytest
 
 
 @pytest.fixture(autouse=True)
+def _no_real_window_list(monkeypatch):
+    """No test reads the window server or Accessibility for the real-cursor and key-target checks: the window list
+    cannot be read (a real click is refused: a test that clicks gives its backend a landing) and the focused
+    window's number is unknown, by default (a test that needs it sets it on its engine)."""
+    from wingman.live import engine_parts, own_windows
+
+    def no_window_server(point, window=None, pid=None):
+        raise RuntimeError("tests never read the window server")
+
+    monkeypatch.setattr(own_windows, "landing", no_window_server)
+    monkeypatch.setattr(engine_parts, "_focused_window_id", lambda pid: None)  # unknown: keys matched by title
+    yield
+
+
+@pytest.fixture(autouse=True)
 def _no_real_keychain():
     """No test reads or writes the real login Keychain: every one starts with an empty fake."""
     from wingman import secrets

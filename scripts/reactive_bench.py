@@ -310,6 +310,10 @@ def main() -> int:
                   "errors", "latency_p50", "latency_p90", "cost", "calls", "tokens_in", "tokens_out"):
             if k in end:
                 result[k] = end[k]
+        # presses (and clicks) decided but not made, by reason, over every run of the task: a dropped press next
+        # to a false start says the press was decided early, not that the page was wrong
+        result["dropped_actions"] = {k: dict(v) for k, v in engine.drop_counts.items()}
+        result["dropped_presses"] = sum(engine.drop_counts.get("key", {}).values())
         lat = sorted(((t["decided"] - t["sent"]) * 1000) for t in engine.trace if t.get("decided") and t.get("sent"))
         result["decision_p50"], result["decision_p95"] = pct(lat, 0.5), pct(lat, 0.95)
         if args.brain == "openai":

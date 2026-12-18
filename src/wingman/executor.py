@@ -15,6 +15,7 @@ its user-data field, so the input watcher (control.py) can tell the agent's inpu
 
 from __future__ import annotations
 
+import os
 import subprocess
 import time
 import unicodedata
@@ -45,6 +46,7 @@ MODIFIER_FLAGS = {"Command": 0x100000, "Shift": 0x20000, "Alternate": 0x80000, "
 AX_MENU_MODIFIERS = {"Shift": 1, "Alternate": 2, "Control": 4}  # kAXMenuItemModifier*; cmd is implied
 CHAR_KEYCODES = {" ": 49, "\t": 48}
 FOREGROUND_ACTING_S = 0.1
+PUT_SLACK_PT = 1.0  # the pointer within this of where Wingman moved it has not been moved by you since
 # A key posted to a window made main for it, before the previous main window is put back: a margin (Chrome took the
 # key 6 / 6 with no pause too; docs/experiments.md, "Return after typing into the address bar").
 KEY_LANDS_S = 0.05
@@ -81,9 +83,10 @@ class MacBackend:
     """The Mac side of lanes.Backend: Accessibility calls and event posting."""
 
     def __init__(self, on_acting=None, restore_cursor: bool = True, restore_focus: bool = True):
-        self._on_acting = on_acting or (lambda seconds: None)
+        self._on_acting = on_acting or (lambda seconds, at=None: None)
         self.restore_cursor = restore_cursor
         self.restore_focus = restore_focus
+        self._put: tuple[float, float] | None = None  # where Wingman last moved the pointer, in a foreground action
 
     # --- reading the target ---
 
@@ -345,17 +348,22 @@ class MacBackend:
 
     # --- events ---
 
-    def _post(self, event, pid: int | None) -> None:
+    def _post(self, event, pid: int | None, at: tuple[float, float] | None = None) -> None:
         """Every event carries WINGMAN_TAG, which is how the input watcher tells it from yours. Only real HID
         events also mark a short acting window (FOREGROUND_ACTING_S), for what they set off that is not tagged;
-        events posted to a pid mark nothing, so a routine holding keys at 20 Hz never hides your own input."""
+        events posted to a pid mark nothing, so a routine holding keys at 20 Hz never hides your own input. at:
+        where a pointer event puts the pointer; in that window only an untagged event at that point that did not
+        move the pointer is taken for Wingman's (control.Control.on_pointer), never your moves or clicks."""
         import Quartz
 
         Quartz.CGEventSetIntegerValueField(event, Quartz.kCGEventSourceUserData, WINGMAN_TAG)
         if pid is not None:
             Quartz.CGEventPostToPid(pid, event)
         else:
-            self._on_acting(FOREGROUND_ACTING_S)
+            if at is None:
+                self._on_acting(FOREGROUND_ACTING_S)
+            else:
+                self._on_acting(FOREGROUND_ACTING_S, at)
             Quartz.CGEventPost(Quartz.kCGHIDEventTap, event)
 
     def key_event(self, pid: int | None, code: int, down: bool, flags: int) -> None:
@@ -383,27 +391,108 @@ class MacBackend:
                 self._post(ev, pid)
             time.sleep(0.002)
 
-    def hid_click(self, point: tuple[float, float], button: str, count: int) -> None:
+    def hid_click(self, point: tuple[float, float], button: str, count: int, check=None) -> None:
+        """check(stage): called just before the pointer is moved ("move") and again just before each mouse-down is
+        posted ("press"); it raises (lanes.Yielded) to call the click off: before the move, with his pointer left
+        alone; before a press, with nothing (more) pressed (lanes.Driver: where the click lands, and the Reactive
+        model's rule for your cursor)."""
         import Quartz
+
+        from wingman.lanes import Yielded
 
         if button == "right":
             down, up, btn = Quartz.kCGEventRightMouseDown, Quartz.kCGEventRightMouseUp, Quartz.kCGMouseButtonRight
         else:
             down, up, btn = Quartz.kCGEventLeftMouseDown, Quartz.kCGEventLeftMouseUp, Quartz.kCGMouseButtonLeft
+        if check is not None:
+            check("move")
         self.hid_move(point)
         time.sleep(0.05)
         for n in range(1, count + 1):
+            if check is not None:
+                try:
+                    check("press")
+                except Yielded as e:
+                    e.pressed = n - 1  # a double click stopped after its first press says so
+                    raise
             for kind in (down, up):
                 ev = Quartz.CGEventCreateMouseEvent(None, kind, point, btn)
                 Quartz.CGEventSetIntegerValueField(ev, Quartz.kCGMouseEventClickState, n)
-                self._post(ev, None)
+                self._post(ev, None, point)
                 time.sleep(0.02)
 
     def hid_move(self, point: tuple[float, float]) -> None:
         import Quartz
 
+        self._put = (float(point[0]), float(point[1]))
         self._post(Quartz.CGEventCreateMouseEvent(None, Quartz.kCGEventMouseMoved, point, Quartz.kCGMouseButtonLeft),
-                   None)
+                   None, point)
+
+    def landing(self, point: tuple[float, float], t: Target, window: int | None = None) -> tuple[str, str]:
+        """(why a real click at `point` would not land in the task's window, "" if it would; what was not checked).
+        window: the task's window number (lanes.Driver.task_window), None when it is not known. The window of the
+        app's element under the point (the one foreground() raises) must be that window: with two of the app's
+        windows overlapping, the one in front at the point may be another (his) one. The rule for the window list is
+        own_windows.landing; a window list that cannot be read refuses."""
+        from wingman.live import own_windows
+        from wingman.perception import window_number
+
+        if window is not None and t.ref is not None:
+            element_window = window_number(_ax(t.ref, "AXWindow"))
+            if element_window is not None and element_window != int(window):
+                return ("another window of the app is at that point, not the window I am working in, so I did not "
+                        "click"), ""
+        try:
+            return own_windows.landing(point, window, t.pid)
+        except Exception:  # noqa: BLE001 - cannot tell: no click
+            return "I cannot read which window is on top at that point, so I did not click", ""
+
+    def landing_before(self, point: tuple[float, float], t: Target, window: int | None = None) -> str:
+        """Before the app is activated: why a real click at `point` will not land in the task's window however it is
+        brought forward, "" if it may (the app's element there in another window than the task's; a window that the
+        activation does not move: own_windows.unmoved_above). Cannot tell: "" (the check after activation decides)."""
+        import Quartz
+
+        from wingman.live import own_windows
+        from wingman.perception import window_number
+
+        if window is not None and t.ref is not None:
+            element_window = window_number(_ax(t.ref, "AXWindow"))
+            if element_window is not None and element_window != int(window):
+                return ("another window of the app is at that point, not the window I am working in, so I did not "
+                        "click")
+        try:
+            infos = Quartz.CGWindowListCopyWindowInfo(Quartz.kCGWindowListOptionOnScreenOnly, Quartz.kCGNullWindowID)
+        except Exception:  # noqa: BLE001 - the check after activation decides
+            return ""
+        return own_windows.unmoved_above(infos, point, os.getpid(), t.pid, t.frontmost)
+
+    def key_landing(self, t: Target, window: int | None = None) -> tuple[str, str]:
+        """(why real keys posted now would not go to the task's window, "" if they would; what was not checked). They
+        go to the frontmost app's focused window: that must be the target app, and its focused window the task's
+        window (window: lanes.Driver.task_window). With the task's window not known, an app with more than one window
+        is refused (which one has the keyboard cannot be matched to the task). Anything unreadable refuses."""
+        from wingman.live import own_windows
+        from wingman.perception import frontmost_app, window_number
+
+        try:
+            if t.pid is None or frontmost_app()[1] != t.pid:
+                return "another app has the keyboard, not the one I am working in, so I did not press keys", ""
+            if window is not None:
+                focused = window_number(_ax(AXApp(t.pid), "AXFocusedWindow"))
+                if focused is None:
+                    return "I cannot tell which window has the keyboard, so I did not press keys", ""
+                if focused != int(window):
+                    return ("another window has the keyboard, not the window I am working in, so I did not press "
+                            "keys"), ""
+                return "", ""
+            if own_windows.windows_of(t.pid) > 1:
+                return ("the app has more than one window and I do not know which one I am working in, so I did not "
+                        "press keys"), ""
+            return "", ("whether the keys go to the window the task works in was not checked (its number is not "
+                        "known); the app has one window")
+        except Exception:  # noqa: BLE001 - cannot tell: no keys
+            return "I cannot tell which window has the keyboard, so I did not press keys", ""
 
     def hid_wheel(self, point: tuple[float, float] | None, dy: int) -> None:
         """A real scroll wheel event of dy lines (negative = down). Sent in pixels (WHEEL_PX_PER_LINE per line):
@@ -415,20 +504,25 @@ class MacBackend:
             self.hid_move(point)
             time.sleep(0.05)
         ev = Quartz.CGEventCreateScrollWheelEvent(None, Quartz.kCGScrollEventUnitPixel, 1, int(dy * WHEEL_PX_PER_LINE))
-        self._post(ev, None)
+        self._post(ev, None, point)
 
     @contextmanager
     def foreground(self, t: Target):
         """Bring the target (and its window, when known) to the front for real input. Afterwards put the app's main
         window back, the pointer back and, if you were in another app and nothing has moved focus since, return to
-        it."""
+        it; not when the action was called off because of your input (you may have brought the app forward
+        yourself to take over)."""
         import Quartz
 
         from wingman.perception import frontmost_app
 
+        from wingman.lanes import Yielded
+
         home = Quartz.CGEventGetLocation(Quartz.CGEventCreate(None))
         previous = frontmost_app()[1]
         activated = False
+        his = False  # called off because of his input (or input that could not be seen): his front app stays
+        self._put = None
         try:
             window = _ax(t.ref, "AXWindow") if t.ref is not None else None
             with self._main_kept(t.pid, window):  # your window of the same app comes back in front afterwards
@@ -439,13 +533,32 @@ class MacBackend:
                     _activate(t.pid)
                     activated = True
                 yield
+        except Yielded as e:
+            his = e.refused in ("active", "watcher")
+            raise
         finally:
-            if self.restore_cursor:
+            if self.restore_cursor and self._still_where_put():
+                self._on_acting(FOREGROUND_ACTING_S, (home.x, home.y))  # the pointer put back is not you moving it
                 Quartz.CGWarpMouseCursorPosition((home.x, home.y))
                 Quartz.CGAssociateMouseAndMouseCursorPosition(True)
-            if activated and self.restore_focus and previous is not None and _is_frontmost(t.pid):
+            self._put = None
+            if activated and self.restore_focus and previous is not None and not his and _is_frontmost(t.pid):
                 time.sleep(0.1)
                 _activate(previous, wait=0.0)
+
+    def _still_where_put(self) -> bool:
+        """The pointer is still where Wingman moved it in this foreground action: it may be put back. Not when Wingman
+        never moved it (nothing to undo), nor when it is elsewhere now: you moved it, and it stays where you put it."""
+        import Quartz
+
+        if self._put is None:
+            return False
+        now = Quartz.CGEventGetLocation(Quartz.CGEventCreate(None))
+        return abs(now.x - self._put[0]) <= PUT_SLACK_PT and abs(now.y - self._put[1]) <= PUT_SLACK_PT
+
+
+NO_WATCHER = ("no input watcher is connected, so I would not see you take over: I do not use your cursor or "
+              "keyboard")
 
 
 @dataclass
@@ -458,11 +571,14 @@ class Opened(Outcome):
 
 class MacExecutor:
     def __init__(self, on_acting=None, restore_cursor: bool = True, on_foreground=None, restore_focus: bool = True,
-                 backend: MacBackend | None = None, browsers=None):
-        """on_foreground(kind, method) is called just before the foreground lane takes the real cursor/keyboard."""
+                 backend: MacBackend | None = None, watcher=None, browsers=None):
+        """on_foreground(kind, method) is called just before the foreground lane takes the real cursor/keyboard.
+        watcher(since): why his input cannot be seen (control.Control.unobserved), asked before and during every use
+        of the real cursor or keyboard; without one, none is made (NO_WATCHER)."""
         self.restore_cursor = restore_cursor
         self.backend = backend or MacBackend(on_acting, restore_cursor, restore_focus)
         self.driver = Driver(self.backend, on_foreground)
+        self.driver.watcher = watcher or (lambda since: NO_WATCHER)
         if browsers is None:
             from wingman.browsers import MacBrowsers
 
@@ -573,6 +689,7 @@ class MacExecutor:
         home = Quartz.CGEventGetLocation(Quartz.CGEventCreate(None))
         self.backend.hid_click((x, y), button, count)
         if self.restore_cursor:
+            self.backend._on_acting(FOREGROUND_ACTING_S, (home.x, home.y))
             Quartz.CGWarpMouseCursorPosition((home.x, home.y))  # your pointer goes back where you left it
             Quartz.CGAssociateMouseAndMouseCursorPosition(True)
 

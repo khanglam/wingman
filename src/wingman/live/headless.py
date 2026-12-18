@@ -167,6 +167,7 @@ class HeadlessAgent:
         store = driver.skills
         before_skills = {s.name for s in store.all()} if store is not None else set()
         before, taken = driver.finished, sess.taken
+        last_run = getattr(sess, "_run_no", 0)  # runs after this one are this request's
         started = self.clock()
         sess.submit_text(request)
         if not self._wait(lambda: sess.taken > taken, HANDOVER):  # never report a request nobody took up
@@ -185,6 +186,7 @@ class HeadlessAgent:
         score = driver.last_score if driver.finished > before else None
         after_skills = {s.name for s in store.all()} if store is not None else set()
         score = score or {}
+        dropped = drops_of_runs(getattr(sess, "drops_by_run", {}), after=last_run)
         return {
             "passes": score.get("passes", 0), "actions": score.get("actions", 0),
             "method": score.get("method", "none"), "skill": score.get("skill"),
@@ -192,6 +194,7 @@ class HeadlessAgent:
             "fast_path": score.get("fast_path", False), "skills_saved": sorted(after_skills - before_skills),
             "success": bool(score.get("success", False)), "timed_out": timed_out, "stopped": stopped,
             "seconds": score.get("seconds", round(self.clock() - started, 2)), "models": score.get("models", {}),
+            "dropped_actions": dropped, "dropped_presses": sum(dropped.get("key", {}).values()),
         }
 
     def close(self) -> None:
@@ -220,6 +223,19 @@ class HeadlessAgent:
                 return False
             time.sleep(self.poll)
         return True
+
+def drops_of_runs(by_run: dict, after: int) -> dict:
+    """A Reactive model's actions not acted on in the runs numbered above `after` ({kind: {reason: n}}, from
+    Engine.drops_by_run): a late reply to an earlier request's run is counted there, never here."""
+    out: dict = {}
+    for run, kinds in list(by_run.items()):
+        if run <= after:
+            continue
+        for kind, reasons in kinds.items():
+            for why, n in reasons.items():
+                out.setdefault(kind, {})[why] = out.get(kind, {}).get(why, 0) + n
+    return out
+
 
 def first_frame_problem(screen, timeout: float = 10.0, permitted=None) -> str:
     """"" once the screen stream delivers a frame (waiting twice), else why it did not, in words: the capture's own

@@ -49,7 +49,7 @@ def test_dry_run_keeps_every_guard():
 
 
 def test_the_mode_reaches_the_driver_and_only_known_modes_are_taken():
-    ex = MacExecutor(backend=FakeBackend())
+    ex = MacExecutor(backend=FakeBackend(), watcher=lambda since: "")
     runner = ActionRunner(ex, lambda d, r: True, "risky", None, log=lambda *_: None)
     assert runner.mode == "drive" and set(MODES) == {"dry_run", "background", "drive"}
     runner.mode = "background"
@@ -107,7 +107,7 @@ def test_drive_still_uses_the_real_cursor_when_nothing_else_works():
 
 def test_the_runner_reports_a_refused_foreground_action_to_the_brain():
     canvas = Target(pid=7, ref="canvas", role="AXImage", size=(600, 400), point=(300, 200))
-    ex = MacExecutor(backend=FakeBackend(canvas))
+    ex = MacExecutor(backend=FakeBackend(canvas), watcher=lambda since: "")
     runner = ActionRunner(ex, lambda d, r: True, "risky", None, log=lambda *_: None)
     runner.mode = "background"
     view = Observation("Game", [Element(1, "AXImage", "board", "", 0, 0, 600, 400, ref="canvas")], pid=7)
@@ -123,7 +123,7 @@ def test_background_opens_apps_and_pages_without_bringing_them_forward(monkeypat
 
     monkeypatch.setattr("wingman.executor.subprocess.run", lambda cmd, **kw: ran.append(cmd))
     browsers = FakeBrowsers({HIS: [["his thread", "https://reddit.com/"]]})
-    ex = MacExecutor(backend=FakeBackend(), browsers=browsers)
+    ex = MacExecutor(backend=FakeBackend(), watcher=lambda since: "", browsers=browsers)
     ex.execute(Action("open_app", app="Notes"), None)
     ex.driver.background_only = True
     ex.execute(Action("open_app", app="Notes"), None)

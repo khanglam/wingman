@@ -70,7 +70,7 @@ Stage 1, the engine replaces the old loop:
 
 Stage 2, the S1 review items. No hosted model sees a real screenshot until the working-window items are done and
 reviewed (spend, closing models and wording come after):
-- [~] One working window per task, pinned by window number: the Planner reads and captures that window, not
+- [~] (built, reviewed 2026-12-18: not mergeable; second round under way) One working window per task, pinned by window number: the Planner reads and captures that window, not
       whichever is focused (review: with a hosted Planner, clicking over to another window of the same app sent
       that window, e.g. mail, to the cloud)
 - [~] The guard rebuilt on identity: his other windows by number, his start-time tabs by title, except a tab he
@@ -110,11 +110,23 @@ Stage 3, before any real-cursor run (handoff section 7), in progress on `wip/s2-
 - [ ] The engine forces the configured key
 - [ ] His pointer events are not lost around a Wingman click; trackpad gestures seen
 - [x] Seven gaps fixed on `wip/s2-cursor` and independently reviewed (2026-12-18): not mergeable yet
-- [~] Review fixes: the real cursor keeps clicking when the input watcher is off (Esc Esc is dead then too); the
-      frame-change check starves any page with a clock or ticker (0 of 100 decisions acted on); six fixes had no
-      test guarding them; a new tab in the watched window gets the key; skill clicks skip both new guards; the
-      pointer moves before the final check. One rule going in for every path: the topmost window at the click
-      point must be the task's window (also covers banners and other apps)
+- [x] First review fixes done and reviewed again (2026-12-18; 44 mutations, 39 caught): safe to merge with the
+      real cursor off by default; a watched session is reasonable; unattended is not yet
+- [x] Third round reviewed and merged to local main (2026-12-18, 1580 passed; 53 mutations, every one that matters
+      caught). The real cursor for the Reactive Model stays off by default
+- [ ] Before a watched real-cursor session: a refused key release leaves a key down for up to 5 s and its
+      auto-release can go to another app (`lanes.py`); typing is checked once per string, not per character; the
+      checklist wrongly says releases are never held back and that the window comes "from the task"
+- [ ] Before an unattended run: the task window given to the driver is the app's focused window when the target is
+      announced, which can be his document, and it is never re-pinned when the task opens a window (real input
+      into the task's own new window is then refused, into his allowed). Join it to the working window
+- [ ] Soon: refusals for menus, pop-ups and new windows should tell the model what to do instead; the startup
+      Input Monitoring warning should say real cursor and keys are off; the noise tolerance (a third) is
+      untested; delete the unused raw executor methods; back-off carries over between tasks
+- [ ] Animated game canvas: the whole region counts as noise, so the frame check protects nothing there (stated in
+      the checklist); a page whose title tracks the score pauses keys on every change
+- [!] Khang's call: with the watcher healthy, Planner tasks using his cursor still wait for a quiet moment and go
+      ahead anyway after 5 s. On main today because Cursor use defaults to "fallback"; left as it is
 - [ ] Watched checks on a real Mac before the first real-cursor run (`docs/real-cursor-checklist.md`): panel under
       the click point refused; pinch and a small real move give the cursor back; twenty hands-off clicks give
       nothing back; Esc Esc with Chrome in front stops the run. Needs Khang at the machine
@@ -203,13 +215,47 @@ Results in `eval/results/<date>-uat/`; each failure becomes a bug below with its
 - [ ] Model table: each scenario per Planner and Reactive Model candidate (local and hosted); passes of 3, time, cost
 - [ ] Per role, the cheapest model that passes: local first; a paid model only where local fails the scenario or
       loses a lot; cost per hour stated beside the gain
-- [~] Round 1 (running, the desktop is in use): local models only (no hosted frames before stage 2), one model pair, scenarios
-      1, 2, 3, 4, 5, 8, 10, 11, three runs each, and one pass through the live panel. No Planner comparison:
-      only one local candidate is left
+- [!] Round 1 stopped at scenario 3 (2026-12-18, `eval/results/2026-12-18-uat-1/`): a request naming TextEdit
+      went for an open document of Khang's. The tester's gate blocked all four actions and nothing in it changed,
+      but its first 330 or so characters are in that run's `run.jsonl` under `~/.wingman/runs/` (local model only;
+      left for Khang to delete). Scenario 1 passed 3 of 3; scenario 2 0 of 3 typed, 1 of 1 through the panel;
+      4, 5, 8, 10, 11 not run
+- [ ] Round 1 again after the fixes below, with none of Khang's documents or browser windows open
 - [ ] Round 2 after S2 stages 2 and 3 and the panel: hosted candidates join; paid against local compared
 - [ ] Round 3 after S3
 
 ## Open bugs
+
+From UAT round 1 (most damaging first). U2 to U5 are fixed on `wip/uat-fixes` and under review:
+- Working-window review (same night): the near-miss still happens in other wordings (an app that is not running,
+  "type this text: …", a new tab assumed to have opened); windows that appear during a task (alerts, open
+  panels, compose windows) were unreadable, which would break a large share of ordinary tasks; his tabs were
+  protected by title only. The rule being implemented is written up in `docs/working-window.md` (on the branch)
+- U5 measured on 30 real prompts, twice each: the prefill alone gave 18 of 60 usable replies; continuing a
+  check-only reply once from `{"action":` gives 60 of 60 (`eval/results/2026-12-18-uat-1-fixes/`)
+- Model limits, not bugs (local 30B): proposes a refused action again 24 of 24 times whatever the wording;
+  picks Calculator's Mode button
+- [~] U1 A request naming an app takes over that app's existing window, including his documents
+      (`engine_task._resolve_target`); with the working-window work
+- [~] U2 `wingman run` and `bench` ignore Cursor use "Never" (only the panel applies it)
+- [~] U3 `open_url` lands in whichever browser instance macOS picks when two are running, then acts in the first
+      one found; also B8 (no scheme)
+- [~] U4 A headless run cannot see an app launched during the task
+- [~] U5 Half the local Planner's passes (49 of 99) were only the check line with no action; the prefill is the
+      suspect. It was measured on whether the line appears, not on whether an action follows
+- [~] U6 It re-proposes actions that were just refused; gets stuck on an app's leftover state (Calculator in
+      another mode)
+- [~] U7 A false "the app's window is covered" warning
+- [ ] U8 "Done" messages are raw element dumps (`StaticText label="Input" value="1,813"`)
+- [ ] U9 Panel: "Next" rows cut off with "…"; "Said:" and "Answered:" repeat one line; the last task's context
+      shows in the next task's first check line
+- [!] U10 `wingman run` cannot take "try again" after a stop (the process exits). Khang's call: it would change
+      the command from "one request, then exit" to staying open for follow-ups after a failure
+- [ ] The first URL opened in a browser will show a macOS Automation consent dialog once per browser
+- [ ] No output cap on the local Planner's live replies (a computed cap of 0 reaches Ollama as none); the second
+      opinion is forced into JSON though its prompt asks for plain text, so its advice is recorded empty; the
+      refusal explanation is cut at 140 characters before the part that says what to do instead
+- [ ] The tester created `~/.wingman/prefs.json` (cursor "never", advisor off); Khang to keep or remove
 
 - [ ] B1 Two monitors: displays left of or above the main one unverified
 - [ ] B2 The advisor's whole-screen view sends the main display (default to the target window)
