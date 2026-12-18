@@ -1,8 +1,10 @@
 """The reactive-model engine (live/engine.py) and its brains (live/reactive.py), with fakes only: no screen, no
 network, no model."""
 
+import tempfile
 import threading
 import time
+from pathlib import Path
 from types import SimpleNamespace
 
 import numpy as np
@@ -88,9 +90,14 @@ def engine(brain, app=None, knobs=None, control=None, read="ok", logs=None, reco
         reader = read
     logs = logs if logs is not None else []
     records = records if records is not None else []
-    e = Engine(brain, runner, control or Control(), knobs or Knobs(fps=100, max_hz=100), log=logs.append,
-               record=records.append, read=reader, frames_for=lambda pid, title, fps: Frames(app=app),
-               key_window=lambda pid: "Reaction - Google Chrome")
+    from fakes import ScriptedBrain
+
+    s = Settings(home=Path(tempfile.mkdtemp()), brain="fast")
+    e = Engine(s, ScriptedBrain([]), None, app, runner, control or Control(), log=logs.append,
+               on_event=records.append, reactive=brain, knobs=knobs or Knobs(fps=100, max_hz=100), read=reader,
+               frames_for=lambda pid, title, fps: Frames(app=app), key_window=lambda pid: "Reaction - Google Chrome")
+    if read is None:
+        e.read = None  # no reader of the window at all
     return e, app, logs, records
 
 
@@ -182,7 +189,7 @@ def test_it_idles_while_the_window_is_covered():
     e.frames_for = lambda pid, title, fps: frames
     t = time.monotonic()
     e.run("g", 42, should_stop=lambda: "t" if time.monotonic() - t > 0.3 else "")
-    assert any("covered" in line for line in logs) and not e.brain.seen
+    assert any("covered" in line for line in logs) and not e.reactive.seen
 
 
 # --- what leaves the Mac
@@ -261,8 +268,8 @@ def test_near_the_soft_target_it_lowers_overlap_then_the_rate():
     assert e.overlap(st) == 3
     e.spend.charge(Usage(input_tokens=2000, output_tokens=0))  # $0.0008 in a few seconds: far above $0.01/h
     assert e.overlap(st) == 1
-    diff = FrameDiff()
-    assert e.max_hz(st, diff) < 8
+    st.diff = FrameDiff()
+    assert e.max_hz(st) < 8
     assert any("near the spend target" in line for line in logs)
 
 
@@ -554,11 +561,11 @@ def test_a_go_that_went_back_to_wait_before_the_reply_is_not_acted_on():
     go = Shot(page(GREEN, 200, 120), 0, 0, 200, 120, now - 0.45, 0)
     wait = Shot(page(RED, 200, 120), 0, 0, 200, 120, now - 0.1, 0)
     st = _timed_state(e, [go, wait])
-    e._handle(st, _reply(st, go, 0.45), 42, "Google Chrome", None, lambda w: False, False)
+    e._handle(st, _reply(st, go, 0.45), lambda w: False, False)
     assert app.log == [] and st.drops == {"changed": 1}
     st = _timed_state(e, [go, Shot(page(GREEN, 200, 120), 0, 0, 200, 120, now - 0.1, 0)])
     st.title = "Reaction - Google Chrome"
-    e._handle(st, _reply(st, go, 0.45), 42, "Google Chrome", None, lambda w: False, False)
+    e._handle(st, _reply(st, go, 0.45), lambda w: False, False)
     assert app.log == [("key", None, "space")] and st.drops == {}
     assert e.max_age() == pytest.approx(0.9)
 
@@ -569,10 +576,10 @@ def test_out_of_order_and_too_old_replies_are_dropped():
     go = Shot(page(GREEN, 200, 120), 0, 0, 200, 120, now - 2.0, 0)
     st = _timed_state(e, [go])
     st.title = "Reaction - Google Chrome"
-    e._handle(st, _reply(st, go, 1.5), 42, "Google Chrome", None, lambda w: False, False)  # 1.5 s > 0.3 s
+    e._handle(st, _reply(st, go, 1.5), lambda w: False, False)  # 1.5 s > 0.3 s
     assert st.drops == {"old": 1}
     st.handled_ts = now
-    e._handle(st, _reply(st, go, 0.05), 42, "Google Chrome", None, lambda w: False, False)
+    e._handle(st, _reply(st, go, 0.05), lambda w: False, False)
     assert st.drops == {"old": 1, "out of order": 1} and app.log == []
 
 

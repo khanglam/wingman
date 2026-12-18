@@ -6,7 +6,7 @@ arrives, so the first action runs while the model is still writing the second.
 A pass is mostly the model reading its prompt (measured: 1.7-2.5k tokens, 2-3.5 s; under 0.5 s when the prefix is
 cached). So the system prompt is byte-identical on every pass for a given brain (it does not change with whether
 this pass carries a screenshot), and the context puts what stays the same during a task first and what changes
-last. Screenshots are sent only when the element list is not enough (live/session.py).
+last. Screenshots are sent only when the element list is not enough (live/text_brain.py).
 """
 
 from __future__ import annotations
@@ -47,7 +47,7 @@ AUTOMATE_ACTION = """
 {"action": "automate", "goal": "<the request>"}   (a timed task: it must react within a second)"""
 
 # What comes after these must be planned on the screen they produce, so a batch ends right after one. Other
-# actions go on while their targets stay put (live/session.py checks before each one).
+# actions go on while their targets stay put (live/text_brain.py checks before each one).
 SCREEN_REPLACING_KINDS = {"open_app", "open_url"}
 
 

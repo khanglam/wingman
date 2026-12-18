@@ -42,5 +42,5 @@ Rules the engine keeps:
 - Records from parts that do not publish yet (long-task checkpoints, demonstrations, the ladder's advice) are
   turned into events by `events.from_legacy` as they are recorded.
 
-Transition: the legacy dict records (`session.on_event`, read by `live/timeline.py`) still flow unchanged next to
+Transition: the legacy dict records (`Engine.on_event`, read by `live/timeline.py`) still flow unchanged next to
 this stream until the new renderer replaces the timeline.
