@@ -559,14 +559,14 @@ class TaskSession:
         """The ended task's TaskEnd and task_end record, then its score and learning (skills.finish) and attempts
         file: right away, or once the loop's work in which it ended has unwound."""
         message, self._ending = self._ending, None
+        then, self._then = self._then, []  # this task's, taken first: never left for the next task to run
         if message is None:
             return
         self.events(ev.TaskEnd(outcome=_outcome(message), result=_result_text(message)))
         self.record_event({"event": "task_end", "success": message.startswith("✅"), "message": message})
-        self.skills.finish(message.startswith("✅"), message)
+        self.skills.finish(message.startswith("✅"), message)  # if it raises, what waited on it is dropped
         if self.run_dir is not None and not self.pinned_log:
             write_attempts(self.run_dir)
-        then, self._then = self._then, []
         for fn in then:
             fn()
 

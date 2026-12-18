@@ -3,8 +3,6 @@ escalation to a routine, macros learned from runs that worked, lessons, scores, 
 
 import json
 
-import pytest
-
 from fakes import TIC_TAC_TOE_ROUTINE, FakeApp, FakeModel, TicTacToe, live_session, run_until_idle
 from wingman.memory import Memory
 from wingman.skills import Skill, SkillStore
@@ -374,17 +372,9 @@ def run(w):
 ```"""
 
 
-@pytest.mark.parametrize("kind", ["macro", "routine"])
-def test_a_replayed_skill_whose_step_meets_a_human_check_stops_there_and_the_task_ends_once(tmp_path, kind):
-    """The runner refuses the check and ends the task; the rest of the skill must not run on an ended task, and
-    nothing is counted against a new one."""
+def _sign_in_session(tmp_path, kind, steps, app):
     from wingman.routines import extract_code
 
-    app = FakeApp(name="Notes")
-    app.add("AXCheckBox", "I'm not a robot")
-    app.add("AXButton", "Next")
-    steps = [{"action": {"kind": "click"}, "target": {"role": "AXCheckBox", "label": "I'm not a robot", "index": 0}},
-             {"action": {"kind": "click"}, "target": {"role": "AXButton", "label": "Next", "index": 0}}]
     SkillStore(tmp_path).save(Skill(name="sign_in", kind=kind, description="Sign in to the forum", app="Notes",
                                     request="sign in to the forum", steps=steps if kind == "macro" else [],
                                     code=extract_code(SIGN_IN) if kind == "routine" else ""))
@@ -392,8 +382,40 @@ def test_a_replayed_skill_whose_step_meets_a_human_check_stops_there_and_the_tas
     ended = []
     finish = sess.skills.finish
     sess.skills.finish = lambda ok, message: ended.append(message) or finish(ok, message)
+    return sess, brain, ended
+
+
+def test_a_replayed_script_whose_step_meets_a_human_check_stops_there_and_the_task_ends_once(tmp_path):
+    """The runner refuses the check and ends the task; the rest of the script must not run on an ended task, and
+    nothing is counted against a new one."""
+    app = FakeApp(name="Notes")
+    app.add("AXCheckBox", "I'm not a robot")
+    app.add("AXButton", "Next")
+    sess, brain, ended = _sign_in_session(tmp_path, "routine", [], app)
     sess.submit_text("sign in to the forum")
     run_until_idle(sess)
     assert app.log == [] and brain.calls == [] and not sess.task_active
+    assert len(ended) == 1 and "human-verification" in ended[0]
+    assert sess.skills.task is None
+
+
+def test_a_replayed_macro_stops_at_the_next_step_once_its_task_has_ended(tmp_path):
+    """A macro's step that went through, during which the task ended (here the runner's human-check ending, as when
+    a check is met): the World halts before the next step, so nothing more of it runs on the ended task. (A macro
+    step the runner refuses stops the macro by itself, so it would not show this.)"""
+    from wingman.runner import HUMAN_CHECK
+
+    app = FakeApp(name="Notes")
+    holder = {}
+    app.add("AXButton", "Continue", handler=lambda a, action: holder["sess"].runner.stop(
+        HUMAN_CHECK.format(what="a human-verification check")))
+    app.add("AXButton", "Next")
+    steps = [{"action": {"kind": "click"}, "target": {"role": "AXButton", "label": "Continue", "index": 0}},
+             {"action": {"kind": "click"}, "target": {"role": "AXButton", "label": "Next", "index": 0}}]
+    sess, brain, ended = _sign_in_session(tmp_path, "macro", steps, app)
+    holder["sess"] = sess
+    sess.submit_text("sign in to the forum")
+    run_until_idle(sess)
+    assert app.log == [("click", "Continue", None)] and brain.calls == [] and not sess.task_active
     assert len(ended) == 1 and "human-verification" in ended[0]
     assert sess.skills.task is None
