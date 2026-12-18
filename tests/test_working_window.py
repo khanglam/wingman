@@ -1567,7 +1567,7 @@ def test_a_key_with_no_element_goes_only_to_the_working_window_and_none_while_no
     assert sess._guard_pages(Action("key", keys="space"), None, obs) == ""
     app.focus = 2
     why = sess._guard_pages(Action("type", text="hello"), None, obs)
-    assert "another of your windows has the keyboard" in why and "aim them at an element" in why
+    assert "another of your windows has the keyboard" in why and why.startswith("Aim the keys at an element")
     app.focus = None  # which window has the keyboard cannot be told
     assert "cannot tell which" in sess._guard_pages(Action("key", keys="space"), None, obs)
 

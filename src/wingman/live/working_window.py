@@ -570,8 +570,8 @@ class WorkingWindowParts:
         if keyless and ww.withheld and self.desktop is not None and _keys(action.keys) not in NEW_PLACE_KEYS:
             # no window settled: a key with no element (posted, or an app menu's shortcut such as cmd+w) would go to
             # whichever window has the keyboard, his; only the new window or tab that makes its own place goes
-            return ("I have not settled which window I am working in yet, so I send no keys; wait for it, or say "
-                    "which window to work in")
+            return ("Wait, or say which window to work in: I have not settled which window I am working in yet, so "
+                    "I send no keys")
         if ww.number is not None and self.desktop is not None:
             landing = obs.window if obs.window is not None and obs.window != ww.number else None  # where it lands
             other = landing is not None
@@ -591,17 +591,16 @@ class WorkingWindowParts:
                 except Exception:  # noqa: BLE001 - cannot tell where a key would go
                     focused = None
                 if focused is None:
-                    return ("I cannot tell which of the app's windows has the keyboard, so I send no keys there; "
-                            "aim them at an element of the window I am working in")
+                    return ("Aim the keys at an element of the window I am working in: I cannot tell which of the "
+                            "app's windows has the keyboard, so I send no keys there")
                 other = focused != ww.number
                 landing = focused if other else None
             if other and landing is not None and landing in ww.mine:
                 other = False  # a window the task opened, or one that appeared after its action
             if other and not self._names_window(obs.pid, landing, said):
                 if keyless:
-                    return (f"another of your windows has the keyboard, not the one I am working in "
-                            f"(“{_short(ww.title)}”), so keys would go there; aim them at an element of my window, or "
-                            "wait until it is in front again")
+                    return ("Aim the keys at an element of my window, or wait until it is in front again: another "
+                            f"of your windows has the keyboard, not the one I am working in (“{_short(ww.title)}”)")
                 return f"that is another of your windows, not the one I am working in (“{_short(ww.title)}”)"
         tabs = tabs_of(obs)
         if (ww.his_tabs and action.kind == "key" and TAB_SWITCH_KEYS.fullmatch(_keys(action.keys))

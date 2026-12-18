@@ -46,10 +46,11 @@ BACK_KEYS = "cmd+["
 
 
 # After the watcher-off line (control.WATCHER_OFF) was said once in a task: what to do instead, and the short line.
-WATCHER_OFF_INSTEAD = ("Until then use elements (their ids) and keys in the background, which need no cursor, or ask "
-                       "the user to do this step")
-WATCHER_OFF_AGAIN = ("the input watcher is off (said above), so not with the real cursor or keys; use an element (its "
-                     "id) or keys in the background, or ask the user")
+# What to do comes first: the model's history keeps only the start of each line (protocol.RECENT_CHARS).
+WATCHER_OFF_INSTEAD = ("Use elements (their ids) and keys in the background, which need no cursor, or ask the user to "
+                       "do this step")
+WATCHER_OFF_AGAIN = ("Use an element (its id) or keys in the background, or ask the user: the input watcher is off "
+                     "(said above), so not with the real cursor or keys")
 
 
 def succeeded(outcome: str) -> bool:
@@ -166,7 +167,7 @@ class ActionRunner:
                     return f"not done: {WATCHER_OFF_AGAIN}"
                 self._watcher_said = True
                 self.log(f"    ⏸  not done: {e}")
-                return f"not done: {e}. {WATCHER_OFF_INSTEAD}"
+                return f"not done: {WATCHER_OFF_INSTEAD}. {e}"
             self._say_once(f"    ⏸  not done: {e}")  # a Reactive model may be refused like this many times a second
             return f"not done: {e}"
         except Exception as e:  # noqa: BLE001 - report to the model, keep going

@@ -487,8 +487,8 @@ class MacBackend:
                             "keys"), ""
                 return "", ""
             if own_windows.windows_of(t.pid) > 1:
-                return ("the app has more than one window and I do not know which one I am working in, so I did not "
-                        f"press keys; {own_windows.SEVERAL_WINDOWS_INSTEAD}"), ""
+                return (f"{own_windows.SEVERAL_WINDOWS_INSTEAD}: the app has more than one window and I do not know "
+                        "which one I am working in, so I did not press keys"), ""
             return "", ("whether the keys go to the window the task works in was not checked (its number is not "
                         "known); the app has one window")
         except Exception:  # noqa: BLE001 - cannot tell: no keys
@@ -506,11 +506,11 @@ class MacBackend:
         except Exception:  # noqa: BLE001 - cannot tell: no keys
             numbers = {None}
         if None in numbers:
-            return ("I cannot tell which of the app's windows would get the keys, so I sent none; aim them at an "
-                    "element of the window I am working in")
+            return ("Aim the keys at an element of the window I am working in: I cannot tell which of the app's "
+                    "windows would get them, so I sent none")
         if numbers != {int(window)}:
-            return ("another window of the app has the keyboard, not the window I am working in, so I sent no keys; "
-                    "aim them at an element of my window, or wait until it is in front again")
+            return ("Aim the keys at an element of my window, or wait until it is in front again: another window of "
+                    "the app has the keyboard, not the window I am working in, so I sent no keys")
         return ""
 
     def hid_wheel(self, point: tuple[float, float] | None, dy: int) -> None:

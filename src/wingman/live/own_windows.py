@@ -18,10 +18,11 @@ from __future__ import annotations
 import os
 
 # A menu, pop-up or suggestion list of the target app (a window above the ordinary layer) over the click point.
-MENU_ON_TOP = ("a menu, pop-up or suggestion list of the app is open over that point, so I did not click; pick from it "
-               "by its element or with keys in the background (Escape closes it), or wait for it to close")
+# What to do comes first: the model's history keeps only the start of each line (protocol.RECENT_CHARS).
+MENU_ON_TOP = ("Pick from it by its element or with keys in the background (Escape closes it), or wait for it to close: "
+               "a menu, pop-up or suggestion list of the app is open over that point, so I did not click")
 # What to do instead when the app has several windows and the task's window is not known.
-SEVERAL_WINDOWS_INSTEAD = ("use an element of the window (its id) or keys in the background instead, or ask the user "
+SEVERAL_WINDOWS_INSTEAD = ("Use an element of the window (its id) or keys in the background instead, or ask the user "
                            "which window to work in")
 PASSIVE: set[int] = set()  # window numbers of this process's windows that ignore mouse events now
 
@@ -84,8 +85,8 @@ def landing_in(infos, point: tuple[float, float], own_pid: int, passive=frozense
         mine = [i for i in infos or [] if i.get("kCGWindowOwnerPID") == pid and not i.get("kCGWindowLayer", 0)
                 and contains(i.get("kCGWindowBounds") or {}, point)]
         if len(mine) > 1:
-            return ("the app has more than one window at that point and I do not know which one I am working in, so "
-                    f"I did not click; {SEVERAL_WINDOWS_INSTEAD}"), ""
+            return (f"{SEVERAL_WINDOWS_INSTEAD}: the app has more than one window at that point and I do not know "
+                    "which one I am working in, so I did not click"), ""
         return "", ("whether that is the window the task works in was not checked (its number is not known); it is "
                     "the app's only window at that point")
     return "", "only Wingman's own windows were checked at the click point (the target app is not known)"
