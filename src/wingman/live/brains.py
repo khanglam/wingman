@@ -207,12 +207,15 @@ class ClientBrain:
         image_jpeg = to_jpeg(image) if image is not None else None
         # Only the overrides actually given are passed on, so simpler clients (and test fakes) keep working.
         extra = {k: v for k, v in (("temperature", temperature), ("max_tokens", max_tokens)) if v is not None}
+        if getattr(self.profile, "live_prefill", ""):  # the reply starts with it, given back in front of the text
+            extra["prefill"] = self.profile.live_prefill
         stream = getattr(self.client, "stream", None)
         if stream is not None:
             yield from stream(system, prompt, image_jpeg, cancel, **({"stable": stable} if stable else {}), **extra)
             return
         if stable:
             prompt = f"{stable}\n\n{prompt}"
+        extra.pop("prefill", None)  # a client that cannot stream is not prefilled
         text = self.client.complete(system, prompt, image_jpeg, **extra)  # a client that cannot stream
         if not cancel.is_set():
             yield text

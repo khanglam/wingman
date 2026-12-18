@@ -123,6 +123,37 @@ def test_a_page_still_loading_is_judged_on_a_later_read():
     assert ex.done[-1] == "press cmd+["
 
 
+def _site_of(obs):
+    return "ads" if "ads.example.net" in obs.elements[-1].value else "home"
+
+
+def test_going_back_after_a_click_meets_the_same_checks_as_any_action():
+    """Back is an action like any other (the design: every action goes through the same runner and checks): refused
+    by the guard on your own pages, refused in Wingman's own console, and asked first when every action is."""
+    ad = page(address="https://ads.example.net/landing")
+    guarded, ex, _, _ = runner_with()
+    ads_is_yours = lambda action, target, obs: "that is the user's own page" if _site_of(obs) == "ads" else ""  # noqa
+    guarded.guard = ads_is_yours
+    guarded.run(Action("click", element=16), page(el(16, "AXLink", "Sponsored")))
+    assert "going Back did not work" in guarded.notice(ad) and ex.done == ["click element [16]"]
+
+    own, ex, _, _ = runner_with()
+    own.run(Action("click", element=16), page(el(16, "AXLink", "Sponsored")))
+    own.host_pid = 7  # the page's window is now Wingman's own console
+    assert "going Back did not work" in own.notice(ad) and ex.done == ["click element [16]"]
+
+    asked = []
+    ex = Ex()
+    careful = ActionRunner(ex, lambda d, why: asked.append(d) or d.startswith("click"), "all", None,
+                           log=lambda line: None)  # you allow the click, and say no to going Back
+    careful.frame_url = lambda el: ""
+    careful.run(Action("click", element=16), page(el(16, "AXLink", "Sponsored")))
+    asked.clear()
+    ex.done.clear()
+    assert "going Back did not work" in careful.notice(ad)
+    assert asked == ["press cmd+["] and ex.done == []
+
+
 # --- the engine around the runner: a refused check ends the task once, and leaves nothing for the next request
 
 
@@ -224,3 +255,12 @@ def test_after_you_take_over_and_navigate_resuming_never_presses_back():
     e.resume()
     _ticks(e, 2)
     assert "press cmd+[" not in ex.done
+
+
+def test_going_back_leaves_the_runners_record_of_the_last_action_as_it_was():
+    """runner.last feeds the no-effect verdict and the ActionEnd's lane: it stays the click's, not Back's."""
+    r, ex, _, _ = runner_with()
+    r.run(Action("click", element=16), page(el(16, "AXLink", "Sponsored")))
+    clicked = r.last
+    assert "I went Back" in r.notice(page(address="https://ads.example.net/landing"))
+    assert ex.done[-1] == "press cmd+[" and r.last is clicked

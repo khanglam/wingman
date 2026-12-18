@@ -527,3 +527,56 @@ def test_client_brain_overrides_reach_a_client_that_only_has_complete():
     got.clear()
     list(brain.stream("s", "p", None, threading.Event()))
     assert got == {}  # nothing extra for old-style clients when no override is given
+
+
+def _live_brain(profile, t):
+    from wingman.live.brains import ClientBrain
+    from wingman.live.protocol import reactive_profile
+
+    return ClientBrain(make_client(reactive_profile(profile, 300), t))
+
+
+def _chunks(*texts, done=True):
+    return ndjson(*[{"message": {"content": c}, "done": False} for c in texts],
+                  *([{"message": {"content": ""}, "done": True, "done_reason": "stop"}] if done else []))
+
+
+def test_qwen3_vl_fast_live_replies_start_from_a_prefilled_check_line_with_a_screenshot_and_a_stable_prime():
+    """The live text brain on qwen3-vl-fast (its replies mostly skip the check line): the assistant turn is prefilled
+    with '{"check":' after the screenshot's user message, the prime request is not prefilled, and the prefix comes
+    back in front of the first streamed text, so the reply parses with its check line first."""
+    from PIL import Image
+
+    from wingman.live import protocol
+
+    profile = ModelProfile(name="qwen3-vl-fast", **BUILTIN_MODELS["qwen3-vl-fast"])
+    seen, t = transport(ollama_ok(), httpx.Response(200, stream=Gated(
+        [b"".join(_chunks(' "page shown", "complete": false', ', "next": "click"}\n{"action": "wait"}'))])))
+    brain = _live_brain(profile, t)
+    got = list(brain.stream("sys", "volatile", Image.new("RGB", (8, 8)), threading.Event(), stable="stable"))
+    prime, full = seen[0][2], seen[1][2]
+    assert [m["role"] for m in prime["messages"]] == ["system", "user"]
+    assert [m["role"] for m in full["messages"]] == ["system", "user", "user", "assistant"]
+    assert len(full["messages"][2]["images"]) == 1
+    assert full["messages"][3]["content"] == '{"check":'
+    assert got[0].startswith('{"check": "page shown"')
+    first = protocol.parse_line(next(protocol.lines(got)))
+    assert isinstance(first, protocol.Check)
+    assert brain.client.last_usage.first_text_s is not None
+
+
+def test_other_profiles_and_other_calls_on_qwen3_vl_fast_are_not_prefilled():
+    seen, t = transport(ollama_ok(), ollama_ok(), ollama_ok())
+    _live_brain(ModelProfile(name="qwen4", **BUILTIN_MODELS["qwen4"]), t)
+    list(_live_brain(ModelProfile(name="qwen4", **BUILTIN_MODELS["qwen4"]), t).stream(
+        "sys", "p", None, threading.Event()))
+    profile = ModelProfile(name="qwen3-vl-fast", **BUILTIN_MODELS["qwen3-vl-fast"])
+    assert make_client(profile, t).complete("sys", "triage this") == "ok"  # a role call, not the live brain
+    assert all(m["role"] != "assistant" for _, _, b in seen for m in b["messages"])
+    assert all(not spec.get("live_prefill") for name, spec in BUILTIN_MODELS.items() if name != "qwen3-vl-fast")
+
+
+def test_a_prefill_is_ignored_where_the_server_does_not_continue_an_assistant_turn():
+    seen, t = transport(httpx.Response(200, json={"choices": [{"message": {"content": "ok"}}]}))
+    assert "".join(make_client(OPENAI, t).stream("sys", "p", prefill='{"check":')) == "ok"
+    assert [m["role"] for m in seen[0][2]["messages"]] == ["system", "user"]

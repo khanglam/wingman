@@ -1,12 +1,276 @@
 # To do
 
-Open bugs and ideas from real runs. Runs are in `~/.wingman/runs/<folder>`; line numbers are `agent.log`'s.
+The working checklist. Order follows `docs/handoff.md` section 6. Tick a box only when the work is committed, the
+suite is green and, for code, a fresh reviewer has read it from the code. Evidence for each bug and idea is in the
+details sections below. Runs are in `~/.wingman/runs/<folder>`; line numbers are `agent.log`'s.
+
+Marks: `[ ]` open · `[~]` in progress · `[x]` done · `[!]` blocked or waiting on Khang.
 Terms: macro (recorded inputs, replayed) · script (a program with logic) · controller (a script run as a closed loop)
 · skill (any of these, saved) · tool (a function the model calls) · trigger ("when X, do Y", checked by the engine) ·
 Reactive Model (fast, answers the current frame) · Planner Model (slow, goals, progress, memory, escalation).
-Format: **Seen** (date, run) · **Evidence** (a log line or two) · **Cause** · **Fix** · **Status**.
 
-## Bugs
+## 0. This machine (M5, 32 GB)
+
+- [x] Install `mlx-vlm`; download Holo-3.1-4B and LFM2.5-VL-450M
+- [x] Restore the `qwen3-vl-fast` profile so the roles resolve here; doctor says ready (merged to main)
+- [x] Planner on this machine, chosen from `eval/results/2026-12-17-m5/` and `2026-12-18-m5-planner/` (marks and
+      gating off; hosted calls were synthetic text only; spend $0.14 OpenAI, $0.04 OpenRouter):
+  - Desktop tasks and offline use: the local 30B (`qwen3-vl-fast`) alone, never loaded beside Holo. A step is 0.3 s
+    first token when only the tail of the prompt changed, 2.0 s cold; a look at a frame costs at least 2.7 s (every
+    image is about 1,030 tokens). Decide set 94 of 106.
+  - Live phases, where the Planner supervises the Reactive Model: a hosted Planner beside local Holo. Beside Holo
+    the local 30B writes 4.5 to 6 GB to swap at any context size and makes Holo's slow case 4.5 times slower.
+    Default hosted Planner: gpt-5.4-mini, reasoning off (106 of 106, about 1 s a step, $0.50 an hour at a step every
+    10 s, $1.67 at every 3 s). Waits for stage 2's screenshot masking before it sees a real screen.
+  - Reaction tasks: Holo alone.
+  - Cannot serve: the local arrangement cannot supervise a live phase; the hosted one cannot work offline.
+  - Switching: Holo to Planner about 4.3 s to its first useful step, Planner to Holo 1.1 s (warm disk).
+- [x] Local qwen4 is out (`eval/results/2026-12-18-m5-planner-2/`): Ollama 0.40.13 refuses the pull (needs
+      0.40.21), and the registry lists 36 GB of weights against 32 GB of memory. The handoff's "about 21 GB" does
+      not match the current tag; unexplained
+- [!] The `qwen4:35b-a3b-q4_K_M` tag appears to have changed under us: the registry now shows a 56.4B model, 36 GB,
+      needing Ollama 0.40.21, where the M3 Max loaded 20.7 GiB. The code defaults (`config.py` qwen4, qwen4-think,
+      qwen4-code), the handoff's setup table and the 106 bar in `tests/test_decide.py` all point at that tag, so a
+      fresh install gets a different model or a refusal. The M3 Max's copy may be the only original left
+  - [!] Khang, on the M3 Max, before anything re-pulls it: record `ollama list` (the ID) and
+        `ollama show --modelfile qwen4:35b-a3b-q4_K_M`
+  - [ ] Pin the default by digest or an exact tag; mark the 106 bar as measured on the old weights
+- [x] Local 30B check line: prefill the assistant turn with `{"check":` in the Ollama client for the live brain
+      (measured 60 of 60 with usable replies, against 13 of 60 unchanged; about 0.4 to 0.7 s later first action).
+      One-line wording `Line 1, always:` did as well, kept as the fallback where a server will not continue a turn
+- [ ] The local 30B's decide score stays 94 of 106 whatever the format (the same 12 misses, mostly corrections
+      such as "don't click that" not taken as teaching); decide in S3 whether that call goes to a hosted model
+- [ ] Khang's call, now concrete: qwen4-35b through OpenRouter restricted to no-retention providers
+      (`data_collection: deny`, `zdr: true`) scores 106 of 106, about 0.6 s a step, $0.03 to $0.14 an hour, with no
+      loss from the restriction; gpt-5.4-mini is one known provider at $0.50 to $1.67. Until he says, gpt-5.4-mini is
+      the default and both are measured in UAT round 2. Whether providers honour no-retention is OpenRouter's claim
+- [ ] Not measured: free OpenRouter models (rate-limited), truly cold disk loads, hosted latency on another network
+- [x] Offline reaction and pointing re-run: Holo 90 ms and 25 of 25, LFM 31 ms and 22 of 25 (clicks on "Too
+      soon!"); pointing accuracy as on the M3 Max, 1.2 to 1.7 times slower (Offstage 95%, 1.9 s)
+- [ ] Live reaction page per Reactive Model, background keys (Holo, LFM, hosted); cost recorded
+- [ ] Try OpenRouter's free and cheap vision models (connection is not inspected here)
+- [x] Chrome Automation permission for the terminal (granted 2026-12-17)
+
+## 1. S2: one engine
+
+Stage 1, the engine replaces the old loop:
+- [x] Finish the engine from the draft; rewrite the lost part (task state, element reader, helpers, `attach_engine`)
+- [x] Switch app, headless, tests, fakes and scripts to it; rename the inputs queue
+- [x] Delete `session.py`; suite green
+- [x] Independent review of stage 1 (2026-12-17): the text loop matches the old one, no safety check loosened
+- [x] Review fixes (eight commits, 1450 passed): a refused human check leaves a task record the next request inherits; the reaction
+      bench uses the wrong model attribute; Back can be pressed with no decision after a task ends; event ids not
+      thread-safe and unpaired action events; a masking race; tests reaching the real system; the draft file
+- [x] Fresh read of the fix commits (2026-12-18): seven of eight sound, each new test fails without its fix
+- [x] The held gap and the related endings fixed and reviewed (2026-12-18): one ending per task on every path
+- [x] Merged to local main (2026-12-18, 1504 passed): the every-task guard arming taken back out; the local
+      Planner's check line prefilled (real model through the real client: 20 of 20, against 4 of 20 without)
+- [ ] Re-check the old-loop bugs against the engine: B1, B4, B5, B9, and the three in handoff section 6 (passes that
+      think and do nothing, a missing screenshot costing a pass, losing the target window after he takes over)
+
+Stage 2, the S1 review items. No hosted model sees a real screenshot until the working-window items are done and
+reviewed (spend, closing models and wording come after):
+- [~] (built, reviewed 2026-12-18: not mergeable; second round under way) One working window per task, pinned by window number: the Planner reads and captures that window, not
+      whichever is focused (review: with a hosted Planner, clicking over to another window of the same app sent
+      that window, e.g. mail, to the cloud)
+- [~] The guard rebuilt on identity: his other windows by number, his start-time tabs by title, except a tab he
+      names and tabs the task opened; never a refusal on a title collision
+- [~] One function for every picture that leaves the Mac, decided by where the receiving model runs: also the
+      advisor (its default view is the whole main display), the long-task tracker and "track X too"
+- [~] Cloud detection fails closed (today a renamed Ollama cloud model counts as local)
+- [~] Mask boxes from a read taken with the capture; a password field never dropped by an element cap
+- [ ] Cloud frames: none sent while he is typing or a secure field is active; fields read from the captured window;
+      say when nothing can be masked
+- [ ] Guard on his pages armed for every task (review: for the Reactive Model it is armed but never fires, because
+      its element read drops the page; Planner tasks are only protected during setup)
+- [ ] A cloud Reactive Model keeps getting frames when the page title changes or is empty (review: it goes idle)
+- [ ] Planner screenshots sent to a hosted model are password-masked (today nothing is masked)
+- [ ] Calls that return no usage are charged an estimate, never $0 (review: the estimate path is dead)
+- [ ] With gating off, decide and test the rule after an action (the S1 "wait for a changed frame or 0.5 s" is gone)
+- [ ] The runner's Back press after a click leaves the site skips the guard, the human check and confirmation
+      (`runner.py:175-201`); route it through the same checks as any action
+- [ ] A task ended by `_failure` publishes no TaskEnd, releases no keys and writes no attempts (`engine_task.py`)
+- [ ] Doctor warns that qwen4 needs a newer Ollama even when no role uses qwen4
+- [ ] Tests for the untested paths: secure-input and typing refusals, auth and errors-in-a-row pauses, 3-read
+      masking, typed task and model events, call events from Metered
+- [ ] Models closed after a task
+- [ ] Back off and stop a failing model
+- [ ] Cost per task; tighter cap accounting
+- [ ] Spend caps as a safeguard over every hosted call (Reactive, Planner, helper, advisor): the hourly cap, plus a
+      total cap per day (default $10, a setting); pause with one plain line at either; shown in the panel
+- [ ] Per-model instruction wording (checked on the real model, numbers recorded)
+- [ ] `runner.stop` and `runner.notice` wired, so a human-verification refusal ends the task
+
+Stage 3, before any real-cursor run (handoff section 7), in progress on `wip/s2-cursor`:
+- [ ] Real-cursor clicks cannot land on Wingman's own windows
+- [ ] No race between the engine's "is he active" check and the old etiquette code (no click after 5 s)
+- [ ] The first decision of a run is covered by the stale-decision check
+- [ ] Dropped decisions are logged; the bench counts dropped presses
+- [ ] Key-target check matches more than the window title
+- [ ] The engine forces the configured key
+- [ ] His pointer events are not lost around a Wingman click; trackpad gestures seen
+- [x] Seven gaps fixed on `wip/s2-cursor` and independently reviewed (2026-12-18): not mergeable yet
+- [x] First review fixes done and reviewed again (2026-12-18; 44 mutations, 39 caught): safe to merge with the
+      real cursor off by default; a watched session is reasonable; unattended is not yet
+- [~] Third round, then merge main in: the watcher requirement and the landing rule cover only the Reactive
+      Model's click, not Planner, skill or controller clicks, real keys or the real scroll wheel; a skill's click
+      takes its target window from the point (circular with two windows of the app); a called-off click can switch
+      him back to his previous app; the frame check now misses changes away from the click point; page identity by
+      title words calls different pages the same
+- [!] Khang's call: with the watcher healthy, Planner tasks using his cursor still wait for a quiet moment and go
+      ahead anyway after 5 s. On main today because Cursor use defaults to "fallback"; left as it is
+- [ ] Watched checks on a real Mac before the first real-cursor run (`docs/real-cursor-checklist.md`): panel under
+      the click point refused; pinch and a small real move give the cursor back; twenty hands-off clicks give
+      nothing back; Esc Esc with Chrome in front stops the run. Needs Khang at the machine
+- [ ] Independent review of stages 2 and 3; merge to local main
+- [ ] Measure first-action and speech latency against the base commit
+
+## 2. Panel (Track B)
+
+- [ ] Merge `wip/face-panel` on top of S2; suite green
+- [ ] Fix: the demonstration read-back shows labelled as the planner
+- [ ] Screenshots of every panel state for Khang; consistency pass over wording and layout
+- [!] Khang looks at it on a real screen
+
+## 3. S3: the Planner as supervisor
+
+- [ ] Verification of "done"
+- [ ] Help sequence: cloud advice, cloud drives a few steps, then one plain line to Khang and wait
+- [ ] `decide.py` wired in; its real-model set run three times, spread reported
+- [ ] Answers about itself from engine facts (E2)
+- [ ] Script and controller authoring (E6): dry run on recorded frames, supervised trial, saved after a verified success
+- [ ] Self-check of the Reactive Model's instruction on captured frames before a live phase
+
+## 4. S4
+
+- [ ] Automatic choice between models per situation, logged and shown
+- [ ] The grind game as the test of improvement across script versions
+
+## 5. Restructure and stability
+
+- [ ] No source file over about 800 lines
+- [ ] README as a product guide; fold what is still true from `docs/handoff.md` into it and delete the handoff
+- [ ] Stability pass: state between tasks, stop during every kind of call, resources released, corrupt data files
+      at startup, every user-visible message in plain words
+- [ ] Eval kit (`wip/eval-kit`): adjust the three tests that compared against trimmed raw results; merge
+
+## 6. Acceptance ladder on real sites
+
+The model decides every time; the site's own score is the result. State on every number whether marks and frame
+gating were on. Real cursor only after section 1 stage 3 is reviewed.
+
+- [ ] Reaction time, humanbenchmark.com
+- [ ] Aim Trainer
+- [ ] Sequence or Visual Memory
+- [ ] Chimp Test
+- [ ] A turn-based game against a computer
+- [ ] The grind game
+- [ ] A real RPG: reach a character, talk, accept a quest (stretch: walk a 3D world)
+  - Shortlist from page reads only, none run yet (2026-12-17). First pick: Paperstory
+    (`giminycricket0.itch.io/paperstory`): single-player HTML5 side-scroller, own setting, ropes, ladders, doors,
+    HP/MP potions, no network once loaded, save export for resets. To check on load: that it runs here, and whether
+    potions have a keyboard key. Second: Maplelike (`gretagarbok.itch.io/maplelike`), keys 1/2/3 are potions.
+    Lighter fallback: Castaway on archive.org under Ruffle (top-down; dying in the field ends the game).
+  - [ ] Smoke-test the first pick in the dedicated browser profile
+  - [x] The lasting regression game is built and on main: Wickvale (`src/wingman/bench/pages/vale.*`, bench task
+        `vale`; README beside it). Four one-screen maps, two quests, ropes, tonics on Q and W, two telegraphed
+        attacks, a mini-boss; seeded and deterministic; hidden state for grading (HP, kills, faints, the HP at which
+        each tonic was drunk). Proven by scripted players under node, not yet by Wingman
+  - [ ] Wickvale with Wingman: can it see and play it; feel at real speed; keys in a focused tab. In a covered or
+        hidden window Chrome slows the game to about quarter speed
+  - [ ] Graded tasks, in order: accept the first quest; defeat five Snapbeetles without fainting; drink a tonic
+        below 30% HP every time; hand in quest 1; reach Ashmaw
+  - [ ] `vale` is in the default `wingman bench` list with a 15-minute limit; decide whether long tasks are opt-in
+
+## 7. After that
+
+- [ ] Narrated demonstrations (hold the talk key and speak while acting)
+- [ ] Triggers (E1) and controllers for real-time games
+- [ ] Naming a dialog's own buttons in demonstrations; replayable clicks on drawn boards
+- [ ] Chat mode; better voices; search in the log
+- [ ] App bundle (`wip/app-bundle`)
+- [ ] E3 live streaming model · E4 fast yes/no model · E5 six timings per action
+
+## UAT: ordinary requests, as a user would type them
+
+Grading is in `docs/uat.md`. Run after each stage lands (first round after S2 stage 1 and section 0). `wingman run` for most scenarios, the live
+panel driven by keystrokes and screenshots for panel behaviour. Harmless tasks only: no logins, purchases or messages.
+Results in `eval/results/<date>-uat/`; each failure becomes a bug below with its run folder.
+
+- [ ] Write the scenario list, easy to hard (screen question, open app and site, public demo form, two-app task,
+      question about itself, stop and "try again", a human-verification refusal, a long task, the reaction page)
+- [ ] Learning: a tough task run five times in a row with memory kept, against the same task with a fresh
+      `~/.wingman` each time; steps, time, wasted passes and passes compared from run 1 to run 5
+- [ ] Recall: the log shows which lesson or note was used and where; lessons written are true and specific (B10);
+      a wrong lesson gets corrected; something Khang told it once is applied in a later session; a lesson from one
+      task helps a similar task on the same site
+- [ ] Model table: each scenario per Planner and Reactive Model candidate (local and hosted); passes of 3, time, cost
+- [ ] Per role, the cheapest model that passes: local first; a paid model only where local fails the scenario or
+      loses a lot; cost per hour stated beside the gain
+- [!] Round 1 stopped at scenario 3 (2026-12-18, `eval/results/2026-12-18-uat-1/`): a request naming TextEdit
+      went for an open document of Khang's. The tester's gate blocked all four actions and nothing in it changed,
+      but its first 330 or so characters are in that run's `run.jsonl` under `~/.wingman/runs/` (local model only;
+      left for Khang to delete). Scenario 1 passed 3 of 3; scenario 2 0 of 3 typed, 1 of 1 through the panel;
+      4, 5, 8, 10, 11 not run
+- [ ] Round 1 again after the fixes below, with none of Khang's documents or browser windows open
+- [ ] Round 2 after S2 stages 2 and 3 and the panel: hosted candidates join; paid against local compared
+- [ ] Round 3 after S3
+
+## Open bugs
+
+From UAT round 1 (most damaging first). U2 to U5 are fixed on `wip/uat-fixes` and under review:
+- Working-window review (same night): the near-miss still happens in other wordings (an app that is not running,
+  "type this text: …", a new tab assumed to have opened); windows that appear during a task (alerts, open
+  panels, compose windows) were unreadable, which would break a large share of ordinary tasks; his tabs were
+  protected by title only. The rule being implemented is written up in `docs/working-window.md` (on the branch)
+- U5 measured on 30 real prompts, twice each: the prefill alone gave 18 of 60 usable replies; continuing a
+  check-only reply once from `{"action":` gives 60 of 60 (`eval/results/2026-12-18-uat-1-fixes/`)
+- Model limits, not bugs (local 30B): proposes a refused action again 24 of 24 times whatever the wording;
+  picks Calculator's Mode button
+- [~] U1 A request naming an app takes over that app's existing window, including his documents
+      (`engine_task._resolve_target`); with the working-window work
+- [~] U2 `wingman run` and `bench` ignore Cursor use "Never" (only the panel applies it)
+- [~] U3 `open_url` lands in whichever browser instance macOS picks when two are running, then acts in the first
+      one found; also B8 (no scheme)
+- [~] U4 A headless run cannot see an app launched during the task
+- [~] U5 Half the local Planner's passes (49 of 99) were only the check line with no action; the prefill is the
+      suspect. It was measured on whether the line appears, not on whether an action follows
+- [~] U6 It re-proposes actions that were just refused; gets stuck on an app's leftover state (Calculator in
+      another mode)
+- [~] U7 A false "the app's window is covered" warning
+- [ ] U8 "Done" messages are raw element dumps (`StaticText label="Input" value="1,813"`)
+- [ ] U9 Panel: "Next" rows cut off with "…"; "Said:" and "Answered:" repeat one line; the last task's context
+      shows in the next task's first check line
+- [!] U10 `wingman run` cannot take "try again" after a stop (the process exits). Khang's call: it would change
+      the command from "one request, then exit" to staying open for follow-ups after a failure
+- [ ] The first URL opened in a browser will show a macOS Automation consent dialog once per browser
+- [ ] No output cap on the local Planner's live replies (a computed cap of 0 reaches Ollama as none); the second
+      opinion is forced into JSON though its prompt asks for plain text, so its advice is recorded empty; the
+      refusal explanation is cut at 140 characters before the part that says what to do instead
+- [ ] The tester created `~/.wingman/prefs.json` (cursor "never", advisor off); Khang to keep or remove
+
+- [ ] B1 Two monitors: displays left of or above the main one unverified
+- [ ] B2 The advisor's whole-screen view sends the main display (default to the target window)
+- [ ] B4 A failed window capture silently becomes the whole screen
+- [ ] B5 The repeat guard misses loops whose steps vary
+- [ ] B7 The same label on two elements costs a pass each time
+- [ ] B8 `open_url` without a scheme fails
+- [ ] B9 Coordinate clicks without a screenshot waste a pass
+- [ ] B10 Junk lessons from text that was always on screen
+- [ ] B11 Rotating ads count as page changes
+- [ ] The test suite takes real display-awake holds from macOS ("Wingman is working on a task"); tests must fake them
+- [ ] From run `163031`: the `look` loop (61 looks); Finder or Terminal left in front
+- [x] B3 Chrome autocomplete saved typing methods as broken (Track C)
+- [x] B6 Clicked an unlabeled link, then a Cloudflare check (Track C)
+
+## Khang's decisions
+
+- [x] Which RPG the final test uses: Wingman's lead picks one (2026-12-17). A single-player 2D browser game with real-time combat (hit monsters, drink a potion when HP is low); a lighter 2D world is fine. Fallback if no good public candidate: a subagent builds an original 2D side-scrolling RPG with that style of mechanics (platforms, ropes, monsters, HP and potions, portals between maps), own art and names
+- [!] Whether engine-drawn marks and frame gating are allowed on acceptance runs
+- [!] Whether to run `make app` (it creates a keychain on the machine)
+- [!] Whether to keep the live-mode cursor rule once he has seen it
+
+## Bug details
 
 ### High
 
@@ -88,7 +352,7 @@ Format: **Seen** (date, run) · **Evidence** (a log line or two) · **Cause** ·
 - Seen: 2026-12-17 · `175909:104` `removed "/BestBuy_2026_F2_Headline_GiftReadyDeals"` after the scout's click
 - Fix: ignore changes in ad frames, or changes that happen without any action. · Status: open.
 
-## Enhancements
+## Enhancement details
 
 **E1. Triggers: "when X is seen, do Y", armed by the model, checked by the engine at frame rate**
 - Evidence: reaction test 158 ms with a script (`175909:131`); 4,823–21,361 ms with today's step loop, 2–4 s per pass

@@ -219,15 +219,22 @@ class Inputs:
             self._status("acting", said)
             self.control.executing.set()
             acting = self.clock()
+            outcome = "error: the action did not finish"
             try:
                 outcome = self.runner.run(action, obs)
-            finally:
+            except BaseException as e:
+                outcome = f"error: {e}"
+                raise
+            finally:  # every ActionStart gets its ActionEnd (docs/events.md), whatever runner.run raised
                 self.control.executing.clear()
-            how = (getattr(self.runner, "last", None) or (None, None, None))[2]
-            self.events(ev.ActionEnd(id=aid, said=said, ok=succeeded(outcome), cause=_cause(outcome), outcome=outcome,
-                                     lane=getattr(how, "lane", "") or "", method=getattr(how, "method", "") or "",
-                                     real_cursor=bool(getattr(how, "took_over", False)),
-                                     seconds=round(self.clock() - acting, 3), point=point))
+                how = (getattr(self.runner, "last", None) or (None, None, None))[2]
+                self.events(ev.ActionEnd(id=aid, said=said, ok=succeeded(outcome), cause=_cause(outcome),
+                                         outcome=outcome, lane=getattr(how, "lane", "") or "",
+                                         method=getattr(how, "method", "") or "",
+                                         real_cursor=bool(getattr(how, "took_over", False)),
+                                         seconds=round(self.clock() - acting, 3), point=point))
+            if not self.task_active:  # the runner ended the task (a human-verification check): nothing more of it
+                return True
             self._retarget(action)
             self._note_new_tab(action, obs, tabs, outcome)
             if hit.kind == "close tab" and succeeded(outcome) and obs.pid in self._tabs_opened:

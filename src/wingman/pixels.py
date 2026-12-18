@@ -393,18 +393,19 @@ def to_rgb(raw: bytes, width: int, height: int, bytes_per_row: int) -> np.ndarra
 
 
 class WindowPixels:
-    """Captures one window of app `pid` (the first normal window, or the one whose title starts with `title`)."""
+    """Captures one window of app `pid` (the first normal window, or the one whose title starts with `title`).
+    follow: once found, that window and no other, by its window number, whatever its title becomes (a page that
+    navigates, a title that goes empty); `name` is its title as of the last capture."""
 
     def __init__(self, pid: int, title: str | None = None, nominal: bool = False, srgb: bool = True,
-                 pin: bool = False):
-        """srgb=False: the display's own colour values (as captured), not converted to sRGB. pin: once a window is
-        found, only that window (by its number) from then on, so another window with the same title brought
-        forward is never taken for it."""
+                 follow: bool = False):
+        """srgb=False: the display's own colour values (as captured), not converted to sRGB."""
         self.pid = pid
-        self.pin = pin
         self.title = title
         self.nominal = nominal
         self.srgb = srgb
+        self.follow = follow
+        self.name: str | None = None
         self._wid: int | None = None
         self._chromium: bool | None = None
 
@@ -414,20 +415,22 @@ class WindowPixels:
 
         infos = Quartz.CGWindowListCopyWindowInfo(
             Quartz.kCGWindowListOptionOnScreenOnly | Quartz.kCGWindowListExcludeDesktopElements, Quartz.kCGNullWindowID)
+        followed = self._wid if self.follow else None
         for info in infos or []:
             if info.get("kCGWindowOwnerPID") != self.pid or info.get("kCGWindowLayer") != 0:
                 continue
-            if self.pin and self._wid is not None:
-                if int(info["kCGWindowNumber"]) != self._wid:
+            if followed is not None:
+                if int(info.get("kCGWindowNumber") or 0) != followed:
                     continue
+            else:
                 b = info.get("kCGWindowBounds") or {}
-                return self._wid, (b["X"], b["Y"], b["Width"], b["Height"])
+                if b.get("Width", 0) < 50 or b.get("Height", 0) < 50:
+                    continue
+                if self.title is not None and not str(info.get("kCGWindowName") or "").startswith(self.title):
+                    continue
             b = info.get("kCGWindowBounds") or {}
-            if b.get("Width", 0) < 50 or b.get("Height", 0) < 50:
-                continue
-            if self.title is not None and not str(info.get("kCGWindowName") or "").startswith(self.title):
-                continue
             self._wid = int(info["kCGWindowNumber"])
+            self.name = str(info.get("kCGWindowName") or "")
             return self._wid, (b["X"], b["Y"], b["Width"], b["Height"])
         return None
 

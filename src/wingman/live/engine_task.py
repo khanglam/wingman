@@ -346,12 +346,10 @@ class TaskSession:
             self.save_shot("failure")
             ongoing.save(force=True)
             return
-        self.log(f"❌ brain error: {e}" if what == "the model" else f"❌ {what} failed: {e}")
+        said = f"brain error: {e}" if what == "the model" else f"{what} failed: {e}"
+        self.log(f"❌ {said}")
         self._status("error", str(e))
-        self.task_active = False
-        self.skills.finish(False, f"brain error: {e}")
-        if self.keep_awake is not None:
-            self.keep_awake.release()
+        self._end_task(f"🛑 {said}", announced=True)
 
     def _sleep_unless_stopped(self, seconds: float) -> None:
         deadline = self.clock() + seconds
@@ -536,20 +534,29 @@ class TaskSession:
     def _interrupted(self) -> bool:
         return self.cancel.is_set() or self.control.killed.is_set() or self.control.paused.is_set()
 
-    def _end_task(self, message: str, speak: bool = True) -> None:
-        if self.task_active or message.startswith("stopped"):
+    def _end_task(self, message: str, speak: bool = True, announced: bool = False) -> None:
+        """The one way a task ends, whatever ended it: its line, one TaskEnd, and everything let go (keys, the last
+        click, keeping awake), learning and the attempts file. Once only: a task already ended is not ended again (a
+        stop with no task is still said, and lets go of any key). announced: its line and status were given already
+        (a failure). Ended during the loop's work (in an action, a model call, a skill), the task stops at once and
+        lets go of keys at once; its TaskEnd, run-log record and learning wait until that work has unwound
+        (_settle_end), so TaskEnd is the last event of the task: no ActionEnd, Call or look record after it."""
+        if not self.task_active:
+            if message.startswith("stopped"):
+                self.log(message)
+                self._status("stopped", message)
+                self.runner.release_keys()
+            return
+        self.task_active = False  # first: whatever this calls back into sees an ended task
+        if not announced:
             head = next((m for m in ("✅ ", "🛑 ", "💬 ", "🧪 ") if message.startswith(m)), "")
             shown = head + plain(message[len(head):], 200)
             self.log(shown)  # plain words; the whole message (the checker's evidence) is in agent.log and run.jsonl
             if shown != message:
                 self.detail(message)
-            if speak and self.task_active and message.startswith("✅"):
+            if speak and message.startswith("✅"):
                 self.say(message.removeprefix("✅").strip())  # "done", in one line (a no-op unless speech is on)
             self._status("done" if message.startswith("✅") else "stopped", message.lstrip("✅🛑 "))
-        if self.task_active or message.startswith("stopped"):
-            self.events(ev.TaskEnd(outcome=_outcome(message), result=_result_text(message)))
-            self.record_event({"event": "task_end", "success": message.startswith("✅"), "message": message})
-        self.task_active = False
         self._want_full = False
         self._user_pages = None
         self.text.plan = ""
@@ -557,12 +564,34 @@ class TaskSession:
         self.runner.release_keys()
         self._forget_click()
         self.pin_task_window(None)
-        self.skills.finish(message.startswith("✅"), message)
         if self.keep_awake is not None:
             self.keep_awake.release()
         self._paused_at = None
+        self._ending = message
+        if not self._working:
+            self._settle_end()
+
+    def _settle_end(self) -> None:
+        """The ended task's TaskEnd and task_end record, then its score and learning (skills.finish) and attempts
+        file: right away, or once the loop's work in which it ended has unwound."""
+        message, self._ending = self._ending, None
+        if message is None:
+            return
+        self.events(ev.TaskEnd(outcome=_outcome(message), result=_result_text(message)))
+        self.record_event({"event": "task_end", "success": message.startswith("✅"), "message": message})
+        self.skills.finish(message.startswith("✅"), message)
         if self.run_dir is not None and not self.pinned_log:
             write_attempts(self.run_dir)
+        then, self._then = self._then, []
+        for fn in then:
+            fn()
+
+    def after_task_end(self, fn) -> None:
+        """Run `fn` once the ended task's end has been settled (its run counted by skills.finish): at once if it has."""
+        if self._ending is None:
+            fn()
+        else:
+            self._then.append(fn)
 
     def _interrupt_reason(self) -> str:
         if self.control.killed.is_set():

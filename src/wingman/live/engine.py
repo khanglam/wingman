@@ -41,8 +41,8 @@ from wingman.live.demonstration import Demonstration
 from wingman.live.engine_frames import FramesLoop
 from wingman.live.engine_inputs import Inputs
 from wingman.live.engine_looks import LooksLoop
-from wingman.live.engine_parts import (ERRORS_STOP, TRACE_KEEP, _Elements, _focused_title,  # noqa: F401
-                                       _going_in_circles, _TaskState)
+from wingman.live.engine_parts import (ERRORS_STOP, TRACE_KEEP, _Elements, _focused_frame,  # noqa: F401
+                                       _focused_title, _going_in_circles, _TaskState)
 from wingman.live.engine_task import TaskSession
 from wingman.live.frames import FrameDiff, Shot, WindowFrames, pad, view_of  # noqa: F401 - re-exported
 from wingman.live.keepawake import KeepAwake
@@ -180,7 +180,8 @@ class Engine(Inputs, FramesLoop, LooksLoop, TaskSession):
                  deliberate=None, coder=None, foreground=None, uncover=None, pixels=None, triager=None,
                  verifier=None, coder_deep=None, windows=None,
                  on_event: Callable[[dict], None] | None = None, advisor=None, *, reactive=None, knobs=None,
-                 read=None, frames_for=None, key_window=None, sink: ev.Sink | None = None, secure_input_pid=None):
+                 read=None, frames_for=None, key_window=None, sink: ev.Sink | None = None, secure_input_pid=None,
+                 window_frame=None):
         """brain: the text brain's model client (a brains.ClientBrain). reactive: a Reactive model (fast), used for
         every task when settings.brain is "fast". foreground / uncover: etiquette.ForegroundPolicy / UncoverPolicy
         (how it shares the cursor with you, and what it does about a covered Chrome window); pixels: a
@@ -188,6 +189,7 @@ class Engine(Inputs, FramesLoop, LooksLoop, TaskSession):
         legacy timeline), plus a few for the panel only. sink: every typed event (events.py). read(pid): the
         window's elements for a Reactive model (default: the observer); frames_for(pid, title, fps): a started
         frame source; key_window(pid): the title of the app's focused window, where a posted key goes;
+        window_frame(pid): that window's (x, y, w, h), to tell an untitled window the reader read from another;
         secure_input_pid(): the process holding secure keyboard input (default: the login session's)."""
         self.ears = ears  # speech-to-text (live/ears.py)
         # The app Wingman is working in. It keeps working there (reading it through Accessibility and capturing
@@ -260,6 +262,9 @@ class Engine(Inputs, FramesLoop, LooksLoop, TaskSession):
         self.uncover = uncover
         self._last_app = ""
         self.task_no = 0
+        self._working = False  # the loop's work for a task is under way (tick -> _work)
+        self._ending: str | None = None  # a task ended during it: its end is published when the work unwinds
+        self._then: list = []  # what waits for that end to be settled (a skill's repair, after its run is counted)
         if foreground is not None:  # "using your cursor": a suffix on the action's own line; the detail to agent.log
             foreground.attach(self.detail, self._status)
         if uncover is not None:
@@ -306,6 +311,7 @@ class Engine(Inputs, FramesLoop, LooksLoop, TaskSession):
         self.read = read or (lambda pid: self.observer.observe(vision=False, pid=pid))
         self.frames_for = frames_for or (lambda pid, title, fps: WindowFrames(pid, title, fps).start())
         self.key_window = key_window or _focused_title
+        self.window_frame = window_frame or _focused_frame
         self.secure_input_pid: Callable[[], int | None] = secure_input_pid or engine_parts._secure_input_pid
         self.spend = Spend(None, clock)  # a cloud Reactive model's cost, for the whole session (task_total per task)
         self.guidance, self.guidance_version = "", 0
@@ -542,7 +548,12 @@ class Engine(Inputs, FramesLoop, LooksLoop, TaskSession):
             self._end_task("stopped: you pressed Esc twice")
             return
         try:
-            self._work()
+            self._working = True
+            try:
+                self._work()
+            finally:
+                self._working = False
+                self._settle_end()  # a task that ended in it: TaskEnd after everything it published
         except Halt as h:  # a model call was cut short by a stop or a new instruction: the next tick handles that
             self.log(f"⏹  stopped mid-thought: {h}")
             self._status("stopped", str(h))
@@ -572,7 +583,7 @@ class Engine(Inputs, FramesLoop, LooksLoop, TaskSession):
         self.cancel.clear()  # set by the input that asked for this; anything newer is still queued
         brain = self.picked
         if brain is self.text:
-            self._after_run(self.run(self._goal, self.target_pid, brain=brain))
+            self._after_run(self.run(self._goal, self.target_pid, brain=brain), brain)
             return
         self._want_full = False
         if self.target_pid is None:
@@ -587,11 +598,13 @@ class Engine(Inputs, FramesLoop, LooksLoop, TaskSession):
         except Exception as e:  # noqa: BLE001 - a brain that cannot start ends the task with the reason
             self._end_task(f"🛑 the reactive model could not start: {e}")
             return
-        self._after_run(why)
+        self._after_run(why, brain)
 
-    def _after_run(self, why: str) -> None:
+    def _after_run(self, why: str, brain) -> None:
         """Why a task's run stopped, for either brain: what the session does about it. A stop word of should_stop /
-        stop_when ends the task with it (left alone, the next tick would run again and stop at once, forever)."""
+        stop_when ends the task with it (left alone, the next tick would run again and stop at once, forever). "done"
+        is the Reactive model's proposal; the text brain claims "done" in its looks, so from its run it is a stop
+        word."""
         if why in ("idle", "paused", "new input", "stopped", "ended", "watching"):
             return  # the next look, the pause, the new instruction or Esc Esc is handled by the next tick
         if why in ("budget", "cursor", "errors", "watcher", "window", "stalled"):
@@ -605,7 +618,7 @@ class Engine(Inputs, FramesLoop, LooksLoop, TaskSession):
             return
         if why == "auth":
             self._end_task("🛑 the reactive model's provider did not accept the key: check it in Settings ▸ API keys")
-        elif why == "done":
+        elif why == "done" and brain is not self.text:
             self._end_task("✅ done (proposed by the reactive model)")
         else:
             self._end_task(f"🛑 stopped: {why}")
@@ -631,7 +644,8 @@ class Engine(Inputs, FramesLoop, LooksLoop, TaskSession):
         if frames_brain:
             st.frames = self._frames = self.frames_for(pid, title, self.k.fps)
             st.diff = FrameDiff(self.clock)
-            st.elements = _Elements(self.read, pid, self.clock, self.key_window) if self.read is not None else None
+            st.elements = (_Elements(self.read, pid, self.clock, self.key_window, self.window_frame)
+                           if self.read is not None else None)
             driver = getattr(self.runner.executor, "driver", None)
             before_bg = getattr(driver, "background_only", None)
             if driver is not None:

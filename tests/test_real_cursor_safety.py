@@ -376,7 +376,7 @@ def test_a_tab_change_in_the_watched_window_stops_the_keys_and_pauses_the_run():
     why = e._not_key_window(st, 42)
     assert "another page" in why and "My mail" in why
     assert e._stop_reason(st, lambda: "") == "window"
-    e._after_run("window")
+    e._after_run("window", e.reactive)
     assert e.control.paused.is_set()  # resume re-establishes the target, and the next run pins its title
 
 
@@ -593,7 +593,7 @@ def test_the_watched_window_is_pinned_so_a_same_titled_window_brought_forward_ne
     fake = types.SimpleNamespace(kCGWindowListOptionOnScreenOnly=1, kCGWindowListExcludeDesktopElements=16,
                                  kCGNullWindowID=0, CGWindowListCopyWindowInfo=lambda opt, rel: list(order))
     monkeypatch.setitem(sys.modules, "Quartz", fake)
-    pinned, loose = WindowPixels(42, title="Reaction", pin=True), WindowPixels(42, title="Reaction")
+    pinned, loose = WindowPixels(42, title="Reaction", follow=True), WindowPixels(42, title="Reaction")
     assert pinned.window()[0] == 10 and loose.window()[0] == 10
     order.reverse()  # he brings the other window with the same title forward
     assert pinned.window()[0] == 10 and loose.window()[0] == 11
@@ -614,7 +614,7 @@ def test_with_the_input_watcher_off_the_cursor_is_refused_with_one_line_and_the_
     assert clicked(fb) == [] and st.cursor_at is None
     assert sum("input watcher is off" in line for line in logs) == 1
     assert e._stop_reason(st, lambda: "") == "watcher"
-    e._after_run("watcher")
+    e._after_run("watcher", e.reactive)
     assert c.paused.is_set()  # paused and asking, not spinning on refused clicks
 
 
@@ -987,7 +987,7 @@ def test_a_stall_shows_as_the_status_and_pauses_a_cloud_models_spending_with_one
     assert st.stall_paused and e._stop_reason(st, lambda: "") == "stalled"
     assert sum("not spending more" in line and "Say resume" in line for line in logs) == 1
     assert e.doing.startswith("waiting: stalled")  # shown as the status (an events.Status)
-    e._after_run("stalled")
+    e._after_run("stalled", e.reactive)
     assert e.control.paused.is_set()
 
 

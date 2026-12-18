@@ -1,0 +1,39 @@
+{
+ "holo4b": {
+  "model": "mlx-community/Holo-3.1-4B-4bit",
+  "load_s": 0.6017907499335706,
+  "mem_loaded_gb": 3.034558472,
+  "aim:raw:768": {
+   "peak_gb": 3.861990624
+  },
+  "aim:marks:768": {
+   "peak_gb": 3.864379634
+  },
+  "chimp:raw:768": {
+   "peak_gb": 3.851124176
+  },
+  "chimp:marks:768": {
+   "peak_gb": 3.869181154
+  },
+  "seq:hybgt:512": {
+   "peak_gb": 3.713675546
+  }
+ },
+ "offstage": {
+  "model": "exla-ai/offstage-macos-ground-v2-4b-mlx-8bit",
+  "load_s": 0.5065168340224773,
+  "mem_loaded_gb": 5.106544648,
+  "aim:raw:512": {
+   "peak_gb": 5.657140104
+  },
+  "aim:raw:768": {
+   "peak_gb": 5.777595208
+  },
+  "chimp:raw:768": {
+   "peak_gb": 5.777601355
+  },
+  "seq:hybgt:512": {
+   "peak_gb": 5.657140104
+  }
+ }
+}

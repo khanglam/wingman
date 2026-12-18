@@ -58,6 +58,9 @@ class ModelProfile:
     top_k: int | None = None
     presence_penalty: float | None = None
     repeat_penalty: float | None = None
+    # The live text brain's reply is started with this text (the assistant turn prefilled; the model continues it),
+    # put back in front of the streamed text before it is parsed. Ollama only. "" = none.
+    live_prefill: str = ""
 
     def __post_init__(self) -> None:
         if self.provider not in PROVIDERS:
@@ -121,6 +124,12 @@ BUILTIN_MODELS: dict[str, dict] = {
     # off a reply ran away to 831 lines). docs/experiments.md, "Coder without thinking".
     "qwen4-code": {"provider": "ollama", "model": "qwen4:35b-a3b-q4_K_M", "vision": True, "think": False,
                    "temperature": 0.7, "top_p": 0.8, "presence_penalty": 1.5, "max_tokens": 4000},
+    # Qwen3-VL-30B-A3B (about 19 GB) for Macs where qwen4 does not fit (32 GB); a config file selects it per role.
+    # Points on a 0-1000 grid. eval/results/2026-12-17-m5/ has its measurements on an M5 with 32 GB.
+    # Its live replies mostly skip the required check line; a prefilled '{"check":' gives it 60 of 60 times, all
+    # usable (13 of 60 without), eval/results/2026-12-18-m5-planner-2/.
+    "qwen3-vl-fast": {"provider": "ollama", "model": "qwen3-vl:30b-a3b-instruct-q4_K_M", "vision": True,
+                      "coord_scale": 1000, "live_prefill": '{"check":'},
     # Thinking cannot be turned off on Opus 5.5; low effort keeps it short for time to first action.
     "claude": {"provider": "anthropic", "model": "claude-opus-5-5", "api_key_env": "ANTHROPIC_API_KEY", "vision": True,
                "effort": "low", "fallbacks": "default", "input_usd_per_mtok": 4.0, "output_usd_per_mtok": 20.0,

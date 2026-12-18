@@ -203,13 +203,15 @@ class ActionRunner:
         self._clicked = None
 
     def _back(self, obs: Observation) -> bool:
+        """Back, as an action like any other: through every check of run (Wingman's own console, a human check, the
+        guard on your own pages, confirmation), so undoing a click never does what an action could not."""
         if self._mode == "dry_run":
             return False
+        last, typed = self.last, self._typed  # what the action being checked did stays its own (effect, ActionEnd)
         try:
-            result = self.executor.execute(Action("key", keys=BACK_KEYS), None, pid=obs.pid, ref=None)
-        except Exception:  # noqa: BLE001 - said in the line
-            return False
-        return not isinstance(result, Outcome) or result.ok
+            return succeeded(self.run(Action("key", keys=BACK_KEYS), obs))
+        finally:
+            self.last, self._typed = last, typed
 
     def _human_check(self, action: Action, target: Element | None, obs: Observation) -> str:
         frame = ""

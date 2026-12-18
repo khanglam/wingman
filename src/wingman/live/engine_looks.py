@@ -206,7 +206,7 @@ class LooksLoop:
 
         try:
             outcome = self.runner.run(item, read, self.brain.profile.coord_scale)
-        except Exception as e:
+        except BaseException as e:  # a Halt too
             unfinished(f"error: {e}")
             raise
         finally:

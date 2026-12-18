@@ -82,6 +82,8 @@ class TextBrain:
         self.shot_next = False  # coordinates came on a look with no screenshot (or the advisor's point): show one
         self.last_stable: str | None = None  # the stable part of the last prompt: a change means a new prefix read
         self.visual: set = set()  # (pid, window) where it acted on a spot with no element: every look shows it
+        self._said_private = ""  # why the last screenshot was not sent to a cloud model (said once)
+        self._said_empty = False  # said that nothing in this window could be masked
 
     # --- the Brain interface
 
@@ -113,6 +115,7 @@ class TextBrain:
     def new_task(self) -> None:
         self.plan = self.nudge = ""
         self.visual = set()
+        self._said_private, self._said_empty = "", False
 
     def new_instruction(self) -> None:
         self.plan = self.nudge = ""
@@ -144,24 +147,80 @@ class TextBrain:
 
     def picture(self, read: Read, frame):
         """The target window (never the whole screen while it can be captured) with the element ids drawn on it;
-        sets read.geometry. The whole-screen frame only when the window cannot be captured, and then it says so."""
+        sets read.geometry. The whole-screen frame only when the window cannot be captured, and then it says so.
+        For a model whose screenshots leave the Mac, the same rules as a cloud Reactive model's frames: only the
+        working window, never the whole screen; its password fields blacked out from this look's read, which must
+        be of the window captured; nothing while you are typing or the app holds secure input (each said once in a
+        plain line, and the look goes without a screenshot); one plain line when the window shows nothing that could
+        be masked."""
         e = self.e
         own = getattr(self.client, "screenshot", None)
         if own is not None:  # the advisor driving: what Settings says it sees, password fields masked
             return own(read)
+        cloud = self.cloud
+        if cloud and read.pid is not None and (why := self._private(read.pid)):
+            return self._withheld(why)
         if read.pid is not None:
             shot = e._grab_window(read.pid)
             if shot is not None:
                 full, (wx, wy, ww, wh) = shot
+                if cloud and not self._read_of(read.pid, (wx, wy, ww, wh)):
+                    return self._withheld("cannot read the window it captures to black out password fields")
                 img = resize_to_width(full, e.s.live_screenshot_width)
                 read.geometry = Geometry(img.width, img.height, ww, wh, wx, wy)
+                if cloud:
+                    self._mask(img, read)
                 return draw_marks(img, read.elements, read.geometry)
         if frame is None:
             return None
+        if cloud:
+            return self._withheld("the window could not be captured, and the whole screen is never sent")
         e.detail("(the window could not be captured: this look's screenshot is the main display)")
         img = resize_to_width(frame.image, e.s.live_screenshot_width)
         read.geometry = Geometry(img.width, img.height, frame.points_w, frame.points_h)
         return draw_marks(img, read.elements, read.geometry)
+
+    def _private(self, pid: int) -> str:
+        """Why nothing of the window may go to a cloud model now ("" when it may): you are typing (a password being
+        typed may not be in a field it can find), or the app holds secure input."""
+        from wingman.live.engine_parts import TYPED_QUIET_S
+
+        e = self.e
+        typed = getattr(e.control, "last_typed", None)
+        if typed is not None and time.monotonic() - typed < TYPED_QUIET_S:
+            return "you are typing"
+        try:
+            secure = e.secure_input_pid()
+        except Exception:  # noqa: BLE001 - cannot tell: nothing is sent
+            return "cannot tell whether this app is taking a password"
+        return "this app is taking a password (secure input is on in it)" if secure == pid else ""
+
+    def _read_of(self, pid: int, box: tuple) -> bool:
+        """This look's read (the app's focused window) is of the window captured (the app's front window): the
+        focused window is where the capture is."""
+        from wingman.live.engine_parts import _same_box
+
+        try:
+            focused = self.e.window_frame(pid)
+        except Exception:  # noqa: BLE001 - cannot tell
+            return False
+        return _same_box(focused, box)
+
+    def _mask(self, img, read: Read) -> None:
+        from wingman.advisor import mask_secure
+
+        mask_secure(img, read.elements, read.geometry)
+        self._said_private = ""
+        if not read.elements and not self._said_empty:
+            self._said_empty = True
+            self.e.log(f"🔒 this window shows no accessibility information, so no password field can be blacked out "
+                       f"in what is sent to {self.name}")
+
+    def _withheld(self, why: str):
+        if self._said_private != why:
+            self._said_private = why
+            self.e.log(f"🔒 not sending this window to {self.name}: {why}")
+        return None
 
     # --- one reply
 

@@ -103,7 +103,11 @@ class FramesLoop:
         self._panel(st)
         if not self._may_ask(st):
             return None
-        fresh, masked = st.elements.snapshot(_window_name(st.title)) if st.elements is not None else (False, [])
+        # the window as it is in this capture (its title may have changed since the task began); a frame source that
+        # cannot name it is taken to show the run's window
+        window = shot.window if shot.window is not None else _window_name(st.title)
+        box = (shot.x, shot.y, shot.w, shot.h)
+        fresh, masked = st.elements.snapshot(window, box) if st.elements is not None else (False, [])
         if st.brain.cloud and not self._private_ok(st, fresh):
             return None
         obs = self._observation(st, shot, masked)
@@ -489,7 +493,7 @@ class FramesLoop:
                 read.geometry = frame.geometry if frame is not None else None
                 outcome = self.runner.run(a, read)
                 entry["acting"], entry["acted"] = acting, self.clock()
-        except Exception as e:  # every ActionStart gets its ActionEnd (docs/events.md)
+        except BaseException as e:  # every ActionStart gets its ActionEnd (docs/events.md): a Halt too
             outcome = f"error: {e}"
             self.events(ev.ActionEnd(id=aid, said=said, ok=False, cause=_cause(outcome), outcome=outcome,
                                      model=brain.name, seconds=round(self.clock() - acting, 3), point=point))
@@ -714,7 +718,7 @@ class FramesLoop:
                      f"(${self.spend.last_hour():.2f} in the last hour). Say resume to carry on.")
 
     def _protect_for_task(self, pid: int | None) -> None:
-        """Every engine task: the app's other windows (your own pages and tabs) are kept out (_guard), not only
+        """A Reactive run of a task: the app's other windows (your own pages and tabs) are kept out (_guard), as
         while a task sets itself up."""
         if self.windows is None or pid is None:
             return
