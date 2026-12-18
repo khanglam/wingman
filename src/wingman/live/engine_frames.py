@@ -480,7 +480,7 @@ class FramesLoop:
             a = Action("click_at", x=a.x, y=a.y)
         if mode == "dry_run":
             return self.runner.run(a, read)
-        checked = self.clock()  # input of yours from here on calls the click off and gives the cursor back
+        checked = time.monotonic()  # the input watcher's clock: input of yours from here on calls the click off
         quiet = getattr(self.control, "user_quiet_for", None)
         if quiet is not None and quiet() < CURSOR_QUIET_S:  # never while you are using it
             if not st.cursor_waiting:
@@ -498,8 +498,9 @@ class FramesLoop:
             self.record({"event": "cursor", "stage": "take", "app": read.app})
 
         def blocked() -> str:
-            """Asked again just before the click (the etiquette's on_foreground hook): the engine's rule is the only
-            one, so the old wait-for-a-quiet-moment-then-click-anyway can never decide."""
+            """Asked again before the foreground lane is entered (lanes.Driver.last_moment, and the etiquette's
+            hook) and just before each mouse-down is posted: the engine's rule is the only one, so the old
+            wait-for-a-quiet-moment-then-click-anyway can never decide."""
             if getattr(self.control, "last_user_input", 0.0) > checked:
                 return "you used the mouse or keyboard, so I did not click"
             return self._on_own_window(st, point)
@@ -507,12 +508,14 @@ class FramesLoop:
         driver = getattr(self.runner.executor, "driver", None)
         if driver is not None:
             driver.background_only = False
+            driver.last_moment = blocked
         try:
             with self.foreground.only_if(blocked) if self.foreground is not None else nullcontext():
                 outcome = self.runner.run(a, read)
         finally:
             if driver is not None:
                 driver.background_only = True
+                driver.last_moment = None
         st.cursor_at = checked  # Wingman's own events are tagged: any input of yours after the check is you
         return outcome
 

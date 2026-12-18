@@ -387,7 +387,9 @@ class MacBackend:
                 self._post(ev, pid)
             time.sleep(0.002)
 
-    def hid_click(self, point: tuple[float, float], button: str, count: int) -> None:
+    def hid_click(self, point: tuple[float, float], button: str, count: int, before_press=None) -> None:
+        """before_press(): called just before each mouse-down is posted; it raises (lanes.Yielded) to call the click
+        off with nothing pressed (the Reactive model's click with your cursor, lanes.Driver.last_moment)."""
         import Quartz
 
         if button == "right":
@@ -397,6 +399,8 @@ class MacBackend:
         self.hid_move(point)
         time.sleep(0.05)
         for n in range(1, count + 1):
+            if before_press is not None:
+                before_press()
             for kind in (down, up):
                 ev = Quartz.CGEventCreateMouseEvent(None, kind, point, btn)
                 Quartz.CGEventSetIntegerValueField(ev, Quartz.kCGMouseEventClickState, n)

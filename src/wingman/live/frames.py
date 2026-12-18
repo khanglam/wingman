@@ -46,7 +46,7 @@ class WindowFrames:
         self.pid = pid
         # The window's own name as Quartz has it: "Page - Google Chrome" in Accessibility is "Page" there.
         title = (title or "").rsplit(" - ", 1)[0] or None
-        self.pixels = pixels or WindowPixels(pid, title=title, nominal=True)
+        self.pixels = pixels or WindowPixels(pid, title=title, nominal=True, pin=True)  # the run's one window
         self._shot: Shot | None = None
         self._cond = threading.Condition()
         self._woken = False
@@ -69,7 +69,8 @@ class WindowFrames:
 
     @property
     def window_id(self) -> int | None:
-        """The window number (CGWindowID) of the window last captured: the window being watched."""
+        """The window number (CGWindowID) of the window being watched: the first one captured, pinned for the run
+        (WindowPixels pin), so a same-titled window brought forward never becomes it."""
         return getattr(self.pixels, "_wid", None)
 
     def wake(self) -> None:

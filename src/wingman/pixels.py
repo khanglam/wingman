@@ -395,9 +395,13 @@ def to_rgb(raw: bytes, width: int, height: int, bytes_per_row: int) -> np.ndarra
 class WindowPixels:
     """Captures one window of app `pid` (the first normal window, or the one whose title starts with `title`)."""
 
-    def __init__(self, pid: int, title: str | None = None, nominal: bool = False, srgb: bool = True):
-        """srgb=False: the display's own colour values (as captured), not converted to sRGB."""
+    def __init__(self, pid: int, title: str | None = None, nominal: bool = False, srgb: bool = True,
+                 pin: bool = False):
+        """srgb=False: the display's own colour values (as captured), not converted to sRGB. pin: once a window is
+        found, only that window (by its number) from then on, so another window with the same title brought
+        forward is never taken for it."""
         self.pid = pid
+        self.pin = pin
         self.title = title
         self.nominal = nominal
         self.srgb = srgb
@@ -413,6 +417,11 @@ class WindowPixels:
         for info in infos or []:
             if info.get("kCGWindowOwnerPID") != self.pid or info.get("kCGWindowLayer") != 0:
                 continue
+            if self.pin and self._wid is not None:
+                if int(info["kCGWindowNumber"]) != self._wid:
+                    continue
+                b = info.get("kCGWindowBounds") or {}
+                return self._wid, (b["X"], b["Y"], b["Width"], b["Height"])
             b = info.get("kCGWindowBounds") or {}
             if b.get("Width", 0) < 50 or b.get("Height", 0) < 50:
                 continue

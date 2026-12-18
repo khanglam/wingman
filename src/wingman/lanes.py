@@ -330,6 +330,10 @@ class Driver:
         # right after, also when the action raises.
         self.on_enter_foreground: Callable[[], None] | None = None
         self.on_exit_foreground: Callable[[], None] | None = None
+        # Set by a caller for one action (the Reactive model's click with your cursor): why the real cursor must
+        # not be used now ("" if it may), asked before the foreground lane is entered and again just before each
+        # mouse-down is posted. A reason calls the action off (a refused Outcome, "active").
+        self.last_moment: Callable[[], str] | None = None
 
     def set_foreground_hooks(self, enter: Callable[[], None] | None, exit: Callable[[], None] | None) -> None:
         """Callbacks around each foreground action (e.g. the panel letting clicks pass through while the real cursor
@@ -395,6 +399,8 @@ class Driver:
             activated = False
             try:
                 if lane == FOREGROUND:
+                    if self.last_moment is not None and (why := self.last_moment()):
+                        raise Yielded(why)
                     self.on_foreground(kind, m)
                     activated = not t.frontmost
                     with self._foreground(t):
@@ -695,7 +701,10 @@ class Driver:
         if m == "ax_show_menu":
             return b.perform(t.ref, "AXShowMenu")
         if m == "hid_click":
-            b.hid_click(t.point, button, count)
+            if self.last_moment is not None:
+                b.hid_click(t.point, button, count, before_press=self._yield_if_blocked)
+            else:
+                b.hid_click(t.point, button, count)
             return True
         if m == "ax_value":
             return b.set_attr(t.ref, "AXValue", text)
@@ -739,6 +748,10 @@ class Driver:
                 self.held.up(pid, code)
             return True
         return False
+
+    def _yield_if_blocked(self) -> None:
+        if self.last_moment is not None and (why := self.last_moment()):
+            raise Yielded(why)
 
     def key_down(self, t: Target, keys: str) -> Outcome:
         return self.run("key_down", t, keys=keys)

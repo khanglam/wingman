@@ -78,14 +78,46 @@ def _real_lane_engine():
     from wingman.etiquette import ForegroundPolicy
     from wingman.executor import MacExecutor
 
+    class PressingBackend(FakeBackend):
+        """MacBackend.hid_click's order: before_press() just before the mouse-down, then the press."""
+
+        def hid_click(self, point, button, count, before_press=None):
+            if before_press is not None:
+                before_press()
+            super().hid_click(point, button, count)
+
     e, st, frame, clicks, logs, records = cursor_engine()
     policy = ForegroundPolicy(e.control)  # the real 5 s wait-then-go-anyway, unless the engine decides
     policy.attach(logs.append, lambda state, detail: None)
-    fb = FakeBackend(button())
+    fb = PressingBackend(button())
     e.runner.executor = MacExecutor(backend=fb, on_foreground=policy.before_foreground)
     e.runner.mode = "drive"
     e.foreground = policy
     return e, st, frame, fb, logs, records
+
+
+def test_his_input_while_the_app_is_brought_forward_calls_the_click_off_before_the_press():
+    """The slow part (raise, activate, move) lies between the etiquette's hook and the mouse-down: input there
+    still stops the press, also for an engine that was given no etiquette policy at all."""
+    from contextlib import contextmanager
+
+    for with_policy in (True, False):
+        e, st, frame, fb, logs, records = _real_lane_engine()
+        if not with_policy:
+            e.foreground = None
+        foreground = fb.foreground
+
+        @contextmanager
+        def slow_activation(t, foreground=foreground, e=e):
+            with foreground(t):
+                e.control.last_user_input = time.monotonic()  # he moves while the app comes forward
+                yield
+
+        fb.foreground = slow_activation
+        out = e._cursor_click(st, Action("click_at", x=10, y=10), Read("Google Chrome", [], pid=42), frame)
+        assert out.startswith("not done") and "did not click" in out
+        assert not any(c[0] == "hid_click" for c in fb.calls)
+        assert e.runner.executor.driver.last_moment is None  # the guard is for that one click only
 
 
 def test_his_input_between_the_engines_check_and_the_click_calls_it_off_at_once_and_gives_the_cursor_back():
@@ -427,3 +459,25 @@ def test_an_answered_dialog_still_shields_the_pointer_on_its_way_back():
     assert c.confirm_via(lambda d, r: True)("click Send", "risky") is True
     c.on_pointer(False, (10, 10), tagged=False)
     assert not c.paused.is_set()
+
+
+def test_the_watched_window_is_pinned_so_a_same_titled_window_brought_forward_never_becomes_it(monkeypatch):
+    import sys
+    import types
+
+    from wingman.pixels import WindowPixels
+
+    def info(n):
+        return {"kCGWindowOwnerPID": 42, "kCGWindowLayer": 0, "kCGWindowNumber": n, "kCGWindowName": "Reaction",
+                "kCGWindowBounds": {"X": 0, "Y": 0, "Width": 300, "Height": 200}}
+
+    order = [info(10), info(11)]
+    fake = types.SimpleNamespace(kCGWindowListOptionOnScreenOnly=1, kCGWindowListExcludeDesktopElements=16,
+                                 kCGNullWindowID=0, CGWindowListCopyWindowInfo=lambda opt, rel: list(order))
+    monkeypatch.setitem(sys.modules, "Quartz", fake)
+    pinned, loose = WindowPixels(42, title="Reaction", pin=True), WindowPixels(42, title="Reaction")
+    assert pinned.window()[0] == 10 and loose.window()[0] == 10
+    order.reverse()  # he brings the other window with the same title forward
+    assert pinned.window()[0] == 10 and loose.window()[0] == 11
+    order.pop()  # the watched window closed: none, not the other one
+    assert pinned.window() is None
