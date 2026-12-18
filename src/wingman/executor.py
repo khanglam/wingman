@@ -574,7 +574,7 @@ class Opened(Outcome):
 
 class MacExecutor:
     def __init__(self, on_acting=None, restore_cursor: bool = True, on_foreground=None, restore_focus: bool = True,
-                 backend: MacBackend | None = None, watcher=None, browsers=None):
+                 backend: MacBackend | None = None, watcher=None, browsers=None, his_input=None):
         """on_foreground(kind, method) is called just before the foreground lane takes the real cursor/keyboard.
         watcher(since): why his input cannot be seen (control.Control.unobserved), asked before and during every use
         of the real cursor or keyboard; without one, none is made (NO_WATCHER)."""
@@ -589,6 +589,7 @@ class MacExecutor:
         self.browsers = browsers
         self.task_browser: int | None = None  # the browser process the task's pages went to (open_url)
         self.stopped = lambda: False  # a stop or Esc Esc: ends open_url's wait (the engine sets it)
+        self.his_input = his_input  # his_input(since): he used the keyboard or mouse since then; None: unknown
         self._late: dict = {}  # pages sent that showed no new tab in time (browsers.open_in)
         self.last_outcome: Outcome | None = None
         self._key_pid: int | None = None  # raw key()/type_text(): send keystrokes to this process directly
@@ -627,7 +628,7 @@ class MacExecutor:
             # the task's browser: the app it works in, else the browser its earlier pages went to in this task
             browser = pid if pid is not None and self.browsers.is_browser(pid) else self.task_browser
             receiver, win, how = open_in(self.browsers, action.url or "", browser, self.driver.background_only,
-                                         stopped=self.stopped, late=self._late)
+                                         stopped=self.stopped, late=self._late, his_input=self.his_input)
             if receiver is not None and self.browsers.is_browser(receiver):
                 self.task_browser = receiver
             self.last_outcome = Opened(True, k, how, BACKGROUND, receiver=receiver,

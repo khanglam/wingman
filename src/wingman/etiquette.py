@@ -90,8 +90,11 @@ def mac_executor(control, foreground: ForegroundPolicy):
     """The real executor, wired to the input watcher (its events are not you) and to the foreground policy."""
     from wingman.executor import MacExecutor
 
+    def his_input(since: float) -> bool | None:  # monotonic, as open_in's clock; unknown while the watcher is off
+        return None if control.unobserved(since) else control.last_user_input > since
+
     return MacExecutor(on_acting=control.mark_acting, on_foreground=foreground.before_foreground,
-                       watcher=control.unobserved)
+                       watcher=control.unobserved, his_input=his_input)
 
 
 class UncoverPolicy:

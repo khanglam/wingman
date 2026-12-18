@@ -89,11 +89,50 @@ def _host(url: str) -> str:
     return host.removeprefix("www.")
 
 
+# Suffixes under which anyone gets a site of their own (alice.github.io and bob.github.io are not one site), and
+# second-level suffixes of country domains (bbc.co.uk and shop.co.uk are not one site). A small built-in list of the
+# well-known ones; a host under a country domain whose second level is short and not listed is compared exactly.
+SHARED_SUFFIXES = frozenset("""
+github.io gitlab.io githubusercontent.com herokuapp.com vercel.app netlify.app pages.dev workers.dev web.app
+firebaseapp.com appspot.com blogspot.com wordpress.com tumblr.com substack.com medium.com azurewebsites.net
+cloudfront.net s3.amazonaws.com amazonaws.com cloudapp.net glitch.me repl.co replit.app onrender.com fly.dev
+ngrok.io ngrok-free.app ngrok.app trycloudflare.com surge.sh neocities.org itch.io carrd.co wixsite.com
+squarespace.com webflow.io bitbucket.io readthedocs.io notion.site
+co.uk org.uk ac.uk gov.uk me.uk ltd.uk plc.uk net.uk com.au net.au org.au edu.au gov.au co.nz org.nz co.jp ne.jp
+or.jp ac.jp go.jp co.kr or.kr com.br net.br org.br com.cn net.cn org.cn com.mx com.ar com.tr com.tw com.hk com.sg
+com.my co.in net.in org.in co.za co.il com.ua com.pl co.id com.vn com.ph com.pk com.eg com.sa com.co com.pe
+""".split())
+
+
+def site_of(url: str) -> str:
+    """The site an address belongs to: its registrable domain ("mail.google.com" -> "google.com"; under a shared
+    suffix one label more: "alice.github.io", "bbc.co.uk"), or the exact host when that cannot be told (an IP
+    address, a name with no dot, an unlisted second level under a country domain)."""
+    import ipaddress
+
+    host = _host(url)
+    try:
+        ipaddress.ip_address(host.strip("[]"))
+        return host
+    except ValueError:
+        pass
+    labels = host.split(".")
+    if len(labels) < 2:
+        return host
+    for n in (3, 2):  # the longest listed suffix wins
+        if len(labels) > n - 1 and ".".join(labels[-n:]) in SHARED_SUFFIXES:
+            return ".".join(labels[-n - 1:]) if len(labels) > n else host
+    if len(labels) > 2 and len(labels[-1]) == 2 and len(labels[-2]) <= 3:
+        return host  # maybe a country's second level not listed above: only the exact host is surely one site
+    return ".".join(labels[-2:])
+
+
 def same_page(shown: str, wanted: str) -> bool:
     """Whether a window's address is the page asked for: the same site (www. aside, a subdomain either way: a site
-    that sends you on to m. or login. still counts), any scheme, path and query (a redirect may change those)."""
+    that sends you on to m. or login. still counts; alice.github.io is not bob.github.io), any scheme, path and query
+    (a redirect may change those)."""
     a, b = _host(shown), _host(wanted)
-    return bool(a and b) and (a == b or a.endswith("." + b) or b.endswith("." + a))
+    return bool(a and b) and (a == b or site_of(shown) == site_of(wanted))
 
 
 class Win(NamedTuple):
@@ -237,8 +276,8 @@ class MacBrowsers:
 
 def open_in(browsers, url: str, pid: int | None, background: bool, clock: Callable[[], float] = time.monotonic,
             sleep: Callable[[float], None] = time.sleep, timeout: float = SHOWN_TIMEOUT,
-            stopped: Callable[[], bool] = lambda: False, late: dict | None = None
-            ) -> tuple[int | None, Win | None, str]:
+            stopped: Callable[[], bool] = lambda: False, late: dict | None = None,
+            his_input: Callable[[float], bool | None] | None = None) -> tuple[int | None, Win | None, str]:
     """Open `url` and find where it went: (process, the new window or the window with the new tab, how it was
     opened). With `pid` a browser (the task's working browser), a web page goes to that process only, in a new tab.
     Otherwise it opens as `open` does, in the app macOS opens it with. Success is a tab or window that this action
@@ -246,8 +285,15 @@ def open_in(browsers, url: str, pid: int | None, background: bool, clock: Callab
     address is recorded as seen. A web page that no new tab or window shows in time raises: nothing is guessed, and a
     tab that was there before is never used. An address for another app (mailto:) that shows no new window is
     reported as handed to that app: (None, None, how). `stopped()`: a stop ends the wait at once. `late`: the
-    caller's record of pages sent that showed no new tab in time ({(pid, url): the windows before}); a tab that has
-    appeared for one since is used instead of sending it again, and one that gave up is recorded there."""
+    caller's record of pages sent that showed no new tab in time ({(pid, url): (the windows when it gave up, when)});
+    a tab of that site that has appeared since is used instead of sending it again, and one that gave up is recorded
+    there. `his_input(since)`: whether he used the keyboard or mouse since then (clock time), None when that cannot
+    be known.
+
+    He may press cmd+t or cmd+n in his own browser window while it waits, so before the deadline only a new tab or
+    window showing the page's site is taken. At the deadline a new tab showing another site (a redirect: gmail.com
+    to mail.google.com) or no readable address yet is taken only when it is the one new tab or window and he did not
+    use the keyboard or mouse meanwhile; when that cannot be known it fails with one plain line."""
     url = with_scheme(url)
     web, inside = is_web(url), is_browser_page(url)
     sent = pid is not None and (web or inside) and browsers.is_browser(pid)
@@ -257,9 +303,12 @@ def open_in(browsers, url: str, pid: int | None, background: bool, clock: Callab
     candidates = (lambda: [pid]) if sent else (lambda: browsers.handlers(url))
     late = {} if late is None else late
     if sent and (pid, url) in late:  # sent before and given up on: did it arrive after all?
-        arrived, _ = new_windows(late[(pid, url)], browsers.shown(pid), url)
-        arrived = [w for w in arrived if same_page(w.address, url)]  # not a tab another page of the task opened since
-        if arrived:
+        gave_up, at = late[(pid, url)]
+        # new since it gave up (a window he opened before then is not it), of the page's site (not a tab another page
+        # of the task opened since), and not while he was using the keyboard or mouse (his cmd+t, then the site)
+        arrived, _ = new_windows(gave_up, browsers.shown(pid), url)
+        arrived = [w for w in arrived if same_page(w.address, url)]
+        if arrived and not (his_input is not None and his_input(at)):
             del late[(pid, url)]
             return pid, arrived[0], "it had opened after the last try"
     before = {p: browsers.shown(p) for p in candidates()}
@@ -274,11 +323,19 @@ def open_in(browsers, url: str, pid: int | None, background: bool, clock: Callab
     else:
         how = "opened"
         browsers.open(url, background)
-    deadline = clock() + timeout
+    since = clock()
+    deadline = since + timeout
+
+    def shows(address: str) -> bool:  # a web page: its site; a page inside the browser: that page
+        return same_page(address, url) if web else address.rstrip("/").lower() == url.rstrip("/").lower()
+
+    def give_up() -> None:  # it may still arrive: the next try for it looks first, at what is new from now on
+        if sent:
+            late[(pid, url)] = (browsers.shown(pid), clock())
+
     while True:
         if stopped():
-            if sent:
-                late[(pid, url)] = before[pid]
+            give_up()
             raise RuntimeError(f"stopped before a new tab or window showed {url}")
         over = clock() >= deadline
         found, unclear = [], False
@@ -286,13 +343,23 @@ def open_in(browsers, url: str, pid: int | None, background: bool, clock: Callab
             new, unsure = new_windows(before.get(p), browsers.shown(p), url)
             found += [(p, w) for w in new]
             unclear = unclear or unsure
-        if found:
-            p, w = next(((p, w) for p, w in found if same_page(w.address, url)), found[0])
-            if w.address or over or not web:  # a new tab's address may take a moment to be readable
-                return p, w, how
+        same = next(((p, w) for p, w in found if shows(w.address)), None)
+        if same is not None:
+            return same[0], same[1], how
+        if found and not (web or inside):  # another app's window (mailto: in Mail): no site to compare
+            return found[0][0], found[0][1], how
+        if over and found:
+            if len(found) == 1 and not unclear and his_input is not None and his_input(since) is False:
+                return found[0][0], found[0][1], how  # the one new tab, a redirect or still loading
+            give_up()
+            other = _host(found[0][1].address)
+            raise RuntimeError(f"{how} {url}, but " + (
+                f"{len(found)} new tabs or windows appeared and none shows it" if len(found) > 1 else
+                f"the new tab shows {other or 'no address yet'}" + (
+                    ", and you used the keyboard or mouse meanwhile" if his_input is not None and his_input(since)
+                    else ", and I cannot tell whether you opened it")) + ", so I am not working in it")
         if over:
-            if sent:
-                late[(pid, url)] = before[pid]  # it may still arrive: the next try for it looks first
+            give_up()
             if not (web or inside) and not found:
                 return None, None, f"handed {url} to {_app_words(candidates())}; no new window of it was seen"
             if unclear:  # one plain line; the task stays where it was
