@@ -331,12 +331,10 @@ class TaskSession:
             self.save_shot("failure")
             ongoing.save(force=True)
             return
-        self.log(f"❌ brain error: {e}" if what == "the model" else f"❌ {what} failed: {e}")
+        said = f"brain error: {e}" if what == "the model" else f"{what} failed: {e}"
+        self.log(f"❌ {said}")
         self._status("error", str(e))
-        self.task_active = False
-        self.skills.finish(False, f"brain error: {e}")
-        if self.keep_awake is not None:
-            self.keep_awake.release()
+        self._end_task(f"🛑 {said}", announced=True)
 
     def _sleep_unless_stopped(self, seconds: float) -> None:
         deadline = self.clock() + seconds
@@ -521,20 +519,29 @@ class TaskSession:
     def _interrupted(self) -> bool:
         return self.cancel.is_set() or self.control.killed.is_set() or self.control.paused.is_set()
 
-    def _end_task(self, message: str, speak: bool = True) -> None:
-        if self.task_active or message.startswith("stopped"):
+    def _end_task(self, message: str, speak: bool = True, announced: bool = False) -> None:
+        """The one way a task ends, whatever ended it: its line, one TaskEnd, and everything let go (keys, the last
+        click, keeping awake), learning and the attempts file. Once only: a task already ended is not ended again (a
+        stop with no task is still said, and lets go of any key). announced: its line and status were given already
+        (a failure)."""
+        if not self.task_active:
+            if message.startswith("stopped"):
+                self.log(message)
+                self._status("stopped", message)
+                self.runner.release_keys()
+            return
+        self.task_active = False  # first: whatever this calls back into sees an ended task
+        if not announced:
             head = next((m for m in ("✅ ", "🛑 ", "💬 ", "🧪 ") if message.startswith(m)), "")
             shown = head + plain(message[len(head):], 200)
             self.log(shown)  # plain words; the whole message (the checker's evidence) is in agent.log and run.jsonl
             if shown != message:
                 self.detail(message)
-            if speak and self.task_active and message.startswith("✅"):
+            if speak and message.startswith("✅"):
                 self.say(message.removeprefix("✅").strip())  # "done", in one line (a no-op unless speech is on)
             self._status("done" if message.startswith("✅") else "stopped", message.lstrip("✅🛑 "))
-        if self.task_active or message.startswith("stopped"):
-            self.events(ev.TaskEnd(outcome=_outcome(message), result=_result_text(message)))
-            self.record_event({"event": "task_end", "success": message.startswith("✅"), "message": message})
-        self.task_active = False
+        self.events(ev.TaskEnd(outcome=_outcome(message), result=_result_text(message)))
+        self.record_event({"event": "task_end", "success": message.startswith("✅"), "message": message})
         self._want_full = False
         self._user_pages = None
         self.text.plan = ""

@@ -503,3 +503,53 @@ def test_the_reactive_output_is_capped_unless_it_thinks():
     assert reactive_profile(thinking, 300).max_tokens == 600
 
 
+
+
+def _ends(tmp_path, monkeypatch, app):
+    """A session whose TaskEnd events, key releases, calls to skills.finish and attempts files are counted."""
+    from wingman.live import engine_task
+    from wingman.live import events as ev
+
+    sess, brain, logs = live_session(tmp_path, [], app)
+    seen = {"ends": [], "released": 0, "finished": 0, "written": 0}
+    sess.events.sink = lambda e: seen["ends"].append(e.outcome) if isinstance(e, ev.TaskEnd) else None
+    release, finish = sess.runner.release_keys, sess.skills.finish
+
+    def released():
+        seen["released"] += 1
+        release()
+
+    def finished(ok, message):
+        seen["finished"] += 1
+        finish(ok, message)
+
+    sess.runner.release_keys, sess.skills.finish = released, finished
+    monkeypatch.setattr(engine_task, "write_attempts", lambda folder: seen.update(written=seen["written"] + 1))
+    return sess, brain, seen
+
+
+def test_a_task_ended_by_a_failure_ends_like_any_other(tmp_path, monkeypatch):
+    """A model that keeps failing ends the task through the one ending: its TaskEnd, its held keys let go, its
+    attempts written."""
+    sess, brain, seen = _ends(tmp_path, monkeypatch, form_app())
+
+    def broken(*args, **kwargs):
+        raise RuntimeError("the model returned nonsense")
+        yield  # a generator, as a model's stream is
+
+    brain.stream = broken
+    sess.submit_text("fill in the form")
+    run_until_idle(sess)
+    assert not sess.task_active
+    assert seen == {"ends": ["failed"], "released": 1, "finished": 1, "written": 1}
+
+
+def test_a_task_is_ended_once_however_many_things_end_it(tmp_path, monkeypatch):
+    sess, brain, seen = _ends(tmp_path, monkeypatch, form_app())
+    sess.submit_text("fill in the form")
+    sess.tick(0)
+    assert sess.task_active
+    sess._end_task("✅ it is done")
+    sess._end_task("🛑 a second ending")
+    sess._end_task("stopped: you pressed Esc twice")  # a stop after the end: said, keys let go, nothing ended
+    assert seen == {"ends": ["done"], "released": 2, "finished": 1, "written": 1}
