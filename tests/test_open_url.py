@@ -3,6 +3,7 @@ started with its own --user-data-dir for the task), in a new tab, and the engine
 showing it, never in a process guessed from the app's name (UAT round 1, bug 3). A bare address gets https://
 (todos B8). Fakes only: no page is opened and no browser is read."""
 
+import re
 import time
 
 import pytest
@@ -243,14 +244,16 @@ def test_an_address_for_another_app_is_handed_to_it_and_its_new_window_is_where_
     browsers.handlers = lambda url: [MAIL]
     browsers._new_tab = browsers.new_window  # Mail shows a new message window
     tick, sleep = clock()
-    pid, win, how = open_in(browsers, "mailto:someone@example.com", TEST, background=True, clock=tick, sleep=sleep)
+    pid, win, how = open_in(browsers, "mailto:someone@example.com", TEST, background=True, clock=tick, sleep=sleep,
+                            request="write to someone@example.com")
     assert browsers.sent == [] and browsers.opened == [("mailto:someone@example.com", True)]
     assert (pid, win.title, how) == (MAIL, "page at mailto:someone@example.com", "opened")
     browsers = FakeBrowsers({MAIL: [["Inbox", ""]]})
     browsers.handlers = lambda url: [MAIL]
     browsers._new_tab = lambda pid, url: None  # it took it, and showed nothing new
     tick, sleep = clock()
-    assert open_in(browsers, "mailto:someone@example.com", None, background=True, clock=tick, sleep=sleep) == (
+    assert open_in(browsers, "mailto:someone@example.com", None, background=True, clock=tick, sleep=sleep,
+                   request="email someone@example.com") == (
         None, None, "handed mailto:someone@example.com to the app macOS opens it with; no new window of it was seen")
 
 
@@ -606,3 +609,59 @@ def test_sites_under_a_shared_suffix_are_not_one_site():
     assert not same_page("https://my-app.vercel.app/", "https://your-app.vercel.app/")
     assert not same_page("https://a.xyz.ar/", "https://b.xyz.ar/")  # unsure: the exact host
     assert not same_page("http://10.0.0.2/", "http://10.0.0.3/")
+
+
+# ---------------------------------------------------------------- which addresses may be opened at all
+
+
+@pytest.mark.parametrize("url, asked", [
+    ("https://example.com/a", ""), ("http://localhost:3000", ""), ("example.org", ""),
+    ("mailto:someone@example.com?subject=hi", "write to Someone@Example.com about lunch"),
+    ("tel:+1-555-0100", "call 555 0100 for me"), ("facetime:someone@example.com", "facetime someone@example.com"),
+    ("file:///Users/me/Documents/report.pdf", "open /Users/me/Documents/report.pdf in Preview"),
+])
+def test_web_pages_always_and_his_own_addresses_and_files_only_when_he_named_them(url, asked):
+    from wingman.browsers import check_address
+
+    check_address(with_scheme(url), asked)  # no refusal
+
+
+@pytest.mark.parametrize("url, asked, says", [
+    ("shortcuts://run-shortcut?name=Wipe", "run my shortcut", "I do not open shortcuts: addresses"),
+    ("x-apple.systempreferences:com.apple.preference.security", "", "I do not open x-apple.systempreferences:"),
+    ("vscode://file/Users/me/x", "", "I do not open vscode:"),
+    ("mailto:other@example.com", "write to someone@example.com", "that address is not in your request"),
+    ("tel:+1-555-0199", "call 555 0100", "that address is not in your request"),
+    ("file:///Users/me/secret.txt", "open my notes", "you did not name that file"),
+    ("file:///Applications/Terminal.app", "open file:///Applications/Terminal.app", "it is a program"),
+    ("file:///Users/me/run.command", "open /Users/me/run.command", "it is a program"),
+    ("file:///Users/me/Thing.app/Contents/MacOS/Thing", "/Users/me/Thing.app/Contents/MacOS/Thing", "it is a program"),
+])
+def test_any_other_address_is_refused_with_one_plain_line(url, asked, says):
+    from wingman.browsers import check_address
+
+    browsers = FakeBrowsers({TEST: [["Example Domain", "https://example.com/"]]})
+    tick, sleep = clock()
+    with pytest.raises(RuntimeError, match=re.escape(says)):
+        open_in(browsers, url, TEST, background=True, clock=tick, sleep=sleep, request=asked)
+    assert browsers.opened == [] and browsers.sent == []
+    with pytest.raises(RuntimeError):
+        check_address(url, asked)
+
+
+def test_an_executable_file_without_a_telling_name_is_refused(tmp_path):
+    from wingman.browsers import check_address
+
+    tool = tmp_path / "helper"
+    tool.write_text("#!/bin/sh\n")
+    tool.chmod(0o755)
+    with pytest.raises(RuntimeError, match="it is a program"):
+        check_address(f"file://{tool}", f"open {tool}")
+
+
+def test_the_executor_passes_the_tasks_request_to_open_url():
+    ex = MacExecutor(backend=FakeBackend(), watcher=lambda since: "",
+                     browsers=FakeBrowsers({TEST: [["Example Domain", "https://example.com/"]]}))
+    ex.request = lambda: "make a note"
+    with pytest.raises(RuntimeError, match="I do not open shortcuts:"):
+        ex.execute(Action("open_url", url="shortcuts://run-shortcut?name=x"), None, pid=TEST)

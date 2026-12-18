@@ -80,6 +80,54 @@ def is_browser_page(url: str) -> bool:
     return urlsplit(url).scheme.lower() in BROWSER_PAGES
 
 
+# Addresses for other apps that open them, taken only when his request names that very address or file.
+HIS_ADDRESSES = {"mailto", "tel", "facetime", "facetime-audio", "sms", "file"}
+# A file that runs something when it is opened: never opened from an address, whatever the request says.
+RUNS = {".app", ".command", ".sh", ".bash", ".zsh", ".csh", ".tool", ".scpt", ".scptd", ".applescript", ".workflow",
+        ".action", ".shortcut", ".terminal", ".py", ".rb", ".pl", ".php", ".js", ".jar", ".pkg", ".mpkg", ".dmg",
+        ".prefpane", ".saver", ".bundle", ".plugin", ".kext", ".osax", ".exe", ".bat", ".url", ".webloc",
+        ".inetloc", ".fileloc"}
+
+
+def check_address(url: str, request: str | None) -> None:
+    """Refuse, in one plain line (RuntimeError), an address Wingman must not open: only http, https and pages inside
+    the task's browser always; mailto:, tel:, facetime:, sms: and file: only when `request` (what he asked) contains
+    that address or path; never a file: that is an app, a script, an installer or another program; no other scheme
+    (an app's own, shortcuts:, x-apple-...) at all."""
+    from urllib.parse import unquote
+
+    scheme = urlsplit(url).scheme.lower()
+    if scheme in ("http", "https") or scheme in BROWSER_PAGES:
+        return
+    asked = " ".join(unquote(str(request or "")).split()).lower()
+    if scheme == "file":
+        import os
+
+        path = unquote(urlsplit(url).path)
+        parts = [x.lower() for x in path.rstrip("/").split("/") if x]
+        if any(os.path.splitext(x)[1] in RUNS for x in parts) or (
+                os.path.isfile(path) and os.access(path, os.X_OK)):
+            raise RuntimeError(f"I do not open {path}: it is a program, a script or an installer, and opening it would "
+                               "run it")
+        if not path.strip("/") or path.rstrip("/").lower() not in asked:
+            raise RuntimeError(f"I do not open the file {path or url}: you did not name that file in your request")
+        return
+    if scheme in HIS_ADDRESSES:
+        rest = unquote(url.split(":", 1)[1]).lstrip("/").split("?")[0].strip().lower()
+        digits = "".join(c for c in rest if c.isdigit())
+        said = ["".join(c for c in run if c.isdigit()) for run in re.findall(r"\+?[\d][\d\s().-]*\d", asked)]
+        # a number as he wrote it, give or take spacing, dashes and a country code in front of seven digits or more
+        number = scheme != "mailto" and "@" not in rest and len(digits) >= 3 and any(
+            d == digits or (min(len(d), len(digits)) >= 7 and (d.endswith(digits) or digits.endswith(d)))
+            for d in said)
+        named = bool(rest) and (rest in asked or number)
+        if not named:
+            raise RuntimeError(f"I do not open {url}: that address is not in your request")
+        return
+    raise RuntimeError(f"I do not open {scheme}: addresses: they make another app do something; I open web pages "
+                       "(http and https), and mail, phone or file addresses you named")
+
+
 def is_web(url: str) -> bool:
     return urlsplit(url).scheme in ("http", "https")
 
@@ -277,7 +325,8 @@ class MacBrowsers:
 def open_in(browsers, url: str, pid: int | None, background: bool, clock: Callable[[], float] = time.monotonic,
             sleep: Callable[[float], None] = time.sleep, timeout: float = SHOWN_TIMEOUT,
             stopped: Callable[[], bool] = lambda: False, late: dict | None = None,
-            his_input: Callable[[float], bool | None] | None = None) -> tuple[int | None, Win | None, str]:
+            his_input: Callable[[float], bool | None] | None = None, request: str | None = None
+            ) -> tuple[int | None, Win | None, str]:
     """Open `url` and find where it went: (process, the new window or the window with the new tab, how it was
     opened). With `pid` a browser (the task's working browser), a web page goes to that process only, in a new tab.
     Otherwise it opens as `open` does, in the app macOS opens it with. Success is a tab or window that this action
@@ -288,13 +337,14 @@ def open_in(browsers, url: str, pid: int | None, background: bool, clock: Callab
     caller's record of pages sent that showed no new tab in time ({(pid, url): (the windows when it gave up, when)});
     a tab of that site that has appeared since is used instead of sending it again, and one that gave up is recorded
     there. `his_input(since)`: whether he used the keyboard or mouse since then (clock time), None when that cannot
-    be known.
+    be known. `request`: what he asked, for check_address (an address that is not a web page must be in it).
 
     He may press cmd+t or cmd+n in his own browser window while it waits, so before the deadline only a new tab or
     window showing the page's site is taken. At the deadline a new tab showing another site (a redirect: gmail.com
     to mail.google.com) or no readable address yet is taken only when it is the one new tab or window and he did not
     use the keyboard or mouse meanwhile; when that cannot be known it fails with one plain line."""
     url = with_scheme(url)
+    check_address(url, request)
     web, inside = is_web(url), is_browser_page(url)
     sent = pid is not None and (web or inside) and browsers.is_browser(pid)
     if inside and not sent:
