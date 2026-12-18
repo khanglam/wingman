@@ -11,15 +11,19 @@ Reactive Model (fast, answers the current frame) · Planner Model (slow, goals, 
 
 ## 0. This machine (M5, 32 GB)
 
-- [~] Install `mlx-vlm`; download Holo-3.1-4B and LFM2.5-VL-450M
-- [~] Restore a `qwen3-vl` profile so the roles resolve here (the config names one the code dropped)
-- [~] Measure Planner fit: qwen3-vl:30b alone, beside Holo, and one smaller candidate; choose from the numbers
+- [x] Install `mlx-vlm`; download Holo-3.1-4B and LFM2.5-VL-450M
+- [x] Restore the `qwen3-vl-fast` profile so the roles resolve here; doctor says ready (merged to main)
+- [~] Measure Planner fit and choose from the numbers. So far (`eval/results/2026-12-17-m5/`, marks and gating off):
+      the 30B alone takes 3.2 s per one-word decision (a 64 px crop is about 1,060 prompt tokens); beside Holo swap
+      grows from 4 to 16 GB and Holo slows from 90 to 158 ms; an 8B q8 fits but is slower (4.5 s). Follow-up running:
+      switch cost, smaller context, a realistic Planner step, the decide set, hosted Planners on text only
   - The design needs the Planner supervising the Reactive Model live (direction lines on stall, "done" during a
     reactive phase, the RPG rung), so "never both loaded" only serves single-kind tasks. Before choosing: measure
     the cold-load cost of a switch, and say per option which ladder rungs it cannot serve. No engine-side
     switching is built until that is decided. Long-term candidates: a hosted Planner beside a local Reactive
     Model, or a smaller Planner that coexists without swap.
-- [~] Re-run the offline reaction and pointing tests; results in `eval/results/`
+- [x] Offline reaction and pointing re-run: Holo 90 ms and 25 of 25, LFM 31 ms and 22 of 25 (clicks on "Too
+      soon!"); pointing accuracy as on the M3 Max, 1.2 to 1.7 times slower (Offstage 95%, 1.9 s)
 - [ ] Live reaction page per Reactive Model, background keys (Holo, LFM, hosted); cost recorded
 - [ ] Try OpenRouter's free and cheap vision models (connection is not inspected here)
 - [x] Chrome Automation permission for the terminal (granted 2026-12-17)
@@ -31,10 +35,10 @@ Stage 1, the engine replaces the old loop:
 - [~] Switch app, headless, tests, fakes and scripts to it; rename the inputs queue
 - [~] Delete `session.py`; suite green
 - [x] Independent review of stage 1 (2026-12-17): the text loop matches the old one, no safety check loosened
-- [~] Review fixes before merge: a refused human check leaves a task record the next request inherits; the reaction
+- [x] Review fixes (eight commits, 1450 passed): a refused human check leaves a task record the next request inherits; the reaction
       bench uses the wrong model attribute; Back can be pressed with no decision after a task ends; event ids not
       thread-safe and unpaired action events; a masking race; tests reaching the real system; the draft file
-- [ ] Fresh read of the fix commits only, then merge to local main
+- [~] Fresh read of the fix commits only, then merge to local main
 - [ ] Re-check the old-loop bugs against the engine: B1, B4, B5, B9, and the three in handoff section 6 (passes that
       think and do nothing, a missing screenshot costing a pass, losing the target window after he takes over)
 
@@ -47,6 +51,10 @@ Stage 2, the S1 review items:
 - [ ] Planner screenshots sent to a hosted model are password-masked (today nothing is masked)
 - [ ] Calls that return no usage are charged an estimate, never $0 (review: the estimate path is dead)
 - [ ] With gating off, decide and test the rule after an action (the S1 "wait for a changed frame or 0.5 s" is gone)
+- [ ] The runner's Back press after a click leaves the site skips the guard, the human check and confirmation
+      (`runner.py:175-201`); route it through the same checks as any action
+- [ ] A task ended by `_failure` publishes no TaskEnd, releases no keys and writes no attempts (`engine_task.py`)
+- [ ] Doctor warns that qwen4 needs a newer Ollama even when no role uses qwen4
 - [ ] Tests for the untested paths: secure-input and typing refusals, auth and errors-in-a-row pauses, 3-read
       masking, typed task and model events, call events from Metered
 - [ ] Models closed after a task
