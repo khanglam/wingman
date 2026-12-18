@@ -301,6 +301,34 @@ pointer only.
   and settle.
 - **Status:** open.
 
+#### E6. A controller layer for real-time games (lessons from Hooky)
+
+- **Seen:** 2026-12-17 · research: hooky.bot (home page, /download, /legal/terms), a MapleStory Classic bot for
+  macOS and Windows
+- **Context:** Khang asked whether Wingman could eventually play games the way such bots do.
+- **Evidence (from its site):** it reads the screen and presses keys ("The game's memory is never touched");
+  monsters are "recognised from the game's own art", maps from "the game's own minimap", text with "the game's own
+  font"; auto dodge "after weighing about 500 moves in a few milliseconds"; "Confirms each drink took within a
+  second"; "About four seconds of walking and jumping on a new map" to measure it; the game window must be
+  1366 × 796; a click in the game or F12 stops it; an AI assistant can drive it only through "Hooky's own buttons"
+  (a CLI). The recognition method is not stated. It says plainly that automation breaks MapleStory's terms and
+  accounts can be banned.
+- **Lessons:**
+  1. Two speeds: a frame-rate engine does perception and control in code; the slow brain plans and only presses
+     the engine's buttons. Wingman's equivalent is E1 (reflexes), grown into per-game controllers the agent writes
+     and tunes.
+  2. Exact references beat guessing: templates of the target's own visuals, matched every frame, are fast and
+     certain where a VLM is slow and approximate. Wingman could learn templates from its own screenshots of a game
+     window (a privacy decision: Fable ruled out crops in demonstrations, so this needs its own rule).
+  3. A parsed state each frame (board, positions, health) instead of "look and guess".
+  4. Calibrate once: a fixed window size makes coordinates stable; Wingman could size the target window itself.
+  5. Every action verified within a second; on trouble, park in a safe state and alert (never mid-purchase).
+  6. Narrow and deep: one game, many tuned features. A general agent gets there per game, by learning a
+     controller, not by reasoning frame by frame.
+- **Limits:** for single-player and browser games, and apps Khang owns. Online games whose terms forbid automation
+  are out of scope, and anti-detection is not a goal.
+- **Status:** open; depends on E1 and B1.
+
 ---
 
 ## Handed to the Fable session (its phase plan)
