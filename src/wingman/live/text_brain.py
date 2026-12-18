@@ -25,7 +25,7 @@ from dataclasses import dataclass, field
 
 from wingman.actions import POINTER_KINDS, Action
 from wingman.live.brains import BrainEvent, Observation
-from wingman.live.protocol import (SCREEN_REPLACING_KINDS, Automate, Check, Find, Invalid, LiveContext, Look,
+from wingman.live.protocol import (SCREEN_REPLACING_KINDS, Automate, Check, Find, Invalid, LiveContext, Look, React,
                                    Say, SkillCall, Unknown, lines, live_system_prompt, parse_line, step_elements)
 from wingman.models import thinking_of
 from wingman.perception import CHOICE_ROLES, TEXT_INPUT_ROLES, Element, Geometry, Observation as Read, draw_marks, \
@@ -203,7 +203,7 @@ class TextBrain:
         ctx = self._context(obs)
         profile = self.profile
         system = live_system_prompt(profile.vision, profile.coord_scale, e.s.live_max_batch, e.skills.has_skills,
-                                    e.skills.can_automate)
+                                    e.skills.can_automate, bool(e.s.reactive_model))
         r = Reply()
         started = e.clock()
         first_line_at = None
@@ -236,7 +236,7 @@ class TextBrain:
                     break
                 item = parse_line(line)
                 if failed:  # one action was not carried out: everything after it in this reply rested on it
-                    r.dropped += isinstance(item, (Action, Invalid, Unknown, SkillCall, Automate))
+                    r.dropped += isinstance(item, (Action, Invalid, Unknown, SkillCall, Automate, React))
                     continue
                 if isinstance(item, Check):
                     if checked or r.executed:
@@ -274,7 +274,7 @@ class TextBrain:
                     r.look = True
                     self.full_next = item.full
                     break
-                elif isinstance(item, (SkillCall, Automate)):
+                elif isinstance(item, (SkillCall, Automate, React)):
                     r.pending = item
                     break
                 elif isinstance(item, Say):

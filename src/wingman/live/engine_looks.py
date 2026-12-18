@@ -16,7 +16,7 @@ from wingman.live.brains import BrainEvent, Frame, Observation
 from wingman.live.engine_parts import (ANSWER_READ_TEXT, FRESH_READ_S, QUESTION_FOREGROUND, SAME_ACTIONS,
                                        SCROLL_INSTEAD, _action_key, _cause, _going_in_circles, _scroll_key,
                                        _target_words, _TaskState)
-from wingman.live.protocol import Automate, Check, SkillCall
+from wingman.live.protocol import Automate, Check, React, SkillCall
 from wingman.live.text_brain import NO_CHANGE, REJECTED, RETHINK, friendly, poor, short_text
 from wingman.live.words import action_line, plain, stopped_note
 from wingman.perception import WindowGone, Observation as Read
@@ -561,6 +561,10 @@ class LooksLoop:
             return 1
         if isinstance(item, SkillCall):
             return self.skills.run_skill(item.name, item.args)
+        if isinstance(item, React):
+            from wingman.live.handoff import react_phase
+
+            return react_phase(self, item)
         if isinstance(item, Automate):
             if item.asked and self.skills.triaged_by_hints():
                 return self._routine_asked(item)

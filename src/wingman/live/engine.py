@@ -397,6 +397,7 @@ class Engine(Inputs, FramesLoop, LooksLoop, TaskSession, WorkingWindowParts, Pla
         self._goal = ""
         self._model_said: tuple | None = None
         self._sup = None  # the Planner supervising this task's Reactive runs (supervise.py)
+        self._phase_keys: tuple = ()  # a real-time phase's named keys, the only keys it may press (handoff.py)
         if reactive is not None:
             self.attach_reactive(reactive)
 

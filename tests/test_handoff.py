@@ -1,0 +1,184 @@
+"""A real-time phase inside a step task (live/handoff.py): the Planner's `react` hands the working window to the
+Reactive model and takes it back. Fakes only: no screen, no window, no model, no cursor."""
+
+import json
+import time
+
+import pytest
+
+from fakes import FakeApp, FakeScreen
+from test_engine import OneWindow
+from test_supervise import StartFrames
+from wingman.config import ModelProfile, Settings
+from wingman.control import Control
+from wingman.live import reactive, supervise
+from wingman.live.brains import RequestBrain
+from wingman.live.headless import HeadlessAgent
+from wingman.live.protocol import React, live_system_prompt, parse_line
+
+COMPLETE = {"check": "the request is done", "complete": True}
+GOING = {"check": "in the meadow with beetles", "complete": False, "next": "fight them"}
+
+
+class Planner:
+    """The Planner's model: step passes from `steps` (then COMPLETE), supervisor looks from `looks` (last repeats)."""
+
+    def __init__(self, steps, looks=({},)):
+        self.profile = ModelProfile(name="planner", provider="ollama", model="m", vision=False)
+        self.steps, self.looks = list(steps), list(looks)
+        self.step_prompts, self.look_prompts = [], []
+
+    def stream(self, system, prompt, image, cancel, *, stable=""):
+        if system == supervise.SYSTEM:
+            self.look_prompts.append(prompt)
+            reply = self.looks.pop(0) if len(self.looks) > 1 else self.looks[0]
+            if reply:
+                yield json.dumps(reply)
+            return
+        self.step_prompts.append(f"{stable}\n\n{prompt}" if stable else prompt)
+        for line in (self.steps.pop(0) if self.steps else [COMPLETE]):
+            yield json.dumps(line) + "\n"
+
+
+class KeyBrain(RequestBrain):
+    """A fake Reactive model answering the words of `script` in turn; counts its loads."""
+
+    name, provider, cloud, profile, view, px = "fakekeys", "local", False, None, "window", 256
+    clicks, key, keys = False, "space", ()
+    tools = frozenset({"key"})
+
+    def __init__(self, script, on_decide=None):
+        super().__init__()
+        self.script, self.on_decide = script, on_decide
+        self.words = reactive.offered(False)
+        self.seen, self.warmed = [], 0
+
+    def warm(self):
+        self.warmed += 1
+
+    def decide(self, obs):
+        self.seen.append(obs)
+        if self.on_decide:
+            self.on_decide(len(self.seen))
+        time.sleep(0.005)
+        ev = reactive.parse(self.script[len(self.seen) % len(self.script)], obs, self.key, words=self.words)
+        ev.first_token = time.monotonic()
+        return ev
+
+
+def react(seconds=1, until="no beetles are left"):
+    return {"action": "react", "instruction": "Walk right toward beetles and attack them when close",
+            "keys": ["left", "right", "a", "cmd+q", "escape"], "until": until, "seconds": seconds}
+
+
+@pytest.fixture
+def made(monkeypatch):
+    calls = []
+
+    def install(brain):
+        monkeypatch.setattr(reactive, "make_reactive_model", lambda s: (calls.append(s), brain)[1])
+        return calls
+    return install
+
+
+def agent(tmp_path, planner, check_s=30.0, idle=30.0):
+    app = FakeApp(name="Google Chrome", pid=42)
+    logs = []
+    a = HeadlessAgent(Settings(home=tmp_path), log=logs.append, brain=planner, observer=app, executor=app,
+                      screen=FakeScreen(), control=Control(), clients=(None, None),
+                      frontmost=lambda: ("Google Chrome", 42), poll=0.005, windows=OneWindow())
+    e = a.session.engine
+    e._grab_window = lambda pid: None  # no window server in tests
+    e._pid_for_app = lambda name: app.pid
+    e.frames_for = lambda pid, title, fps: StartFrames(app, start=False)
+    e.key_window = lambda pid: "Reaction - Google Chrome"
+    e.k.fps = e.k.max_hz = 100
+    e.k.check_s, e.k.idle_s = check_s, idle
+    released = []
+    inner = e.runner.release_keys
+    e.runner.release_keys = lambda: (released.append(time.monotonic()), inner())
+    return a, app, e, logs, released
+
+
+def run(a, timeout=15):
+    try:
+        return a.run("Play the game and defeat the beetles", timeout=timeout, app="Google Chrome")
+    finally:
+        a.close()
+
+
+def test_the_react_line_parses_capped_and_the_phase_keys_leave_out_modifiers_and_escape():
+    item = parse_line(json.dumps(react(seconds=500)))
+    assert isinstance(item, React) and item.seconds == 60 and item.until == "no beetles are left"
+    assert isinstance(parse_line('{"action": "react", "instruction": "dodge"}'), React)
+    assert parse_line('{"action": "react", "instruction": "dodge"}').seconds == 20
+    assert reactive.phase_keys(item.keys) == ("left", "right", "a")
+    words = reactive.instruction("Fight", "space", False, ("left", "a"))
+    assert words.endswith("Reply with exactly one word: `left`, `a`, `wait`.") and "`press`" not in words
+    assert '"action": "react"' in live_system_prompt(True, 1000, 3, True, True, True)
+    assert '"action": "react"' not in live_system_prompt(True, 1000, 3, True, True)
+    assert reactive.decided("right", ("left", "right")) and not reactive.decided("rig", ("left", "right"))
+
+
+def test_react_runs_the_reactive_model_with_the_named_keys_until_the_cap_then_the_planner_reads_the_result(
+        tmp_path, made):
+    brain = KeyBrain(["right", "a", "wait", "space"])
+    calls = made(brain)
+    planner = Planner([[GOING, react(seconds=1)]])
+    a, app, e, logs, released = agent(tmp_path, planner)
+    began = time.monotonic()
+    result = run(a)
+    assert not result["timed_out"], logs
+    assert len(calls) == 1 and brain.warmed == 1 and e.reactive is brain
+    assert brain.seen and brain.seen[0].goal == "Walk right toward beetles and attack them when close"
+    keys = [x[2] for x in app.log if x[0] == "key"]
+    assert keys and set(keys) <= {"right", "a"} and {"right", "a"} <= set(keys), keys  # space is not offered
+    assert released and released[0] - began >= 1.0
+    after = planner.step_prompts[1]
+    assert "real-time phase ended after 1 s: the 1 s cap was reached" in after
+    assert e._phase_keys == () and brain.keys == () and "press" in brain.words  # the offer is back as it was
+
+
+def test_until_met_at_a_supervisor_look_ends_the_phase_early(tmp_path, made):
+    brain = KeyBrain(["right", "a"])
+    made(brain)
+    planner = Planner([[GOING, react(seconds=30)]], looks=[{"met": "the meadow shows no beetles"}])
+    a, app, e, logs, released = agent(tmp_path, planner, check_s=0.2)
+    began = time.monotonic()
+    result = run(a)
+    assert not result["timed_out"], logs
+    assert len(planner.look_prompts) == 1 and "no beetles are left" in planner.look_prompts[0]
+    assert "real-time phase" in planner.look_prompts[0]
+    assert released and released[0] - began < 5
+    assert "no beetles are left is reached: the meadow shows no beetles" in planner.step_prompts[1]
+
+
+def test_esc_during_a_phase_ends_it_at_once_and_releases_the_keys(tmp_path, made):
+    holder = {}
+
+    def kill(n):
+        if n == 5:
+            holder["at"] = time.monotonic()
+            holder["e"].control.killed.set()
+
+    brain = KeyBrain(["right", "a"], on_decide=kill)
+    made(brain)
+    planner = Planner([[GOING, react(seconds=30)]])
+    a, app, e, logs, released = agent(tmp_path, planner)
+    holder["e"] = e
+    result = run(a)
+    assert not result["timed_out"], logs
+    assert released and released[0] - holder["at"] < 1.0
+    assert len(planner.step_prompts) == 1  # the task stopped: no more steps
+    assert any("stopped" in line for line in logs)
+
+
+def test_a_step_task_that_never_reacts_loads_no_reactive_model(tmp_path, made):
+    calls = made(KeyBrain(["right"]))
+    planner = Planner([[GOING, {"action": "key", "keys": "right"}]])
+    a, app, e, logs, released = agent(tmp_path, planner)
+    result = run(a)
+    assert not result["timed_out"] and result["success"], logs
+    assert calls == [] and e.reactive is None and planner.look_prompts == []
+    assert [x[2] for x in app.log if x[0] == "key"] == ["right"]
+    assert not any("real-time phase" in p for p in planner.step_prompts[1:])

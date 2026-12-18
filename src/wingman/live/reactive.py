@@ -30,14 +30,36 @@ GPT41_MINI = {"input_usd_per_mtok": 0.40, "cached_input_usd_per_mtok": 0.10, "ou
 LOCAL_MODELS = {"holo": "mlx-community/Holo-3.1-4B-4bit", "lfm": "mlx-community/LFM2.5-VL-450M-8bit"}
 OPENAI_HOST = "api.openai.com"
 KEY_WORDS = {"space", "return", "enter", "tab", "up", "down", "left", "right", "escape"}
+# A real-time phase (live/handoff.py) may offer a few named keys, each its own one-word reply: single letters and
+# these words, no modifiers, never Escape (Esc Esc stops Wingman). Arrows are held a moment (a character walking).
+PHASE_KEY_WORDS = KEY_WORDS - {"escape"}
+HOLD_KEYS, HOLD_S, MAX_PHASE_KEYS = {"left", "right", "up", "down"}, 0.25, 6
 
 
-def instruction(goal: str, key: str, clicks: bool = False) -> str:
+def phase_keys(keys) -> tuple[str, ...]:
+    """The named keys a phase may offer, in order: a single letter or one of PHASE_KEY_WORDS; anything else is left
+    out (a modifier, Escape, a word that is not a key)."""
+    out: list[str] = []
+    for k in keys or ():
+        k = str(k).strip().lower()
+        if (k in PHASE_KEY_WORDS or (len(k) == 1 and "a" <= k <= "z")) and k not in out:
+            out.append(k)
+    return tuple(out[:MAX_PHASE_KEYS])
+
+
+def use_keys(brain, keys) -> None:
+    """Offer these named keys (a phase) instead of `press`, or () for the usual offer."""
+    brain.keys = phase_keys(keys)
+    brain.words = offered(bool(getattr(brain, "clicks", False)), brain.keys)
+
+
+def instruction(goal: str, key: str, clicks: bool = False, keys: tuple = ()) -> str:
     """The fixed instruction: look, the task, a one-word reply. Measured on rendered frames of the bench page
     (docs/experiments.md): this wording got Start, Wait, GO, Done and a false start right on Holo-3.1-4B, where
-    "`press` to press space now, otherwise `wait`" missed every GO."""
+    "`press` to press space now, otherwise `wait`" missed every GO. With named keys each is a word of its own."""
     click = " or `click X Y` (X, Y from 0 to 1000 across and down the image)" if clicks else ""
-    return f"Look at the screen. {goal.strip().rstrip('.')}. Reply with exactly one word: `press` or `wait`{click}."
+    words = ", ".join(f"`{k}`" for k in keys) + ", `wait`" if keys else "`press` or `wait`"
+    return f"Look at the screen. {goal.strip().rstrip('.')}. Reply with exactly one word: {words}{click}."
 
 
 def context(obs: Observation) -> str:
@@ -78,9 +100,10 @@ def point_of(text: str, frame: Frame | None, mode: str = "grounding",
     return None
 
 
-def offered(clicks: bool) -> frozenset[str]:
+def offered(clicks: bool, keys: tuple = ()) -> frozenset[str]:
     """The answer words the instruction offers (instruction()): only these are ever acted on."""
-    return frozenset({"press", "wait", "click"} if clicks else {"press", "wait"})
+    base = {*keys, "wait"} if keys else {"press", "wait"}
+    return frozenset(base | {"click"} if clicks else base)
 
 
 def tools(clicks: bool) -> frozenset[str]:
@@ -105,6 +128,9 @@ def parse(text: str, obs: Observation, key: str, pointing: str = "grounding",
         return invalid(f"\"{word}\" was not offered")
     if word == "press":
         return BrainEvent("action", obs, Action("key", keys=key), raw=raw, decided=now)
+    if word in words and word not in ("wait", "click", "done"):  # a named key of a phase
+        hold = HOLD_S if word in HOLD_KEYS else None
+        return BrainEvent("action", obs, Action("key", keys=word, seconds=hold), raw=raw, decided=now)
     if word == "click":
         where = point_of(t[5:], obs.frame, pointing)
         if isinstance(where, int):
@@ -117,9 +143,13 @@ def parse(text: str, obs: Observation, key: str, pointing: str = "grounding",
     return BrainEvent("action", obs, Action("wait"), raw=raw, decided=now)
 
 
-def decided(text: str) -> bool:
-    """Enough of the answer has streamed to act on (a press needs no more; a click needs its numbers)."""
+def decided(text: str, keys: tuple = ()) -> bool:
+    """Enough of the answer has streamed to act on (a press needs no more; a click needs its numbers; a named key
+    once it is whole and no longer key starts with it)."""
     t = text.strip().strip("`'\"").lower()
+    w = t.strip(".,!: ")
+    if keys and w in keys and not any(k != w and k.startswith(w) for k in (*keys, "wait")):
+        return True
     return t.startswith(("press", "wait", "done")) and len(t) >= 4
 
 
@@ -141,6 +171,7 @@ class OpenAIReactive(RequestBrain):
     view = "region"
     px = 128
     pointing = "grounding"  # told "click X Y" on a 0-1000 grid when the real-cursor switch is on
+    keys: tuple = ()        # a phase's named keys (use_keys)
 
     def __init__(self, key: str = "space", clicks: bool = False, allowed_inspected: list | tuple = (),
                  overlap: int = 1, client=None, tls_inspected=None, max_tokens: int = 2):
@@ -216,7 +247,7 @@ class OpenAIReactive(RequestBrain):
         usage, which comes last and is what the call is metered by."""
         client = copy.copy(self.client())  # its own usage record, over the one keep-alive connection pool
         image = _jpeg(obs.frame.image) if obs.frame is not None else None
-        text = instruction(obs.goal, self.key, self.clicks)
+        text = instruction(obs.goal, self.key, self.clicks, self.keys)
         extra = context(obs)
         got, first, sent = "", None, False
         for delta in client.stream("You operate a computer by looking at it.", text + ("\n" + extra if extra else ""),
@@ -224,7 +255,7 @@ class OpenAIReactive(RequestBrain):
             if first is None:
                 first = time.monotonic()
             got += delta
-            if not sent and decided(got) and not self.clicks:
+            if not sent and decided(got, self.keys) and not self.clicks:
                 sent = True
                 early = parse(got, obs, self.key, self.pointing, self.words)
                 early.first_token = first
@@ -247,6 +278,7 @@ class LocalReactive(RequestBrain):
     view = "window"
     px = 256
     pointing = "grounding"  # Holo answers on a 0-1000 grid
+    keys: tuple = ()        # a phase's named keys (use_keys)
 
     def __init__(self, which: str = "holo", key: str = "space", clicks: bool = False, max_tokens: int = 3,
                  repo: str | None = None):
@@ -285,7 +317,8 @@ class LocalReactive(RequestBrain):
         self.load_seconds = time.monotonic() - t
 
     def decide(self, obs: Observation) -> BrainEvent:
-        text, first = self._generate(instruction(obs.goal, self.key, self.clicks), context(obs), obs.frame.image)
+        text, first = self._generate(instruction(obs.goal, self.key, self.clicks, self.keys), context(obs),
+                                     obs.frame.image)
         event = parse(text, obs, self.key, self.pointing, self.words)
         event.first_token = first
         return event
@@ -322,7 +355,7 @@ class LocalReactive(RequestBrain):
         toks = [int(y.item())]
         lm = self.model.language_model
         while len(toks) < self.max_tokens and toks[-1] not in self._eos:
-            if decided(self.tok.decode([t for t in toks if t not in self._eos])) and not self.clicks:
+            if decided(self.tok.decode([t for t in toks if t not in self._eos]), self.keys) and not self.clicks:
                 break
             out = lm(y[None], cache=cache, logits_to_keep=1)
             y = mx.argmax(out.logits[:, -1, :], axis=-1)
