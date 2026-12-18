@@ -637,8 +637,6 @@ class Engine(Inputs, FramesLoop, LooksLoop, TaskSession):
             if driver is not None:
                 driver.background_only = True  # ordinary actions stay on the background lane; the cursor is a switch
             self.spend.begin_task()
-            if st.hosted:
-                self._protect_for_task(pid)
             self.record({"event": "reactive", "stage": "start", "brain": brain.name, "provider": brain.provider,
                          "cloud": brain.cloud, "goal": goal, "view": brain.view, "px": brain.px,
                          "overlap": self.k.overlap, "gating": self.k.gating, "max_hz": self.k.max_hz})

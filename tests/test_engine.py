@@ -989,3 +989,82 @@ def test_a_stop_word_done_from_a_text_brain_task_is_not_called_the_reactive_mode
         sess.tick(0)
     assert not sess.task_active
     assert not any("reactive model" in line for line in logs) and any("stopped: done" in line for line in logs)
+
+
+class TwoWindows:
+    """perception.MacWindows for Chrome with the task's window and one of yours ("Mail"); `front` is the one in
+    front."""
+
+    def __init__(self):
+        self.front = "Reaction - Google Chrome"
+
+    def running(self):
+        return [("Google Chrome", 42)]
+
+    def titles(self, pid):
+        both = ["Reaction - Google Chrome", "Mail - Google Chrome"]
+        return sorted(both, key=lambda t: t != self.front) if pid == 42 else []
+
+    def raise_window(self, pid, title):
+        return True
+
+
+class WebPage(FakeApp):
+    """A Chrome page: its read says it is a web page (page, content), as perception's does; from the first read on,
+    your Mail window is the one in front."""
+
+    def __init__(self, windows):
+        super().__init__(name="Google Chrome", pid=42)
+        self.windows = windows
+        self.add("AXButton", "Archive")
+
+    def observe(self, vision, pid=None):
+        self.windows.front = "Mail - Google Chrome"
+        obs = super().observe(vision, pid)
+        obs.page, obs.content = True, len(obs.elements)
+        return obs
+
+
+def test_the_guard_on_your_pages_refuses_a_text_brain_click_on_one_of_them(tmp_path):
+    from fakes import live_session, run_until_idle
+
+    windows = TwoWindows()
+    app = WebPage(windows)
+    sess, brain, logs = live_session(tmp_path, [[{"action": "click", "element": 1}]], app)
+    sess.windows = windows
+    sess.submit_text("press the button on the reaction page")
+    run_until_idle(sess)
+    assert app.log == []
+    assert any("that is the user's own page" in line and "Mail" in line for line in logs)
+
+
+def test_the_guard_on_your_pages_refuses_a_reactive_click_on_one_of_them(tmp_path):
+    from fakes import FakeScreen, ScriptedBrain
+    from wingman.live.headless import HeadlessAgent
+
+    class Clicker(ColourBrain):
+        tools = None
+
+        def decide(self, obs):
+            ev = super().decide(obs)
+            ev.kind, ev.action = "action", Action("click", element=1)
+            return ev
+
+    windows = TwoWindows()
+    app = WebPage(windows)
+    s = Settings(home=tmp_path, brain="fast", reactive_max_actions=1)
+    logs = []
+    a = HeadlessAgent(s, log=logs.append, brain=ScriptedBrain([]), observer=app, executor=app,
+                      screen=FakeScreen(), control=Control(), clients=(None, None),
+                      frontmost=lambda: ("Google Chrome", 42), poll=0.005, reactive=Clicker(), windows=windows)
+    e = a.session.engine
+    e.frames_for = lambda pid, title, fps: Frames(app=app)
+    e.k.fps = e.k.max_hz = 100
+    deadline = time.monotonic() + 1.0
+    e.stop_when = lambda: "enough" if time.monotonic() > deadline else ""
+    try:
+        a.run("archive the message", timeout=5)
+    finally:
+        a.close()
+    assert app.log == []
+    assert any("that is the user's own page" in line and "Mail" in line for line in logs)

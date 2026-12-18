@@ -183,7 +183,8 @@ class _Elements:
     def latest_read(self) -> Read | None:
         with self._lock:
             r = self._latest
-        return None if r is None else Read(app=r.app, elements=list(r.elements), pid=r.pid, hidden=list(r.hidden))
+        return None if r is None else Read(app=r.app, elements=list(r.elements), pid=r.pid, content=r.content,
+                                           page=r.page, hidden=list(r.hidden))  # page and content: the guard's
 
     def stop(self) -> None:
         self._stop.set()
