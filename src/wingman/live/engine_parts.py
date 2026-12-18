@@ -10,7 +10,7 @@ from dataclasses import dataclass, field
 
 from wingman.actions import Action
 from wingman.live.text_brain import NO_CHANGE, STAYS_PUT, shows, short_text
-from wingman.live.timeline import past
+from wingman.live.words import past
 from wingman.perception import Element
 from wingman.perception import Observation as Read
 

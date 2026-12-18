@@ -615,7 +615,7 @@ def verify_completion(client, request: str, screen_text: str, history: list[str]
     data = _loose_json(re.sub(r"<think>.*?</think>", "", reply, flags=re.DOTALL))
     complete = data.get("complete") is True or (isinstance(data.get("complete"), str)
                                                  and data["complete"].strip().lower() == "true")
-    evidence = " ".join(str(data.get("evidence") or "").split())[:1000]  # timeline.plain shortens it
+    evidence = " ".join(str(data.get("evidence") or "").split())[:1000]  # words.plain shortens it
     missing = " ".join(str(data.get("missing") or "").split())[:300]
     missing = missing if plausible(missing) else ""
     if not complete and not missing:

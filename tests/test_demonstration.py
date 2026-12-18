@@ -21,7 +21,8 @@ from wingman.live import demonstration as demo
 from wingman.live.demonstration import (Recorder, Shown, anchors, ends, lines, macro_steps, reduce_url, starts,
                                         template_lesson, template_readback, typed_kind, understood)
 from wingman.live.protocol import LiveContext
-from wingman.live.timeline import Timeline
+from wingman.live import events as ev
+from wingman.live.face import Face
 from wingman.perception import Element, Observation
 from wingman.skills import SkillStore
 
@@ -909,16 +910,16 @@ def test_the_steps_shown_are_in_the_stable_part_of_the_step_prompt():
     assert "THE USER JUST SHOWED YOU HOW, while you watched (do it their way):\n1. pressed 'cmd+L'" in ctx.stable_text()
 
 
-def test_the_timeline_says_watching_you_and_the_marker_follows_your_cursor_with_no_stop():
-    tl = Timeline(clock=lambda: 10.0)
-    tl.event({"event": "task_start", "request": "watch me"})
-    tl.status("observing", "")
-    tl.event({"event": "demonstration", "stage": "start"})
-    assert tl.header() == ("observing", "Watching you")
-    m = tl.marker()
+def test_the_panel_says_watching_you_and_the_marker_follows_your_cursor_with_no_stop():
+    face = Face(clock=lambda: 10.0)
+    face.apply(ev.TaskStart(request="watch me", ts=1))
+    face.apply(ev.Status(state="observing", ts=2))
+    face.apply(ev.Demonstration(stage="start", ts=2))
+    assert face.header() == ("observing", "Watching you")
+    m = face.marker()
     assert (m.kind, m.label, m.point, m.stop) == ("observing", "Watching you", None, False)
-    tl.event({"event": "demonstration", "stage": "end", "steps": [{"kind": "click"}, {"kind": "said"}]})
-    assert tl.card.rows[-1].text == "Watched you: 1 step"
+    face.apply(ev.Demonstration(stage="end", steps=1, ts=3))
+    assert face.rows[-1].text == "Watched you: 1 step"
 
 
 def test_the_prompt_keeps_what_the_assistant_tried_apart_from_the_users_steps():
@@ -1007,6 +1008,32 @@ def test_with_no_task_it_watches_says_what_it_understood_and_keeps_lessons_and_a
     assert (skill.kind, skill.request, [s["action"]["kind"] for s in skill.steps]) == (
         "macro", "open the reaction time test", ["key", "type", "key"])
     assert [e for e in events if e.get("event") == "task_end"][-1]["success"]
+
+
+def test_the_read_back_call_is_tagged_read_back_for_the_panel(tmp_path):
+    """The wording of what you showed is its own model call (role "read-back"), shown as that, not as one of the
+    Planner's; a "watch me" with no task running is a task of its own in the event stream, with its own card."""
+    from wingman.live.face import Face
+
+    sess, brain, logs, probe, _, _ = watched(tmp_path)
+    face, seen = Face(), []
+    sess.events.sink = lambda e: (seen.append(e), face.apply(e))
+    sess.submit_text("watch me")
+    sess.tick(0)
+    show_navigation(sess, probe)
+    sess.submit_text("done")
+    run_until_idle(sess)
+    first = next(e for e in seen if e.kind == "call")
+    assert first.role == "read-back"
+    assert [e.kind for e in seen].count("task_start") == 1 and [e.kind for e in seen].count("task_end") == 1
+    assert face.card.title == "Watch me" and face.card.log_path and face.card.ending.outcome == "done"
+    boxes = [r for r in face.rows if r.kind == "call"]
+    assert boxes[0].role == "Read-back"
+    assert boxes[0].conclusion == ""  # its words are what Wingman said, shown once: in the ending
+    assert all(b.role == "Planner Model (Slow)" for b in boxes[1:])  # naming the skill it saves (on the learner's
+    # thread: before or after the end), the Planner's job
+    assert face.card.ending.result.startswith("You pressed ⌘L")
+    assert not any(r.kind == "said" and r.text == face.card.ending.result for r in face.rows)  # said once
 
 
 def test_mid_task_it_stops_acting_while_it_watches_and_carries_on_with_your_steps_in_its_prompt(tmp_path):

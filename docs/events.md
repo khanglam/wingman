@@ -21,7 +21,7 @@ element ids or JSON meant for a person, except `Call.conclusion` (an acting mode
 | `run_dir` | path | the task's folder (the card's "Open log") |
 | `model` | role, name, where, reason | the acting model (header chip): at every task start and on every switch. role: `text brain` or `reactive model`; where: `local` or `cloud` (from `settings_model.leaves_mac`); reason: `default`, `--brain fast`, `you picked it`, `the advisor takes over`, `the advisor hands back` |
 | `call_start` | id, role, model, cloud | a model call began (live timer) |
-| `call` | id, role, model, cloud, seconds, conclusion, reasoning, first_token_s, error | every model call, finished, the acting model's too. role: `text brain`, `reactive model`, `triage`, `checking`, `careful`, `coder`, `deep coder`, `advisor`. cloud: what it was sent left the Mac. seconds: measured. reasoning: the thinking it returned, or `None` |
+| `call` | id, role, model, cloud, seconds, conclusion, reasoning, first_token_s, error | every model call, finished, the acting model's too. role: `text brain`, `reactive model`, `triage`, `checking`, `careful`, `coder`, `deep coder`, `advisor`, `read-back` (a demonstration's wording of what you showed). cloud: what it was sent left the Mac. seconds: measured. reasoning: the thinking it returned, or `None` |
 | `thought` | text, now, next, complete, model | the working model's check line as written: now (what the screen shows vs the request) and next (the rest of its plan). complete is its claim; `task_end` says whether the check agreed |
 | `spend` | model, cost, per_hour | a cloud model's running cost (USD, list prices) and rate |
 | `action_start` | id, said, tool, target, point, model, by | a tool call about to run. said: present tense, the target by its visible name ("Clicking “Start”"); tool: the action kind; target: plain words; point: screen point for the marker; by: `text brain`, `reactive model`, `instant`, `skill` |
@@ -34,7 +34,7 @@ element ids or JSON meant for a person, except `Call.conclusion` (an acting mode
 | `demonstration` | stage, steps, readback | watching you: start · end · cancelled · understood |
 
 Rules the engine keeps:
-- One `task_start` and one `task_end` per task; every `action_start` gets one `action_end` with the same id (a
+- One `task_start` and one `task_end` per task (a "watch me" with no task running is a task of its own); every `action_start` gets one `action_end` with the same id (a
   refusal before input is an `action_end` with `ok: false` and its cause).
 - `model` before the first `call` or action of a task; again on a switch, with the reason.
 - `call` for every model call the engine or the Planner side (`live/skill_driver.py` today) makes; the cloud flag
@@ -42,5 +42,6 @@ Rules the engine keeps:
 - Records from parts that do not publish yet (long-task checkpoints, demonstrations, the ladder's advice) are
   turned into events by `events.from_legacy` as they are recorded.
 
-Transition: the legacy dict records (`Engine.on_event`, read by `live/timeline.py`) still flow unchanged next to
-this stream until the new renderer replaces the timeline.
+Renderers: `live/face.py` (the panel's view; `popover.py` draws it) and `live/log_text.py` (`agent.log`), both fed
+by `log_text.Renderers`, the stream's sink in `live/app.py`. The legacy dict records (`Engine.on_event`) still go to
+`run.jsonl` for parts that do not publish typed events yet; no renderer reads them.

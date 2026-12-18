@@ -351,3 +351,11 @@ def test_a_prefs_file_that_cannot_be_read_means_never_and_says_so(tmp_path, cont
         assert cursor_shown(s, p) == ("never", p.unreadable)
     finally:
         path.chmod(0o644)
+
+
+def test_the_refusal_line_in_its_current_wording_is_told_to_you_in_plain_words():
+    from wingman.lanes import NEEDS_CURSOR
+    from wingman.live.words import reason
+
+    assert reason("not done: " + NEEDS_CURSOR.format(how="key by hid_keys")) == (
+        "it needs your cursor, and cursor use is set to Never in Settings")
