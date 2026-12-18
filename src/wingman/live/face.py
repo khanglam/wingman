@@ -35,7 +35,7 @@ from typing import Callable
 
 from wingman.live.dictation import Dictation
 from wingman.live.words import (Marker, duration, imperative, looks_raw, past, plain, readable_evidence, reason,
-                                reply_words, short, title_of, where_words)
+                                reply_words, title_of, where_words)
 
 OK, FAILED, RUNNING, WAITING, NOTE = "ok", "failed", "running", "waiting", "note"
 LIVE_ROWS = 120         # rows kept as rows; older ones fold into a summary per checkpoint stretch
@@ -211,7 +211,7 @@ class Card:
 
     @property
     def where(self) -> str:
-        return " · ".join(x for x in (self.app, self.site or short(self.window, 60)) if x)
+        return " · ".join(x for x in (self.app, self.site or self.window) if x)
 
 
 class Face:
@@ -469,7 +469,7 @@ class Face:
         label = "" if state == "idle" else STATE_WORDS.get(state, "")
         if state == "error":
             ending = self.card.ending if self.card is not None else None
-            label = short(ending.line, 32) if ending is not None else "Something went wrong"
+            label = ending.words if ending is not None and not ending.ok else STATE_WORDS["error"]  # never cut
         point = self.point if running or state in ("done", "error") else None
         return Marker(state, label, point if state not in ("idle", "listening", "observing") else None,
                       running and state not in ("idle", "observing"))

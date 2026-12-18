@@ -155,7 +155,7 @@ def test_the_marker_points_where_it_acts_and_says_why_it_failed():
     m = f.marker(2.5)
     assert (m.kind, m.point, m.stop) == ("working", (5, 6), True)
     f.apply(e.TaskEnd(outcome="failed", result="The Go button never appeared.", ts=3))
-    assert f.marker(3.5).label.startswith("Couldn't finish: The Go")
+    assert f.marker(3.5).label == "Couldn't finish"  # the pill's few words, never cut (the card has the reason)
 
 
 def test_a_run_read_back_gives_the_same_rows(tmp_path):
