@@ -4,6 +4,95 @@ What has been tried, what was measured, and the verdict. Newest first within eac
 numbers: MacBook Pro M3 Max (16-core CPU, 40-core GPU), 64 GB unified memory, macOS 27.2. "First action" =
 time from the start of a pass to the first complete action line from the brain.
 
+## Index
+
+Every section of this log in file order, with the date it states ("—" = the entry gives none) and one line on it.
+Model evaluation (reaction, hosted, pointing, the decision prompt) is summarised in
+[model-evaluation.md](model-evaluation.md).
+
+To add an entry: append it at the end of this file as now (`## YYYY-MM-DD (time of day): title`), then add one line
+at the end of this index: `- [title](#anchor) · date · one line`. The anchor is the heading in lower case, without
+punctuation, spaces as hyphens. When rebasing, an entry appended at the end merges cleanly; if two branches both
+added index lines, keep both.
+
+- [Brains (live mode)](#brains-live-mode) · — · Live-mode brains compared (Qwen3-Omni, Qwen3-VL 32B/30B-A3B, gemma3): first-action times and judgment; Whisper speed.
+- [Eyes](#eyes) · — · Reading the screen: Chrome's web content via Accessibility, frontmost-app refresh, capture API timings.
+- [Hands](#hands) · — · Acting in the background: AXPress on Chrome buttons, selecting a web `<select>` with posted keys.
+- [Interaction](#interaction) · — · Takeover pause removed, batching ends after clicks, the risky-word list narrowed.
+  - [The decision point, standalone (`decide.py`, qwen4, 2026-12-17)](#the-decision-point-standalone-decidepy-qwen4-2026-12-17) · 2026-12-17 · `decide.py` on qwen4: 106/106 kinds, triage 15/15, long tasks 24/24, median 0.65 s per call.
+- [Task: "In Google Chrome I already have the game opened, play tic tac toe against the bot until you can beat it"](#task-in-google-chrome-i-already-have-the-game-opened-play-tic-tac-toe-against-the-bot-until-you-can-beat-it) · — · The owner's tic-tac-toe request on the public page, run by run with the first engine.
+- [Routines: can a local model write the program? (simulated tasks, no desktop)](#routines-can-a-local-model-write-the-program-simulated-tasks-no-desktop) · — · Can a local model write a routine for simulated tasks? qwen3-vl 32B vs Qwen4.
+- [Background input lane (macOS 27.2, 2026-12-16/17)](#background-input-lane) · 2026-12-16/17 · Background input lane: which methods act without the user's cursor or focus, app by app.
+- [First real runs on the bench page (tictactoe-random, real Chrome, qwen3-vl-fast in every role)](#first-real-runs-on-the-bench-page-tictactoe-random-real-chrome-qwen3-vl-fast-in-every-role) · — · First bench-page runs with qwen3-vl-fast in every role: the routine never noticed the win.
+- [Qwen4-35B-A3B (`qwen4:35b-a3b-q4_K_M`, Ollama 0.40.21, this M3 Max)](#qwen4-35b-a3b-qwen435b-a3b-q4_k_m-ollama-04021-this-m3-max) · — · Qwen4-35B-A3B arrives: speed, thinking settings, first coder results.
+  - [Reaction speed: Qwen4-written routines on the real bench pages (first attempt, no repair)](#reaction-speed-qwen4-written-routines-on-the-real-bench-pages-first-attempt-no-repair) · — · Qwen4-written routines on the real pages: reaction median 76 ms, whack 35 of 35.
+  - [Full engine, real bench pages, Qwen4 in every role (cold)](#full-engine-real-bench-pages-qwen4-in-every-role-cold) · — · Full engine with Qwen4: a false success on the form was accepted and learned from.
+  - [Where a step's time goes (one reactive pass on the empty bench form, real models)](#where-a-steps-time-goes-one-reactive-pass-on-the-empty-bench-form-real-models) · — · Where a step's time goes: tokens, screenshot size, first action line, cache hits.
+  - [Full engine after persistence + lanes wiring (161f411), real pages, Qwen4 in every role, cold, routine after 2 passes](#full-engine-after-persistence--lanes-wiring-161f411-real-pages-qwen4-in-every-role-cold-routine-after-2-passes) · — · After persistence and lanes wiring (161f411): real pages, routine after 2 passes.
+  - [Learning measured: same request twice, skills kept between runs (real pages, Qwen4, 161f411)](#learning-measured-same-request-twice-skills-kept-between-runs-real-pages-qwen4-161f411) · — · Learning measured: the same request twice with skills kept (reaction 84.7 s, then 29.0 s).
+  - [Catch loop on a canvas, frontmost and partly covered (2026-12-17)](#catch-loop-on-a-canvas-frontmost-and-partly-covered-2026-12-17) · 2026-12-17 · A held-key catch loop on a canvas, frontmost and partly covered.
+  - [Coder comparison with the corrected scoring (simulated tasks, 2 seeds each, up to 3 attempts)](#coder-comparison-with-the-corrected-scoring-simulated-tasks-2-seeds-each-up-to-3-attempts) · — · Coder comparison with corrected scoring on simulated tasks.
+  - [Full engine on the fixed step loop (2da45f7), real pages, Qwen4 defaults, cold, all five tasks](#full-engine-on-the-fixed-step-loop-2da45f7-real-pages-qwen4-defaults-cold-all-five-tasks) · — · Full engine on the fixed step loop (2da45f7), all five tasks.
+  - [Typing replaces a field's content (2026-12-17)](#typing-replaces-a-fields-content-2026-12-17) · 2026-12-17 · Typing now replaces a field's content; methods and timings per app.
+  - [After the watchdog replaced line tracing (1f2b885): simulated tic-tac-toe, qwen4-think, 2 seeds](#after-the-watchdog-replaced-line-tracing-1f2b885-simulated-tic-tac-toe-qwen4-think-2-seeds) · — · The watchdog replaced line tracing: simulated tic-tac-toe 2 of 2 on the first attempt.
+  - [Rerun of the two failed tasks after the fixes (a7224ec), real pages, Qwen4 defaults, cold](#rerun-of-the-two-failed-tasks-after-the-fixes-a7224ec-real-pages-qwen4-defaults-cold) · — · Rerun of the two failed tasks after the fixes (a7224ec).
+- [Which model for the reactive role (measured after restarting Ollama's server; quiet GPU)](#which-model-for-the-reactive-role-measured-after-restarting-ollamas-server-quiet-gpu) · — · Reactive role: qwen4 vs qwen3-vl 30B-A3B read/write rates; they cannot stay loaded together; qwen4 everywhere.
+- [Screen capture from more than one process (macOS 27.2, 2026-12-17)](#screen-capture-from-more-than-one-process-macos-272-2026-12-17) · 2026-12-17 · Screen capture from more than one process: what fails and the machine-wide lock.
+  - [Native apps and the form on the lean step loop (c685920), real apps, Qwen4, cold](#native-apps-and-the-form-on-the-lean-step-loop-c685920-real-apps-qwen4-cold) · — · Native apps and the form on the lean step loop (c685920).
+  - [Concurrent capture through a helper process (2026-12-17)](#concurrent-capture-through-a-helper-process-2026-12-17) · 2026-12-17 · Concurrent capture through a helper process.
+  - [`wingman run` on the real catch page with fast pixel search (2a99ee3): failed, and how](#wingman-run-on-the-real-catch-page-with-fast-pixel-search-2a99ee3-failed-and-how) · — · `wingman run` on the catch page with fast pixel search: failed, and how.
+  - [Disabled, read-only and covered elements: refuse, never use the real cursor (2026-12-17)](#disabled-read-only-and-covered-elements-refuse-never-use-the-real-cursor-2026-12-17) · 2026-12-17 · Disabled, read-only and covered elements are refused; the real cursor is never used for them.
+- [The coder's sampling settings (simulated catch, raw Ollama calls, 8,000-token limit)](#the-coders-sampling-settings-simulated-catch-raw-ollama-calls-8000-token-limit) · — · The coder's sampling settings on simulated catch (thinking, temperature, token limits).
+  - [Coder without thinking, with the model card's sampling (simulated tasks, 2 seeds, up to 6 attempts)](#coder-without-thinking-with-the-model-cards-sampling-simulated-tasks-2-seeds-up-to-6-attempts) · — · Coder without thinking, with the model card's sampling.
+  - [Real run on the engine with several actions per reply and the fast coder (fd86bed), cold](#real-run-on-the-engine-with-several-actions-per-reply-and-the-fast-coder-fd86bed-cold) · — · Several actions per reply and the fast coder (fd86bed), real run.
+  - [Captures in sRGB (2026-12-17)](#captures-in-srgb-2026-12-17) · 2026-12-17 · Captures converted to sRGB so model-written programs find page colours.
+- [World overhead in a pixel loop (fake pixel source, so the capture itself costs nothing)](#world-overhead-in-a-pixel-loop-fake-pixel-source-so-the-capture-itself-costs-nothing) · — · World overhead in a pixel loop: the int16 copy and its fix.
+  - [Full benchmark on the two-speed coder, fast first (9ff271a), real pages and apps, cold: 5 of 8](#full-benchmark-on-the-two-speed-coder-fast-first-9ff271a-real-pages-and-apps-cold-5-of-8) · — · Full benchmark on the two-speed coder (9ff271a): 5 of 8.
+  - [Tic-tac-toe with the corrected coder order (d885f67): both pass again](#tic-tac-toe-with-the-corrected-coder-order-d885f67-both-pass-again) · — · Tic-tac-toe with the corrected coder order (d885f67): both pass.
+  - [Full benchmark with all of the day's fixes (ecb2944), cold: 2 of 8, and five tasks never ran](#full-benchmark-with-all-of-the-days-fixes-ecb2944-cold-2-of-8-and-five-tasks-never-ran) · — · Full benchmark with all of the day's fixes (ecb2944): 2 of 8, five tasks never ran.
+  - [Full benchmark with interruptible model calls (51700a7), real pages and apps, cold: 7 of 8](#full-benchmark-with-interruptible-model-calls-51700a7-real-pages-and-apps-cold-7-of-8) · — · Interruptible model calls (51700a7): 7 of 8.
+  - [Full benchmark after the step-escalation fix (460e9b6), real pages and apps, cold: 8 of 8](#full-benchmark-after-the-step-escalation-fix-460e9b6-real-pages-and-apps-cold-8-of-8) · — · After the step-escalation fix (460e9b6): 8 of 8.
+  - [Smoke tests of the ways in a user would actually use (debb975)](#smoke-tests-of-the-ways-in-a-user-would-actually-use-debb975) · — · Smoke tests of `wingman live` and `wingman run` as a user would use them.
+  - [Learning across the whole benchmark: every task twice, skills kept (debb975): 16 of 16](#learning-across-the-whole-benchmark-every-task-twice-skills-kept-debb975-16-of-16) · — · Every task twice with skills kept (debb975): 16 of 16.
+  - [A site the engine was not built against: the owner's original request on the public page (debb975)](#a-site-the-engine-was-not-built-against-the-owners-original-request-on-the-public-page-debb975) · — · The owner's original tic-tac-toe request on the public page (debb975): pass in 57 s.
+  - [The everyday tasks across three seeds (3e2cbb2), real apps, cold: 9 of 9](#the-everyday-tasks-across-three-seeds-3e2cbb2-real-apps-cold-9-of-9) · — · Calculator, form and TextEdit across three seeds (3e2cbb2): 9 of 9.
+  - [A second unseen site: search Wikipedia and open an article (3f7504e)](#a-second-unseen-site-search-wikipedia-and-open-an-article-3f7504e) · — · A second unseen site: Wikipedia search and article (3f7504e), 127 s.
+  - [Three seeds again with targets named by text (dd74dcd): 8 of 9, and what the labels did](#three-seeds-again-with-targets-named-by-text-dd74dcd-8-of-9-and-what-the-labels-did) · — · Targets named by text (dd74dcd): 8 of 9 across three seeds.
+  - [Three seeds after the form fixes (00b8f3d), real apps, cold: 9 of 9](#three-seeds-after-the-form-fixes-00b8f3d-real-apps-cold-9-of-9) · — · Three seeds after the form fixes (00b8f3d): 9 of 9.
+  - [Full benchmark again after the step-loop changes (094638d), cold: 8 of 8](#full-benchmark-again-after-the-step-loop-changes-094638d-cold-8-of-8) · — · Full benchmark after the step-loop changes (094638d): 8 of 8.
+  - [Practice, first real run: the saved catch skill on the live page (78a4d17)](#practice-first-real-run-the-saved-catch-skill-on-the-live-page-78a4d17) · — · Practice, first real run on the live catch page: no better version kept.
+  - [Practice at the harder speed (78a4d17): still no better version, and the same program varies a lot](#practice-at-the-harder-speed-78a4d17-still-no-better-version-and-the-same-program-varies-a-lot) · — · Practice at the harder speed: still no better version; the same program varies a lot.
+  - [Wikipedia again on the current engine (6baf162): 25 s instead of 127 s](#wikipedia-again-on-the-current-engine-6baf162-25-s-instead-of-127-s) · — · Wikipedia on the current engine (6baf162): 25 s instead of 127 s.
+  - [A learned skill reused with a different value, on a real site (6baf162)](#a-learned-skill-reused-with-a-different-value-on-a-real-site-6baf162) · — · A learned macro reused with a different value on Wikipedia: 6.5 s, no model call.
+  - [A plain question about a real page (166eae2): answered, slowly](#a-plain-question-about-a-real-page-166eae2-answered-slowly) · — · A plain question about a real page (166eae2): answered, slowly.
+  - [Incident: a test run acted on the owner's own browser tab (139de15)](#incident-a-test-run-acted-on-the-owners-own-browser-tab-139de15) · — · Incident: a test run acted on the owner's own browser tab (139de15).
+  - [Scrolling web pages (2026-12-17)](#scrolling-web-pages-2026-12-17) · 2026-12-17 · Scrolling web pages: which methods move Chrome's page and which do not.
+  - [Final full benchmark of the night (7b53b95), cold: 8 of 8](#final-full-benchmark-of-the-night-7b53b95-cold-8-of-8) · — · Final full benchmark of the night (7b53b95): 8 of 8.
+  - [Real run, 2026-12-17 08:41: a game that was not open, played blind on the owner's tab](#real-run-2026-12-17-0841-a-game-that-was-not-open-played-blind-on-the-owners-tab) · 2026-12-17 · Real run 08:41: a game that was not open, played blind on the owner's tab.
+  - [Real runs, 2026-12-17 09:24 and 09:30: a reaction test the routines never played](#real-runs-2026-12-17-0924-and-0930-a-reaction-test-the-routines-never-played) · 2026-12-17 · Real runs 09:24 and 09:30: the reaction test the routines never played.
+  - [2026-12-17 (later): turn-based games are stepped, not programmed](#2026-12-17-later-turn-based-games-are-stepped-not-programmed) · 2026-12-17 · Turn-based games are stepped, not programmed.
+  - [2026-12-17 (later still): stepping is the default; routines are rare](#2026-12-17-later-still-stepping-is-the-default-routines-are-rare) · 2026-12-17 · Stepping is the default; routines are rare.
+  - [2026-12-17 (evening): acting sooner, and no model at all where none is needed](#2026-12-17-evening-acting-sooner-and-no-model-at-all-where-none-is-needed) · 2026-12-17 · Acting sooner: streamed lines, a no-model command table, first-action times.
+- [The popover interface and the mode switch, rendered offscreen only (2026-12-17)](#the-popover-interface-and-the-mode-switch-rendered-offscreen-only-2026-12-17) · 2026-12-17 · The popover interface and the mode switch, rendered offscreen only.
+- [2026-12-17 (night): lessons grounded in the run, scoped to the site, and taken from what you say](#2026-12-17-night-lessons-grounded-in-the-run-scoped-to-the-site-and-taken-from-what-you-say) · 2026-12-17 · Lessons grounded in the run, scoped to the site, taken from what you say.
+- [2026-12-17 (night): a cloud advisor for when the local model is stuck, and later-state texts in routines](#2026-12-17-night-a-cloud-advisor-for-when-the-local-model-is-stuck-and-later-state-texts-in-routines) · 2026-12-17 · A cloud advisor for when the local model is stuck; later-state texts in routines.
+- [2026-12-17 (late): the panel on screen, a plain live log, a Settings window, keys in the Keychain](#2026-12-17-late-the-panel-on-screen-a-plain-live-log-a-settings-window-keys-in-the-keychain) · 2026-12-17 · The panel on screen, a plain live log, a Settings window, keys in the Keychain.
+- [2026-12-17 (night, later): long tasks that get better with time](#2026-12-17-night-later-long-tasks-that-get-better-with-time) · 2026-12-17 · Long tasks that get better with time: notebook, strategy pages, tracked numbers, checkpoints.
+- [2026-12-17 (night): Return after typing into the address bar, and polite requests taken for questions](#2026-12-17-night-return-after-typing-into-the-address-bar-and-polite-requests-taken-for-questions) · 2026-12-17 · Return after typing into the address bar; polite requests no longer taken for questions.
+- [2026-12-17 (night): words while you speak, and log lines you can read](#2026-12-17-night-words-while-you-speak-and-log-lines-you-can-read) · 2026-12-17 · Words while you speak, and log lines you can read.
+- [2026-12-17 (night): cloud models in any role, and a model list Settings can edit](#2026-12-17-night-cloud-models-in-any-role-and-a-model-list-settings-can-edit) · 2026-12-17 · Cloud models in any role; a model list Settings can edit.
+- [2026-12-17 (night): skills are for where they were learned; routines only where needed; HTTPS trusts the Mac](#2026-12-17-night-skills-are-for-where-they-were-learned-routines-only-where-needed-https-trusts-the-mac) · 2026-12-17 · Skills scoped to where they were learned; routines only where needed; HTTPS trusts the Mac.
+  - [The model list: edit, delete from disk, pull (2026-12-17, late night)](#the-model-list-edit-delete-from-disk-pull-2026-12-17-late-night) · 2026-12-17 · The model list: edit, delete from disk, pull.
+- [2026-12-17 (night): watch how I do it, and the two prompts that word it (text only, real local model)](#2026-12-17-night-watch-how-i-do-it-and-the-two-prompts-that-word-it-text-only-real-local-model) · 2026-12-17 · Watch how I do it: the two prompts that word a demonstration.
+- [2026-12-17 (night): what is kept local stays local, whichever role a cloud model fills](#2026-12-17-night-what-is-kept-local-stays-local-whichever-role-a-cloud-model-fills) · 2026-12-17 · What is kept local stays local, whichever role a cloud model fills.
+- [2026-12-17 (night, later): one form of data](#2026-12-17-night-later-one-form-of-data) · 2026-12-17 · One form of data: the local/cloud layer removed.
+- [2026-12-17 (night, later still): Phase 1, deletions](#2026-12-17-night-later-still-phase-1-deletions) · 2026-12-17 · Phase 1 deletions (practice, watchers, pill UI, scout, removed bench pages).
+- [2026-12-17 (night): watching a demonstration, attacked with keyless input (phase 0d)](#2026-12-17-night-watching-a-demonstration-attacked-with-keyless-input-phase-0d) · 2026-12-17 · Watching a demonstration, attacked with keyless input (phase 0d).
+- [2026-12-17 (night, later still): Phase 1 follow-up: "wait" is the triage model's call, not the wording's](#2026-12-17-night-later-still-phase-1-follow-up-wait-is-the-triage-models-call-not-the-wordings) · 2026-12-17 · "wait" is the triage model's call, not the wording's.
+- [2026-12-17 (night, later still): watching a demonstration, Phase 0 close-out: what counts as dictation](#2026-12-17-night-later-still-watching-a-demonstration-phase-0-close-out-what-counts-as-dictation) · 2026-12-17 · What counts as dictation for the input watcher.
+- [2026-12-17 (night, later still): Phase 2 S1, the Reactive model (fast) on the bench reaction page, key lane](#2026-12-17-night-later-still-phase-2-s1-the-reactive-model-fast-on-the-bench-reaction-page-key-lane) · 2026-12-17 · Phase 2 S1: Holo, LFM and gpt-4.1-mini as the Reactive model on the real reaction page (key lane).
+- [2026-12-17 (night, later still): S1 review fixes, the local model offline for real, and which replies are dropped](#2026-12-17-night-later-still-s1-review-fixes-the-local-model-offline-for-real-and-which-replies-are-dropped) · 2026-12-17 · S1 review fixes: the local model loads offline for real; which Reactive replies are dropped and why.
+
 ## Brains (live mode)
 
 | Brain | Runtime | First action (warm) | Judgment | Verdict |
@@ -112,6 +201,8 @@ messages, and a grounding check that tells a repair which texts the program look
 Verdict: the failures in runs 1–2 were caused by an ambiguous screen description, not by the model's ability to
 write the loop. Not yet tested: a stronger opponent (the program has to play well, not just legally), and the
 real page on the real desktop.
+
+<a id="background-input-lane"></a>
 
 ## Background input lane (macOS 27.2, 2026-12-16/17)
 
