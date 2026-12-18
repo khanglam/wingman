@@ -19,9 +19,11 @@ Khang's files or windows; short docs.
 
 ## Broken or weak (found by real runs, in priority order)
 
-1. Nothing is learned from a game run: no lessons, no skill, no script for Wickvale after a won quest.
-   Mid-task learning is merged but wrote nothing here. Needs: lessons from what the Planner saw (map, quest
-   steps), and the combat instruction that worked saved as that game's controller.
+1. Learning does not pay off yet. A playbook is now saved after a win and reused, but three runs with the
+   harness frozen were not faster or cheaper than the first win (121 s, $0.37): 242 s $0.63 (wrote the
+   playbook), 156 s $0.72 (used it), and a third that finished the beetles then lost its way and was cut off
+   at 320 s ($0.87). A playbook in the prompt does not cut the number of Planner decisions, which is what
+   costs. Next: replay the walking segments directly and call the Planner only at milestones.
 2. Combat is slow: about one action a second; the fast model is paused while the Planner looks (about 2 s in
    every 5); some phases make no actions; no tonic was drunk at 13 hits taken.
 3. No perception helpers for a canvas (HP bar, quest counter, nearest monster), so scripts cannot be written
