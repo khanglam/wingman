@@ -256,9 +256,12 @@ pointer only.
   190513 terminal       💭 Screen shows 21361ms result ...   💭 Score is 7493ms ...   💭 Screen shows 4823ms result ...
   180233 agent.log:84   ⏱ pass 44: read 0.07 · first token 0.99 · first action 2.04 · model 2.13 · ... total 2.67 s
   ```
-- **Why:** each look-think-act pass takes 2 to 4 s, so the step loop cannot react in under 500 ms. A live streaming
-  model at about 1 frame/s would still take about 1 to 1.5 s. Watchers (`watchers.py`) check every few seconds and
-  hand the step back to the agent.
+- **Why:** each look-think-act pass of today's step loop takes 2 to 4 s, so it cannot react in under 500 ms.
+  Watchers (`watchers.py`) check every few seconds and hand the step back to the agent. Correction (Fable,
+  2026-12-17): a fast brain deciding on every frame can be quick: measured on this Mac on synthetic frames,
+  Holo-3.1-4B about 170–210 ms, a 450M model about 80 ms, hosted gpt-4.1-mini 650–860 ms; real-page numbers still to
+  come. Khang's rule for the reaction test: it is passed by the model reacting. Reflexes and code still matter for
+  tens-of-milliseconds control and for hours of play where asking a model every frame is waste.
 - **Idea:** a trigger the engine checks at frame rate ("when this box turns green, click it"), armed by the model
   in one line. Not a written routine.
 - **Status:** open.
@@ -327,8 +330,17 @@ pointer only.
   5. Every action verified within a second; on trouble, park in a safe state and alert (never mid-purchase).
   6. Narrow and deep: one game, many tuned features. A general agent gets there per game, by learning a
      controller, not by reasoning frame by frame.
-- **Limits:** for single-player and browser games, and apps Khang owns. Online games whose terms forbid automation
-  are out of scope, and anti-detection is not a goal.
+- **Goal (Khang, 2026-12-17, restated):** Wingman handles any long, complex task, learns from it, and creates
+  routines, scripts, controllers or tools whenever it decides they help it succeed: it figures the game out by
+  watching, by Khang's demonstration or by trying things, learns from mistakes and keeps improving. "A useful,
+  snappy and all-purpose Jarvis-like agent that learns, trains and improves at its tasks." Agent-written
+  controllers are a first-class path, not a rare exception (this supersedes the earlier "routines only for timed
+  tasks" rule).
+- **Scope (advice, not a product rule):** Khang chose not to add a scope rule: "Don't add that rule because I
+  thought of using complex RPG games as good examples to test wingman." Our advice stands as advice: online games
+  whose terms forbid automation can get accounts banned (Hooky's own site says so for MapleStory), so prefer
+  single-player or offline games for tests. Fable's and Claude's own limit: we won't design features whose purpose
+  is to evade a game's cheat detection.
 - **Fable's design position (2026-12-17, reply to Khang's question):**
   - New fact: the fast brain need not be a ~1 fps stream. Measured that day on this Mac (synthetic red/green
     frames, the model deciding every frame): Holo-3.1-4B local 167–210 ms median (passed every robustness case), a
@@ -350,10 +362,9 @@ pointer only.
     secure input is active; small regions (sprite, icon, UI art), never whole frames; stored only in that skill's
     folder, listed and deletable via `memory show/remove` and Settings; used by the engine for matching, never put
     in prompts or lessons.
-  - Product rules: no automation against online games or services whose terms forbid it (MapleStory Classic
-    included); no anti-detection or evasion features, ever (no input "humanising" to defeat detection, no memory
-    reading, no client modification). Target: single-player and offline games, browser games, apps Khang owns. The
-    RPG for the "golden test" should be single-player; ask Khang which game first.
+  - Scope: Fable proposed product rules here; Khang declined them (see Scope above). What remains is Fable's
+    limit on its own work: no features designed to evade cheat detection. Open question from Fable: which game
+    Khang has in mind as the "golden test".
   - Order: after the Phase 2 loop (S1 fast brain → S2 text brain in the engine → S3 supervisor/Help/decision → S4
     brain pick); E1 reflexes first, then the authored controller, then templates. Not before the freeze lifts.
 - **Status:** open; not scheduled. Depends on E1, B1 and the Phase 2 loop.
