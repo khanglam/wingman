@@ -45,11 +45,12 @@ it.
 A Bristleback only charges when you are within reach of its walk range. Hoplings live here too. The top ledge is too high to jump
    to, so the rope is the only way up, and the portal to the boss is up there.
 4. **Cinder Hollow**: **Ashmaw**, the mini-boss (260 HP). He **rears up and glows, with `!!`, for 0.9 s, then
-   slams**, sending a shockwave along the ground both ways (20 damage). Jump it or stand on a platform. He
-   respawns 45 s after he is defeated.
+   slams**, sending a shockwave along the ground both ways (20 damage). Jump it or stand on a platform. Once
+   defeated, he stays down.
 
-Monsters roam their ground or platform, deal contact damage, and respawn 8 s after they die. A respawn timer
-keeps running while you are on another map, so leaving and coming back does not revive anything early. After touching you, a
+Monsters roam their ground or platform, deal contact damage, and stay dead once killed, also after you leave the map and
+come back (the meadow has 8 Snapbeetles, 6 on the ground, for quest 1's 5; the ledges have 3 Bristlebacks
+on the ground, and one on a platform, for quest 2's 3). After touching you, a
 monster turns away and pauses. You are invulnerable for 1.5 s after each hit. Kills give XP and coins, and
 sometimes a red tonic. You start with 3 red tonics, 1 blue tonic and 10 coins.
 
