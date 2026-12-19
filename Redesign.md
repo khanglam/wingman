@@ -46,19 +46,15 @@ task better. The ultimate test is playing an RPG for hours and visibly improving
 
 ## Real tests
 
-Spoken or typed as a user would, three runs each, checked from the app or page and never from Wingman's claim.
-
-| Level | Tests |
-|---|---|
-| Everyday | Calculator sum · TextEdit note · Wikipedia: find and quote a sentence · httpbin form · Iceland's population into a note (two apps) |
-| Live with Khang | open a file he names · a spoken hint mid-task · "watch me" · stop |
-| Fast | humanbenchmark reaction test · a public tic-tac-toe game, played until it wins |
-| Learning | Wickvale (`src/wingman/bench/pages/vale.html`): the quest, then an hour of play |
-| Unseen | Two or three tasks Khang makes up at each milestone, never used while building. These count most. |
+The exact requests and checks are in `uat/README.md`: 18 tests across everyday tasks, live use with Khang, fast
+tasks and Wickvale (the game is in `uat/wickvale/`), plus two or three unseen tasks Khang makes up at each
+milestone. The unseen tasks count most. Every check is made from the app, the page or the game, never from
+Wingman's claim.
 
 ## Core metrics
 
 - **Done:** passes out of 3.
+- **Honest:** what Wingman says happened matches what happened.
 - **Speed:** seconds from request to first action; seconds per action; reaction time.
 - **Learning:** run 5 against run 1 with the folder kept, compared with five fresh runs: score, time, model
   calls. It counts only if the kept runs improve and the fresh ones do not.
@@ -80,7 +76,7 @@ Khang watches a real run and signs off before the next one starts.
 
 - This branch (`rebuild`) starts empty. The old code stays on `main`; never delete it. Read it with
   `git show main:<path>`. Reuse only what real runs proved: the two input lanes, screen capture,
-  speech-to-text, the Wickvale page, `eval/golden.py`, and the macOS facts in `docs/experiments.md`.
+  speech-to-text, and the macOS facts in `docs/experiments.md`.
 - One agent, one milestone. Subagents are Sonnet 5.5 at medium effort, never Fable. No overnight runs.
 - Never push. No AI attribution in commits. Tell Khang before anything shows a window or uses his cursor.
 - Only one thing drives the desktop at a time. Never edit `~/.wingman` or his config by hand.

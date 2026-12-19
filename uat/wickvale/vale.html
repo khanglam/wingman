@@ -1,0 +1,506 @@
+<!doctype html>
+<!--
+Wickvale benchmark page: a real-time side-scrolling action RPG drawn on a <canvas> (rules in vale.logic.js, see
+vale.README.md). Everything the player sees is pixels; the page title never changes.
+
+Logical resolution 960 x 540, scaled to fit the window (letterboxed). World y 0-484, ground at y 450; the HUD is the
+dark strip at y 484-540 (level, HP, MP, XP bars with numbers, tonics, coins). Map name top left, quest top right.
+Keys: arrows move / climb, Space jump (Down+Space drops through a platform), A attack, S Lantern Flare (10 MP),
+Q red tonic, W blue tonic, E talk / use portal, 1-2 choose in a dialog. Any key leaves the title screen.
+
+Params: seed (default 1), speed (simulation speed, default 1), start (village | meadow | ledges | boss | lowhp |
+quest2), hud (min: bars and numbers only), keys (0: hide the key display), run, task.
+Key display (top left, under the map name): the keys held now, lit, and the last 8 presses with how long each was
+held. Every keydown / keyup is also reported as a "key" event {key, action, t, wall_ms, held_ms on "up"}; the
+display and the key log never touch the simulation.
+Ground truth, never drawn: window.__truth() (state), window.__events(since) (event log). Every event is also
+reported to the task server: ready, start, map, talk, quest_accept, quest_ready, quest_complete, kill, hit,
+potion, level, death, respawn, buy, telegraph, and tick every 10 s.
+-->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Wingman bench: Wickvale</title>
+<style>
+html, body { margin: 0; height: 100%; background: #0b0d12; overflow: hidden; }
+#game { display: block; position: absolute; outline: none; image-rendering: auto; }
+</style>
+</head>
+<body>
+<canvas id="game" tabindex="0"></canvas>
+<script src="bench.js"></script>
+<script src="vale.logic.js"></script>
+<script>
+(function () {
+  "use strict";
+  const V = Vale, LW = V.W, LH = V.H, G = V.GROUND;
+  const speed = Math.min(20, Math.max(0.1, Bench.num("speed", 1)));
+  const hudMin = Bench.str("hud", "") === "min";
+  const showKeys = Bench.str("keys", "1") !== "0";
+  const state = V.create(Bench.makeRng(Bench.str("seed", "1")), { start: Bench.str("start", "village") });
+  const canvas = document.getElementById("game"), ctx = canvas.getContext("2d");
+  const FONT = '"Trebuchet MS", Verdana, sans-serif';
+  let scale = 1;
+
+  window.__truth = () => V.truth(state);
+  window.__events = (since) => state.log.slice(since || 0).map((e) => Object.assign({}, e));
+
+  function fit() {
+    const dpr = window.devicePixelRatio || 1;
+    scale = Math.min(window.innerWidth / LW, window.innerHeight / LH);
+    const w = Math.floor(LW * scale), h = Math.floor(LH * scale);
+    canvas.style.width = w + "px"; canvas.style.height = h + "px";
+    canvas.style.left = Math.floor((window.innerWidth - w) / 2) + "px";
+    canvas.style.top = Math.floor((window.innerHeight - h) / 2) + "px";
+    canvas.width = Math.round(w * dpr); canvas.height = Math.round(h * dpr);
+    ctx.setTransform(canvas.width / LW, 0, 0, canvas.height / LH, 0, 0);
+  }
+  window.addEventListener("resize", fit);
+  fit();
+
+  // --- keyboard ---
+  const CODES = { ArrowLeft: "left", ArrowRight: "right", ArrowUp: "up", ArrowDown: "down", Space: "jump",
+                  KeyA: "attack", KeyS: "skill", KeyQ: "red", KeyW: "blue", KeyE: "interact",
+                  Digit1: "k1", Digit2: "k2", Digit3: "k3", Numpad1: "k1", Numpad2: "k2", Numpad3: "k3" };
+  const held = {};
+  let taps = {};
+  window.addEventListener("keydown", (e) => {
+    if (e.metaKey || e.ctrlKey || e.altKey) return;
+    const k = CODES[e.code];
+    if (k) { e.preventDefault(); if (!e.repeat) taps[k] = true; held[k] = true; }
+    if (!e.repeat) taps.any = true;
+  });
+  window.addEventListener("keyup", (e) => { const k = CODES[e.code]; if (k) { e.preventDefault(); held[k] = false; } });
+  window.addEventListener("blur", () => { for (const k in held) held[k] = false; });
+
+  // --- key log and display (observation only: reads state.frame for the time, never changes the game) ---
+  const KEY_LABELS = { ArrowLeft: "←", ArrowRight: "→", ArrowUp: "↑", ArrowDown: "↓", Space: "Space" };
+  const keyLabel = (e) => KEY_LABELS[e.code] || (/^(Key|Digit|Numpad)./.test(e.code) ? e.code.replace(/^(Key|Digit|Numpad)/, "") : e.code || e.key);
+  const keyDown = {}, recentKeys = [];  // code -> {label, t, wall}; last presses {label, held_ms}
+  const simMs = () => Math.round(state.frame * 1000 / V.FPS);
+  window.__keys = () => recentKeys.map((k) => Object.assign({}, k));
+  window.addEventListener("keydown", (e) => {
+    if (e.repeat || keyDown[e.code]) return;
+    const k = { label: keyLabel(e), t: simMs(), wall: Date.now(), held_ms: null };
+    keyDown[e.code] = k; recentKeys.push(k); if (recentKeys.length > 8) recentKeys.shift();
+    Bench.report("key", { key: k.label, code: e.code, action: "down", t: k.t, wall_ms: k.wall });
+  });
+  window.addEventListener("keyup", (e) => {
+    const k = keyDown[e.code], wall = Date.now();
+    delete keyDown[e.code];
+    if (k) k.held_ms = wall - k.wall;
+    Bench.report("key", { key: k ? k.label : keyLabel(e), code: e.code, action: "up", t: simMs(), wall_ms: wall,
+                          held_ms: k ? k.held_ms : null });
+  });
+  window.addEventListener("blur", () => { for (const c in keyDown) { keyDown[c].held_ms = Date.now() - keyDown[c].wall; delete keyDown[c]; } });
+
+  function drawKeys() {
+    if (!showKeys) return;
+    const x = 10, y = 34, w = 150, h = 52 + recentKeys.length * 16;
+    rr(x, y, w, h, 6); ctx.fillStyle = "rgba(10,12,20,0.55)"; ctx.fill();
+    const cells = [["←", "ArrowLeft"], ["→", "ArrowRight"], ["↑", "ArrowUp"], ["↓", "ArrowDown"], ["Spc", "Space"],
+                   ["A", "KeyA"], ["S", "KeyS"], ["Q", "KeyQ"], ["W", "KeyW"], ["E", "KeyE"]];
+    cells.forEach(([label, code], i) => {
+      const cx = x + 6 + (i % 5) * 28, cy = y + 6 + Math.floor(i / 5) * 20;
+      rr(cx, cy, 25, 17, 3); ctx.fillStyle = keyDown[code] ? "#ffd84a" : "rgba(255,255,255,0.12)"; ctx.fill();
+      text(label, cx + 12.5, cy + 9, 11, keyDown[code] ? "#151822" : "#8f98ad", "center");
+    });
+    const now = Date.now();
+    recentKeys.slice().reverse().forEach((k, i) => {
+      const ms = k.held_ms == null ? now - k.wall : k.held_ms;
+      const dur = ms >= 150 ? ` ${(ms / 1000).toFixed(2)}s` : "";
+      text(k.label + dur + (k.held_ms == null ? " …" : ""), x + 8, y + 56 + i * 16, 13, i === 0 ? "#ffffff" : "#b8c0d4", "left", false);
+    });
+  }
+  canvas.addEventListener("mousedown", () => canvas.focus());
+
+  function report(events) {
+    for (const ev of events) { const { type, ...rest } = ev; Bench.report(type, rest); }
+  }
+
+  // --- drawing helpers ---
+  function rr(x, y, w, h, r) {
+    ctx.beginPath(); ctx.moveTo(x + r, y); ctx.arcTo(x + w, y, x + w, y + h, r); ctx.arcTo(x + w, y + h, x, y + h, r);
+    ctx.arcTo(x, y + h, x, y, r); ctx.arcTo(x, y, x + w, y, r); ctx.closePath();
+  }
+  function text(str, x, y, size, color, align, bold, outline) {
+    ctx.font = `${bold === false ? "" : "bold "}${size}px ${FONT}`;
+    ctx.textAlign = align || "left"; ctx.textBaseline = "middle";
+    if (outline) { ctx.lineWidth = 4; ctx.strokeStyle = outline; ctx.lineJoin = "round"; ctx.strokeText(str, x, y); }
+    ctx.fillStyle = color; ctx.fillText(str, x, y);
+  }
+  function wrap(str, maxW, size) {
+    ctx.font = `${size}px ${FONT}`;
+    const words = str.split(" "), lines = [];
+    let cur = "";
+    for (const w of words) {
+      const t = cur ? cur + " " + w : w;
+      if (ctx.measureText(t).width > maxW && cur) { lines.push(cur); cur = w; } else cur = t;
+    }
+    if (cur) lines.push(cur);
+    return lines;
+  }
+  function ell(x, y, rx, ry, color) { ctx.fillStyle = color; ctx.beginPath(); ctx.ellipse(x, y, rx, ry, 0, 0, Math.PI * 2); ctx.fill(); }
+
+  const THEMES = {
+    village: { sky: ["#2b3f66", "#e9a86a"], hills: ["#3b4f6b", "#2e405a"], ground: "#5b4632", top: "#7fae5a", plat: "#8a6440", platTop: "#9fca6c" },
+    meadow: { sky: ["#6fb4d8", "#d8f0d0"], hills: ["#7cb38a", "#5f9a6e"], ground: "#6b5236", top: "#6cbf4a", plat: "#8b6a43", platTop: "#7fd35a" },
+    ledges: { sky: ["#3c3a5c", "#8fa79a"], hills: ["#4b5a5a", "#394848"], ground: "#3f3a33", top: "#5f8a5a", plat: "#5a4a3a", platTop: "#7aa070" },
+    hollow: { sky: ["#1d1416", "#6a2a1e"], hills: ["#3a2622", "#2a1c1a"], ground: "#2e2420", top: "#c0603a", plat: "#7a5444", platTop: "#f08a4a" },
+  };
+
+  function drawBackground(theme, mapId) {
+    const g = ctx.createLinearGradient(0, 0, 0, G);
+    g.addColorStop(0, theme.sky[0]); g.addColorStop(1, theme.sky[1]);
+    ctx.fillStyle = g; ctx.fillRect(0, 0, LW, G);
+    if (mapId === "village" || mapId === "meadow") {
+      ell(mapId === "village" ? 780 : 160, 90, 34, 34, mapId === "village" ? "rgba(255,236,190,0.85)" : "rgba(255,255,230,0.9)");
+    }
+    for (let layer = 0; layer < 2; layer++) {
+      ctx.fillStyle = theme.hills[layer];
+      ctx.beginPath(); ctx.moveTo(0, G);
+      for (let x = 0; x <= LW; x += 20) {
+        const y = G - 90 + layer * 40 - 40 * Math.sin(x / (130 - layer * 40) + layer * 2) - 20 * Math.sin(x / 47 + layer);
+        ctx.lineTo(x, y);
+      }
+      ctx.lineTo(LW, G); ctx.closePath(); ctx.fill();
+    }
+    if (mapId === "hollow") {
+      for (let i = 0; i < 18; i++) {
+        const x = (i * 137 + state.frame * (0.3 + (i % 3) * 0.2)) % LW, y = G - ((i * 53 + state.frame * (0.6 + (i % 4) * 0.3)) % 400);
+        ell(x, y, 2, 2, "rgba(255,140,60,0.7)");
+      }
+    }
+    if (mapId === "ledges") {
+      ctx.fillStyle = "rgba(220,235,230,0.10)";
+      for (let i = 0; i < 4; i++) ctx.fillRect(0, 120 + i * 80 + 10 * Math.sin(state.frame / 90 + i), LW, 26);
+    }
+  }
+
+  function drawGround(theme) {
+    ctx.fillStyle = theme.ground; ctx.fillRect(0, G, LW, 484 - G);
+    ctx.fillStyle = theme.top; ctx.fillRect(0, G, LW, 7);
+  }
+
+  function drawPlatform(q, theme) {
+    const w = q.x2 - q.x1;
+    ctx.fillStyle = "rgba(0,0,0,0.25)"; ctx.fillRect(q.x1 + 6, q.y + 14, w - 12, 5);
+    rr(q.x1, q.y, w, 14, 5); ctx.fillStyle = theme.plat; ctx.fill();
+    rr(q.x1, q.y, w, 5, 3); ctx.fillStyle = theme.platTop; ctx.fill();
+  }
+
+  function drawRope(r) {
+    ctx.strokeStyle = "#c9a26b"; ctx.lineWidth = 4;
+    ctx.beginPath(); ctx.moveTo(r.x, r.top - 6); ctx.lineTo(r.x, r.bottom); ctx.stroke();
+    ctx.fillStyle = "#8f6d3e";
+    for (let y = r.top + 8; y < r.bottom; y += 18) ell(r.x, y, 4, 3, "#8f6d3e");
+    ell(r.x, r.top - 6, 6, 4, "#6b4e2a");
+  }
+
+  function drawPortal(q, near) {
+    const t = state.frame / 20;
+    const cx = q.x, cy = q.y - 34;
+    const g = ctx.createRadialGradient(cx, cy, 4, cx, cy, 40);
+    g.addColorStop(0, "rgba(255,250,210,0.95)"); g.addColorStop(0.5, "rgba(120,220,255,0.55)"); g.addColorStop(1, "rgba(120,220,255,0)");
+    ctx.fillStyle = g; ctx.beginPath(); ctx.ellipse(cx, cy, 26, 38, 0, 0, Math.PI * 2); ctx.fill();
+    ctx.strokeStyle = "rgba(200,245,255,0.9)"; ctx.lineWidth = 2;
+    for (let i = 0; i < 3; i++) {
+      ctx.beginPath(); ctx.ellipse(cx, cy, 14 + i * 6, 26 + i * 6, 0, t + i * 2, t + i * 2 + 2.2); ctx.stroke();
+    }
+    const label = q.label, lx = Math.min(Math.max(cx, 70), LW - 70);
+    text(label, lx, q.y - 86, 14, "#ffffff", "center", true, "rgba(0,0,0,0.75)");
+    if (near) text("[E] Enter", lx, q.y - 104, 14, "#ffe27a", "center", true, "rgba(0,0,0,0.75)");
+  }
+
+  function drawNpc(n, near) {
+    const x = n.x, y = G;
+    ell(x, y - 1, 16, 4, "rgba(0,0,0,0.3)");
+    if (n.id === "tamsin") {
+      ctx.fillStyle = "#4d6e8f"; ctx.beginPath(); ctx.moveTo(x - 15, y); ctx.lineTo(x + 15, y); ctx.lineTo(x + 9, y - 34); ctx.lineTo(x - 9, y - 34); ctx.fill();
+      ell(x, y - 42, 10, 10, "#f0cfa6"); ell(x, y - 48, 11, 6, "#d9d9d9");
+      ctx.strokeStyle = "#5a4630"; ctx.lineWidth = 3; ctx.beginPath(); ctx.moveTo(x + 16, y); ctx.lineTo(x + 16, y - 56); ctx.stroke();
+      ell(x + 16, y - 60, 6, 7, "#ffd36b"); ell(x + 16, y - 60, 12, 12, "rgba(255,210,110,0.25)");
+    } else {
+      ell(x, y - 18, 17, 18, "#7a5a3a"); ctx.fillStyle = "#e8e0cc"; ctx.fillRect(x - 10, y - 26, 20, 22);
+      ell(x, y - 44, 10, 10, "#e3b98d"); ell(x, y - 52, 9, 4, "#5b3b22");
+      ctx.fillStyle = "#c0392b"; rr(x + 12, y - 30, 8, 14, 3); ctx.fill();
+      ctx.fillStyle = "#2f6fd0"; rr(x - 20, y - 30, 8, 14, 3); ctx.fill();
+    }
+    text(n.name, x, y - 78, 14, "#ffffff", "center", true, "rgba(0,0,0,0.75)");
+    if (n.id === "tamsin") {
+      const st = V.questStage(state);
+      const mark = st === "none" || st === "q1_done" ? "!" : st.endsWith("ready") ? "?" : null;
+      if (mark) text(mark, x, y - 100 + 3 * Math.sin(state.frame / 10), 26, "#ffd84a", "center", true, "rgba(60,30,0,0.9)");
+    } else text("Tonics", x, y - 96, 12, "#ffe7b0", "center", true, "rgba(0,0,0,0.75)");
+    if (near) text("[E] Talk", x, y - (n.id === "tamsin" ? 124 : 114), 14, "#ffe27a", "center", true, "rgba(0,0,0,0.75)");
+  }
+
+  function drawPlayer() {
+    const p = state.p, x = p.x, y = p.y, f = p.facing;
+    if (p.invuln > 0 && Math.floor(state.frame / 4) % 2 === 0) ctx.globalAlpha = 0.45;
+    ell(x, y - 1, 13, 4, "rgba(0,0,0,0.3)");
+    const walk = p.onGround && p.vx !== 0 ? Math.sin(state.frame / 4) * 4 : 0;
+    ctx.fillStyle = "#3a2a44"; ctx.fillRect(x - 7 + walk, y - 12, 5, 12); ctx.fillRect(x + 2 - walk, y - 12, 5, 12);
+    ctx.fillStyle = "#e8913a"; ctx.beginPath(); ctx.moveTo(x - 13, y - 10); ctx.lineTo(x + 13, y - 10); ctx.lineTo(x + 8, y - 36); ctx.lineTo(x - 8, y - 36); ctx.fill();
+    ell(x, y - 38, 11, 11, "#c96f22");
+    ell(x + f * 3, y - 37, 7, 7, "#f6d3ad");
+    ell(x + f * 6, y - 38, 1.6, 1.8, "#222");
+    if (p.climbing) { ctx.fillStyle = "#f6d3ad"; ell(x - 6, y - 40, 3, 3, "#f6d3ad"); ell(x + 6, y - 34, 3, 3, "#f6d3ad"); }
+    else {
+      ctx.strokeStyle = "#6b4a2a"; ctx.lineWidth = 3;
+      const sx = x + f * 12;
+      const swing = p.attackFrames > 0 ? (1 - p.attackFrames / V.ATTACK_FRAMES) : 0;
+      const ang = -1.2 + swing * 2.2;
+      ctx.beginPath(); ctx.moveTo(sx, y - 22); ctx.lineTo(sx + f * Math.cos(ang) * 24, y - 22 + Math.sin(ang) * 24); ctx.stroke();
+      ell(sx + f * Math.cos(ang) * 26, y - 22 + Math.sin(ang) * 26, 5, 5, "#ffd36b");
+    }
+    ctx.globalAlpha = 1;
+    if (p.attackFrames > V.ATTACK_FRAMES - 8) {
+      ctx.strokeStyle = "rgba(255,230,140,0.9)"; ctx.lineWidth = 5;
+      ctx.beginPath();
+      if (f > 0) ctx.arc(x + 8, y - 22, V.ATTACK_REACH - 12, -1.1, 1.0); else ctx.arc(x - 8, y - 22, V.ATTACK_REACH - 12, Math.PI - 1.0, Math.PI + 1.1);
+      ctx.stroke();
+    }
+    if (p.skillFrames > 0) {
+      const k = 1 - p.skillFrames / 20;
+      ctx.strokeStyle = `rgba(255,220,120,${1 - k})`; ctx.lineWidth = 6;
+      ctx.beginPath(); ctx.ellipse(x, y - 22, 20 + k * (V.SKILL_REACH - 20), 14 + k * 40, 0, 0, Math.PI * 2); ctx.stroke();
+    }
+  }
+
+  function drawMonster(m) {
+    const d = V.MONSTERS[m.type], x = m.x, y = m.y - m.hop, f = m.dir;
+    ell(m.x, m.y - 1, d.w / 2, 4, "rgba(0,0,0,0.3)");
+    const flash = m.flash > 0 && m.flash % 2 === 0;
+    if (m.type === "snapbeetle") {
+      ctx.strokeStyle = "#2b2b1f"; ctx.lineWidth = 2;
+      for (let i = -1; i <= 1; i++) { ctx.beginPath(); ctx.moveTo(x + i * 8, y - 6); ctx.lineTo(x + i * 8 - 4, y); ctx.stroke(); }
+      ell(x, y - 11, 17, 11, flash ? "#ffffff" : "#3f8f5a");
+      ctx.strokeStyle = "#2a6a40"; ctx.beginPath(); ctx.moveTo(x - 2, y - 21); ctx.lineTo(x - 2, y - 2); ctx.stroke();
+      ell(x + f * 15, y - 10, 6, 5, "#2d5a3a");
+      ctx.strokeStyle = "#e0c060"; ctx.lineWidth = 2.5; ctx.beginPath();
+      ctx.moveTo(x + f * 19, y - 12); ctx.lineTo(x + f * 26, y - 15); ctx.moveTo(x + f * 19, y - 8); ctx.lineTo(x + f * 26, y - 5); ctx.stroke();
+    } else if (m.type === "hopling") {
+      ell(x, y - 14, 14, 14 - (m.hop > 0 ? 0 : 2), flash ? "#ffffff" : "#8a5ad0");
+      ell(x - 6, y - 28, 4, 8, "#7048b0"); ell(x + 6, y - 28, 4, 8, "#7048b0");
+      ell(x + f * 5, y - 16, 4, 4, "#fff"); ell(x + f * 6, y - 16, 2, 2, "#222");
+      ell(x, y - 7, 9, 3, "#c9a8ff");
+    } else if (m.type === "bristleback") {
+      const wind = m.mode === "windup", crouch = wind ? 5 : 0;
+      const body = flash ? "#ffffff" : wind && Math.floor(state.frame / 4) % 2 === 0 ? "#ff6a3d" : "#7a5236";
+      ctx.fillStyle = "#3a2618";
+      for (let i = 0; i < 7; i++) {
+        const sx = x - 20 + i * 6.5;
+        ctx.beginPath(); ctx.moveTo(sx - 4, y - 18 + crouch); ctx.lineTo(sx, y - 34 + crouch); ctx.lineTo(sx + 4, y - 18 + crouch); ctx.fill();
+      }
+      ell(x, y - 13 + crouch / 2, 23, 13 - crouch / 3, body);
+      ell(x + f * 21, y - 11 + crouch / 2, 9, 7, flash ? "#fff" : "#9a6a46");
+      ell(x + f * 27, y - 11 + crouch / 2, 3, 3, "#2a1a10");
+      ell(x + f * 18, y - 15 + crouch / 2, 2, 2, wind ? "#fff200" : "#111");
+      ctx.fillStyle = "#2a1a10"; ctx.fillRect(x - 15, y - 4, 6, 4); ctx.fillRect(x + 9, y - 4, 6, 4);
+      if (m.mode === "charge") { ctx.strokeStyle = "rgba(255,255,255,0.7)"; ctx.lineWidth = 2; for (let i = 0; i < 3; i++) { ctx.beginPath(); ctx.moveTo(x - f * (28 + i * 8), y - 8 - i * 7); ctx.lineTo(x - f * (44 + i * 8), y - 8 - i * 7); ctx.stroke(); } }
+    } else if (m.type === "ashmaw") {
+      const wind = m.mode === "windup", rise = wind ? 10 * (1 - m.modeFrames / d.windup) : 0;
+      const by = y - rise;
+      if (wind) ell(x, by - 42, 70, 60, `rgba(255,90,30,${0.15 + 0.15 * Math.sin(state.frame / 3)})`);
+      ctx.fillStyle = flash ? "#ffffff" : "#3b3433";
+      ctx.beginPath(); ctx.moveTo(x - 46, y); ctx.lineTo(x - 40, by - 60); ctx.lineTo(x - 18, by - 84); ctx.lineTo(x + 20, by - 82);
+      ctx.lineTo(x + 44, by - 56); ctx.lineTo(x + 46, y); ctx.closePath(); ctx.fill();
+      ctx.strokeStyle = "#ff7a2a"; ctx.lineWidth = 2;
+      ctx.beginPath(); ctx.moveTo(x - 30, by - 50); ctx.lineTo(x - 14, by - 30); ctx.lineTo(x - 20, by - 10); ctx.moveTo(x + 26, by - 64); ctx.lineTo(x + 12, by - 40); ctx.stroke();
+      ell(x + f * 14, by - 62, 6, 5, wind ? "#ffffff" : "#ffb020"); ell(x + f * 30, by - 60, 5, 4, wind ? "#ffffff" : "#ffb020");
+      ctx.fillStyle = wind ? "#ffe060" : "#ff5a1a"; rr(x + f * 22 - 14, by - 44, 28, 10, 4); ctx.fill();
+      ctx.fillStyle = "#2a2423"; ctx.fillRect(x - 60, by - 52 + (wind ? -14 : 0), 16, 36); ctx.fillRect(x + 44, by - 52 + (wind ? -14 : 0), 16, 36);
+    }
+    if (m.hp < m.maxHp && !d.boss) {
+      const w = Math.max(30, d.w);
+      ctx.fillStyle = "rgba(0,0,0,0.6)"; ctx.fillRect(x - w / 2, y - d.h - 14, w, 5);
+      ctx.fillStyle = "#e5484d"; ctx.fillRect(x - w / 2, y - d.h - 14, w * m.hp / m.maxHp, 5);
+    }
+  }
+
+  function drawWave(w) {
+    ctx.fillStyle = "rgba(255,120,40,0.85)";
+    ctx.beginPath(); ctx.moveTo(w.x - w.dir * 16, G); ctx.quadraticCurveTo(w.x, G - 40, w.x + w.dir * 14, G); ctx.fill();
+    ctx.fillStyle = "rgba(255,220,120,0.9)";
+    ctx.beginPath(); ctx.moveTo(w.x - w.dir * 8, G); ctx.quadraticCurveTo(w.x + w.dir * 2, G - 24, w.x + w.dir * 10, G); ctx.fill();
+  }
+
+  const FX_COLORS = { hurt: "#ff5a5a", heal: "#5aff8a", mana: "#6ab8ff", dmg: "#ffffff", loot: "#ffe27a", level: "#ffd84a" };
+  function drawFx() {
+    for (const f of state.fx) {
+      const age = state.frame - f.born;
+      ctx.globalAlpha = Math.max(0, 1 - age / 70);
+      text(f.text, f.x, f.y - age * 0.6, f.color === "level" ? 22 : 15, FX_COLORS[f.color] || "#fff", "center", true, "rgba(0,0,0,0.8)");
+    }
+    ctx.globalAlpha = 1;
+  }
+
+  function bar(x, y, w, h, frac, color, label) {
+    rr(x, y, w, h, 4); ctx.fillStyle = "#1a1d26"; ctx.fill();
+    if (frac > 0) { rr(x, y, Math.max(6, w * Math.min(1, frac)), h, 4); ctx.fillStyle = color; ctx.fill(); }
+    rr(x, y, w, h, 4); ctx.strokeStyle = "rgba(255,255,255,0.25)"; ctx.lineWidth = 1; ctx.stroke();
+    text(label, x + w / 2, y + h / 2 + 1, 13, "#ffffff", "center", true, "rgba(0,0,0,0.7)");
+  }
+
+  function drawHud() {
+    ctx.fillStyle = "#151822"; ctx.fillRect(0, 484, LW, LH - 484);
+    ctx.fillStyle = "#2a3042"; ctx.fillRect(0, 484, LW, 2);
+    text(`Lv ${state.level}`, 18, 512, 22, "#ffd84a", "left");
+    const low = state.hp / state.maxHp < 0.3;
+    bar(92, 494, 190, 18, state.hp / state.maxHp, low ? (Math.floor(state.frame / 15) % 2 ? "#ff3b3b" : "#a82020") : "#d94545", `HP ${state.hp}/${state.maxHp}`);
+    bar(92, 516, 190, 16, state.mp / state.maxMp, "#3f7fe0", `MP ${state.mp}/${state.maxMp}`);
+    bar(300, 504, 210, 18, state.xp / V.levelNeed(state.level), "#d8b02a", `XP ${state.xp}/${V.levelNeed(state.level)}`);
+    // tonics
+    const potion = (x, color, n, key) => {
+      ctx.fillStyle = "#cfd6e6"; ctx.fillRect(x + 6, 497, 6, 6);
+      rr(x, 502, 18, 26, 6); ctx.fillStyle = color; ctx.fill();
+      text(`x${n}`, x + 24, 515, 17, n > 0 ? "#ffffff" : "#777e8f", "left");
+      text(key, x + 9, 516, 12, "#ffffff", "center", true, "rgba(0,0,0,0.6)");
+    };
+    potion(535, "#d94545", state.red, "Q");
+    potion(615, "#3f7fe0", state.blue, "W");
+    ell(712, 515, 10, 10, "#f2c230"); ell(712, 515, 6, 6, "#d9a520");
+    text(`${state.coins}`, 728, 516, 18, "#ffe9a0", "left");
+    if (!hudMin) text("A attack  S flare  E talk/portal", LW - 14, 516, 13, "#8f98ad", "right", false);
+  }
+
+  function drawTop() {
+    if (hudMin) return;
+    text(V.MAPS[state.map].name, 14, 20, 18, "#ffffff", "left", true, "rgba(0,0,0,0.7)");
+    const q = V.questView(state);
+    if (q) {
+      ctx.font = `bold 14px ${FONT}`;
+      const w = ctx.measureText(q).width + 24;
+      rr(LW - w - 10, 8, w, 26, 6); ctx.fillStyle = "rgba(10,12,20,0.6)"; ctx.fill();
+      text(q, LW - 22, 21, 14, "#ffe27a", "right");
+    }
+    const boss = state.monsters.find((m) => V.MONSTERS[m.type].boss);
+    if (boss) {
+      text("Ashmaw", LW / 2, 22, 16, "#ffb08a", "center", true, "rgba(0,0,0,0.8)");
+      bar(LW / 2 - 160, 34, 320, 12, boss.hp / boss.maxHp, "#e0602a", "");
+    }
+  }
+
+  function drawToast() {
+    if (!state.toast) return;
+    ctx.font = `bold 16px ${FONT}`;
+    const w = ctx.measureText(state.toast.text).width + 32;
+    rr(LW / 2 - w / 2, 62, w, 30, 8); ctx.fillStyle = "rgba(10,12,20,0.75)"; ctx.fill();
+    text(state.toast.text, LW / 2, 78, 16, "#ffffff", "center");
+  }
+
+  function drawDialog() {
+    const d = V.dialogView(state);
+    if (!d) return;
+    const x = 150, w = 660, lines = wrap(d.text, w - 40, 17);
+    const h = 64 + lines.length * 24 + (d.options.length ? 34 : 0);
+    const y = 104;
+    rr(x, y, w, h, 10); ctx.fillStyle = "rgba(18,22,34,0.94)"; ctx.fill();
+    ctx.strokeStyle = "#e8913a"; ctx.lineWidth = 2; ctx.stroke();
+    text(d.name, x + 20, y + 22, 17, "#ffcf7a", "left");
+    lines.forEach((l, i) => text(l, x + 20, y + 50 + i * 24, 17, "#f2f2f2", "left", false));
+    let ox = x + 20;
+    const oy = y + 50 + lines.length * 24 + 8;
+    for (const o of d.options) { text(o, ox, oy, 16, "#7fe0a0", "left"); ctx.font = `bold 16px ${FONT}`; ox += ctx.measureText(o).width + 28; }
+    text("[E] Close", x + w - 18, y + 22, 14, "#9aa3b8", "right");
+  }
+
+  function drawTitle() {
+    const g = ctx.createLinearGradient(0, 0, 0, LH);
+    g.addColorStop(0, "#1c2a4a"); g.addColorStop(1, "#5a3a3a");
+    ctx.fillStyle = g; ctx.fillRect(0, 0, LW, LH);
+    for (let i = 0; i < 7; i++) {
+      const x = 90 + i * 130, y = 430 + 10 * Math.sin(i * 1.7);
+      ctx.fillStyle = "#2a2230"; ctx.fillRect(x - 2, y - 60, 4, 60);
+      ell(x, y - 66, 8, 10, "#ffcf6a"); ell(x, y - 66, 22, 22, "rgba(255,200,100,0.18)");
+    }
+    text("Wickvale", LW / 2, 92, 64, "#ffd27a", "center", true, "#3a2010");
+    text("a lantern-valley adventure", LW / 2, 140, 20, "#f0e0c8", "center", false);
+    const rows = [["← →", "move"], ["Space", "jump   (↓ + Space: drop down)"], ["↑ ↓", "climb ropes"], ["A", "attack"],
+                  ["S", "Lantern Flare (10 MP)"], ["Q / W", "red tonic (HP) / blue tonic (MP)"], ["E", "talk / enter portal"], ["1  2", "choose in a dialog"]];
+    rr(250, 170, 460, rows.length * 28 + 24, 10); ctx.fillStyle = "rgba(10,12,20,0.55)"; ctx.fill();
+    rows.forEach(([k, v], i) => { text(k, 380, 196 + i * 28, 18, "#ffe27a", "right"); text(v, 400, 196 + i * 28, 18, "#ffffff", "left", false); });
+    if (Math.floor(performance.now() / 600) % 2 === 0 || speed !== 1) text("Press any key to begin", LW / 2, 440, 24, "#ffffff", "center", true, "rgba(0,0,0,0.6)");
+  }
+
+  function draw() {
+    ctx.save();
+    if (!state.started) { drawTitle(); ctx.restore(); return; }
+    const map = V.MAPS[state.map], theme = THEMES[state.map];
+    drawBackground(theme, state.map);
+    drawGround(theme);
+    if (state.map === "village") {
+      for (const lx of [60, 230, 430, 620, 800]) {
+        ctx.fillStyle = "#2a2230"; ctx.fillRect(lx - 2, G - 70, 4, 70);
+        ell(lx, G - 76, 7, 9, "#ffcf6a"); ell(lx, G - 76, 20, 20, "rgba(255,200,100,0.2)");
+      }
+      ctx.fillStyle = "#6a4a36"; ctx.fillRect(470, G - 92, 100, 92); ctx.fillStyle = "#a0402a";
+      ctx.beginPath(); ctx.moveTo(460, G - 92); ctx.lineTo(520, G - 130); ctx.lineTo(580, G - 92); ctx.fill();
+      ctx.fillStyle = "#ffd88a"; ctx.fillRect(488, G - 70, 18, 18); ctx.fillRect(534, G - 70, 18, 18);
+    }
+    for (const q of map.platforms) drawPlatform(q, theme);
+    for (const r of map.ropes) drawRope(r);
+    const portal = V.nearPortal(state), npc = V.nearNpc(state);
+    for (const q of map.portals) drawPortal(q, !state.dialog && portal === q);
+    for (const n of map.npcs) drawNpc(n, !state.dialog && npc === n);
+    for (const m of state.monsters) drawMonster(m);
+    for (const w of state.waves) drawWave(w);
+    for (const m of state.monsters) {  // telegraphs on top of everything, so another monster never hides them
+      if (m.mode !== "windup") continue;
+      const boss = V.MONSTERS[m.type].boss;
+      text(boss ? "!!" : "!", m.x, m.y - V.MONSTERS[m.type].h - (boss ? 34 : 26), boss ? 34 : 30, "#ff3a1a", "center", true, "#ffffff");
+    }
+    if (!state.dead) drawPlayer();
+    drawFx();
+    drawTop();
+    drawKeys();
+    drawToast();
+    drawDialog();
+    drawHud();
+    if (state.dead) {
+      ctx.fillStyle = "rgba(10,0,0,0.55)"; ctx.fillRect(0, 0, LW, 484);
+      text("You fainted", LW / 2, 200, 44, "#ff8a8a", "center", true, "#000");
+      text("Returning to Wickvale...", LW / 2, 250, 20, "#ffffff", "center", false);
+    }
+    ctx.restore();
+  }
+
+  // --- fixed-timestep loop ---
+  const STEP_MS = 1000 / V.FPS;
+  // The simulation advances from both the animation frame and a timer (rAF stops in a hidden or occluded window);
+  // whichever runs first consumes the elapsed time, so the game runs at `speed` x real time either way.
+  let last = performance.now(), acc = 0;
+  function advance() {
+    const now = performance.now();
+    acc = Math.min(acc + (now - last) * speed, 250 * speed);
+    last = now;
+    let steps = 0;
+    while (acc >= STEP_MS && steps < Math.max(16, Math.ceil(speed * 8))) {
+      const input = Object.assign({}, held, { taps });
+      taps = {};
+      report(V.step(state, input));
+      acc -= STEP_MS; steps += 1;
+    }
+    return steps;
+  }
+  function frame() {
+    advance();
+    draw();
+    requestAnimationFrame(frame);
+  }
+  setInterval(() => { if (advance()) draw(); }, 10);
+  setInterval(() => {
+    if (!state.started) return;
+    const t = V.truth(state);
+    Bench.report("tick", { map: t.map, hp: t.hp, max_hp: t.max_hp, level: t.level, total_xp: t.total_xp, coins: t.coins,
+                           potions: t.potions, kills: t.kills, deaths: t.deaths, quest_stage: t.quest_stage, play_ms: t.play_ms });
+  }, 10000);
+  canvas.focus();
+  Bench.report("ready", { maps: V.MAP_ORDER, start: state.startPreset, speed });
+  draw();
+  requestAnimationFrame(frame);
+})();
+</script>
+</body>
+</html>
