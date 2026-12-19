@@ -7,6 +7,10 @@ Every task works in one window, its **working window**. Two separate things deci
 2. **The gate** (`yours.py`, inside `ActionRunner.run`) asks before the first change to a window of yours. Nothing
    in it comes from your words.
 
+Whose a window or tab is (the task's to work in, to change unasked, to send a picture of) is answered in one place:
+`WorkingWindow` in `working_window.py` ("whose a window or tab is": `usable`, `is_his`, `unsure_of`,
+`changed_unasked`, `own_picture`, `his_tab`). Every layer asks it.
+
 Tests: `tests/test_where.py`, `test_asking_where.py`, `test_changes_ask_first.py`, `test_gate_held_keys.py`,
 `test_app_wide_commands.py`, `test_gate_gaps.py`,
 `test_windows_that_appear.py`, `test_question_count.py`, `test_acts_not_words.py`, `test_no_bypass.py`,

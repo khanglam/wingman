@@ -767,7 +767,6 @@ class TaskSession:
         if self._goal and ww.active:  # G5f: a follow-up soon after keeps this window (or this decision)
             number = None if ww.withheld else ww.number
             self._previous_place = {"request": self._place_request or self._goal, "pid": ww.pid, "number": number,
-                                    "made": number is not None and number in ww.made | ww.appeared,
                                     "ended": self.clock(), "meant": getattr(self, "_meant", None)}
         ww.active = False
         self._place_asked = self._use_it = None
