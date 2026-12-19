@@ -46,7 +46,7 @@ def allowed(model: str) -> bool:
     """Khang's rule: never a Claude model through OpenRouter."""
     return "/" in model and not model.lower().startswith("anthropic/") and "claude" not in model.lower()
 WHISPER = "mlx-community/whisper-large-v3-turbo"
-DOTS = {"idle": "", "listening": " ◉", "working": " ●", "waiting": " ?", "cursor": " ◆"}
+DOTS = {"idle": "", "listening": " ◉", "working": " ●", "waiting": " ?", "cursor": " ◆", "watching": " ◎"}
 
 
 class Bar(NSPanel):
