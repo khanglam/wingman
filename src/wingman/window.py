@@ -45,7 +45,6 @@ def talk_label(kind: str, code: int, chars: str = "") -> str:
 def allowed(model: str) -> bool:
     """Khang's rule: never a Claude model through OpenRouter."""
     return "/" in model and not model.lower().startswith("anthropic/") and "claude" not in model.lower()
-SETTINGS = Path.home() / ".config" / "wingman" / "settings.json"
 WHISPER = "mlx-community/whisper-large-v3-turbo"
 DOTS = {"idle": "", "listening": " ◉", "working": " ●", "waiting": " ?", "cursor": " ◆"}
 
@@ -92,9 +91,10 @@ class Bridge(NSObject):
         if not isinstance(s.get("talk_key"), dict):
             s["talk_key"] = {"kind": "modifier", "code": old, "label": MODIFIERS[old][1]}
         s.setdefault("speak", True)
+        s.setdefault("cloud_pictures", True)
         self.loop.model = s["model"]
-        SETTINGS.parent.mkdir(parents=True, exist_ok=True)
-        SETTINGS.write_text(json.dumps(s, indent=1))
+        lib.SETTINGS.parent.mkdir(parents=True, exist_ok=True)
+        lib.SETTINGS.write_text(json.dumps(s, indent=1))
         self.push({"kind": "settings", **s})
 
     @objc.python_method
@@ -209,8 +209,8 @@ def run(loop) -> None:
     app.setActivationPolicy_(NSApplicationActivationPolicyAccessory)
     bridge = Bridge.alloc().initWithLoop_(loop)
     bridge.settings = {"model": loop.model, "models": list(DEFAULT_MODELS), "talk_key": dict(DEFAULT_TALK)}
-    if SETTINGS.exists():
-        bridge.settings.update(json.loads(SETTINGS.read_text()))
+    if lib.SETTINGS.exists():
+        bridge.settings.update(json.loads(lib.SETTINGS.read_text()))
     bridge.recording = False
     bridge.save()
 

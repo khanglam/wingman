@@ -405,7 +405,7 @@ class Loop:
             win = lib.window()
             arr = lib.capture(win, hide_secrets=True)
             self.keep(arr)
-            return f"target window {json.dumps(win)} (points):", image_part(arr)
+            return f"target window {json.dumps(win)} (points):", self.picture(arr)
         if name == "use_app":
             return json.dumps(lib.app(a["name"])), None
         if name == "type":
@@ -419,7 +419,7 @@ class Loop:
                 self.log.emit("state", value="working")
             return "clicked", None
         if name == "view":
-            return a["path"], image_part(str(self.folder / a["path"]))
+            return a["path"], self.picture(str(self.folder / a["path"]))
         if name == "open_url":
             return json.dumps(lib.open_url(a["url"])), None
         if name == "keys":
@@ -449,6 +449,13 @@ class Loop:
             self.log.emit("say", text=self.done)
             return "finished", None
         return f"unknown tool {name}", None
+
+    def picture(self, arr_or_path):
+        """A picture for the model, unless Khang's setting keeps pictures on the Mac."""
+        if lib.pictures_allowed():
+            return image_part(arr_or_path)
+        return {"type": "text", "text": "(No picture: Khang's setting keeps pictures on the Mac. Work through text, "
+                "files, the accessibility tree and your own programs instead.)"}
 
     def keep(self, arr) -> None:
         """Keep what Wingman saw for ten minutes, so its claims can be checked."""

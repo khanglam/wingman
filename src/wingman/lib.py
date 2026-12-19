@@ -17,6 +17,7 @@ import numpy as np
 import Quartz
 
 HOME = Path.home() / ".wingman"
+SETTINGS = Path.home() / ".config" / "wingman" / "settings.json"
 YIELD_S = 1.0  # Wingman waits until Khang has not typed or moved the mouse for this long
 CHROME_PROFILE = HOME / "chrome"
 
@@ -245,10 +246,21 @@ def release_all(pid: int | None = None) -> None:
 HELPER = "openai/gpt-5.4-mini"
 
 
+def settings() -> dict:
+    """Khang's settings (model, talk key, speech, whether pictures may go to a cloud model)."""
+    return json.loads(SETTINGS.read_text()) if SETTINGS.exists() else {}
+
+
+def pictures_allowed() -> bool:
+    return settings().get("cloud_pictures", True) is not False
+
+
 def ask(prompt: str, model: str = HELPER, image=None) -> str:
     """Ask a model one question (optionally about a picture: an RGB array or a file path). Returns its answer."""
     from wingman.model import ask as call, image_part
 
+    if image is not None and not pictures_allowed():
+        raise PermissionError("Khang's setting keeps pictures on the Mac")
     content = [{"type": "text", "text": prompt}] + ([image_part(image)] if image is not None else [])
     return call(model, [{"role": "user", "content": content}], max_tokens=4000).get("content") or ""
 
