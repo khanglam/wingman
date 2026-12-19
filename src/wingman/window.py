@@ -152,7 +152,8 @@ def voice(loop):
     from wingman.voice.ears import Ears
     from wingman.voice.ptt import PushToTalk
 
-    ears = Ears(WHISPER, log=lambda text: None)
+    loop.log.emit("status", text="Loading the voice model…")
+    ears = Ears(WHISPER, log=lambda text: loop.log.emit("status", text="Voice ready"))
     ears.load_in_background()
 
     def before() -> str:
@@ -211,6 +212,27 @@ def speak(text: str) -> None:
 def quiet() -> None:
     if speaking[0] is not None and speaking[0].poll() is None:
         speaking[0].terminate()
+
+
+def missing_permissions() -> list[str]:
+    """The macOS permissions Wingman needs that this app has not been given."""
+    import ApplicationServices
+    import Quartz
+    from AVFoundation import AVCaptureDevice
+    from Speech import SFSpeechRecognizer
+
+    missing = []
+    if not ApplicationServices.AXIsProcessTrusted():
+        missing.append("Accessibility (to type, click and read windows)")
+    if not Quartz.CGPreflightScreenCaptureAccess():
+        missing.append("Screen Recording (to see windows)")
+    if AVCaptureDevice.authorizationStatusForMediaType_("soun") != 3:
+        missing.append("Microphone (for the talk key)")
+    if SFSpeechRecognizer.authorizationStatus() == 0:
+        SFSpeechRecognizer.requestAuthorization_(lambda status: None)  # macOS asks him once
+    elif SFSpeechRecognizer.authorizationStatus() != 3:
+        missing.append("Speech Recognition (for live words and spoken stop)")
+    return missing
 
 
 def run(loop) -> None:
@@ -350,6 +372,10 @@ def run(loop) -> None:
     NSEvent.addLocalMonitorForEventsMatchingMask_handler_(mask, talk)
 
     loop.log.listeners.append(listen)
+    missing = missing_permissions()
+    if missing:
+        loop.log.emit("say", text="Wingman is missing these macOS permissions: " + "; ".join(missing) +
+                      ". Turn them on in System Settings › Privacy & Security, then restart Wingman.")
     threading.Thread(target=loop.serve, daemon=True).start()
     panel.orderFrontRegardless()
     AppHelper.runEventLoop(installInterrupt=True)

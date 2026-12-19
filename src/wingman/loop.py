@@ -220,6 +220,22 @@ class Loop:
             raise Stopped
 
     def think(self, msgs: list) -> dict:
+        """One model call; if the model or the network is down, say so once and keep trying until it answers."""
+        told = False
+        while True:
+            try:
+                return self.call(msgs)
+            except RuntimeError as e:
+                if "model call failed" not in str(e):
+                    raise
+                if not told:
+                    self.log.emit("say", text=f"I can't reach the model ({str(e)[19:120]}). I'll keep trying.")
+                    told = True
+                for _ in range(200):
+                    self.check()
+                    time.sleep(0.1)
+
+    def call(self, msgs: list) -> dict:
         box: dict = {}
 
         def call() -> None:
@@ -239,7 +255,24 @@ class Loop:
     def send(self, text: str) -> None:
         self.inbox.put(text)
 
+    def resume_offer(self) -> None:
+        """At start: if the last session left a long request unfinished, offer to pick it up."""
+        logs = sorted(LOGS.glob("*.jsonl"))[:-1]
+        if not logs:
+            return
+        events = [json.loads(line) for line in logs[-1].read_text().splitlines() if line.strip()]
+        asks = [i for i, e in enumerate(events) if e["kind"] == "request"]
+        if not asks or any(e["kind"] == "finish" for e in events[asks[-1]:]):
+            return
+        if events[-1]["t"] - events[asks[-1]]["t"] < 120:
+            return
+        text = events[asks[-1]]["text"]
+        self.msgs.append({"role": "user", "content": f"(Last session ended before this request was finished: "
+                          f"“{text}”. If Khang says resume, pick it up from its task folder.)"})
+        self.log.emit("say", text=f"Last time you asked: “{text[:200]}”. It didn't finish. Say “resume” to pick it up.")
+
     def serve(self) -> None:
+        self.resume_offer()
         while True:
             self.log.emit("state", value="idle")
             self.run(self.inbox.get())
