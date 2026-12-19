@@ -38,8 +38,6 @@ class Frame:
 @dataclass
 class Observation:
     goal: str
-    guidance: str = ""
-    guidance_version: int = 0
     results: list[str] = field(default_factory=list)   # last k action results, oldest first
     frame: Frame | None = None
     elements: list[Element] | None = None                # numbered elements, when the brain wants them

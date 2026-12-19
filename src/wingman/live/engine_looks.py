@@ -191,6 +191,7 @@ class LooksLoop:
 
     def dead_scroll(self, item: Action) -> str:
         if item.kind == "scroll" and _scroll_key(item) in self._dead_scrolls:
+            self.rule_fired("dead_scroll", item.describe())
             return f"that scroll already failed to move the page; {SCROLL_INSTEAD}"
         return ""
 
@@ -207,6 +208,7 @@ class LooksLoop:
         return why
 
     def stopped_reply(self, why: str) -> None:
+        self.rule_fired("batch_broken", why)
         self._out(stopped_note(why))  # plain on screen; agent.log gets the detail only
         self.detail(f"   (stopped the reply there: {why}; looking again)")
 
@@ -302,6 +304,7 @@ class LooksLoop:
         if r.raw or r.executed:
             self._fail_streak = 0
         if r.cut:  # the output cap cut the last line short: it did not run, and the brain is told
+            self.rule_fired("reply_cut", short_text(r.cut, 80))
             self.log(f"   (reply cut off at the output cap; its last line did not run: {short_text(r.cut, 80)})")
             self.recent.append(f"(not run) your reply was cut off; its last line did not run: {short_text(r.cut, 60)}")
         if r.gave_up:
@@ -313,6 +316,7 @@ class LooksLoop:
         if r.dropped:
             note = f"dropped {r.dropped} later action{'s' if r.dropped > 1 else ''}: they were planned on that one " \
                    "working"
+            self.rule_fired("later_dropped", note)
             self.log(f"   ({note})")
             self.recent.append(f"(not run) {note}")
             self.skills.not_clean("later actions were dropped")
@@ -475,12 +479,14 @@ class LooksLoop:
                 self._end_task(f"✅ {verdict.get('evidence') or claim}")
             return True
         self._rejected_missing = verdict["missing"]
+        self.rule_fired("claim_rejected", self._rejected_missing)
         return False
 
     def _stuck_rung(self, why: str) -> str:
         """The one decision when the run is not getting anywhere: the next rung of the ladder (automate, rethink),
         or "stop", which ends the task "I'm stuck" with why. Every detector below asks here."""
         rung = self.skills.next_rung()
+        self.rule_fired("stuck_rung", f"{rung}: {why}")
         if rung == "stop":
             self._give_up(why)
         return rung
@@ -509,6 +515,7 @@ class LooksLoop:
             self._progress_at = self.clock()
         idle_for = self.clock() - self._progress_at
         if self._idle_passes >= 2 * IDLE_PASSES or idle_for >= IDLE_SECONDS:
+            self.rule_fired("stuck_rung", "stop: nothing that changed anything")
             self._give_up(f"I went {self._idle_passes} passes ({idle_for / 60:.0f} min) without an action that "
                           "changed anything.")
             return

@@ -10,7 +10,9 @@ Models are pinned: every run gets --config results/2026-12-18-baseline/config.to
 (~/.wingman/prefs.json, applied on top of any config) differ from the snapshot there, spend caps excepted.
 
 Each scenario's numbers come from the run folders Wingman writes during it (~/.wingman/runs/*/run.jsonl):
-the outcome from e:task_end, hosted calls from e:call with cloud true, cost from the last e:budget task_cost.
+the outcome from e:task_end, hosted calls from e:call with cloud true, cost from the last e:budget task_cost, and
+the rules column from the rules that acted (e:rule_fired by name, plus the records rules wrote before it existed:
+same_actions, stale_target, plan_check that fired, reactive_drop:<reason>, a pass that was nudged or continued).
 """
 from __future__ import annotations
 
@@ -97,6 +99,21 @@ class Row:
     outcome: str = ""
     message: str = ""
     runs: list[str] = field(default_factory=list)
+    rules: dict[str, int] = field(default_factory=dict)  # rule name -> times it acted in the scenario's runs
+
+
+def rule_name(e: dict) -> str:
+    """The rule an event of run.jsonl records acting ("" if it is not one)."""
+    kind = e.get("event")
+    if kind == "e:rule_fired":
+        return str(e.get("name", ""))
+    if kind == "reactive_drop":
+        return f"reactive_drop:{e.get('reason', '')}"
+    if kind in ("same_actions", "stale_target") or (kind == "plan_check" and e.get("fired")):
+        return kind
+    if kind == "pass":
+        return "nudge" if e.get("nudged") else "continue" if e.get("continued") else ""
+    return ""
 
 
 def read_run(folder: Path, row: Row) -> None:
@@ -107,6 +124,8 @@ def read_run(folder: Path, row: Row) -> None:
         except json.JSONDecodeError:
             continue
         kind = e.get("event")
+        if name := rule_name(e):
+            row.rules[name] = row.rules.get(name, 0) + 1
         if kind == "e:call" and e.get("cloud"):
             row.calls += 1
         elif kind == "e:budget":
@@ -156,11 +175,14 @@ def bench_won() -> bool:
 
 
 def table(rows: list[Row]) -> str:
-    lines = ["| scenario | pass | seconds | hosted calls | cost $ | outcome |", "|---|---|---|---|---|---|"]
+    lines = ["| scenario | pass | seconds | hosted calls | cost $ | outcome | rules |", "|---|---|---|---|---|---|---|"]
     for r in rows:
-        lines.append(f"| {r.key} | {'yes' if r.passed else 'no'} | {r.seconds} | {r.calls} | {r.cost:.2f} | {r.outcome} |")
+        said = ", ".join(f"{k} x{v}" for k, v in sorted(r.rules.items()))
+        lines.append(f"| {r.key} | {'yes' if r.passed else 'no'} | {r.seconds} | {r.calls} | {r.cost:.2f} | "
+                     f"{r.outcome} | {said} |")
     lines.append(f"| total | {sum(r.passed for r in rows)}/{len(rows)} | {sum(r.seconds for r in rows):.0f} | "
-                 f"{sum(r.calls for r in rows)} | {sum(r.cost for r in rows):.2f} | |")
+                 f"{sum(r.calls for r in rows)} | {sum(r.cost for r in rows):.2f} | | "
+                 f"{sum(sum(r.rules.values()) for r in rows)} |")
     return "\n".join(lines)
 
 

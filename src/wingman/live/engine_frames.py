@@ -288,11 +288,9 @@ class FramesLoop:
         img, geo = view_of(shot, rect, px, masked)
         st.frame_no += 1
         frame = Frame(st.frame_no, img, geo, shot.ts, shot.wall, st.changed_since_ask, rect is not None)
-        with self._guidance_lock:
-            guidance, version = self.guidance, self.guidance_version
         st.new_result = False
         els = st.elements.latest() if st.elements is not None and getattr(brain, "wants_elements", False) else None
-        return Observation(st.goal, guidance, version, list(st.results[-self.k.results:]) if self.k.results else [],
+        return Observation(st.goal, list(st.results[-self.k.results:]) if self.k.results else [],
                            frame, els, sent=self.clock(), run=st.run, fp=st.diff._prev,
                            box=(shot.x, shot.y, shot.w, shot.h))
 

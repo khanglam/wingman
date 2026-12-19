@@ -302,6 +302,7 @@ class TextBrain:
                         r.asked = True
                         break
                     if r.executed >= e.s.live_max_batch:
+                        e.rule_fired("batch_limit", item.describe())
                         break
                     relabelled, why_not = by_label(item, read)
                     if not why_not:
@@ -338,7 +339,9 @@ class TextBrain:
                         break  # the rest of this reply was written by the same plan
                     same = (item.kind, item.element, item.x, item.y, item.text, item.keys, item.app, item.url, item.dy)
                     replaces = item.kind in IDEMPOTENT_KINDS and item.element is not None and not item.append
-                    if same in done_here and (replaces or done_here[same] == state(view)):
+                    if same in done_here and (replaces or (item.kind not in BLIND_KINDS
+                                                           and done_here[same] == state(view))):
+                        e.rule_fired("repeat_in_reply", item.describe())
                         e.log(f"   (dropped a repeat in the same reply: {item.describe()})")
                         e.skills.not_clean("a repeat in the same reply was dropped")
                         e.recent.append(f"{item.describe()} -> not done: a repeat in the same reply")  # the check sees it
@@ -556,6 +559,10 @@ INPUT_ROLES = {"AXTextField", "AXTextArea", "AXComboBox", "AXSearchField", "AXPo
 # doing these twice to the same element with the same text changes nothing: a repeat is dropped (typing into the
 # focus or appending adds the text again: a second line of the same words is a real step)
 IDEMPOTENT_KINDS = {"type", "select"}
+# a key, a scroll or typing into the focus acts on the page or the field, which the element list does not show: an
+# unchanged list says nothing about them, so they are never dropped for "nothing changed" (runs 20261218-104655,
+# -112345: a second line of the same words and a second press down were dropped)
+BLIND_KINDS = {"key", "scroll", "type"}
 
 
 def texts_of(el: Element) -> list[str]:

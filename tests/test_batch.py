@@ -2,6 +2,8 @@
 pressed twice on purpose counts twice, and the reply stops when a target goes away, a dialog appears or the last
 action changed what it acted on (a tic-tac-toe square became "X"). The check line's plan reaches the next pass."""
 
+import json
+
 from fakes import FakeApp, live_session, run_until_idle
 from test_native_apps import Calculator
 from sims import TicTacToe
@@ -36,6 +38,11 @@ def test_a_key_pressed_twice_on_purpose_counts_twice(tmp_path):
     assert app.pressed == ["1", "1", "Multiply", "2", "Equals"] and app.display == "22"
 
 
+def rules_fired(sess) -> list[dict]:
+    lines = (sess.run_dir / "run.jsonl").read_text().splitlines()
+    return [r for r in map(json.loads, lines) if r.get("event") == "e:rule_fired"]
+
+
 def test_a_repeat_that_changed_nothing_is_dropped(tmp_path):
     app = FakeApp()
     app.add("AXButton", "Refresh")
@@ -45,6 +52,31 @@ def test_a_repeat_that_changed_nothing_is_dropped(tmp_path):
     assert [entry[1] for entry in app.log] == ["Refresh"]
     assert any("dropped a repeat in the same reply" in line for line in logs)
     assert "-> not done: a repeat in the same reply" in brain.calls[1]["prompt"]  # the next pass and the check see it
+    fired = rules_fired(sess)  # the rule leaves its event in the run log, with the pass it fired in
+    assert [(r["name"], r["pass_no"]) for r in fired] == [("repeat_in_reply", 1)] and "click" in fired[0]["what"]
+
+
+def test_a_key_or_a_focus_typing_repeated_in_one_reply_is_not_dropped_for_changing_nothing(tmp_path):
+    """A key, a scroll or typing into the focus acts where the element list cannot show it (runs 20261218-104655:
+    the second line of the same words was dropped; -112345: a second press down)."""
+    app = FakeApp()
+    app.add("AXButton", "Refresh")
+    down, line = {"action": "key", "keys": "down"}, {"action": "type", "text": "hello"}
+    sess, _, logs = live_session(tmp_path, [[down, down, line, {"action": "type", "text": "\n"}, line], STOP], app)
+    sess.submit_text("scroll down and write the note")
+    run_until_idle(sess)
+    kinds = [entry[0] for entry in app.log]
+    assert kinds.count("key") == 2 and kinds.count("type") == 3
+    assert not any("dropped a repeat" in l for l in logs) and not rules_fired(sess)
+
+
+def test_the_batch_limit_leaves_its_event_in_the_run_log(tmp_path):
+    app = Calculator()
+    sess, _, _ = live_session(tmp_path, [clicks("1", "7", "Multiply", "3"), STOP], app, live_max_batch=2)
+    sess.submit_text("work out 17 times 3")
+    run_until_idle(sess)
+    assert app.pressed[:2] == ["1", "7"]
+    assert [r["name"] for r in rules_fired(sess)][:1] == ["batch_limit"]
 
 
 def test_the_reply_stops_when_its_next_target_is_gone(tmp_path):

@@ -236,11 +236,21 @@ class Notice(Event):
 
 @dataclass(frozen=True)
 class Guidance(Event):
-    """Advice the working model is now following: a second opinion (careful model), the advisor's plan, the
-    engine's one guidance line for a Reactive model. source: "careful", "advisor", "engine", "you"."""
+    """Advice the working model is now following: a second opinion (careful model) or the advisor's plan.
+    source: "careful", "advisor"."""
     kind: ClassVar[str] = "guidance"
     text: str
     source: str = ""
+
+
+@dataclass(frozen=True)
+class RuleFired(Event):
+    """One of the harness's rules over a model's reply acted: `name` (repeat_in_reply, dead_scroll, batch_limit, ...),
+    `what` the action or situation it acted on, `pass_no` the look it fired in. eval/golden.py counts them by name."""
+    kind: ClassVar[str] = "rule_fired"
+    name: str
+    what: str = ""
+    pass_no: int = 0
 
 
 @dataclass(frozen=True)
@@ -288,7 +298,7 @@ class Demonstration(Event):
 
 
 AnyEvent = Union[TaskStart, TaskEnd, Learned, Status, Target, RunDir, Model, Call, CallStart, Thought, Spend, Budget,
-                 ActionStart, ActionEnd, Say, Notice, Guidance, User, Confirm, Confirmed, Checkpoint, Demonstration]
+                 ActionStart, ActionEnd, Say, Notice, Guidance, RuleFired, User, Confirm, Confirmed, Checkpoint, Demonstration]
 KINDS: dict[str, type] = {c.kind: c for c in AnyEvent.__args__}
 Sink = Callable[[Event], None]
 
