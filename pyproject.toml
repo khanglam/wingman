@@ -10,6 +10,10 @@ dependencies = [
     "pyobjc-framework-ApplicationServices",
     "pyobjc-framework-webkit>=13.1",
     "pyobjc-framework-cocoa>=13.1",
+    "sounddevice>=0.5.6",
+    "mlx-whisper>=0.4.3",
+    "pyobjc-framework-speech>=13.1",
+    "pyobjc-framework-avfoundation>=13.1",
 ]
 
 [project.scripts]

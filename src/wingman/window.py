@@ -16,6 +16,8 @@ from WebKit import WKUserContentController, WKWebView, WKWebViewConfiguration
 PAGE = Path(__file__).with_name("window.html")
 STYLE = 1 | 2 | 8 | (1 << 7)  # titled, closable, resizable, non-activating
 STOP_KEY, STOP_MODS = 47, (1 << 18) | (1 << 19) | (1 << 20)  # control-option-command-period
+TALK_KEY, TALK_MASK = 61, 0x40  # right Option and its device mask
+WHISPER = "mlx-community/whisper-large-v3-turbo"
 DOTS = {"idle": "○", "listening": "◉", "working": "●", "waiting": "◐", "cursor": "◆"}
 
 
@@ -51,6 +53,37 @@ class Bridge(NSObject):
     def quit_(self, sender):
         self.loop.stop()
         NSApplication.sharedApplication().terminate_(None)
+
+
+def voice(loop):
+    """Hold right Option to talk: live words while held (Apple, on device), Whisper's transcript on release."""
+    from wingman.voice.dictation import LiveWords
+    from wingman.voice.ears import Ears
+    from wingman.voice.ptt import PushToTalk
+
+    ears = Ears(WHISPER, log=lambda text: loop.log.emit("status", text=text))
+    ears.load_in_background()
+
+    def before() -> str:
+        return next((e["value"] for e in reversed(loop.log.events)
+                     if e["kind"] == "state" and e["value"] != "listening"), "idle")
+
+    def words(kind: str, text: str) -> None:
+        if kind == "words":
+            loop.log.emit("heard", text=text, final=False)
+
+    def heard(audio) -> None:
+        def transcribe() -> None:
+            text = ears.transcribe(audio)
+            loop.log.emit("heard", text=text, final=True)
+            loop.log.emit("state", value=before())
+            if text:
+                loop.send(text)
+        threading.Thread(target=transcribe, daemon=True).start()
+
+    live = LiveWords(words, log=lambda text: loop.log.emit("status", text=text))
+    live.prepare_in_background()
+    return PushToTalk(lambda: loop.log.emit("state", value="listening"), heard, words=live)
 
 
 def run(loop) -> None:
@@ -103,6 +136,15 @@ def run(loop) -> None:
         return e
     NSEvent.addGlobalMonitorForEventsMatchingMask_handler_(1 << 10, hotkey)
     NSEvent.addLocalMonitorForEventsMatchingMask_handler_(1 << 10, hotkey)
+
+    ptt = voice(loop)
+
+    def talk(e):
+        if e.keyCode() == TALK_KEY:
+            ptt.press() if e.modifierFlags() & TALK_MASK else ptt.release()
+        return e
+    NSEvent.addGlobalMonitorForEventsMatchingMask_handler_(1 << 12, talk)
+    NSEvent.addLocalMonitorForEventsMatchingMask_handler_(1 << 12, talk)
 
     loop.log.listeners.append(listen)
     threading.Thread(target=loop.serve, daemon=True).start()
