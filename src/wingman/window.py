@@ -275,6 +275,8 @@ def run(loop) -> None:
     bridge.item = item
 
     said = [""]
+    from wingman.voice.stopword import StopWord
+    stopword = StopWord(loop.stop, busy=lambda: ptt.holding)
 
     def listen(event: dict) -> None:
         if event["kind"] == "say" and bridge.settings.get("speak") and getattr(loop, "voice_last", False) \
@@ -286,6 +288,9 @@ def run(loop) -> None:
             bridge.push(event)
             if event["kind"] == "say" or event.get("value") == "listening":
                 panel.orderFrontRegardless()
+            if event["kind"] == "state" and event["value"] in ("working", "idle"):
+                threading.Thread(target=stopword.begin if event["value"] == "working" else stopword.end,
+                                 daemon=True).start()
             if event["kind"] == "state":
                 item.button().setTitle_(DOTS.get(event["value"], ""))
         AppHelper.callAfter(on_main)
