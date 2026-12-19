@@ -1,4 +1,5 @@
-"""The window: window.html in a panel that never takes focus on its own, and a menu-bar icon with the state."""
+"""The window: window.html in a frosted, borderless bar at the top of the screen that grows while Wingman talks.
+It never takes focus on its own (Khang's app stays active); clicking it lets him type. A menu-bar icon shows the state."""
 
 from __future__ import annotations
 
@@ -7,20 +8,27 @@ import threading
 from pathlib import Path
 
 import objc
-from AppKit import (NSApplication, NSApplicationActivationPolicyAccessory, NSBackingStoreBuffered, NSEvent,
-                    NSMenu, NSMenuItem, NSPanel, NSScreen, NSStatusBar)
+from AppKit import (NSAnimationContext, NSApplication, NSApplicationActivationPolicyAccessory,
+                    NSBackingStoreBuffered, NSColor, NSEvent, NSImage, NSMenu, NSMenuItem, NSPanel, NSScreen,
+                    NSStatusBar, NSVisualEffectView)
 from Foundation import NSURL, NSObject
 from PyObjCTools import AppHelper
 from WebKit import WKUserContentController, WKWebView, WKWebViewConfiguration
 
 PAGE = Path(__file__).with_name("window.html")
-STYLE = 1 | 2 | 8 | (1 << 7)  # titled, closable, resizable, non-activating
+STYLE = 1 << 7  # borderless, non-activating
+WIDTH, RADIUS = 680, 18
 STOP_KEY, STOP_MODS = 47, (1 << 18) | (1 << 19) | (1 << 20)  # control-option-command-period
 TALK_KEYS = {"right_option": (61, 0x40), "right_command": (54, 0x10), "fn": (63, 0x800000)}  # keycode, device mask
 MODELS = ["openai/gpt-6.3-astra", "openai/gpt-5.4-mini"]
 SETTINGS = Path.home() / ".config" / "wingman" / "settings.json"
 WHISPER = "mlx-community/whisper-large-v3-turbo"
-DOTS = {"idle": "○", "listening": "◉", "working": "●", "waiting": "◐", "cursor": "◆"}
+DOTS = {"idle": "", "listening": " ◉", "working": " ●", "waiting": " ?", "cursor": " ◆"}
+
+
+class Bar(NSPanel):
+    def canBecomeKeyWindow(self):
+        return True
 
 
 class Bridge(NSObject):
@@ -31,8 +39,10 @@ class Bridge(NSObject):
 
     def userContentController_didReceiveScriptMessage_(self, controller, message):
         m = message.body()
-        if m["op"] == "collapse":
-            self.collapse(bool(m.get("on")))
+        if m["op"] == "size":
+            self.size(float(m["h"]))
+        elif m["op"] == "hide":
+            self.panel.orderOut_(None)
         elif m["op"] == "set":
             self.settings[str(m["key"])] = m.get("value")
             SETTINGS.parent.mkdir(parents=True, exist_ok=True)
@@ -44,20 +54,24 @@ class Bridge(NSObject):
             self.loop.stop()
 
     @objc.python_method
-    def collapse(self, on: bool) -> None:
+    def size(self, h: float) -> None:
+        """The page asks for its height; the bar keeps its top edge where it is."""
         f = self.panel.frame()
-        if on and f.size.height > 60:
-            self.full = f
-            top = f.origin.y + f.size.height
-            self.panel.setFrame_display_(((f.origin.x, top - 44 - 28), (f.size.width, 44 + 28)), True)
-        elif not on and getattr(self, "full", None):
-            self.panel.setFrame_display_(self.full, True)
+        top = f.origin.y + f.size.height
+        h = max(56.0, min(h, NSScreen.mainScreen().visibleFrame().size.height * 0.8))
+        if abs(h - f.size.height) < 1:
+            return
+        NSAnimationContext.beginGrouping()
+        NSAnimationContext.currentContext().setDuration_(0.18)
+        self.panel.animator().setFrame_display_(((f.origin.x, top - h), (f.size.width, h)), True)
+        NSAnimationContext.endGrouping()
 
     def webView_didFinishNavigation_(self, view, nav):
         self.ready = True
         self.push({"kind": "settings", **self.settings, "models": MODELS})
         for event in list(self.loop.log.events):
             self.push(event)
+        view.evaluateJavaScript_completionHandler_("window.wingman.live()", None)
 
     @objc.python_method
     def push(self, event):
@@ -65,7 +79,11 @@ class Bridge(NSObject):
             self.view.evaluateJavaScript_completionHandler_(f"window.wingman.event({json.dumps(event)})", None)
 
     def toggle_(self, sender):
-        self.panel.orderOut_(None) if self.panel.isVisible() else self.panel.orderFrontRegardless()
+        if self.panel.isVisible():
+            self.panel.orderOut_(None)
+        else:
+            self.panel.orderFrontRegardless()
+            self.panel.makeKeyWindow()
 
     def stop_(self, sender):
         self.loop.stop()
@@ -114,31 +132,51 @@ def run(loop) -> None:
     if SETTINGS.exists():
         bridge.settings.update(json.loads(SETTINGS.read_text()))
     loop.model = bridge.settings["model"]
+    if bridge.settings["talk_key"] not in TALK_KEYS:
+        bridge.settings["talk_key"] = "right_option"
 
     screen = NSScreen.mainScreen().visibleFrame()
-    w, h = 420, min(720, screen.size.height - 40)
-    frame = ((screen.origin.x + screen.size.width - w - 16, screen.origin.y + screen.size.height - h - 16), (w, h))
-    panel = NSPanel.alloc().initWithContentRect_styleMask_backing_defer_(frame, STYLE, NSBackingStoreBuffered, False)
-    panel.setTitle_("Wingman")
+    w, h = WIDTH, 56
+    top = screen.origin.y + screen.size.height * 0.78
+    frame = ((screen.origin.x + (screen.size.width - w) / 2, top - h), (w, h))
+    panel = Bar.alloc().initWithContentRect_styleMask_backing_defer_(frame, STYLE, NSBackingStoreBuffered, False)
     panel.setFloatingPanel_(True)
     panel.setBecomesKeyOnlyIfNeeded_(True)
     panel.setHidesOnDeactivate_(False)
     panel.setReleasedWhenClosed_(False)
-    panel.setFrameAutosaveName_("WingmanPanel")
+    panel.setOpaque_(False)
+    panel.setBackgroundColor_(NSColor.clearColor())
+    panel.setHasShadow_(True)
+    panel.setMovableByWindowBackground_(True)
+    panel.setCollectionBehavior_((1 << 0) | (1 << 8))  # every Space, beside full-screen apps
+
+    glass = NSVisualEffectView.alloc().initWithFrame_(((0, 0), (w, h)))
+    glass.setMaterial_(13)  # HUD window
+    glass.setBlendingMode_(0)  # behind window
+    glass.setState_(1)  # always active
+    glass.setWantsLayer_(True)
+    glass.layer().setCornerRadius_(RADIUS)
+    glass.layer().setMasksToBounds_(True)
+    glass.setAutoresizingMask_(2 | 16)
+    panel.setContentView_(glass)
 
     config = WKWebViewConfiguration.alloc().init()
     controller = WKUserContentController.alloc().init()
     controller.addScriptMessageHandler_name_(bridge, "wingman")
     config.setUserContentController_(controller)
     view = WKWebView.alloc().initWithFrame_configuration_(((0, 0), (w, h)), config)
+    view.setValue_forKey_(False, "drawsBackground")
+    view.setAutoresizingMask_(2 | 16)
     view.setNavigationDelegate_(bridge)
-    panel.setContentView_(view)
+    glass.addSubview_(view)
     view.loadFileURL_allowingReadAccessToURL_(NSURL.fileURLWithPath_(str(PAGE)),
                                               NSURL.fileURLWithPath_(str(PAGE.parent)))
     bridge.view, bridge.panel = view, panel
 
     item = NSStatusBar.systemStatusBar().statusItemWithLength_(-1)
-    item.button().setTitle_("W " + DOTS["idle"])
+    icon = NSImage.imageWithSystemSymbolName_accessibilityDescription_("sparkle", "Wingman")
+    icon.setTemplate_(True)
+    item.button().setImage_(icon)
     menu = NSMenu.alloc().init()
     for title, action in (("Show or hide window", "toggle:"), ("Stop (⌃⌥⌘.)", "stop:"), ("Quit Wingman", "quit:")):
         entry = NSMenuItem.alloc().initWithTitle_action_keyEquivalent_(title, action, "")
@@ -151,7 +189,7 @@ def run(loop) -> None:
         def on_main() -> None:
             bridge.push(event)
             if event["kind"] == "state":
-                item.button().setTitle_("W " + DOTS.get(event["value"], "●"))
+                item.button().setTitle_(DOTS.get(event["value"], ""))
         AppHelper.callAfter(on_main)
 
     def hotkey(e):

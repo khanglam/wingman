@@ -1,227 +1,218 @@
 <!doctype html>
-<meta charset="utf-8">
-<title>Wingman</title>
+<html><head><meta charset="utf-8"><title>Wingman</title>
 <style>
-:root { color-scheme: light dark; --bg:#ffffff; --panel:#f6f6f7; --fg:#191919; --dim:#666666; --line:#e3e3e6; --series:#257de0;
-  --accent:#257de0; --idle:#9c9c9c; --listening:#257de0; --working:#2e9e5b; --waiting:#d9822b; --cursor:#c8452f; --stop:#c8452f; }
-@media (prefers-color-scheme: dark) { :root { --bg:#191919; --panel:#232325; --fg:#efefef; --dim:#9c9c9c; --line:#343437; --series:#338ced; --accent:#338ced; } }
-* { box-sizing: border-box; }
-html, body { height: 100%; margin: 0; }
-body { display: flex; flex-direction: column; background: var(--bg); color: var(--fg); font: 14px/1.55 -apple-system, system-ui, sans-serif; -webkit-font-smoothing: antialiased; }
-button, input, select, textarea { font: inherit; color: inherit; }
-button { cursor: pointer; }
+:root { --fg: rgba(255,255,255,.94); --dim: rgba(255,255,255,.52); --faint: rgba(255,255,255,.10);
+  --line: rgba(255,255,255,.08); --accent: #8ab4ff; --accent2: #c39bff; --warn: #ffc66b; --red: #ff6b6b; }
+* { box-sizing: border-box; margin: 0; }
+html, body { background: transparent; color: var(--fg); font: 14px/1.45 -apple-system, BlinkMacSystemFont, "SF Pro Text", sans-serif;
+  -webkit-font-smoothing: antialiased; overflow: hidden; user-select: none; }
+body.browser { background: #3a3d48; padding: 40px; }
+body.browser #app { background: rgba(30,31,36,.92); border-radius: 18px; width: 680px; }
+button { font: inherit; color: inherit; background: none; border: 0; cursor: default; }
 
-header { display: flex; align-items: center; gap: 8px; height: 44px; padding: 0 10px 0 14px; border-bottom: 1px solid var(--line); flex: none; -webkit-user-select: none; user-select: none; }
-#dot { width: 10px; height: 10px; border-radius: 50%; background: var(--idle); flex: none; transition: background .15s; }
-body[data-state=working] #dot, body[data-state=listening] #dot, body[data-state=cursor] #dot { animation: pulse 1.4s ease-in-out infinite; }
-@keyframes pulse { 50% { opacity: .35; } }
-#status { flex: 1; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-weight: 500; }
-#clock { color: var(--dim); font-variant-numeric: tabular-nums; font-size: 12px; }
-.icon { border: 0; background: none; border-radius: 6px; width: 28px; height: 28px; color: var(--dim); font-size: 15px; line-height: 1; }
-.icon:hover, .icon[aria-pressed=true] { background: var(--panel); color: var(--fg); }
-#stop { border: 0; border-radius: 6px; background: var(--stop); color: #fff; font-weight: 600; padding: 3px 12px; display: none; }
-body[data-state=working] #stop, body[data-state=cursor] #stop, body[data-state=waiting] #stop { display: block; }
+#bar { display: flex; align-items: center; gap: 12px; height: 56px; padding: 0 12px 0 18px; }
+#orb { flex: none; width: 22px; height: 22px; border-radius: 50%; position: relative;
+  background: radial-gradient(circle at 35% 30%, #fff8, transparent 55%), linear-gradient(135deg, var(--accent), var(--accent2));
+  box-shadow: 0 0 0 1px #ffffff22 inset; transition: transform .2s; }
+.working #orb, .cursor #orb { background: conic-gradient(from 0deg, var(--accent), var(--accent2), #7ef0d0, var(--accent));
+  animation: spin 1.4s linear infinite; }
+.working #orb::after, .cursor #orb::after { content: ""; position: absolute; inset: 4px; border-radius: 50%; background: #23242bcc; }
+.listening #orb { background: var(--red); animation: pulse 1s ease-in-out infinite; }
+.waiting #orb { background: linear-gradient(135deg, var(--warn), #ff9f6b); animation: pulse 2s ease-in-out infinite; }
+@keyframes spin { to { transform: rotate(360deg); } }
+@keyframes pulse { 50% { transform: scale(.82); opacity: .75; } }
 
-main { flex: 1; overflow-y: auto; padding: 14px; display: none; }
-body[data-view=talk] #talk, body[data-view=progress] #progress, body[data-view=settings] #settings { display: block; }
-body.collapsed main, body.collapsed form { display: none !important; }
-body.collapsed header { border-bottom: 0; }
+#ask { flex: 1; resize: none; border: 0; outline: 0; background: none; color: var(--fg); font: 19px/1.35 -apple-system, sans-serif;
+  height: 26px; max-height: 104px; padding: 0; user-select: text; }
+#ask::placeholder { color: var(--dim); }
+.listening #ask::placeholder { color: var(--red); }
+#hint { color: var(--dim); font-size: 12px; white-space: nowrap; }
+kbd { font: 11px -apple-system, sans-serif; padding: 2px 6px; border-radius: 5px; background: var(--faint); color: var(--fg); }
+.icon { width: 30px; height: 30px; border-radius: 8px; display: grid; place-items: center; color: var(--dim); }
+.icon:hover { background: var(--faint); color: var(--fg); }
+.icon.on { color: var(--fg); background: var(--faint); }
+.icon svg { width: 16px; height: 16px; stroke: currentColor; fill: none; stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; }
+#stop { display: none; height: 28px; padding: 0 12px; border-radius: 14px; background: #ff6b6b22; color: #ffb3b3; font-size: 12.5px; font-weight: 600; }
+#stop:hover { background: #ff6b6b40; }
+.working #stop, .waiting #stop, .cursor #stop { display: block; }
+.working #hint, .waiting #hint, .cursor #hint, .typed #hint { display: none; }
 
-#empty { height: 100%; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 6px; color: var(--dim); text-align: center; }
-#empty b { color: var(--fg); font-size: 17px; font-weight: 600; }
-kbd { border: 1px solid var(--line); border-bottom-width: 2px; border-radius: 5px; padding: 0 6px; font: 12px ui-monospace, monospace; background: var(--panel); }
-.me { margin: 16px 0 8px auto; max-width: 86%; width: fit-content; background: var(--accent); color: #fff; border-radius: 14px 14px 4px 14px; padding: 7px 12px; white-space: pre-wrap; overflow-wrap: anywhere; }
-.me.live { background: var(--panel); color: var(--dim); }
-.say { margin: 8px 0; white-space: pre-wrap; overflow-wrap: anywhere; }
-.say.ask { border-left: 3px solid var(--waiting); padding-left: 10px; }
-.say.end { border-top: 1px solid var(--line); padding-top: 10px; margin-top: 12px; }
-.note { margin: 3px 0; padding-left: 10px; border-left: 2px solid var(--line); color: var(--dim); font-size: 13px; white-space: pre-wrap; overflow-wrap: anywhere; }
-details.note summary { cursor: pointer; list-style: none; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-details.note summary::-webkit-details-marker { display: none; }
-details.note[open] summary { white-space: pre-wrap; }
+#body { display: none; border-top: 1px solid var(--line); }
+.open #body { display: block; }
+#status { display: none; padding: 9px 18px; font-size: 12px; color: var(--dim); white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+  border-bottom: 1px solid var(--line); }
+.working #status, .cursor #status { display: block; background: linear-gradient(90deg, var(--dim) 40%, #fff 50%, var(--dim) 60%) 0 0 / 300% 100%;
+  -webkit-background-clip: text; color: transparent; animation: shine 2.2s linear infinite; }
+@keyframes shine { from { background-position: 100% 0; } to { background-position: 0 0; } }
+.pane { display: none; max-height: 520px; overflow-y: auto; padding: 14px 18px 18px; }
+.pane::-webkit-scrollbar { width: 0; }
+#app[data-view=talk] #talk, #app[data-view=progress] #progress, #app[data-view=settings] #settings { display: block; }
 
-form { display: flex; align-items: flex-end; gap: 8px; padding: 10px 12px 12px; border-top: 1px solid var(--line); flex: none; }
-body:not([data-view=talk]) form { display: none; }
-#box { flex: 1; resize: none; max-height: 140px; border: 1px solid var(--line); border-radius: 10px; padding: 7px 11px; background: var(--panel); outline: none; }
-#box:focus { border-color: var(--accent); }
-#send { border: 0; border-radius: 50%; width: 32px; height: 32px; background: var(--accent); color: #fff; font-size: 16px; flex: none; }
-#send:disabled { background: var(--line); cursor: default; }
+.me { margin: 14px 0 8px auto; width: fit-content; max-width: 80%; padding: 7px 13px; border-radius: 14px 14px 4px 14px;
+  background: linear-gradient(135deg, #5b7cfa, #8a63f0); color: #fff; user-select: text; }
+.me:first-child { margin-top: 0; }
+.steps { margin: 6px 0; padding-left: 12px; border-left: 1.5px solid var(--line); }
+.step { color: var(--dim); font-size: 12.5px; padding: 2px 0; }
+.steps .more { display: none; color: var(--dim); font-size: 12px; }
+.steps.done .step { display: none; }
+.steps.done .more { display: block; }
+.steps.done.shown .step { display: block; }
+.steps.done.shown .more { display: none; }
+.say { margin: 8px 0; font-size: 14.5px; white-space: pre-wrap; user-select: text; }
+.say.ask { padding: 10px 12px; border-radius: 10px; background: #ffc66b14; box-shadow: inset 2px 0 0 var(--warn); }
+.say.ask::before { content: "Question"; display: block; font-size: 11px; font-weight: 600; letter-spacing: .04em; text-transform: uppercase; color: var(--warn); margin-bottom: 2px; }
+.empty { color: var(--dim); text-align: center; padding: 26px 0; font-size: 13px; }
 
-h2 { font-size: 12px; font-weight: 600; margin: 0 0 8px; color: var(--dim); text-transform: uppercase; letter-spacing: .04em; }
-.tiles { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; margin: 0 0 14px; }
-.tile { background: var(--panel); border-radius: 10px; padding: 8px 12px; }
-.tile b { display: block; font-size: 22px; font-weight: 600; font-variant-numeric: tabular-nums; }
-.tile span { color: var(--dim); font-size: 12px; }
-.bar { display: flex; align-items: center; gap: 8px; margin-bottom: 4px; }
-.bar b { flex: 1; font-size: 16px; }
-select, #settings input { border: 1px solid var(--line); border-radius: 7px; background: var(--panel); padding: 3px 8px; }
-#chart { width: 100%; height: 200px; display: block; }
-#chart text { fill: var(--dim); font-size: 11px; }
-#tip { position: fixed; pointer-events: none; background: var(--fg); color: var(--bg); border-radius: 6px; padding: 3px 8px; font-size: 12px; display: none; z-index: 9; }
-table { border-collapse: collapse; font-size: 12px; margin-top: 8px; width: 100%; }
-td, th { text-align: right; padding: 3px 8px; border-bottom: 1px solid var(--line); font-variant-numeric: tabular-nums; }
-#progress details { margin: 10px 0; color: var(--dim); }
-#readme { white-space: pre-wrap; font: 12px/1.55 ui-monospace, monospace; color: var(--dim); background: var(--panel); border-radius: 10px; padding: 10px 12px; margin: 0; }
-#settings label { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 10px 0; border-bottom: 1px solid var(--line); }
-#settings input[type=text] { width: 60%; }
-#settings p { color: var(--dim); font-size: 12px; }
-</style>
-<body data-view="talk" data-state="idle">
-<header>
-  <span id="dot"></span><span id="status">Idle</span><span id="clock"></span>
-  <button id="stop" title="Stop everything Wingman started">Stop</button>
-  <button class="icon" data-view="progress" title="Progress" aria-pressed="false">◔</button>
-  <button class="icon" data-view="settings" title="Settings" aria-pressed="false">⚙</button>
-  <button class="icon" id="fold" title="Collapse to one line">–</button>
-</header>
-<main id="talk"><div id="empty"><b>Wingman</b><span>Hold <kbd id="key">the talk key</kbd> and speak, or type below.</span></div></main>
-<main id="progress">
-  <div class="bar"><b id="task">No task yet</b><select id="metric" aria-label="What to chart"></select></div>
-  <div class="tiles">
-    <div class="tile"><b id="n-runs">0</b><span>runs</span></div>
-    <div class="tile"><b id="n-last">–</b><span>latest</span></div>
-    <div class="tile"><b id="n-best">–</b><span>best</span></div>
+.tiles { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; margin-bottom: 14px; }
+.tile { background: var(--faint); border-radius: 10px; padding: 10px 12px; }
+.tile b { display: block; font-size: 22px; font-weight: 600; }
+.tile span { font-size: 11.5px; color: var(--dim); }
+h3 { font-size: 12px; font-weight: 600; color: var(--dim); text-transform: uppercase; letter-spacing: .05em; margin: 14px 0 6px; }
+#chart { width: 100%; height: 150px; display: block; }
+.row { display: flex; justify-content: space-between; font-size: 12.5px; padding: 5px 0; border-bottom: 1px solid var(--line); }
+.row span:last-child { color: var(--dim); }
+#notes { white-space: pre-wrap; font: 12px/1.5 ui-monospace, Menlo, monospace; color: var(--dim); user-select: text; }
+
+label.set { display: flex; justify-content: space-between; align-items: center; padding: 10px 0; border-bottom: 1px solid var(--line); }
+select { font: inherit; color: var(--fg); background: var(--faint); border: 0; border-radius: 7px; padding: 5px 8px; outline: 0; }
+.note { color: var(--dim); font-size: 12px; margin-top: 12px; }
+</style></head>
+<body>
+<div id="app" class="idle" data-view="talk">
+  <div id="bar">
+    <div id="orb"></div>
+    <textarea id="ask" rows="1" placeholder="Ask Wingman" spellcheck="false"></textarea>
+    <span id="hint">hold <kbd id="key">right ⌥</kbd> to talk</span>
+    <button id="stop">Stop</button>
+    <button class="icon" id="b-talk" title="Conversation"><svg viewBox="0 0 16 16"><path d="M2.5 3.5h11v7h-6l-3 2.5v-2.5h-2z"/></svg></button>
+    <button class="icon" id="b-progress" title="Progress"><svg viewBox="0 0 16 16"><path d="M2.5 13.5h11M4 11V8M7 11V5M10 11V7M13 11V3"/></svg></button>
+    <button class="icon" id="b-settings" title="Settings"><svg viewBox="0 0 16 16"><circle cx="8" cy="8" r="2.2"/><path d="M8 1.8v2M8 12.2v2M1.8 8h2M12.2 8h2M3.6 3.6l1.4 1.4M11 11l1.4 1.4M3.6 12.4 5 11M11 5l1.4-1.4"/></svg></button>
   </div>
-  <svg id="chart" role="img" aria-label="Result of each run, oldest to newest"></svg>
-  <details><summary>Runs as a table</summary><table id="rows"></table></details>
-  <h2>Wingman's notes</h2>
-  <pre id="readme">Nothing written yet.</pre>
-</main>
-<main id="settings">
-  <h2>Settings</h2>
-  <label>Model <input type="text" id="s-model" list="models" spellcheck="false"></label>
-  <datalist id="models"></datalist>
-  <label>Talk key <input type="text" id="s-talk_key" spellcheck="false"></label>
-  <label>Speak answers aloud <input type="checkbox" id="s-speak"></label>
-  <p>Changes apply to the next request.</p>
-</main>
-<form id="form">
-  <textarea id="box" rows="1" placeholder="Tell Wingman what to do"></textarea>
-  <button id="send" title="Send" disabled>↑</button>
-</form>
-<div id="tip"></div>
+  <div id="body">
+    <div id="status"></div>
+    <div class="pane" id="talk"><div class="empty">Ask for anything. Wingman shows its steps here.</div></div>
+    <div class="pane" id="progress"><div class="empty">No runs yet. When Wingman practises a task, its scores show here.</div></div>
+    <div class="pane" id="settings">
+      <label class="set">Model <select id="s-model"></select></label>
+      <label class="set">Talk key <select id="s-talk_key">
+        <option value="right_option">Right Option</option><option value="right_command">Right Command</option><option value="fn">fn</option></select></label>
+      <p class="note">Stop anything Wingman is doing with <kbd>⌃⌥⌘.</kbd> or the Stop button. Esc hides this bar; the ✦ in the menu bar brings it back.</p>
+    </div>
+  </div>
+</div>
 <script>
-const $ = id => document.getElementById(id);
-const el = (tag, cls, text) => { const e = document.createElement(tag); e.className = cls || ""; e.textContent = text == null ? "" : text; return e; };
-const talk = $("talk"), body = document.body;
-let live = null, started = 0, runs = { rows: [] };
+const $ = id => document.getElementById(id), app = $("app"), talk = $("talk"), ask = $("ask");
+const KEYS = { right_option: "right ⌥", right_command: "right ⌘", fn: "fn" };
+let state = "idle", steps = null, runs = null, live = false;
 
-function post(op, data) {
+function post(op, data = {}) {
   const m = window.webkit && webkit.messageHandlers && webkit.messageHandlers.wingman;
   if (m) m.postMessage({ op, ...data });
-  else if (op === "send") event({ kind: "request", text: data.text });   // plain browser preview
-  else if (op === "stop") event({ kind: "state", value: "idle" });
+  else if (op === "send") event({ kind: "request", text: data.text });
 }
+const fit = () => post("size", { h: app.getBoundingClientRect().height });
+new ResizeObserver(fit).observe(app);
 
+function view(name) {
+  if (app.classList.contains("open") && app.dataset.view === name) return app.classList.remove("open"), buttons();
+  app.dataset.view = name; app.classList.add("open"); buttons();
+  if (name === "progress") draw();
+}
+function buttons() { for (const v of ["talk", "progress", "settings"]) $("b-" + v).classList.toggle("on", app.classList.contains("open") && app.dataset.view === v); }
+for (const v of ["talk", "progress", "settings"]) $("b-" + v).onclick = () => view(v);
+$("stop").onclick = () => post("stop");
+
+const el = (cls, text) => { const e = document.createElement("div"); e.className = cls; e.textContent = text || ""; return e; };
 function add(node) {
-  $("empty")?.remove();
+  talk.querySelector(".empty")?.remove();
   const pinned = talk.scrollHeight - talk.scrollTop - talk.clientHeight < 60;
   talk.append(node);
   if (pinned) talk.scrollTop = talk.scrollHeight;
 }
-function note(text) {  // long text shows one line and opens on click; nothing is cut off
-  if (text.length < 110 && !text.includes("\n")) return add(el("div", "note", text));
-  const d = el("details", "note"); d.append(el("summary", "", text)); add(d);
-}
-
-const LABEL = { idle: "Idle", listening: "Listening", working: "Working", waiting: "Waiting for you", cursor: "Using your cursor" };
-function state(v) {
-  body.dataset.state = v; $("dot").style.background = `var(--${v}, var(--idle))`; $("status").textContent = LABEL[v] || v;
-  if (v === "idle" || v === "waiting") started = 0;
+function show() { if (live && !app.classList.contains("open")) { app.dataset.view = "talk"; app.classList.add("open"); buttons(); } }
+function endSteps() {
+  if (!steps) return;
+  const n = steps.querySelectorAll(".step").length;
+  if (n) { steps.classList.add("done"); steps.querySelector(".more").textContent = `▸ ${n} step${n > 1 ? "s" : ""}`; }
+  steps = null;
 }
 
 function event(e) {
-  const text = e.text || e.summary || "";
-  if (e.kind === "heard") {
-    if (!live) { live = el("div", "me live"); add(live); }
-    live.textContent = text || "…";
-    if (e.final) live = null;
-  } else if (e.kind === "request") {
-    if (live) { live.remove(); live = null; }
-    const last = talk.lastElementChild;
-    if (last && last.classList.contains("live") && last.textContent === text) last.classList.remove("live");
-    else add(el("div", "me", text));
-    started = e.t ? e.t * 1000 : Date.now(); state("working");
-  } else if (e.kind === "thinking") note(text);
-  else if (e.kind === "program" || e.kind === "wake" || e.kind === "status") $("status").textContent = text;
-  else if (e.kind === "say") add(el("div", "say" + (e.ask ? " ask" : ""), text));
-  else if (e.kind === "finish") { add(el("div", "say end", text)); state("idle"); }
-  else if (e.kind === "state") state(e.value);
-  else if (e.kind === "runs") { runs = e; draw(); }
-  else if (e.kind === "settings") settings(e);
+  switch (e.kind) {
+    case "request": endSteps(); add(el("me", e.text)); show(); break;
+    case "heard": ask.value = e.final ? "" : e.text; grow(); break;
+    case "thinking":
+      if (!steps) { const s = steps = el("steps"), more = el("more"); more.onclick = () => s.classList.add("shown"); s.append(more); add(s); }
+      steps.insertBefore(el("step", e.text), steps.querySelector(".more")); show();
+      talk.scrollTop = talk.scrollHeight; $("status").textContent = e.text; break;
+    case "say": endSteps(); add(el("say" + (e.ask ? " ask" : ""), e.text)); show(); break;
+    case "status": case "wake": case "program": if (e.text) $("status").textContent = e.text; break;
+    case "state":
+      state = e.value; app.className = app.className.replace(/\b(idle|listening|working|waiting|cursor)\b/g, "").trim() + " " + state;
+      ask.placeholder = { listening: "Listening…", working: "Add something while Wingman works", waiting: "Answer Wingman's question",
+        cursor: "Wingman is using the cursor for a moment" }[state] || "Ask Wingman";
+      if (state === "idle") endSteps();
+      break;
+    case "runs": runs = e; if (app.dataset.view === "progress") draw(); break;
+    case "settings":
+      $("s-model").innerHTML = ""; for (const m of e.models || [e.model]) $("s-model").append(new Option(m.replace(/^[^/]+\//, ""), m));
+      $("s-model").value = e.model; $("s-talk_key").value = e.talk_key; $("key").textContent = KEYS[e.talk_key] || e.talk_key; break;
+  }
 }
-window.wingman = { event };
+window.wingman = { event, live: () => { live = true; } };
 
-setInterval(() => {
-  const s = started ? Math.max(0, Math.floor((Date.now() - started) / 1000)) : 0;
-  $("clock").textContent = started ? `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}` : "";
-}, 1000);
-
-const box = $("box");
-function grow() { box.style.height = "auto"; box.style.height = Math.min(box.scrollHeight + 2, 140) + "px"; $("send").disabled = !box.value.trim(); }
-box.oninput = grow;
-box.onkeydown = ev => { if (ev.key === "Enter" && !ev.shiftKey && !ev.isComposing) { ev.preventDefault(); $("form").requestSubmit(); } };
-$("form").onsubmit = ev => { ev.preventDefault(); const t = box.value.trim(); if (!t) return; post("send", { text: t }); box.value = ""; grow(); };
-$("stop").onclick = () => post("stop", {});
-$("fold").onclick = () => { const on = body.classList.toggle("collapsed"); $("fold").textContent = on ? "+" : "–"; post("collapse", { on }); };
-document.querySelectorAll("button[data-view]").forEach(b => b.onclick = () => {
-  body.dataset.view = body.dataset.view === b.dataset.view ? "talk" : b.dataset.view;
-  document.querySelectorAll("button[data-view]").forEach(x => x.setAttribute("aria-pressed", x.dataset.view === body.dataset.view));
-  if (body.dataset.view === "progress") draw();
+function grow() { ask.style.height = "26px"; ask.style.height = Math.min(ask.scrollHeight, 104) + "px"; app.classList.toggle("typed", !!ask.value); }
+ask.oninput = grow;
+ask.onkeydown = ev => {
+  if (ev.key === "Enter" && !ev.shiftKey) {
+    ev.preventDefault();
+    const text = ask.value.trim(); if (!text) return;
+    post("send", { text }); ask.value = ""; grow();
+  }
+};
+addEventListener("keydown", ev => {
+  if (ev.key !== "Escape") return;
+  if (app.classList.contains("open")) { app.classList.remove("open"); buttons(); } else post("hide");
 });
+for (const k of ["model", "talk_key"]) $("s-" + k).onchange = ev => {
+  post("set", { key: k, value: ev.target.value });
+  if (k === "talk_key") $("key").textContent = KEYS[ev.target.value];
+};
 
-function settings(e) {
-  if (e.models) $("models").replaceChildren(...e.models.map(m => { const o = el("option"); o.value = m; return o; }));
-  for (const k of ["model", "talk_key"]) if (k in e) $("s-" + k).value = e[k];
-  if ("speak" in e) $("s-speak").checked = !!e.speak;
-  if (e.talk_key && $("key")) $("key").textContent = e.talk_key;
-}
-for (const k of ["model", "talk_key"]) $("s-" + k).onchange = ev => post("set", { key: k, value: ev.target.value.trim() });
-$("s-speak").onchange = ev => post("set", { key: "speak", value: ev.target.checked });
-
-const facts = r => ({ seconds: r.seconds, ...(r.last_report || {}), ...(r.final || {}) });
-const short = v => typeof v === "number" ? String(Math.round(v * 100) / 100) : "–";
-$("metric").onchange = draw;
+const score = r => { const f = r.final || r.last_report || {}; return typeof f.score === "number" ? f.score : null; };
+const esc = s => String(s ?? "").replace(/[&<>"]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
 function draw() {
-  const rows = runs.rows || [], svg = $("chart"), sel = $("metric");
-  $("task").textContent = runs.task || "No task yet"; $("readme").textContent = runs.readme || "Nothing written yet.";
-  const keys = [...new Set(rows.flatMap(r => Object.entries(facts(r)).filter(([, v]) => typeof v === "number").map(([k]) => k)))];
-  const want = keys.includes(sel.value) ? sel.value : keys.includes("score") ? "score" : keys.find(k => k !== "seconds") || keys[0];
-  sel.replaceChildren(...keys.map(k => { const o = el("option", "", k); o.selected = k === want; return o; }));
-  sel.hidden = keys.length < 2;
-  const pts = rows.map((r, i) => ({ i, v: facts(r)[want] })).filter(p => typeof p.v === "number");
-  $("n-runs").textContent = rows.length; $("n-last").textContent = short(pts.at(-1)?.v);
-  $("n-best").textContent = pts.length ? short(Math.max(...pts.map(p => p.v))) : "–";
-  const W = svg.clientWidth || 380, H = 200, L = 34, R = 12, T = 20, B = 22;
-  const top = Math.max(1, ...pts.map(p => p.v)), x = i => rows.length < 2 ? (L + W - R) / 2 : L + i * (W - L - R) / (rows.length - 1), y = v => H - B - v * (H - T - B) / top;
-  let out = `<line x1="${L}" x2="${W - R}" y1="${H - B}" y2="${H - B}" stroke="var(--line)"/><line x1="${L}" x2="${W - R}" y1="${T}" y2="${T}" stroke="var(--line)" stroke-dasharray="2 4"/><text x="${L - 6}" y="${T + 4}" text-anchor="end">${short(top)}</text><text x="${L - 6}" y="${H - B + 4}" text-anchor="end">0</text>`;
-  let version = 0, lastLabel = -99;
-  rows.forEach((r, i) => {
-    if (i === 0 || r.sha !== rows[i - 1].sha || r.program !== rows[i - 1].program) {
-      version++;
-      if (x(i) - lastLabel > 22) { out += `<text x="${x(i)}" y="${H - 6}" text-anchor="middle">v${version}</text>`; lastLabel = x(i); }
-    }
-    r.version = version;
-  });
-  out += `<polyline fill="none" stroke="var(--series)" stroke-width="2" stroke-linejoin="round" points="${pts.map(p => `${x(p.i)},${y(p.v)}`).join(" ")}"/>`;
-  pts.forEach(p => { out += `<circle cx="${x(p.i)}" cy="${y(p.v)}" r="4" fill="var(--series)" stroke="var(--bg)" stroke-width="2"/><circle data-i="${p.i}" cx="${x(p.i)}" cy="${y(p.v)}" r="12" fill="transparent"/>`; });
-  if (!pts.length) out += `<text x="${W / 2}" y="${H / 2}" text-anchor="middle">No runs yet. Each run of Wingman's own programs appears here.</text>`;
-  svg.setAttribute("viewBox", `0 0 ${W} ${H}`); svg.innerHTML = out;
-  const cells = (tag, vals) => { const tr = el("tr"); vals.forEach(v => tr.append(el(tag, "", v == null ? "" : typeof v === "number" ? short(v) : v))); return tr; };
-  $("rows").replaceChildren(cells("th", ["run", "version", "program", ...keys]), ...rows.map((r, i) => cells("td", [i + 1, "v" + r.version, r.program, ...keys.map(k => facts(r)[k])])));
-  svg.onmousemove = ev => {
-    const i = ev.target.dataset && ev.target.dataset.i, tip = $("tip");
-    if (i == null) return tip.style.display = "none";
-    tip.textContent = `Run ${+i + 1} (v${rows[i].version}): ${want} ${short(facts(rows[i])[want])}`;
-    tip.style.display = "block"; tip.style.left = Math.min(ev.clientX + 12, innerWidth - tip.offsetWidth - 6) + "px"; tip.style.top = ev.clientY - 30 + "px";
-  };
-  svg.onmouseleave = () => $("tip").style.display = "none";
+  const p = $("progress");
+  if (!runs || !runs.rows.length) return;
+  const rows = runs.rows, vs = []; let v = 0, last = null;
+  for (const r of rows) { if (r.sha !== last) { v++; last = r.sha; } vs.push(v); }
+  const sc = rows.map(score), have = sc.filter(x => x !== null);
+  const best = have.length ? Math.max(...have) : "–", latest = sc.at(-1) ?? "–";
+  p.innerHTML = `<div class="tiles"><div class="tile"><b>${rows.length}</b><span>runs of ${esc(runs.task)}</span></div>
+    <div class="tile"><b>${latest}</b><span>latest score</span></div><div class="tile"><b>${best}</b><span>best score</span></div></div>
+    <h3>Score per run</h3><svg id="chart"></svg><h3>Recent runs</h3><div id="list"></div>${runs.readme ? `<h3>Notes</h3><div id="notes"></div>` : ""}`;
+  const svg = $("chart"), W = svg.clientWidth || 640, H = 150, pad = 18;
+  if (have.length) {
+    const lo = Math.min(0, ...have), hi = Math.max(...have) || 1, step = rows.length > 1 ? (W - 2 * pad) / (rows.length - 1) : 0;
+    const x = i => rows.length > 1 ? pad + step * i : W / 2, y = s => H - pad - (H - 2 * pad) * (s - lo) / (hi - lo || 1);
+    let g = `<defs><linearGradient id="gr" x1="0" x2="1"><stop offset="0" stop-color="#8ab4ff"/><stop offset="1" stop-color="#c39bff"/></linearGradient></defs>`;
+    vs.forEach((vv, i) => { if (i && vv !== vs[i - 1]) { const m = x(i) - step / 2;
+      g += `<line x1="${m}" x2="${m}" y1="4" y2="${H - 4}" stroke="#ffffff22" stroke-dasharray="3 3"/><text x="${m + 4}" y="14" fill="#ffffff80" font-size="10">v${vv}</text>`; } });
+    const pts = sc.map((s, i) => s === null ? null : [x(i), y(s)]).filter(Boolean);
+    g += `<polyline points="${pts.map(p => p.join(",")).join(" ")}" fill="none" stroke="url(#gr)" stroke-width="2"/>`;
+    g += pts.map(([a, b]) => `<circle cx="${a}" cy="${b}" r="3" fill="#c9d8ff"/>`).join("");
+    svg.innerHTML = g;
+  } else svg.outerHTML = `<div class="empty">Runs report no score yet.</div>`;
+  $("list").innerHTML = rows.slice(-8).reverse().map((r, j) => { const i = rows.length - 1 - j;
+    return `<div class="row"><span>v${vs[i]} · ${esc(r.program)} ${esc((r.args || []).join(" "))}</span><span>${score(r) ?? "no score"} · ${Math.round(r.seconds)} s</span></div>`; }).join("");
+  if (runs.readme) $("notes").textContent = runs.readme;
 }
-addEventListener("resize", () => body.dataset.view === "progress" && draw());
 
-// Plain-browser preview: window.html?replay=<session .jsonl>&runs=<runs.jsonl>&task=<name>&view=progress|settings
+// Plain-browser preview: window.html?replay=<session .jsonl>&runs=<runs.jsonl>&view=talk|progress|settings
 const q = new URLSearchParams(location.search), lines = t => t.trim().split("\n").filter(Boolean).map(JSON.parse);
-if (q.get("replay")) fetch(q.get("replay")).then(r => r.text()).then(t => lines(t).forEach(event));
-if (q.get("runs")) fetch(q.get("runs")).then(r => r.text()).then(t => event({ kind: "runs", task: q.get("task") || "", rows: lines(t) }));
-if (q.get("view")) addEventListener("load", () => document.querySelector(`button[data-view=${q.get("view")}]`)?.click());
+if (!window.webkit?.messageHandlers?.wingman) document.body.classList.add("browser");
+if (q.get("replay")) fetch(q.get("replay")).then(r => r.text()).then(t => { live = true; lines(t).forEach(event); });
+if (q.get("runs")) fetch(q.get("runs")).then(r => r.text()).then(t => { event({ kind: "runs", task: q.get("task") || "task", rows: lines(t) }); if (q.get("view")) view(q.get("view")); });
+else if (q.get("view")) view(q.get("view"));
 </script>
+</body></html>
