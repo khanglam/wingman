@@ -63,6 +63,7 @@ def open_url(url: str, width: int = 1280, height: int = 800) -> dict:
 
 
 _app: int | None = None
+_launched: set[int] = set()  # apps this process started; closed with close_opened() when the session ends
 
 
 def app(name: str) -> dict:
@@ -70,16 +71,36 @@ def app(name: str) -> dict:
     global _app
     from AppKit import NSWorkspace
 
+    def find() -> int | None:  # the window list is live; NSWorkspace's app list only updates with a run loop
+        infos = Quartz.CGWindowListCopyWindowInfo(Quartz.kCGWindowListOptionOnScreenOnly, Quartz.kCGNullWindowID) or []
+        return next((i["kCGWindowOwnerPID"] for i in infos if i.get("kCGWindowLayer") == 0
+                     and (i.get("kCGWindowOwnerName") or "").lower() == name.lower()), None)
+
+    started = not any((a.localizedName() or "").lower() == name.lower()
+                      for a in NSWorkspace.sharedWorkspace().runningApplications())
+    if started:
+        subprocess.run(["open", "-a", name], check=True)
     for _ in range(100):
-        for a in NSWorkspace.sharedWorkspace().runningApplications():
-            if (a.localizedName() or "").lower() == name.lower():
-                _app = a.processIdentifier()
-                if (w := window(_app)) is not None:
-                    return w
-        if _ == 0:
-            subprocess.run(["open", "-a", name], check=True)
+        if (pid := find()) is not None:
+            _app = pid
+            if started:
+                _launched.add(pid)
+            if (w := window(pid)) is not None:
+                return w
         time.sleep(0.1)
     raise RuntimeError(f"no window of {name}")
+
+
+def close_opened() -> None:
+    """Close what Wingman opened: its own Chrome and any app it started. Never Khang's windows."""
+    from AppKit import NSRunningApplication
+
+    close_chrome()
+    for pid in _launched:
+        a = NSRunningApplication.runningApplicationWithProcessIdentifier_(pid)
+        if a is not None:
+            a.terminate()
+    _launched.clear()
 
 
 def window(pid: int | None = None) -> dict | None:

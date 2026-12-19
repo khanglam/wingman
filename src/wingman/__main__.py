@@ -35,6 +35,7 @@ def main() -> None:
         if loop.program:
             loop.program.stop()
         lib.release_all()
+        lib.close_opened()
         print("stopped")
 
 

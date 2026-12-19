@@ -143,6 +143,7 @@ class Bridge(NSObject):
 
     def quit_(self, sender):
         self.loop.stop()
+        lib.close_opened()
         NSApplication.sharedApplication().terminate_(None)
 
 
