@@ -248,8 +248,8 @@ class Loop:
             self.log.emit("request", text=said[-1])
         return said
 
-    def runs(self) -> None:
-        f = self.folder
+    def runs(self, folder: Path | None = None) -> None:
+        f = folder or self.folder
         rows = (f / "runs.jsonl").read_text().splitlines()[-30:] if (f / "runs.jsonl").exists() else []
         self.log.emit("runs", task=f.name, rows=[json.loads(r) for r in rows],
                       readme="\n".join((f / "README.md").read_text().splitlines()[:40]))

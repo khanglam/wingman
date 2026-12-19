@@ -72,6 +72,10 @@ class Bridge(NSObject):
         elif m["op"] == "drag" and getattr(self, "press", None) is not None:
             self.panel.performWindowDragWithEvent_(self.press)
             self.panel.saveFrameUsingName_("WingmanBar")
+        elif m["op"] == "runs" and m.get("task"):
+            folder = lib.HOME / "tasks" / str(m["task"])
+            if folder.is_dir() and folder.parent == lib.HOME / "tasks":
+                self.loop.runs(folder)
         elif m["op"] == "record":
             self.recording = True
         elif m["op"] == "send" and m.get("text"):
@@ -113,6 +117,11 @@ class Bridge(NSObject):
     def webView_didFinishNavigation_(self, view, nav):
         self.ready = True
         self.save()
+        tasks = lib.HOME / "tasks"
+        names = sorted((p for p in tasks.iterdir() if p.is_dir()), key=lambda p: -p.stat().st_mtime) if tasks.exists() else []
+        self.push({"kind": "tasks", "names": [p.name for p in names]})
+        if names and not self.loop.folder:
+            self.loop.runs(names[0])
         for event in list(self.loop.log.events):
             self.push(event)
         view.evaluateJavaScript_completionHandler_("window.wingman.live()", None)
