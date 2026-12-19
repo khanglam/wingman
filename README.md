@@ -5,29 +5,41 @@ An assistant on the Mac that does a task by hand first, then writes its own prog
 ## Run
 
 ```
-uv run wingman live          # the app: window, menu-bar icon, a session that takes request after request
+uv run wingman live          # the app: the bar, the menu-bar icon, a session that takes request after request
 uv run wingman "request"     # one task in the terminal (add --task NAME to pick its folder)
+scripts/make_app.sh          # builds ~/Applications/Wingman.app, so it starts without a terminal
 ```
 
-- Type in the window, or hold right Option and speak (words show while you hold; Whisper's transcript is sent on release). A message sent while Wingman works reaches it at its next step.
-- Stop: the Stop button, the menu-bar item, or control-option-command-period. Everything Wingman started ends within a second.
-- Each task has a folder `~/.wingman/tasks/<name>` kept under git, with Wingman's notes, its programs and the run record `runs.jsonl`. Progress in the window charts each run's `score`.
-- Settings (model, talk key) live in `~/.config/wingman/settings.json`. The OpenRouter key is read from the Keychain (service `wingman`, account `openrouter`).
-- Each step goes to `~/.wingman/logs/<time>.jsonl`.
+- **Ask.** Type in the bar, or hold the talk key (right Option unless you record another in Settings) and speak. Your words show while you hold. A message sent while Wingman works reaches it at its next step. It remembers the whole session.
+- **Stop.** The word "stop" while it works, control-option-command-period, Stop in the bar or in the menu-bar menu. Everything it started ends within a second.
+- **Watch me.** Ask it to watch, do the task yourself and talk it through, then say or type "done". It records screen pictures and where you clicked, never your keys or typed text.
+- **Progress** (cmd-P) charts the `score` of each run, for any task. **Settings** (cmd-comma): talk key, models, speaking, pictures.
+- Esc folds the bar, then hides it. It comes back when Wingman speaks, when you hold the talk key, or from the ✦ in the menu bar.
 
-## What it can do
+## Where things live
 
-- Run shell commands and any code it writes. Nothing is sandboxed.
-- Open pages in its own Chrome window, or work in any app's window (`use_app`). Keys and typing go in the background; a click takes the real cursor for a moment and puts it back.
-- Wait while you type or move the mouse. Black out password fields in what it sees.
-- Write its own programs, which report back while they run.
+- `~/.wingman/tasks/<name>`: one folder per task under git, with Wingman's notes (`README.md`), its programs and the run record `runs.jsonl` the core writes.
+- `~/.wingman/khang.md`: what you told it once and your preferences. Wingman keeps it, and it's shown with every request.
+- `~/.wingman/logs/<time>.jsonl`: every step, its result and what was said. `~/.wingman/shots/`: what Wingman saw in the last ten minutes, deleted after that. Neither goes in git.
+- `~/.config/wingman/settings.json`: model list, talk key, speaking, pictures. The OpenRouter key is read from the Keychain (service `wingman`, account `openrouter`).
 
-## Not built yet
+## Behaviour worth knowing
 
-- A signed launcher app (run it from the terminal for now), speaking answers aloud, a settings form beyond model and talk key.
-- The model's own reasoning: OpenAI models return it only encrypted, so the window shows a one-line "why" Wingman gives with each step.
+- **Speaking.** Wingman speaks answers, questions and endings with the Mac's own voice, only when you spoke to it last. Holding the talk key cuts it off.
+- **Pictures.** With the setting off, no screenshot goes to any model. Wingman then can't see the screen and works only through text, files and its own programs.
+- **Helpers.** It can hand routine steps to a cheaper model (gpt-5.4-mini by default). Claude models are refused.
+- **Windows.** It never closes anything when a task finishes. Quitting Wingman closes its own Chrome and any app it started, but not apps that were already running.
+- **Long sessions.** When a conversation grows long, it starts fresh from the task folder, the run record and the recent words with you.
+- **Starting.** It says which macOS permission is missing, and offers to resume a long request the last session didn't finish. If the model or the network is down, it says so once and keeps trying.
+- **Input.** It waits while you type or move the mouse, and blacks out password fields in what it sees. Keys and typing go to the target app in the background. A click takes the real cursor for a moment and puts it back.
+
+## Not built, and why
+
+- **A stable signature for Wingman.app.** It is signed ad hoc, so macOS may ask for its permissions again after each rebuild. A self-signed identity would fix that, but creating one changes your Keychain, so it waits for your yes.
+- **The model's reasoning as it streams.** OpenAI models return it only encrypted, so each step shows a one-line "why" instead.
+- **Patches to the core proposed by Wingman.** The plan describes this as a process between sessions, not a feature, so it isn't built.
 
 ## Tested
 
 - Wickvale meadow (`uat/`): over five practice seeds, kills per run went from 3 (v1) to 6 to 7 (v2), and v3 got 9 out of 9 on one seed. The check on unseen seeds (`uat/test4_confirm.sh`) has not been run.
-- Session, mid-task messages, Stop within 0.8 s, voice from recorded speech, background typing and password blackout were each checked in a real run. Typing in the window and the talk key held by hand have not been tried by a person yet.
+- Each feature had one smoke check from the terminal or a headless render. None of the real tests in `uat/README.md` have been run.
