@@ -1091,6 +1091,14 @@ class Popover(NSObject):
         self.set_frame(*frame)
 
     @objc.python_method
+    def float_full(self) -> None:
+        """"Float the panel": detached, filling the screen it is on (menu bar and Dock left visible). Dragging its
+        header still floats it at its own size."""
+        vis = (self.window.screen() or NSScreen.mainScreen()).visibleFrame()
+        self.detach((vis.origin.x, vis.origin.y, vis.size.width, vis.size.height))
+        self._remember_detached()
+
+    @objc.python_method
     def attach(self) -> None:
         self.detached = False
         f = self.window.frame()
@@ -1241,8 +1249,7 @@ class Popover(NSObject):
         self._open()
 
     def detachClicked_(self, sender):
-        self.detach(self._frame_detached)
-        self._remember_detached()
+        self.float_full()
         self._open()
 
     def settingsClicked_(self, sender):
