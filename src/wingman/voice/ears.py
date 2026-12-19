@@ -74,13 +74,15 @@ class Ears:
     def load_in_background(self) -> None:
         threading.Thread(target=self.load, name="wingman-ears", daemon=True).start()
 
-    def transcribe(self, audio: np.ndarray) -> str:
+    def transcribe(self, audio: np.ndarray, names: list[str] | None = None) -> str:
+        """names: words he is likely to say (his task names), so "Wickvale" is not heard as "Veil"."""
         import mlx_whisper
 
         self.load()
+        prompt = ("Names: " + ", ".join(names) + ".") if names else None
         with self._lock:
-            text = mlx_whisper.transcribe(audio.astype(np.float32), path_or_hf_repo=self.model,
-                                          language="en").get("text", "").strip()
+            text = mlx_whisper.transcribe(audio.astype(np.float32), path_or_hf_repo=self.model, language="en",
+                                          initial_prompt=prompt).get("text", "").strip()
         return "" if HALLUCINATIONS.match(text) else text
 
 

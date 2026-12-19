@@ -163,6 +163,7 @@ class LiveWords:
         request.setRequiresOnDeviceRecognition_(True)  # never sent to Apple
         request.setShouldReportPartialResults_(True)
         request.setAddsPunctuation_(True)
+        request.setContextualStrings_(getattr(self, "names", []))
 
         def result(res, error):
             if res is not None:

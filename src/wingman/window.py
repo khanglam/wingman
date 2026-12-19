@@ -4,7 +4,9 @@ It never takes focus on its own (Khang's app stays active); clicking it lets him
 from __future__ import annotations
 
 import json
+import subprocess
 import threading
+import time
 from pathlib import Path
 
 import objc
@@ -13,6 +15,8 @@ from AppKit import (NSAnimationContext, NSAppearance, NSApplication, NSApplicati
                     NSStatusBar, NSVisualEffectView)
 from Foundation import NSURL, NSObject
 from PyObjCTools import AppHelper
+
+from wingman import lib
 from WebKit import WKUserContentController, WKWebView, WKWebViewConfiguration
 
 PAGE = Path(__file__).with_name("window.html")
@@ -72,6 +76,7 @@ class Bridge(NSObject):
         elif m["op"] == "record":
             self.recording = True
         elif m["op"] == "send" and m.get("text"):
+            self.loop.voice_last = False
             self.loop.send(str(m["text"]))
         elif m["op"] == "stop":
             self.loop.stop()
@@ -86,7 +91,7 @@ class Bridge(NSObject):
         old = {"right_command": 54, "fn": 63}.get(s.get("talk_key"), 61) if isinstance(s.get("talk_key"), str) else 61
         if not isinstance(s.get("talk_key"), dict):
             s["talk_key"] = {"kind": "modifier", "code": old, "label": MODIFIERS[old][1]}
-        s.pop("speak", None)
+        s.setdefault("speak", True)
         self.loop.model = s["model"]
         SETTINGS.parent.mkdir(parents=True, exist_ok=True)
         SETTINGS.write_text(json.dumps(s, indent=1))
@@ -145,22 +150,58 @@ def voice(loop):
         return next((e["value"] for e in reversed(loop.log.events)
                      if e["kind"] == "state" and e["value"] != "listening"), "idle")
 
+    def names() -> list[str]:
+        tasks = lib.HOME / "tasks"
+        found = {w.title() for p in tasks.iterdir() if p.is_dir() for w in p.name.split("-") if len(w) > 3} \
+            if tasks.exists() else set()
+        return sorted(found | {p.name.replace("-", " ").title() for p in tasks.iterdir() if p.is_dir()})[:60] \
+            if tasks.exists() else []
+
     def words(kind: str, text: str) -> None:
         if kind == "words":
             loop.log.emit("heard", text=text, final=False)
 
     def heard(audio) -> None:
         def transcribe() -> None:
-            text = ears.transcribe(audio)
+            text = ears.transcribe(audio, names())
             loop.log.emit("heard", text=text, final=True)
+            loop.voice_last = True
             loop.log.emit("state", value=before())
             if text:
                 loop.send(text)
         threading.Thread(target=transcribe, daemon=True).start()
 
     live = LiveWords(words, log=lambda text: loop.log.emit("status", text=text))
+    live.names = names()
     live.prepare_in_background()
-    return PushToTalk(lambda: loop.log.emit("state", value="listening"), heard, words=live)
+
+    def start() -> None:
+        quiet()
+        live.names = names()
+        loop.log.emit("state", value="listening")
+
+    last = [0.0]
+
+    def level(value: float) -> None:
+        if time.time() - last[0] > 0.066:  # about 15 a second, to the window only, never the log file
+            last[0] = time.time()
+            for listen in loop.log.listeners:
+                listen({"kind": "level", "value": round(value, 2)})
+    return PushToTalk(start, heard, on_level=level, words=live)
+
+
+speaking: list = [None]
+
+
+def speak(text: str) -> None:
+    """Speak one line with the Mac's own voice; the talk key cuts it off."""
+    quiet()
+    speaking[0] = subprocess.Popen(["say", text[:600]])
+
+
+def quiet() -> None:
+    if speaking[0] is not None and speaking[0].poll() is None:
+        speaking[0].terminate()
 
 
 def run(loop) -> None:
@@ -224,7 +265,14 @@ def run(loop) -> None:
     item.setMenu_(menu)
     bridge.item = item
 
+    said = [""]
+
     def listen(event: dict) -> None:
+        if event["kind"] == "say" and bridge.settings.get("speak") and getattr(loop, "voice_last", False) \
+                and event["text"] != said[0]:
+            said[0] = event["text"]
+            speak(event["text"])
+
         def on_main() -> None:
             bridge.push(event)
             if event["kind"] == "say" or event.get("value") == "listening":
