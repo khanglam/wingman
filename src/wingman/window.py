@@ -26,7 +26,7 @@ MODIFIERS = {59: (0x01, "left ⌃"), 56: (0x02, "left ⇧"), 60: (0x04, "right �
 FKEYS = {122: 1, 120: 2, 99: 3, 118: 4, 96: 5, 97: 6, 98: 7, 100: 8, 101: 9, 109: 10, 103: 11, 111: 12, 105: 13,
          107: 14, 113: 15, 106: 16, 64: 17, 79: 18, 80: 19, 90: 20}
 DEFAULT_TALK = {"kind": "modifier", "code": 61, "label": "right ⌥"}
-DEFAULT_MODELS = ["openai/gpt-6.3-astra", "openai/gpt-5.4-mini"]
+DEFAULT_MODELS = ["openai/gpt-6.2-sol", "openai/gpt-5.4-mini"]
 MOUSE_DOWN, MOUSE_UP = 25, 26  # other (not left or right) mouse button events
 
 

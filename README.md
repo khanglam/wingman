@@ -25,7 +25,7 @@ uv run wingman "request"     # one task in the terminal (add --task NAME to pick
 ## Not built yet
 
 - A signed launcher app (run it from the terminal for now), speaking answers aloud, a settings form beyond model and talk key.
-- The model's own reasoning: Astra returns it only encrypted, so the window shows a one-line "why" Wingman gives with each step.
+- The model's own reasoning: OpenAI models return it only encrypted, so the window shows a one-line "why" Wingman gives with each step.
 
 ## Tested
 

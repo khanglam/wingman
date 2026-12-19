@@ -13,7 +13,7 @@ def main() -> None:
     ap = argparse.ArgumentParser(prog="wingman")
     ap.add_argument("request", nargs="?")
     ap.add_argument("--task")
-    ap.add_argument("--model", default="openai/gpt-6.3-astra")
+    ap.add_argument("--model", default="openai/gpt-6.2-sol")
     ap.add_argument("--terminal", action="store_true")
     a = ap.parse_args()
     loop = Loop(a.model, task_folder(a.task) if a.task else None)
