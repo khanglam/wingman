@@ -1,0 +1,227 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Wingman</title>
+<style>
+:root { color-scheme: light dark; --bg:#ffffff; --panel:#f6f6f7; --fg:#191919; --dim:#666666; --line:#e3e3e6; --series:#257de0;
+  --accent:#257de0; --idle:#9c9c9c; --listening:#257de0; --working:#2e9e5b; --waiting:#d9822b; --cursor:#c8452f; --stop:#c8452f; }
+@media (prefers-color-scheme: dark) { :root { --bg:#191919; --panel:#232325; --fg:#efefef; --dim:#9c9c9c; --line:#343437; --series:#338ced; --accent:#338ced; } }
+* { box-sizing: border-box; }
+html, body { height: 100%; margin: 0; }
+body { display: flex; flex-direction: column; background: var(--bg); color: var(--fg); font: 14px/1.55 -apple-system, system-ui, sans-serif; -webkit-font-smoothing: antialiased; }
+button, input, select, textarea { font: inherit; color: inherit; }
+button { cursor: pointer; }
+
+header { display: flex; align-items: center; gap: 8px; height: 44px; padding: 0 10px 0 14px; border-bottom: 1px solid var(--line); flex: none; -webkit-user-select: none; user-select: none; }
+#dot { width: 10px; height: 10px; border-radius: 50%; background: var(--idle); flex: none; transition: background .15s; }
+body[data-state=working] #dot, body[data-state=listening] #dot, body[data-state=cursor] #dot { animation: pulse 1.4s ease-in-out infinite; }
+@keyframes pulse { 50% { opacity: .35; } }
+#status { flex: 1; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-weight: 500; }
+#clock { color: var(--dim); font-variant-numeric: tabular-nums; font-size: 12px; }
+.icon { border: 0; background: none; border-radius: 6px; width: 28px; height: 28px; color: var(--dim); font-size: 15px; line-height: 1; }
+.icon:hover, .icon[aria-pressed=true] { background: var(--panel); color: var(--fg); }
+#stop { border: 0; border-radius: 6px; background: var(--stop); color: #fff; font-weight: 600; padding: 3px 12px; display: none; }
+body[data-state=working] #stop, body[data-state=cursor] #stop, body[data-state=waiting] #stop { display: block; }
+
+main { flex: 1; overflow-y: auto; padding: 14px; display: none; }
+body[data-view=talk] #talk, body[data-view=progress] #progress, body[data-view=settings] #settings { display: block; }
+body.collapsed main, body.collapsed form { display: none !important; }
+body.collapsed header { border-bottom: 0; }
+
+#empty { height: 100%; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 6px; color: var(--dim); text-align: center; }
+#empty b { color: var(--fg); font-size: 17px; font-weight: 600; }
+kbd { border: 1px solid var(--line); border-bottom-width: 2px; border-radius: 5px; padding: 0 6px; font: 12px ui-monospace, monospace; background: var(--panel); }
+.me { margin: 16px 0 8px auto; max-width: 86%; width: fit-content; background: var(--accent); color: #fff; border-radius: 14px 14px 4px 14px; padding: 7px 12px; white-space: pre-wrap; overflow-wrap: anywhere; }
+.me.live { background: var(--panel); color: var(--dim); }
+.say { margin: 8px 0; white-space: pre-wrap; overflow-wrap: anywhere; }
+.say.ask { border-left: 3px solid var(--waiting); padding-left: 10px; }
+.say.end { border-top: 1px solid var(--line); padding-top: 10px; margin-top: 12px; }
+.note { margin: 3px 0; padding-left: 10px; border-left: 2px solid var(--line); color: var(--dim); font-size: 13px; white-space: pre-wrap; overflow-wrap: anywhere; }
+details.note summary { cursor: pointer; list-style: none; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+details.note summary::-webkit-details-marker { display: none; }
+details.note[open] summary { white-space: pre-wrap; }
+
+form { display: flex; align-items: flex-end; gap: 8px; padding: 10px 12px 12px; border-top: 1px solid var(--line); flex: none; }
+body:not([data-view=talk]) form { display: none; }
+#box { flex: 1; resize: none; max-height: 140px; border: 1px solid var(--line); border-radius: 10px; padding: 7px 11px; background: var(--panel); outline: none; }
+#box:focus { border-color: var(--accent); }
+#send { border: 0; border-radius: 50%; width: 32px; height: 32px; background: var(--accent); color: #fff; font-size: 16px; flex: none; }
+#send:disabled { background: var(--line); cursor: default; }
+
+h2 { font-size: 12px; font-weight: 600; margin: 0 0 8px; color: var(--dim); text-transform: uppercase; letter-spacing: .04em; }
+.tiles { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; margin: 0 0 14px; }
+.tile { background: var(--panel); border-radius: 10px; padding: 8px 12px; }
+.tile b { display: block; font-size: 22px; font-weight: 600; font-variant-numeric: tabular-nums; }
+.tile span { color: var(--dim); font-size: 12px; }
+.bar { display: flex; align-items: center; gap: 8px; margin-bottom: 4px; }
+.bar b { flex: 1; font-size: 16px; }
+select, #settings input { border: 1px solid var(--line); border-radius: 7px; background: var(--panel); padding: 3px 8px; }
+#chart { width: 100%; height: 200px; display: block; }
+#chart text { fill: var(--dim); font-size: 11px; }
+#tip { position: fixed; pointer-events: none; background: var(--fg); color: var(--bg); border-radius: 6px; padding: 3px 8px; font-size: 12px; display: none; z-index: 9; }
+table { border-collapse: collapse; font-size: 12px; margin-top: 8px; width: 100%; }
+td, th { text-align: right; padding: 3px 8px; border-bottom: 1px solid var(--line); font-variant-numeric: tabular-nums; }
+#progress details { margin: 10px 0; color: var(--dim); }
+#readme { white-space: pre-wrap; font: 12px/1.55 ui-monospace, monospace; color: var(--dim); background: var(--panel); border-radius: 10px; padding: 10px 12px; margin: 0; }
+#settings label { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 10px 0; border-bottom: 1px solid var(--line); }
+#settings input[type=text] { width: 60%; }
+#settings p { color: var(--dim); font-size: 12px; }
+</style>
+<body data-view="talk" data-state="idle">
+<header>
+  <span id="dot"></span><span id="status">Idle</span><span id="clock"></span>
+  <button id="stop" title="Stop everything Wingman started">Stop</button>
+  <button class="icon" data-view="progress" title="Progress" aria-pressed="false">◔</button>
+  <button class="icon" data-view="settings" title="Settings" aria-pressed="false">⚙</button>
+  <button class="icon" id="fold" title="Collapse to one line">–</button>
+</header>
+<main id="talk"><div id="empty"><b>Wingman</b><span>Hold <kbd id="key">the talk key</kbd> and speak, or type below.</span></div></main>
+<main id="progress">
+  <div class="bar"><b id="task">No task yet</b><select id="metric" aria-label="What to chart"></select></div>
+  <div class="tiles">
+    <div class="tile"><b id="n-runs">0</b><span>runs</span></div>
+    <div class="tile"><b id="n-last">–</b><span>latest</span></div>
+    <div class="tile"><b id="n-best">–</b><span>best</span></div>
+  </div>
+  <svg id="chart" role="img" aria-label="Result of each run, oldest to newest"></svg>
+  <details><summary>Runs as a table</summary><table id="rows"></table></details>
+  <h2>Wingman's notes</h2>
+  <pre id="readme">Nothing written yet.</pre>
+</main>
+<main id="settings">
+  <h2>Settings</h2>
+  <label>Model <input type="text" id="s-model" list="models" spellcheck="false"></label>
+  <datalist id="models"></datalist>
+  <label>Talk key <input type="text" id="s-talk_key" spellcheck="false"></label>
+  <label>Speak answers aloud <input type="checkbox" id="s-speak"></label>
+  <p>Changes apply to the next request.</p>
+</main>
+<form id="form">
+  <textarea id="box" rows="1" placeholder="Tell Wingman what to do"></textarea>
+  <button id="send" title="Send" disabled>↑</button>
+</form>
+<div id="tip"></div>
+<script>
+const $ = id => document.getElementById(id);
+const el = (tag, cls, text) => { const e = document.createElement(tag); e.className = cls || ""; e.textContent = text == null ? "" : text; return e; };
+const talk = $("talk"), body = document.body;
+let live = null, started = 0, runs = { rows: [] };
+
+function post(op, data) {
+  const m = window.webkit && webkit.messageHandlers && webkit.messageHandlers.wingman;
+  if (m) m.postMessage({ op, ...data });
+  else if (op === "send") event({ kind: "request", text: data.text });   // plain browser preview
+  else if (op === "stop") event({ kind: "state", value: "idle" });
+}
+
+function add(node) {
+  $("empty")?.remove();
+  const pinned = talk.scrollHeight - talk.scrollTop - talk.clientHeight < 60;
+  talk.append(node);
+  if (pinned) talk.scrollTop = talk.scrollHeight;
+}
+function note(text) {  // long text shows one line and opens on click; nothing is cut off
+  if (text.length < 110 && !text.includes("\n")) return add(el("div", "note", text));
+  const d = el("details", "note"); d.append(el("summary", "", text)); add(d);
+}
+
+const LABEL = { idle: "Idle", listening: "Listening", working: "Working", waiting: "Waiting for you", cursor: "Using your cursor" };
+function state(v) {
+  body.dataset.state = v; $("dot").style.background = `var(--${v}, var(--idle))`; $("status").textContent = LABEL[v] || v;
+  if (v === "idle" || v === "waiting") started = 0;
+}
+
+function event(e) {
+  const text = e.text || e.summary || "";
+  if (e.kind === "heard") {
+    if (!live) { live = el("div", "me live"); add(live); }
+    live.textContent = text || "…";
+    if (e.final) live = null;
+  } else if (e.kind === "request") {
+    if (live) { live.remove(); live = null; }
+    const last = talk.lastElementChild;
+    if (last && last.classList.contains("live") && last.textContent === text) last.classList.remove("live");
+    else add(el("div", "me", text));
+    started = e.t ? e.t * 1000 : Date.now(); state("working");
+  } else if (e.kind === "thinking") note(text);
+  else if (e.kind === "program" || e.kind === "wake" || e.kind === "status") $("status").textContent = text;
+  else if (e.kind === "say") add(el("div", "say" + (e.ask ? " ask" : ""), text));
+  else if (e.kind === "finish") { add(el("div", "say end", text)); state("idle"); }
+  else if (e.kind === "state") state(e.value);
+  else if (e.kind === "runs") { runs = e; draw(); }
+  else if (e.kind === "settings") settings(e);
+}
+window.wingman = { event };
+
+setInterval(() => {
+  const s = started ? Math.max(0, Math.floor((Date.now() - started) / 1000)) : 0;
+  $("clock").textContent = started ? `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}` : "";
+}, 1000);
+
+const box = $("box");
+function grow() { box.style.height = "auto"; box.style.height = Math.min(box.scrollHeight + 2, 140) + "px"; $("send").disabled = !box.value.trim(); }
+box.oninput = grow;
+box.onkeydown = ev => { if (ev.key === "Enter" && !ev.shiftKey && !ev.isComposing) { ev.preventDefault(); $("form").requestSubmit(); } };
+$("form").onsubmit = ev => { ev.preventDefault(); const t = box.value.trim(); if (!t) return; post("send", { text: t }); box.value = ""; grow(); };
+$("stop").onclick = () => post("stop", {});
+$("fold").onclick = () => { const on = body.classList.toggle("collapsed"); $("fold").textContent = on ? "+" : "–"; post("collapse", { on }); };
+document.querySelectorAll("button[data-view]").forEach(b => b.onclick = () => {
+  body.dataset.view = body.dataset.view === b.dataset.view ? "talk" : b.dataset.view;
+  document.querySelectorAll("button[data-view]").forEach(x => x.setAttribute("aria-pressed", x.dataset.view === body.dataset.view));
+  if (body.dataset.view === "progress") draw();
+});
+
+function settings(e) {
+  if (e.models) $("models").replaceChildren(...e.models.map(m => { const o = el("option"); o.value = m; return o; }));
+  for (const k of ["model", "talk_key"]) if (k in e) $("s-" + k).value = e[k];
+  if ("speak" in e) $("s-speak").checked = !!e.speak;
+  if (e.talk_key && $("key")) $("key").textContent = e.talk_key;
+}
+for (const k of ["model", "talk_key"]) $("s-" + k).onchange = ev => post("set", { key: k, value: ev.target.value.trim() });
+$("s-speak").onchange = ev => post("set", { key: "speak", value: ev.target.checked });
+
+const facts = r => ({ seconds: r.seconds, ...(r.last_report || {}), ...(r.final || {}) });
+const short = v => typeof v === "number" ? String(Math.round(v * 100) / 100) : "–";
+$("metric").onchange = draw;
+function draw() {
+  const rows = runs.rows || [], svg = $("chart"), sel = $("metric");
+  $("task").textContent = runs.task || "No task yet"; $("readme").textContent = runs.readme || "Nothing written yet.";
+  const keys = [...new Set(rows.flatMap(r => Object.entries(facts(r)).filter(([, v]) => typeof v === "number").map(([k]) => k)))];
+  const want = keys.includes(sel.value) ? sel.value : keys.includes("score") ? "score" : keys.find(k => k !== "seconds") || keys[0];
+  sel.replaceChildren(...keys.map(k => { const o = el("option", "", k); o.selected = k === want; return o; }));
+  sel.hidden = keys.length < 2;
+  const pts = rows.map((r, i) => ({ i, v: facts(r)[want] })).filter(p => typeof p.v === "number");
+  $("n-runs").textContent = rows.length; $("n-last").textContent = short(pts.at(-1)?.v);
+  $("n-best").textContent = pts.length ? short(Math.max(...pts.map(p => p.v))) : "–";
+  const W = svg.clientWidth || 380, H = 200, L = 34, R = 12, T = 20, B = 22;
+  const top = Math.max(1, ...pts.map(p => p.v)), x = i => rows.length < 2 ? (L + W - R) / 2 : L + i * (W - L - R) / (rows.length - 1), y = v => H - B - v * (H - T - B) / top;
+  let out = `<line x1="${L}" x2="${W - R}" y1="${H - B}" y2="${H - B}" stroke="var(--line)"/><line x1="${L}" x2="${W - R}" y1="${T}" y2="${T}" stroke="var(--line)" stroke-dasharray="2 4"/><text x="${L - 6}" y="${T + 4}" text-anchor="end">${short(top)}</text><text x="${L - 6}" y="${H - B + 4}" text-anchor="end">0</text>`;
+  let version = 0, lastLabel = -99;
+  rows.forEach((r, i) => {
+    if (i === 0 || r.sha !== rows[i - 1].sha || r.program !== rows[i - 1].program) {
+      version++;
+      if (x(i) - lastLabel > 22) { out += `<text x="${x(i)}" y="${H - 6}" text-anchor="middle">v${version}</text>`; lastLabel = x(i); }
+    }
+    r.version = version;
+  });
+  out += `<polyline fill="none" stroke="var(--series)" stroke-width="2" stroke-linejoin="round" points="${pts.map(p => `${x(p.i)},${y(p.v)}`).join(" ")}"/>`;
+  pts.forEach(p => { out += `<circle cx="${x(p.i)}" cy="${y(p.v)}" r="4" fill="var(--series)" stroke="var(--bg)" stroke-width="2"/><circle data-i="${p.i}" cx="${x(p.i)}" cy="${y(p.v)}" r="12" fill="transparent"/>`; });
+  if (!pts.length) out += `<text x="${W / 2}" y="${H / 2}" text-anchor="middle">No runs yet. Each run of Wingman's own programs appears here.</text>`;
+  svg.setAttribute("viewBox", `0 0 ${W} ${H}`); svg.innerHTML = out;
+  const cells = (tag, vals) => { const tr = el("tr"); vals.forEach(v => tr.append(el(tag, "", v == null ? "" : typeof v === "number" ? short(v) : v))); return tr; };
+  $("rows").replaceChildren(cells("th", ["run", "version", "program", ...keys]), ...rows.map((r, i) => cells("td", [i + 1, "v" + r.version, r.program, ...keys.map(k => facts(r)[k])])));
+  svg.onmousemove = ev => {
+    const i = ev.target.dataset && ev.target.dataset.i, tip = $("tip");
+    if (i == null) return tip.style.display = "none";
+    tip.textContent = `Run ${+i + 1} (v${rows[i].version}): ${want} ${short(facts(rows[i])[want])}`;
+    tip.style.display = "block"; tip.style.left = Math.min(ev.clientX + 12, innerWidth - tip.offsetWidth - 6) + "px"; tip.style.top = ev.clientY - 30 + "px";
+  };
+  svg.onmouseleave = () => $("tip").style.display = "none";
+}
+addEventListener("resize", () => body.dataset.view === "progress" && draw());
+
+// Plain-browser preview: window.html?replay=<session .jsonl>&runs=<runs.jsonl>&task=<name>&view=progress|settings
+const q = new URLSearchParams(location.search), lines = t => t.trim().split("\n").filter(Boolean).map(JSON.parse);
+if (q.get("replay")) fetch(q.get("replay")).then(r => r.text()).then(t => lines(t).forEach(event));
+if (q.get("runs")) fetch(q.get("runs")).then(r => r.text()).then(t => event({ kind: "runs", task: q.get("task") || "", rows: lines(t) }));
+if (q.get("view")) addEventListener("load", () => document.querySelector(`button[data-view=${q.get("view")}]`)?.click());
+</script>
