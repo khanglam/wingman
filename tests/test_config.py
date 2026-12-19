@@ -104,3 +104,20 @@ def test_config_example_shows_the_settings_defaults():
     for name, spec in example.get("models", {}).items():  # overrides of a built-in say what the built-in has
         if name in BUILTIN_MODELS:
             assert all(BUILTIN_MODELS[name].get(k) == v for k, v in spec.items()), name
+
+
+def test_an_older_config_and_prefs_with_the_retired_price_and_cap_keys_load_without_a_word(tmp_path):
+    from wingman.prefs import Prefs
+
+    config = tmp_path / "config.toml"
+    config.write_text('spend_hourly_cap = 5.0\nspend_soft_target = 0.5\nspend_daily_cap = 10.0\n'
+                      f'home = "{tmp_path}"\n'
+                      '[models.hosted]\nprovider = "openrouter"\nmodel = "m"\ninput_usd_per_mtok = 8.0\n'
+                      'output_usd_per_mtok = 40.0\ncached_input_usd_per_mtok = 0.4\n')
+    (tmp_path / "prefs.json").write_text('{"spend_hourly_cap": 5, "spend_soft_target": 0.5, "spend_daily_cap": 10}')
+    s = load_settings(config)
+    assert s.models["hosted"].model == "m" and s.load_notes == []
+    prefs = Prefs.load(tmp_path)
+    assert not prefs.unreadable and prefs.notes == []
+    baseline = Path(__file__).parent.parent / "eval/results/2026-12-18-baseline/config.toml"
+    assert load_settings(baseline).load_notes == []

@@ -14,8 +14,7 @@ from wingman.actions import Action
 from wingman.config import Settings
 from wingman.control import Control
 from wingman.live import reactive as fb
-from wingman.live.engine import (BrainEvent, Engine, FrameDiff, Knobs, Observation, RequestBrain, Shot, Spend,
-                                 view_of)
+from wingman.live.engine import (BrainEvent, Engine, FrameDiff, Knobs, Observation, RequestBrain, Shot, view_of)
 from wingman.models import Usage
 from wingman.perception import Element
 from wingman.perception import Observation as Read
@@ -267,42 +266,6 @@ def test_an_inspected_connection_is_refused_unless_allowed_for_that_host():
     fb.OpenAIReactive(tls_inspected=lambda host: False).check_connection()
 
 
-# --- spend
-
-
-def test_spend_is_metered_at_list_price_and_the_hard_cap_pauses_with_one_line():
-    profile = fb.OpenAIReactive().profile
-    sp = Spend(profile)
-    cost = sp.charge(Usage(input_tokens=1_000_000, output_tokens=1_000_000))
-    assert cost == pytest.approx(0.40 + 1.60)
-    brain = cloud_brain()
-    e, app, logs, records = engine(brain, knobs=Knobs(fps=100, max_hz=100))
-    e.spend.set_caps(hourly=0.0008, soft=0.0001, daily=10)  # room for a few calls past one reserve (0.0006)
-    why = run_until(e, 50, app=app)
-    assert why == "budget"
-    assert sum("Paused: hosted models reached the hourly cap" in line for line in logs) == 1
-    assert e.spend.last_hour() <= 0.0008
-    end = [r for r in records if r.get("stage") == "end"][0]
-    assert end["cost"] > 0 and end["calls"] >= 1
-
-
-def test_near_the_soft_target_it_lowers_overlap_then_the_rate():
-    brain = cloud_brain()
-    brain.max_inflight = 3
-    e, app, logs, _ = engine(brain, knobs=Knobs(overlap=3, max_hz=8))
-    e.spend.set_caps(hourly=5, soft=0.01, daily=10)
-    from wingman.live.engine import _TaskState
-
-    st = _TaskState("g", 1, "a", time.monotonic())
-    st.last_action = time.monotonic()
-    assert e.overlap(st) == 3
-    e.spend.charge(Usage(input_tokens=2000, output_tokens=0), profile=brain.profile)  # $0.0008 in seconds: >> $0.01/h
-    assert e.overlap(st) == 1
-    st.diff = FrameDiff()
-    assert e.max_hz(st) < 8
-    assert any("near the spend target" in line for line in logs)
-
-
 # --- the real cursor
 
 
@@ -394,7 +357,7 @@ def test_the_instruction_is_short_and_task_driven():
     assert text == "Look at the screen. Reaction test: press when it says GO. Reply with exactly one word: `press` or `wait`."
 
 
-def test_the_cloud_brain_acts_on_the_first_word_and_meters_the_whole_call():
+def test_the_cloud_brain_acts_on_the_first_word_and_reads_the_call_to_its_end():
     class Client:
         last_usage = None
 
@@ -408,7 +371,7 @@ def test_the_cloud_brain_acts_on_the_first_word_and_meters_the_whole_call():
     brain._emit = got.append
     end = brain.decide(obs_with_frame())
     assert got[0].action.kind == "key" and got[0].first_token is not None
-    assert end.kind == "usage" and end.usage.input_tokens == 84
+    assert end is None
 
 
 def test_the_local_brain_refuses_a_model_that_is_not_downloaded(monkeypatch):
@@ -467,7 +430,7 @@ def test_brain_fast_runs_a_task_end_to_end_in_the_live_session(tmp_path):
     assert [x[0] for x in app.log] == ["key"] * 3
     records = [json.loads(line) for line in next(tmp_path.glob("runs/*/run.jsonl")).read_text().splitlines()]
     end = [r for r in records if r.get("event") == "reactive" and r.get("stage") == "end"][0]
-    assert end["actions"] == 3 and end["cost"] > 0 and end["reason"] == "actions"
+    assert end["actions"] == 3 and end["reason"] == "actions"
     assert records[-1]["event"] == "task_end"
 
 
@@ -1153,7 +1116,6 @@ def _cloud_run(window, focused, frame=lambda pid: (100, 50, 200, 120), title="Re
     changes things `t` seconds in. Returns the brain."""
     brain = cloud_brain()
     e, app, logs, _ = engine(brain, knobs=Knobs(fps=100, max_hz=100))
-    e.spend.set_caps(hourly=1000, soft=1000, daily=1000)
     frames = NamedFrames(window, app=app)
     e.frames_for = lambda pid, title, fps: frames
     e.key_window = lambda pid: focused(frames)

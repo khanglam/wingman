@@ -24,9 +24,6 @@ from wingman.actions import Action
 from wingman.config import ModelProfile
 from wingman.live.brains import BrainEvent, Frame, Observation, RequestBrain
 
-# gpt-4.1-mini, Standard tier, USD per 1M tokens: input 0.40, cached input 0.10, output 1.60
-# (developers.openai.com/api/docs/pricing, read 2026-12-17).
-GPT41_MINI = {"input_usd_per_mtok": 0.40, "cached_input_usd_per_mtok": 0.10, "output_usd_per_mtok": 1.60}
 LOCAL_MODELS = {"holo": "mlx-community/Holo-3.1-4B-4bit", "lfm": "mlx-community/LFM2.5-VL-450M-8bit"}
 OPENAI_HOST = "api.openai.com"
 KEY_WORDS = {"space", "return", "enter", "tab", "up", "down", "left", "right", "escape"}
@@ -177,10 +174,9 @@ class OpenAIReactive(RequestBrain):
         self.warm_connections = max(1, overlap)
         self.profile = ModelProfile(name="fast-openai", provider="openai", model="gpt-4.1-mini",
                                     api_key_env="OPENAI_API_KEY", vision=True, temperature=0.0, json_mode=False,
-                                    timeout=20.0, max_tokens=12 if clicks else max_tokens, **GPT41_MINI)
+                                    timeout=20.0, max_tokens=12 if clicks else max_tokens)
         self._client = client
         self._tls_inspected = tls_inspected
-        self.warm_usage: list = []  # the warming calls' usage: the engine meters them too
         self.warm_seconds: list[float] = []
 
     def client(self):
@@ -188,7 +184,6 @@ class OpenAIReactive(RequestBrain):
             from wingman.models import OpenAICompatClient
 
             self._client = OpenAICompatClient(self.profile)
-            self._client.role = "reactive model"  # its calls in the spend ledger
             self._client.own_backoff = True       # the engine's loop backs off and stops it (engine_frames)
         return self._client
 
@@ -207,23 +202,17 @@ class OpenAIReactive(RequestBrain):
     def warm(self) -> None:
         """Check the connection, then open and warm as many connections as requests may be in flight (a cold first
         call costs a TLS handshake: measured here, not paid in a timed phase)."""
-        from wingman.live.spend import CapReached
-
         self.check_connection()
         self.profile.api_key()  # no key: a plain error now, not on the first frame
         client = self.client()
         errors: list[str] = []
-        capped: list[CapReached] = []
-        self.warm_usage, self.warm_seconds = [], []  # this warming's (it is done again after each task)
+        self.warm_seconds = []  # this warming's (it is done again after each task)
 
         def one() -> None:
             t = time.monotonic()
             try:
                 "".join(client.stream("Reply with one word.", "Say ok.", max_tokens=1))
-                self.warm_usage.append(client.last_usage)
                 self.warm_seconds.append(time.monotonic() - t)
-            except CapReached as e:  # a spend cap: not a failure to start, the task pauses with its line
-                capped.append(e)
             except Exception as e:  # noqa: BLE001
                 errors.append(str(e))
 
@@ -232,14 +221,11 @@ class OpenAIReactive(RequestBrain):
             th.start()
         for th in threads:
             th.join()
-        if capped and not self.warm_usage:
-            raise capped[0]
-        if errors and not self.warm_usage:
+        if errors and not self.warm_seconds:
             raise RuntimeError(errors[0])
 
-    def decide(self, obs: Observation) -> BrainEvent:
-        """Acts on the word as soon as it has streamed (an early event), then reads the stream to its end for the
-        usage, which comes last and is what the call is metered by."""
+    def decide(self, obs: Observation) -> BrainEvent | None:
+        """Acts on the word as soon as it has streamed (an early event), then reads the stream to its end."""
         client = copy.copy(self.client())  # its own usage record, over the one keep-alive connection pool
         image = _jpeg(obs.frame.image) if obs.frame is not None else None
         text = instruction(obs.goal, self.key, self.clicks, self.keys)
@@ -259,7 +245,7 @@ class OpenAIReactive(RequestBrain):
             event = parse(got, obs, self.key, self.pointing, self.words)
             event.first_token = first
             self._emit(event)
-        return BrainEvent("usage", obs, usage=client.last_usage, raw=got, decided=time.monotonic())
+        return None
 
 
 class LocalReactive(RequestBrain):

@@ -299,15 +299,6 @@ class Advisor:
 
             return Choice(None, when, view, f"an advisor could help here: add a {provider_label(profile)} key in "
                                             "Settings")
-        from wingman.live import spend
-
-        ledger = spend.ledger()
-        if blocked := ledger.blocked(profile):  # a hard cap: no hosted call is started (the line is said there)
-            return Choice(None, when, view, blocked, chose_none=True)
-        if when == "auto" and ledger.throttled():  # past the soft target: the local models carry on alone
-            return Choice(None, when, view, f"hosted spend in the last hour is at the {spend.money(ledger.soft)} "
-                                            "target, so the local models carry on without the advisor",
-                          chose_none=True)
         return Choice(profile, when, view)
 
     def _read_prefs(self):
@@ -341,7 +332,6 @@ class Advisor:
 
                 inner = (self._factory or make_client)(profile)
                 try:
-                    inner.role = "advisor"          # its calls in the spend ledger
                     inner.says_own_errors = True    # a refused key is said by the advisor's own line (refused())
                 except AttributeError:
                     pass

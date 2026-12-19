@@ -79,7 +79,6 @@ def long_task():
         evs.extend(call(id=1000 + checkpoint, role="careful", model="qwen4", cloud=False, seconds=4.2,
                           conclusion="XP rate is still climbing; keep the east cave.", **at(n * 2.5 + 4)))
     evs += act(n + 1, "Clicking “Potion”", n * 2.5 + 6, model="qwen4")
-    evs.append(e.Spend(model="gpt-4.1-mini", cost=0.1842, per_hour=0.24, **at(n * 2.5 + 7)))
     return n * 2.5 + 9, evs
 
 
@@ -228,36 +227,11 @@ def second_task():
     return 33, first + second
 
 
-def paused_daily_cap():
-    """A cloud Reactive model's task paused at today's spend cap: the cost line and the cap's one line."""
-    line = ("⏸  Paused: hosted models reached today's cap ($10.00: $10.02 spent today). Wait until midnight, raise "
-            "the cap in Settings ▸ Behaviour, or carry on with a local model and say resume.")
-
-    def budget(s, state="ok", day=9.4, task_cost=0.0, hour=0.8, cap="", said=""):
-        return e.Budget(hour=hour, day=day, per_hour=0.42, hourly_cap=5.0, soft_target=0.5, daily_cap=10.0,
-                        state=state, cap=cap, line=said, task_cost=task_cost, **at(s))
-
-    return 70, [
-        e.Model(role="reactive model", name="gpt-4.1-mini", where="cloud", **at(0)), budget(0),
-        e.TaskStart(request="Keep fighting in the forest and level up until I stop you", app="Game", window="Forest",
-                    **at(0)),
-        e.RunDir(path="/tmp/wingman-run", **at(0)),
-        *act(1, "Pressing space", 2, model="gpt-4.1-mini"),
-        *act(2, "Pressing space", 4, model="gpt-4.1-mini"),
-        *act(3, "Clicking “Potion”", 6, model="gpt-4.1-mini"),
-        budget(30, day=9.86, task_cost=0.46),
-        *act(4, "Pressing space", 50, model="gpt-4.1-mini"),
-        budget(60, state="paused", day=10.02, task_cost=0.62, cap="daily", said=line),
-        e.Status(state="paused", detail="a spend cap is reached", **at(60)),
-    ]
-
-
 SCENES = {"01-idle": lambda: (0, []), "02-working": working, "03-stuck-advisor": stuck, "04-asks-you": asks_you,
           "05-confirm": confirm, "06-done-calculator": lambda: calculator("done"),
           "07-done-calculator-evidence-open": lambda: calculator("done"), "08-answered": answered,
           "09-stopped": lambda: calculator("stopped"), "10-failed": failure, "11-human-check": human_check,
-          "12-demonstration": demonstration, "13-second-task": second_task, "14-long-task-detached": long_task,
-          "15-paused-daily-cap": paused_daily_cap}
+          "12-demonstration": demonstration, "13-second-task": second_task, "14-long-task-detached": long_task}
 LIGHT_TOO = {"02-working", "06-done-calculator", "10-failed"}  # the rest in dark only, to keep the folder small
 
 

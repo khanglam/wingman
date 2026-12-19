@@ -10,7 +10,6 @@ import pytest
 from eval.kit import __main__ as kit
 from eval.kit import common, planner, providers, replay
 from wingman import secrets
-from wingman.live import spend
 
 REPLY = '{"check": "form filled, results shown", "complete": false, "next": "pick the cheapest nonstop"}\n' \
         '{"action": "click", "label": "Select flight 1"}'
@@ -25,7 +24,7 @@ def quiet(monkeypatch, tmp_path):
     secrets.use_backend(None)
 
 
-def test_planner_step_sends_the_three_part_step_and_scores_it_through_the_owners_ledger(quiet, monkeypatch):
+def test_planner_step_sends_the_three_part_step_and_scores_it(quiet, monkeypatch):
     sent = []
 
     def answer(request):
@@ -42,7 +41,7 @@ def test_planner_step_sends_the_three_part_step_and_scores_it_through_the_owners
     out = quiet / "step.json"
     planner.cmd_step(Namespace(provider="openai", model="gpt-4.1-mini", variant="base", kinds="tail", n=2,
                                max_tokens=256, num_ctx=16384, keep_loaded=False, reasoning_effort=None, extra=None,
-                               max_spend=0.25, max_calls=None, price=None, rpm=None, allow_inspected=[],
+                               max_calls=None, rpm=None, allow_inspected=[],
                                out=str(out), tag="t"))
     data = json.loads(out.read_text())
     s = data["summary"]["tail"]
@@ -50,8 +49,7 @@ def test_planner_step_sends_the_three_part_step_and_scores_it_through_the_owners
     assert len(sent) == 3  # one unrecorded warm-up, then the two trials
     roles = [m["role"] for m in sent[0]["messages"]]
     assert roles == ["system", "user", "user"] and "WHAT THE USER ASKED" in sent[0]["messages"][1]["content"]
-    assert spend.ledger().calls == 3 and data["spend"]["calls"] == 3
-    assert s["usd_per_step"] == pytest.approx(data["spend"]["usd"] / 3)
+    assert data["calls"]["requests_sent"] == 3
 
 
 def test_planner_prefill_and_format_are_ollama_only():
@@ -102,8 +100,8 @@ def test_decide_profile_runs_local_profiles_only(quiet, monkeypatch):
             return Hosted()
 
     monkeypatch.setattr("wingman.config.load_settings", lambda *a, **k: Settings())
-    a = Namespace(realmodel=False, profile="some-hosted", provider=None, model=None, max_tokens=1000, max_spend=0.25,
-                  max_calls=None, price=None, rpm=None, allow_inspected=[], out=str(quiet / "d.json"), tag="t")
+    a = Namespace(realmodel=False, profile="some-hosted", provider=None, model=None, max_tokens=1000,
+                  max_calls=None, rpm=None, allow_inspected=[], out=str(quiet / "d.json"), tag="t")
     with pytest.raises(SystemExit, match="local profiles only"):
         decide_set.cmd_decide(a)
 
@@ -113,6 +111,6 @@ def test_the_entry_point_lists_tests_and_a_given_candidate(capsys):
     out = capsys.readouterr().out
     assert "planner step" in out and "pointing ground" in out and "replay" in out
     assert "planner step --provider ollama --model some-local-model" in out
-    assert "decide --provider anthropic --model some-model --price IN,OUT" in out
+    assert "decide --provider anthropic --model some-model" in out
     with pytest.raises(SystemExit):
         kit.main(["list", "--candidate", "nosuchprovider:x"])

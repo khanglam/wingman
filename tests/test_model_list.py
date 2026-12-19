@@ -264,8 +264,7 @@ def test_each_provider_is_listed_from_its_own_api_with_the_saved_key(keychain):
                                                                         ("gpt-oss:120b", False, True)]
     assert seen[-1][1] == {"Authorization": "Bearer test-key-O1"}
     router, _ = ml.available("openrouter", get=get)
-    assert [(m.id, m.vision, m.thinks, m.input_usd_per_mtok, m.output_usd_per_mtok) for m in router] == [
-        ("a/vision", True, True, 2.0, 10.0)]
+    assert [(m.id, m.vision, m.thinks) for m in router] == [("a/vision", True, True)]
     openai, _ = ml.available("openai", get=get)
     assert [(m.id, m.vision) for m in openai] == [("gpt-6.3-astra", None)]  # the list does not say: the user does
     claude, _ = ml.available("anthropic", get=get)

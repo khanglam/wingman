@@ -7,7 +7,7 @@ It opens the page in a Chrome of its own (a separate --user-data-dir, never your
 background and placed in a corner of a display so it keeps painting with little of it showing, runs one task in a
 HeadlessAgent built with brain = "fast" (keys posted to that Chrome's process: your cursor is not touched), then
 closes that Chrome (the process it started, checked by its profile folder) and prints one JSON line: the page's
-own reaction times (p50/p90), false starts, misses, the time split, frames considered and answered, CPU and cost.
+own reaction times (p50/p90), false starts, misses, the time split, frames considered and answered, CPU.
 --load35b keeps the local Qwen4 35B generating meanwhile (reactive-model latency under GPU contention).
 
 It shows a window on the real desktop (a corner of it stays on screen, above whatever is there): run it only when
@@ -184,7 +184,6 @@ def main() -> int:
     ap.add_argument("--fps", type=float, default=20.0)
     ap.add_argument("--max-hz", type=float, help="the request-rate cap for this run (default: the setting's)")
     ap.add_argument("--goal", default="g1", choices=sorted(GOALS))
-    ap.add_argument("--soft", type=float, help="the soft spend target ($/h) for this run (default: the setting's)")
     ap.add_argument("--load35b", action="store_true")
     ap.add_argument("--timeout", type=float, default=180.0)
     ap.add_argument("--frames-to", type=Path, help="save a few frames the brain was shown here (evidence)")
@@ -206,8 +205,6 @@ def main() -> int:
     s.reactive_fps = args.fps
     if args.max_hz is not None:
         s.reactive_max_hz = args.max_hz
-    if args.soft is not None:
-        s.spend_soft_target = args.soft
     s.home = Path(tempfile.mkdtemp(prefix="wingman-fast-bench-home-"))  # nothing of his memory is read or written
     s.validate()
     server = TaskServer().start()
@@ -221,7 +218,7 @@ def main() -> int:
                     "--no-first-run", "--no-default-browser-check", "--disable-sync", "--new-window",
                     f"--window-position={x},{y}", f"--window-size={W},{H}", url], check=True)
     pid = chrome_pid(profile)
-    result: dict = {"max_hz": s.reactive_max_hz, "soft": s.spend_soft_target, "goal": args.goal, "brain": args.brain, "trials_asked": args.trials, "overlap": args.overlap, "gating": args.gating,
+    result: dict = {"max_hz": s.reactive_max_hz, "goal": args.goal, "brain": args.brain, "trials_asked": args.trials, "overlap": args.overlap, "gating": args.gating,
                     "fps": args.fps, "display": display}
     cpu0 = resource.getrusage(resource.RUSAGE_SELF)
     load_log: list = []
@@ -307,7 +304,7 @@ def main() -> int:
         result["split_p50"] = {k: pct([d[k] for d in split], 0.5) for k in (split[0] if split else {})}
         end = next((r for r in reversed(engine_records(agent)) if r.get("stage") == "end"), {})
         for k in ("frames", "frames_changed", "asked", "answered", "frames_per_s", "answered_per_s", "dropped_stale", "dropped", "max_age",
-                  "errors", "latency_p50", "latency_p90", "cost", "calls", "tokens_in", "tokens_out"):
+                  "errors", "latency_p50", "latency_p90"):
             if k in end:
                 result[k] = end[k]
         # presses (and clicks) decided but not made, by reason, over every run of the task: a dropped press next
@@ -317,10 +314,6 @@ def main() -> int:
         lat = sorted(((t["decided"] - t["sent"]) * 1000) for t in engine.trace if t.get("decided") and t.get("sent"))
         result["decision_p50"], result["decision_p95"] = pct(lat, 0.5), pct(lat, 0.95)
         if args.brain == "openai":
-            spent = engine.spend.total
-            result["cost_total"] = round(spent, 5)
-            result["cost_per_trial"] = round(spent / max(1, len(trials)), 6)
-            result["cost_per_hour_at_this_rate"] = round(spent / wall * 3600, 3)
             result["warm_seconds"] = getattr(engine.reactive, "warm_seconds", None)
         if args.frames_to:
             result["frames_saved"] = len(shown)

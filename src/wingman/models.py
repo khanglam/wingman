@@ -21,7 +21,7 @@ are checked against the macOS trust store (net.py), so a network that inspects H
 
 Models differ in which request parameters they accept. Rather than a table of model names, a client that gets a
 400 naming a parameter it knows how to do without adapts the request, retries, and remembers that for its
-lifetime. After every call `last_usage` holds tokens and timings, so models can be compared (see `cost_usd`).
+lifetime. After every call `last_usage` holds tokens and timings, so models can be compared.
 
 Reading the prompt is most of a local model's time, and servers reuse only an unchanged prefix of it. A caller
 that knows which part of its text rarely changes passes it as `stable`; each client sends it ahead of the
@@ -72,10 +72,6 @@ class ModelError(RuntimeError):
 
 
 TRANSIENT = {408, 409, 429, 500, 502, 503, 504, 529}
-# Send errors that mean the request never reached the provider whole (no connection, or it was not all written):
-# anything else on send (a read timeout, a dropped connection while waiting) may come after the provider took it.
-NOT_SENT = (httpx.ConnectError, httpx.ConnectTimeout, httpx.PoolTimeout, httpx.UnsupportedProtocol,
-            httpx.WriteError, httpx.WriteTimeout)
 RETRY_WAIT = 1.0      # seconds before the one retry of a cloud call (a retry-after header wins, up to RETRY_MAX)
 RETRY_MAX = 10.0
 
@@ -103,7 +99,7 @@ def plain_http_error(profile: ModelProfile, status: int, body: str, url: str) ->
     elif status == 402:
         said = f"{label} says the account is out of credits (HTTP {status}); add credits on its website"
     elif status == 429:
-        said = f"{label} is limiting requests right now (HTTP 429: rate limit or spend cap); try again later"
+        said = f"{label} is limiting requests right now (HTTP 429: rate limit); try again later"
     elif status == 404:
         said = f"{label} does not know the model {profile.model!r} (HTTP 404); pick another in Settings"
     elif status == 410:
@@ -126,24 +122,12 @@ class Usage:
     finish: str | None = None  # how the reply ended: "stop", "length" (cut off at max_tokens), or the provider's word
     first_text_s: float | None = None  # seconds from sending the request to the first text
     total_s: float = 0.0
-    charged: float | None = None       # what the spend ledger charged for the call (live/spend.py); None: not metered
     # Whether the counts above are the provider's final ones (its closing usage arrived): False while a stream is
     # still going and for one cut short (a cancel, an error mid-stream), whose counts are provisional (Anthropic's
     # message_start already says 1 output token); None: the caller built this usage itself and did not say.
     final: bool | None = None
     received_chars: int = 0            # the reply text (and streamed thinking) received so far
     may_think: bool = True             # the model may spend output tokens thinking that are never streamed here
-
-
-def cost_usd(usage: Usage, profile: ModelProfile) -> float:
-    """What a call cost at the profile's prices (0 for local models); unreported tokens count as 0.
-    Cache writes are priced at 1.25x input (Anthropic's 5-minute cache); reads at the profile's cached price."""
-    read, written = usage.cache_read_tokens or 0, usage.cache_write_tokens or 0
-    fresh = max((usage.input_tokens or 0) - read - written, 0)
-    cached_price = profile.input_usd_per_mtok if profile.cached_input_usd_per_mtok is None \
-        else profile.cached_input_usd_per_mtok
-    return (fresh * profile.input_usd_per_mtok + written * 1.25 * profile.input_usd_per_mtok + read * cached_price
-            + (usage.output_tokens or 0) * profile.output_usd_per_mtok) / 1_000_000
 
 
 def was_cut_off(client) -> bool:
@@ -174,7 +158,6 @@ class ModelClient(Protocol):
 
 
 class _HttpClient:
-    # What the spend ledger files this client's calls under when the caller does not say (spend.role()).
     role = ""
     # Its caller backs off and stops it itself (the Reactive loop: engine_frames): no session-wide back-off here.
     own_backoff = False
@@ -219,24 +202,14 @@ class _HttpClient:
         `temperature` and `max_tokens` override the profile's for this call (None: the profile's), e.g. to vary a
         retry or give a reply that was cut off more room. `prefill`: the reply is started with this text, where the
         server continues an assistant turn (Ollama); it comes back in front of the reply's first text.
-        A call that leaves the Mac is admitted by the spend ledger first (live/spend.py: CapReached at a hard cap, no
-        request sent), charged by it at the end, and goes through the session's back-off (health)."""
+        A call that leaves the Mac goes through the session's back-off (health)."""
         url, payload = self._request(system, stable, text, image_jpeg, temperature, max_tokens)
         lead = prefill if prefill and self._prefill(payload, prefill) else ""
-        ticket = ledger = None
-        if not self.profile.local:
-            from wingman.live import spend
-
-            if not self.own_backoff:
-                health.before(self, cancel)
-            ledger = spend.ledger()
-            size = spend.request_tokens(system, stable, text, image=image_jpeg if self.profile.vision else None)
-            out = max_tokens or self.profile.max_tokens
-            profile = self.profile if out == self.profile.max_tokens else _with_max_tokens(self.profile, out)
-            ticket = ledger.admit(profile, size, spend.role() or self.role)
+        hosted = not self.profile.local
+        if hosted and not self.own_backoff:
+            health.before(self, cancel)
         usage = self.last_usage = Usage(final=False, may_think=self._may_think())
         state: dict = {}
-        seen: dict = {}  # "answered": the server took the request (an HTTP status below 400)
         started = time.monotonic()
         box = self._box
         with box["lock"]:
@@ -245,7 +218,7 @@ class _HttpClient:
         error: BaseException | None = None
         try:
             self._prime(system, stable, cancel)
-            for kind, data in self._pump(url, payload, cancel, seen):
+            for kind, data in self._pump(url, payload, cancel):
                 thought = len(usage.thinking)
                 for delta in self._parse(kind, data, usage, state):
                     usage.received_chars += len(usage.thinking) - thought + len(delta or "")
@@ -266,14 +239,8 @@ class _HttpClient:
                 box["busy"] -= 1
                 old = self._swap_locked() if box["stale"] and box["busy"] == 0 else None
             _close(old)
-            if ticket is not None:
-                # answered: the server took the request; a call cut short by a cancel before its headers may have
-                # been read by the provider all the same, so it is charged its estimate too
-                ledger.settle(ticket, usage, answered=bool(seen.get("answered")) or error is None)
-                for _ in range(seen.get("taken", 0)):  # an attempt lost after it was sent may be billed too
-                    ledger.charge(None, ticket.input_tokens, ticket.profile, ticket.role)
-                if not self.own_backoff and not (cancel is not None and cancel.is_set() and error is None):
-                    health.after(self, error)
+            if hosted and not self.own_backoff and not (cancel is not None and cancel.is_set() and error is None):
+                health.after(self, error)
 
     def release(self) -> None:
         """Let go of this client's connections (a task ended): now if no call is in flight, else when the last one
@@ -345,9 +312,8 @@ class _HttpClient:
             if old in payload:
                 payload[new] = payload.pop(old)
 
-    def _open(self, url: str, payload: dict, sockets: list | None = None, seen: dict | None = None) -> httpx.Response:
-        """The response, after one retry of a cloud call on a transient failure. seen["taken"] counts attempts that
-        failed after the request was sent (the provider may have taken and billed them)."""
+    def _open(self, url: str, payload: dict, sockets: list | None = None) -> httpx.Response:
+        """The response, after one retry of a cloud call on a transient failure."""
         def trace(event: str, info: dict) -> None:
             if event == "connection.connect_tcp.complete" and sockets is not None:
                 sockets.append(info["return_value"].get_extra_info("socket"))
@@ -368,8 +334,6 @@ class _HttpClient:
             except httpx.HTTPError as e:
                 if tls := tls_problem(e, urlsplit(url).hostname or url):  # retrying cannot change the certificate
                     raise ModelError(f"{self.profile.name}: {tls}") from e
-                if seen is not None and not isinstance(e, NOT_SENT):
-                    seen["taken"] = seen.get("taken", 0) + 1
                 if not retried:
                     retried = True
                     time.sleep(RETRY_WAIT)
@@ -400,8 +364,7 @@ class _HttpClient:
         except ValueError:
             return RETRY_WAIT
 
-    def _pump(self, url: str, payload: dict, cancel: threading.Event | None,
-              seen: dict | None = None) -> Iterator[tuple[str, str]]:
+    def _pump(self, url: str, payload: dict, cancel: threading.Event | None) -> Iterator[tuple[str, str]]:
         """Read the response on a worker thread, so a cancel returns at once even while the server is still
         reading the prompt (Ollama sends no headers until the first token). The worker closes the response the
         moment it sees the cancel, which is what makes the server stop generating."""
@@ -417,9 +380,7 @@ class _HttpClient:
         def work() -> None:
             r = None
             try:
-                r = self._open(url, payload, sockets, seen)
-                if seen is not None:
-                    seen["answered"] = True
+                r = self._open(url, payload, sockets)
                 ctype = r.headers.get("content-type", "")
                 if "json" in ctype and "ndjson" not in ctype:
                     out.put(("body", r.read().decode("utf-8", "replace")))
@@ -812,12 +773,6 @@ def _close(pool) -> None:
         pass
 
 
-def _with_max_tokens(profile: ModelProfile, max_tokens: int) -> ModelProfile:
-    from dataclasses import replace
-
-    return replace(profile, max_tokens=max_tokens)
-
-
 # ---------------------------------------------------------------------------------------------- hosted models' health
 
 HOSTED_BACKOFF = (0.5, 1.0, 2.0, 4.0)  # seconds before the next call to a hosted model after 1, 2, 3, 4+ failures
@@ -839,7 +794,7 @@ class Health:
     """The session's view of each hosted model (Planner, helper and advisor calls; the Reactive loop keeps its own):
     after a failure the next call waits HOSTED_BACKOFF; HOSTED_FAILS_PAUSE failures in a row pause the model until
     resume() (you said resume, or a new task); a refused key (HTTP 401/403) turns it off for the session, until its
-    key changes. Each of those is said once, in one plain line (through the spend ledger's notices), and later calls
+    key changes. Each of those is said once, in one plain line (through its listeners), and later calls
     fail at once with that line, without a request."""
 
     def __init__(self, backoff: tuple = HOSTED_BACKOFF, pause_after: int = HOSTED_FAILS_PAUSE, sleep=time.sleep):
@@ -848,6 +803,22 @@ class Health:
         self._row: dict[tuple, int] = {}
         self._paused: dict[tuple, str] = {}
         self._off: dict[tuple, tuple[str, str, int]] = {}   # model -> (line, key print, status)
+        self._listeners: list = []
+
+    def listen(self, fn) -> None:
+        """fn(line) for each line Health says (a bound method is held weakly)."""
+        with self._lock:
+            self._listeners.append(weakref.WeakMethod(fn) if hasattr(fn, "__self__") else (lambda f=fn: f))
+
+    def _say(self, line: str) -> None:
+        with self._lock:
+            self._listeners = [r for r in self._listeners if r() is not None]
+            listeners = [r() for r in self._listeners]
+        for fn in listeners:
+            try:
+                fn(line)
+            except Exception:  # noqa: BLE001 - a listener's hiccup never stops a call
+                pass
 
     @staticmethod
     def _key(profile: ModelProfile) -> tuple:
@@ -874,15 +845,11 @@ class Health:
                     self.sleep(wait)
 
     def after(self, client, error: BaseException | None) -> None:
-        from wingman.live import spend
-
         p = client.profile
         k = self._key(p)
         if error is None:
             with self._lock:
                 self._row.pop(k, None)
-            return
-        if isinstance(error, spend.CapReached):
             return
         status = getattr(error, "status", 0)
         detail = str(error).lower()
@@ -902,7 +869,7 @@ class Health:
                     line = self._paused[k] = (f"⏸  {p.name} failed {row} times in a row ({first}), so Wingman stops "
                                               "calling it until you say resume or start a new task.")
         if line and not client.says_own_errors:
-            spend.ledger()._notice(line)
+            self._say(line)
 
     def resume(self) -> None:
         """You said resume, or a new task began: paused models are tried again (a refused key stays off)."""

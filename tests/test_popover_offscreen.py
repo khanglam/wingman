@@ -392,20 +392,3 @@ def test_a_done_ending_is_plain_words_and_opens_to_what_the_check_saw():
     assert 'label="Input"' not in shown
     p._toggle(id(p.face.card.ending))
     assert 'StaticText label="Input" value="1,813"' in texts(p.dynamic)
-
-
-def test_the_cost_line_and_the_cap_line_render_on_the_card():
-    line = ("⏸  Paused: hosted models reached today's cap ($10.00: $10.02 spent today). Wait until midnight, raise "
-            "the cap in Settings ▸ Behaviour, or carry on with a local model and say resume.")
-    p = build()
-    feed(p, e.Model(role="reactive model", name="gpt-4.1-mini", where="cloud"), e.TaskStart(request="keep playing"),
-         e.Budget(hour=1.2, day=10.02, per_hour=0.3, hourly_cap=5, soft_target=0.5, daily_cap=10, state="paused",
-                  cap="daily", line=line, task_cost=1.02))
-    shown = texts(p.dynamic)
-    assert "$1.02 this task · $10.02 of $10.00 today" in shown
-    assert line.replace("⏸  ", "") in shown
-    assert not p.window.isVisible()
-    p = build()
-    feed(p, e.Model(role="text brain", name="qwen4", where="local"), e.TaskStart(request="open calculator"),
-         e.Budget(hour=0, day=1.0, per_hour=0, hourly_cap=5, soft_target=0.5, daily_cap=10, state="ok"))
-    assert not any("this task" in t for t in texts(p.dynamic))  # a local-only task: no cost line

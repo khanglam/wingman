@@ -8,7 +8,7 @@ Three ways to run it, all scored as the committed `realmodel` test scores it:
                         qwen3-vl-fast; JSON mode as the product sends it), as 2026-12-18-m5-planner/scripts/
                         decide_run.py "local" ran it
   --provider P --model M  the same 106 cases through wingman.decide.decide (table, gate, one call) with any
-                        provider's model behind it. Hosted runs go through the owner's spend ledger and --max-spend.
+                        provider's model behind it. Hosted runs stop at --max-calls.
 Text only: no image is sent; frame gating and engine-drawn marks do not apply.
 
 The bar (research, 2026-12-17, qwen4): kinds 106/106, triage set 15/15 (kind, timed, wait), long tasks >= 23/24
@@ -23,7 +23,7 @@ import subprocess
 import sys
 from statistics import median
 
-from .common import REPO, Ledger, Result, SpendCapReached
+from .common import REPO, CallLimit, CallLimitReached, Result
 
 CASES_PATH = REPO / "tests" / "data" / "decide_cases.json"
 LINE = re.compile(r"kinds (\d+)/(\d+)\s+triage15 (\d+)/15\s+long24 (\d+)/24\s+told16 (\d+)/16\s+owner (\d+)/3\s+"
@@ -82,10 +82,10 @@ def cmd_decide(a):
         raise SystemExit("pass --realmodel, --profile NAME, or --provider and --model")
     from wingman import decide
 
-    from .providers import Chat, CompleteClient, Refused, parse_price
+    from .providers import Chat, CompleteClient, Refused
 
     cases = json.loads(CASES_PATH.read_text())
-    ledger = Ledger(a.max_spend, max_calls=a.max_calls)
+    limit = CallLimit(a.max_calls)
     res = Result("decide", {"cases": str(CASES_PATH.relative_to(REPO)), "n": len(cases),
                             "system_prompt_chars": len(decide.SYSTEM), "max_tokens": a.max_tokens}, a.out, a.tag)
     chat = None
@@ -98,16 +98,16 @@ def cmd_decide(a):
         profile = load_settings().profile(a.profile)
         if not profile.local:
             raise SystemExit(f"--profile runs local profiles only; {a.profile} is hosted: use --provider and --model "
-                             "so this run's --max-spend applies")
+                             "so this run's --max-calls applies")
         client = make_client(replace(profile, max_tokens=a.max_tokens))
         res.model(profile.provider, profile.model, profile=a.profile, client="the product's own (wingman.models)")
     else:
         try:
-            chat = Chat(a.provider, a.model, ledger=ledger, price=parse_price(a.price),
+            chat = Chat(a.provider, a.model, limit=limit,
                         allow_inspected=a.allow_inspected, network=res.data["network"], rpm=a.rpm)
         except Refused as e:
             res.note(f"refused: {e}")
-            res.save(ledger)
+            res.save(limit)
             raise SystemExit(str(e)) from None
         opts = {**({"reasoning_effort": a.reasoning_effort} if a.reasoning_effort else {}),
                 **({"extra": json.loads(a.extra)} if a.extra else {})}
@@ -121,7 +121,7 @@ def cmd_decide(a):
             got[c["id"]] = d
             res.row({"id": c["id"], "text": c["text"], "kind": d.kind, "timed": d.timed, "ongoing": d.ongoing,
                      "wait": d.wait, "called": d.called, "seconds": d.seconds})
-    except SpendCapReached as e:
+    except CallLimitReached as e:
         res.note(f"{e}: scored {len(got)} of {len(cases)} cases")
         cases = [c for c in cases if c["id"] in got]
     if got:
@@ -131,7 +131,7 @@ def cmd_decide(a):
         print({k: v for k, v in s.items() if not k.endswith("misses")})
     if chat is not None:
         chat.close()
-    res.save(ledger)
+    res.save(limit)
 
 
 def add_parser(sub):
@@ -145,9 +145,7 @@ def add_parser(sub):
     p.add_argument("--max-tokens", type=int, default=1000)
     p.add_argument("--reasoning-effort", help="OpenAI reasoning_effort (none for gpt-5.4-mini, as measured)")
     p.add_argument("--extra", help="JSON merged into an OpenAI-compatible body (OpenRouter: reasoning off)")
-    p.add_argument("--max-spend", type=float, default=0.25)
     p.add_argument("--allow-inspected", action="append", default=[], metavar="HOST")
-    p.add_argument("--price")
     p.add_argument("--rpm", type=float, help="requests per minute (OpenRouter :free models: 20 by default)")
     p.add_argument("--max-calls", type=int, help="stop after this many requests (OpenRouter free tier: 50 a day)")
     p.add_argument("--out")

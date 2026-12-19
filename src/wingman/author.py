@@ -452,13 +452,8 @@ class Interruptible:
         limits = self.limits if self.limits is not None and self.limits.active else None
         chunks: list[str] = []
         started, before = (limits.clock(), getattr(self.inner, "last_usage", None)) if limits else (0.0, None)
-        from wingman.live import spend
-
-        role = spend.role()  # the caller's role (thread-local): the call's own thread files its spend under it
 
         def call() -> None:
-            if role:
-                spend.push_role(role)
             try:
                 if streams:
                     for chunk in self.inner.stream(system, text, image_jpeg, cancel=cancel, stable=stable, **kwargs):
@@ -469,8 +464,6 @@ class Interruptible:
             except BaseException as e:  # noqa: BLE001 - handed to the caller
                 box["error"] = e
             finally:
-                if role:
-                    spend.pop_role(role)
                 done.set()
 
         # the caller's context goes with it (engine.Metered's role for this call, set by as_role)

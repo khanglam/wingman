@@ -455,33 +455,6 @@ class SettingsActions:
             p.text_size = value
             p.save(self.settings.home)
             self.panel.set_text_size(value)
-        elif name in ("spend_hourly_cap", "spend_soft_target", "spend_daily_cap"):
-            self.set_spend_cap(name, value)
-
-    def set_spend_cap(self, name: str, value) -> None:
-        """A spend cap chosen in Settings (his action: the only way a cap changes): saved, and the ledger uses it at
-        once. A cap out of the usual order is kept, with a warning line."""
-        from wingman.config import spend_cap_notes
-        from wingman.live import spend
-
-        s = self.settings
-        try:
-            amount = float(value)
-            caps = {k: getattr(s, k) for k in ("spend_hourly_cap", "spend_soft_target", "spend_daily_cap")}
-            caps[name] = amount
-            odd = spend_cap_notes(caps["spend_hourly_cap"], caps["spend_soft_target"], caps["spend_daily_cap"])
-        except (TypeError, ValueError) as e:
-            self.log(f"⚠️  spend cap not changed: {e}")
-            return
-        setattr(s, name, amount)
-        setattr(self.prefs, name, amount)
-        self.prefs.save(s.home)
-        spend.ledger().set_caps(s.spend_hourly_cap, s.spend_soft_target, s.spend_daily_cap)
-        label = {"spend_hourly_cap": "hourly spend cap", "spend_soft_target": "spend target per hour",
-                 "spend_daily_cap": "daily spend cap"}[name]
-        self.log(f"⚙️  {label}: ${amount:.2f}")
-        for note in odd:
-            self.log(f"⚠️  {note}")
 
     def test(self, role: str) -> tuple[bool, str]:
         from wingman.settings_model import current_role, test_advisor, test_model

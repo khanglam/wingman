@@ -7,8 +7,6 @@ other renderer of the same events (log_text.py).
     │ Safari · en.wikipedia.org                        │
     │ Now   the search box is empty                    │  as the model wrote them, never a made-up plan
     │ Next  type the query                             │
-    │ Cost  $0.18 this task · $1.42 of $10.00 today    │  hosted spend; none for a local-only task
-    │ Paused: hosted models reached today's cap (…)    │  at the soft target or a hard cap: its one line
     │ ┊ the page shows the search field                │  the working model's earlier check lines
     │ ✓ Clicked “Search”                               │
     │ ✓ Pressed Return (2×)                            │  repeats grouped
@@ -37,8 +35,7 @@ from dataclasses import dataclass, field
 from typing import Callable
 
 from wingman.live.dictation import Dictation
-from wingman.live.spend import soft_line
-from wingman.live.words import (ROLE_WORDS, Marker, duration, imperative, looks_raw, money, past,  # noqa: F401
+from wingman.live.words import (ROLE_WORDS, Marker, duration, imperative, looks_raw, past,  # noqa: F401
                                 plain, readable_evidence, reason, reply_words, role_words, title_of, where_words)
 
 OK, FAILED, RUNNING, WAITING, NOTE = "ok", "failed", "running", "waiting", "note"
@@ -198,10 +195,6 @@ class Card:
     strategy: str = ""        # a long task's strategy page
     numbers: dict = field(default_factory=dict)   # tracked numbers, name -> value as text
     checkpoints: int = 0
-    spend: tuple | None = None   # (model, cost, per_hour) of a cloud reactive model
-    hosted: float = 0.0       # this task's hosted spend so far (events.Budget's task_cost; TaskEnd's cost at the end)
-    hosted_used: bool = False  # anything hosted was called for it (a local-only task shows no cost)
-    day: float = 0.0          # today's hosted spend (Budget's day; TaskEnd's day_cost at the end)
     log_path: str = ""
     ending: Ending | None = None
 
@@ -239,7 +232,6 @@ class Face:
         self._result = ""
         self._claim = ""                     # the working model's last check line that said the task is done
         self._folders: dict[int, str] = {}   # run folders announced for a task that has not started yet
-        self.budget = None                   # the last events.Budget: spend against the caps (not per task)
         self.idle_notice = ""                # the engine's last notice with no task on the card (shown instead of
                                              # the hint until a task starts)
 
@@ -394,17 +386,6 @@ class Face:
             call.conclusion = call.text = ""
         self._add(Row("said", text, state, at))
 
-    def _on_spend(self, ev, at):
-        if self._live(ev):
-            self.card.spend = (ev.model, float(ev.cost), float(ev.per_hour))
-
-    def _on_budget(self, ev, at):
-        self.budget = ev
-        if self._live(ev):
-            card = self.card
-            card.hosted, card.day = float(ev.task_cost or 0.0), float(ev.day or 0.0)
-            card.hosted_used = card.hosted_used or card.hosted > 0
-
     def _on_checkpoint(self, ev, at):
         if not self._live(ev):
             return
@@ -446,10 +427,6 @@ class Face:
 
     def _on_task_end(self, ev, at):
         if self._live(ev):
-            card = self.card
-            if ev.spend or ev.cost or ev.day_cost:  # an ending that says no spend keeps the running figures
-                card.hosted, card.day = float(ev.cost or 0.0), float(ev.day_cost or 0.0)
-            card.hosted_used = card.hosted_used or bool(ev.spend) or card.hosted > 0
             self._end(self._ending(ev), at)
 
     def _ending(self, ev) -> Ending:
@@ -503,26 +480,6 @@ class Face:
         if last is not None and same_words(self.rows[last].text, plain(card.now, WHOLE)):
             return self.rows[:last] + self.rows[last + 1:]
         return list(self.rows)
-
-    def cost_line(self) -> str:
-        """The card's Cost line: this task's hosted spend and today's against the daily cap, when anything hosted
-        was used ("" for a local-only task). Before any Budget (an older run read back): the cloud Reactive model's
-        running cost, as it said it."""
-        card = self.card
-        if card is None:
-            return ""
-        if card.hosted_used:
-            cap = self.budget.daily_cap if self.budget is not None else None
-            return cost_words(card.hosted, card.day, cap)
-        if card.spend is not None and self.budget is None:
-            model, cost, rate = card.spend
-            return f"{model} · {where_words(True)} · {money(cost)} so far · {money(rate)} an hour"
-        return ""
-
-    def budget_line(self) -> tuple[str, str] | None:
-        """At the soft target or a hard cap: the one plain line for the card, as (its first words, the rest), the
-        pause line in the engine's own words; None while spend is under the caps."""
-        return budget_words(self.budget)
 
     def header(self, now: float | None = None) -> tuple[str, str]:
         state = self._state(self.clock() if now is None else now)
@@ -592,28 +549,6 @@ class Face:
             return self._result
         return state if state in ("listening", "thinking", "loading", "paused", "error", "working", "observing") and \
             (self._result_at is None or self.status_at > self._result_at) else "idle"
-
-
-def cost_words(task: float, day: float, daily_cap: float | None) -> str:
-    """'$0.18 this task · $1.42 of $10.00 today' (the cap left out when it is not known)."""
-    today = f"{money(day)} of {money(daily_cap)} today" if daily_cap is not None else f"{money(day)} today"
-    return f"{money(task)} this task · {today}"
-
-
-def budget_words(b) -> tuple[str, str] | None:
-    """A Budget's plain line split after its first words ('Paused', ': hosted models reached today's cap …'); None
-    when its state is ok."""
-    if b is None or b.state not in ("throttled", "paused"):
-        return None
-    if b.state == "paused":
-        line = " ".join(str(b.line or "").split()).lstrip("⏸ ").strip()
-        if not line:
-            which = {"hourly": "the hourly cap", "daily": "today's cap", "ledger": "the spend record"}
-            line = f"Paused: hosted models stopped at {which.get(b.cap, 'a spend cap')}."
-    else:
-        line = soft_line(float(b.hour), float(b.per_hour), float(b.soft_target))
-    head, sep, rest = line.partition(":")
-    return (head, sep + rest) if sep else (line, "")
 
 
 def shown_outcome(outcome: str, result: str) -> str:

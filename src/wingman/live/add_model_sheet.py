@@ -434,8 +434,7 @@ class AddModelSheet(NSObject):
             self.done(f"Saved your edit of “{name}”. The config file is unchanged; Reset in its ⋯ menu undoes it.")
             return
         spec = model_list.entry(self.kind, model, vision, think=value if ollama else None,
-                                effort=None if ollama else value, max_tokens=int(tokens or 0), coord_scale=grid,
-                                found=self._picked())
+                                effort=None if ollama else value, max_tokens=int(tokens or 0), coord_scale=grid)
         problem = self.actions.add_model(name, spec)
         if problem:
             self.error.setStringValue_(problem)
