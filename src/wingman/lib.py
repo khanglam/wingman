@@ -242,6 +242,17 @@ def release_all(pid: int | None = None) -> None:
             return
 
 
+HELPER = "openai/gpt-5.4-mini"
+
+
+def ask(prompt: str, model: str = HELPER, image=None) -> str:
+    """Ask a model one question (optionally about a picture: an RGB array or a file path). Returns its answer."""
+    from wingman.model import ask as call, image_part
+
+    content = [{"type": "text", "text": prompt}] + ([image_part(image)] if image is not None else [])
+    return call(model, [{"role": "user", "content": content}], max_tokens=4000).get("content") or ""
+
+
 def report(**data) -> None:
     """A program's report to the brain: one JSON line on stdout. Include final=True in the last one."""
     sys.stdout.write(json.dumps(data) + "\n")

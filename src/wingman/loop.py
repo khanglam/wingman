@@ -50,6 +50,8 @@ The library (`from wingman import lib`), also behind your tools:
      moment and brings the app to the front, so prefer keys and type_text; click only when nothing else works.
   Input waits while Khang is typing or moving the mouse.
   lib.save_png(arr, path, max_width=None); lib.report(**data)
+  lib.ask(prompt, model="openai/gpt-5.4-mini", image=None) -> a helper model's answer (any OpenRouter id but Claude)
+Helpers: hand routine steps (reading a page, summarising, checking a picture) to a cheaper model with ask_helper.
 Keys and typing go to the target app in the background, without the cursor. It must stay visible: a covered Chrome
 window runs at about a quarter speed.
 
@@ -82,6 +84,9 @@ TOOLS = [
     {"name": "wait", "description": "Wait until your program reports final, exits, or is quiet for `quiet` s, or "
      "`seconds` pass. Returns its reports.", "parameters": {"seconds": {"type": "number"}, "quiet": {"type": "number"}}},
     {"name": "stop_program", "description": "Stop the running program.", "parameters": {}},
+    {"name": "ask_helper", "description": "Ask a helper model one question, optionally about the target window's "
+     "picture. Default model openai/gpt-5.4-mini.", "parameters": {"prompt": {"type": "string"}, "model": {"type": "string"},
+     "picture": {"type": "boolean"}}, "required": ["prompt"]},
     {"name": "use_task", "description": "Work in the task folder with this name (created if new). Call it first.",
      "parameters": {"name": {"type": "string"}}, "required": ["name"]},
     {"name": "say", "description": "Tell Khang something now. With reply=true, wait for his answer (for questions).",
@@ -355,6 +360,11 @@ class Loop:
         if a.get("why"):
             self.log.emit("thinking", text=a.pop("why"))
         self.log.emit("tool", name=name, args=a)
+        if name == "ask_helper":
+            model = a.get("model") or lib.HELPER
+            answer = lib.ask(a["prompt"], model, lib.capture(hide_secrets=True) if a.get("picture") else None)
+            self.log.emit("helper", model=model, prompt=a["prompt"], text=answer)
+            return answer, None
         if name == "use_task":
             self.folder = task_folder(a["name"])
             self.runs()

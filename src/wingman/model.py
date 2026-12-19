@@ -24,6 +24,8 @@ def key() -> str:
 
 def ask(model: str, messages: list, tools: list | None = None, max_tokens: int = 16000) -> dict:
     """One completion. Returns the assistant message (content, tool_calls)."""
+    if model.lower().startswith("anthropic/") or "claude" in model.lower():
+        raise ValueError("Khang's rule: no Claude models through OpenRouter")
     body = {"model": model, "messages": messages, "max_tokens": max_tokens}
     if tools:
         body["tools"] = tools
