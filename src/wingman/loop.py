@@ -104,7 +104,7 @@ class Program:
         self.sha = hashlib.sha256(code).hexdigest()[:12]
         env = {**os.environ, "PYTHONPATH": str(SRC), "PYTHONUNBUFFERED": "1"}
         self.started = time.time()
-        self.proc = subprocess.Popen([sys.executable, file, *args], cwd=folder, env=env, text=True,
+        self.proc = subprocess.Popen([sys.executable, file, *args], cwd=folder, env=env, text=True, start_new_session=True,
                                      stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
         self.reports: list[dict] = []
         self.other: list[str] = []
@@ -160,6 +160,10 @@ def task_folder(name: str) -> Path:
     return folder
 
 
+class Stopped(Exception):
+    pass
+
+
 class Loop:
     """One session: requests arrive on the inbox; a message sent mid-task reaches the brain at its next turn."""
 
@@ -168,6 +172,40 @@ class Loop:
         self.program: Program | None = None
         self.calls, self.started, self.done = 0, time.time(), None
         self.inbox: queue.Queue = queue.Queue()
+        self.halt = threading.Event()
+        self.shell_proc: subprocess.Popen | None = None
+
+    def stop(self) -> None:
+        """Everything this session started ends now, even mid model call."""
+        self.halt.set()
+        for proc in (self.program.proc if self.program else None, self.shell_proc):
+            if proc and proc.poll() is None:
+                try:
+                    os.killpg(proc.pid, 9)
+                except OSError:
+                    proc.kill()
+        lib.release_all()
+
+    def check(self) -> None:
+        if self.halt.is_set():
+            raise Stopped
+
+    def think(self, msgs: list) -> dict:
+        box: dict = {}
+
+        def call() -> None:
+            try:
+                box["m"] = ask(self.model, self._trim(msgs), TOOL_SPECS)
+            except Exception as e:
+                box["e"] = e
+        t = threading.Thread(target=call, daemon=True)
+        t.start()
+        while t.is_alive():
+            t.join(0.1)
+            self.check()
+        if "e" in box:
+            raise box["e"]
+        return box["m"]
 
     def send(self, text: str) -> None:
         self.inbox.put(text)
@@ -209,14 +247,29 @@ class Loop:
         self.log.emit("request", text=request)
         self.log.emit("state", value="working")
         self.done, self.calls, self.started, self.opened = None, 0, time.time(), False
+        self.halt.clear()
         awake = subprocess.Popen(["caffeinate", "-di", "-w", str(os.getpid())])
+        try:
+            self.work(request)
+        except Stopped:
+            self.done = "Stopped."
+            self.log.emit("say", text=self.done)
+        if self.program:
+            self.program.stop()
+            self.program = None
+        if self.folder:
+            commit(self.folder, "session end")
+        awake.terminate()
+        return self.done
+
+    def work(self, request: str) -> None:
         msgs = [{"role": "system", "content": ADVICE}, {"role": "user", "content": self.context(request)}]
         while self.done is None:
             said = self.heard()
             if said:
                 msgs.append({"role": "user", "content": "Khang, while you work: " + " / ".join(said)})
             self.calls += 1
-            msg = ask(self.model, self._trim(msgs), TOOL_SPECS)
+            msg = self.think(msgs)
             msgs.append({k: v for k, v in msg.items() if k in ("role", "content", "tool_calls") and v})
             if msg.get("content"):
                 self.log.emit("thinking", text=msg["content"])
@@ -225,21 +278,18 @@ class Loop:
                 continue
             images = []
             for tc in msg["tool_calls"]:
+                self.check()
                 try:
                     args = json.loads(tc["function"]["arguments"] or "{}")
                     text, img = self.tool(tc["function"]["name"], args)
+                except Stopped:
+                    raise
                 except Exception as e:  # a tool failing is information for the brain
                     text, img = f"error: {type(e).__name__}: {e}", None
                 msgs.append({"role": "tool", "tool_call_id": tc["id"], "content": text[-8000:]})
                 if img is not None:
                     images.append(img)
             msgs.append({"role": "user", "content": [{"type": "text", "text": self.numbers()}] + images})
-        if self.program:
-            self.program.stop()
-        if self.folder:
-            commit(self.folder, "session end")
-        awake.terminate()
-        return self.done
 
     def _trim(self, msgs: list) -> list:
         """Keep only the two most recent pictures; older ones become a note."""
@@ -267,16 +317,20 @@ class Loop:
             if not a.get("reply"):
                 return "said", None
             self.log.emit("state", value="waiting")
-            answer = self.inbox.get()
+            while True:
+                self.check()
+                try:
+                    answer = self.inbox.get(timeout=0.2)
+                    break
+                except queue.Empty:
+                    pass
             self.log.emit("request", text=answer)
             self.log.emit("state", value="working")
             return f"Khang: {answer}", None
         if self.folder is None and name in ("shell", "view", "start_program"):
             self.folder = task_folder("scratch")
         if name == "shell":
-            p = subprocess.run(a["cmd"], shell=True, cwd=self.folder, capture_output=True, text=True,
-                               timeout=a.get("timeout", 300), env={**os.environ, "PYTHONPATH": str(SRC)})
-            return (p.stdout + p.stderr) or f"(exit {p.returncode}, no output)", None
+            return self.shell(a["cmd"], a.get("timeout", 300)), None
         if name == "look":
             return "your window:", image_part(lib.capture())
         if name == "view":
@@ -287,6 +341,7 @@ class Loop:
         if name == "keys":
             for k in a["keys"]:
                 k, _, hold = k.partition(":")
+                self.check()
                 lib.key(k, float(hold or 0.05))
             return "pressed", None
         if name == "start_program":
@@ -313,13 +368,30 @@ class Loop:
             return "finished", None
         return f"unknown tool {name}", None
 
+    def shell(self, cmd: str, timeout: float) -> str:
+        self.shell_proc = p = subprocess.Popen(cmd, shell=True, cwd=self.folder, text=True, start_new_session=True,
+                                               stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                                               env={**os.environ, "PYTHONPATH": str(SRC)})
+        end = time.time() + timeout
+        while p.poll() is None:
+            if time.time() > end:
+                os.killpg(p.pid, 9)
+                return f"timed out after {timeout} s"
+            self.check()
+            time.sleep(0.1)
+        return p.stdout.read() or f"(exit {p.returncode}, no output)"
+
     def wait(self, seconds: float, quiet: float) -> str:
         p = self.program
-        if p is None:
-            time.sleep(min(seconds, 30))
-            return "no program running"
         end, why = time.time() + seconds, "time up"
+        if p is None:
+            end = min(end, time.time() + 30)
+            while time.time() < end:
+                self.check()
+                time.sleep(0.2)
+            return "no program running"
         while time.time() < end:
+            self.check()
             try:
                 rep = p.events.get(timeout=0.5)
             except queue.Empty:
