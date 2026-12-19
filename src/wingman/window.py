@@ -8,7 +8,7 @@ import threading
 from pathlib import Path
 
 import objc
-from AppKit import (NSAnimationContext, NSApplication, NSApplicationActivationPolicyAccessory,
+from AppKit import (NSAnimationContext, NSAppearance, NSApplication, NSApplicationActivationPolicyAccessory,
                     NSBackingStoreBuffered, NSColor, NSEvent, NSImage, NSMenu, NSMenuItem, NSPanel, NSScreen,
                     NSStatusBar, NSVisualEffectView)
 from Foundation import NSURL, NSObject
@@ -144,6 +144,7 @@ def run(loop) -> None:
     panel.setBecomesKeyOnlyIfNeeded_(True)
     panel.setHidesOnDeactivate_(False)
     panel.setReleasedWhenClosed_(False)
+    panel.setAppearance_(NSAppearance.appearanceNamed_("NSAppearanceNameVibrantDark"))
     panel.setOpaque_(False)
     panel.setBackgroundColor_(NSColor.clearColor())
     panel.setHasShadow_(True)
@@ -188,6 +189,8 @@ def run(loop) -> None:
     def listen(event: dict) -> None:
         def on_main() -> None:
             bridge.push(event)
+            if event["kind"] == "say" or event.get("value") == "listening":
+                panel.orderFrontRegardless()
             if event["kind"] == "state":
                 item.button().setTitle_(DOTS.get(event["value"], ""))
         AppHelper.callAfter(on_main)

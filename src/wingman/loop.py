@@ -319,7 +319,6 @@ class Loop:
         if a.get("why"):
             self.log.emit("thinking", text=a.pop("why"))
         self.log.emit("tool", name=name, args=a)
-        self.log.emit("status", text=f"{name} {self.numbers()}")
         if name == "use_task":
             self.folder = task_folder(a["name"])
             self.runs()
