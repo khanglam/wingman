@@ -17,6 +17,7 @@ import numpy as np
 import Quartz
 
 HOME = Path.home() / ".wingman"
+YIELD_S = 1.0  # Wingman waits until Khang has not typed or moved the mouse for this long
 CHROME_PROFILE = HOME / "chrome"
 
 KEYCODES = {
@@ -60,9 +61,30 @@ def open_url(url: str, width: int = 1280, height: int = 800) -> dict:
     raise RuntimeError("Chrome window did not appear")
 
 
+_app: int | None = None
+
+
+def app(name: str) -> dict:
+    """Work in the app called `name` (opened if it is not running): later calls default to its front window."""
+    global _app
+    from AppKit import NSWorkspace
+
+    for _ in range(100):
+        for a in NSWorkspace.sharedWorkspace().runningApplications():
+            if (a.localizedName() or "").lower() == name.lower():
+                _app = a.processIdentifier()
+                if (w := window(_app)) is not None:
+                    return w
+        if _ == 0:
+            subprocess.run(["open", "-a", name], check=True)
+        time.sleep(0.1)
+    raise RuntimeError(f"no window of {name}")
+
+
 def window(pid: int | None = None) -> dict | None:
-    """The largest normal window of `pid` (default: Wingman's Chrome): {id, pid, x, y, w, h} in points."""
-    pid = pid or chrome_pid()
+    """The largest normal window of `pid` (default: the app from lib.app, else Wingman's Chrome): {id, pid, x, y,
+    w, h} in points."""
+    pid = pid or _app or chrome_pid()
     if pid is None:
         return None
     infos = Quartz.CGWindowListCopyWindowInfo(Quartz.kCGWindowListOptionOnScreenOnly, Quartz.kCGNullWindowID) or []
@@ -77,8 +99,9 @@ def window(pid: int | None = None) -> dict | None:
     return best
 
 
-def capture(win: dict | None = None) -> np.ndarray:
-    """The window's pixels as an RGB array (retina: two pixels per point)."""
+def capture(win: dict | None = None, hide_secrets: bool = False) -> np.ndarray:
+    """The window's pixels as an RGB array (retina: two pixels per point). hide_secrets blacks out password
+    fields (slower: it reads the app's accessibility tree)."""
     win = win or window()
     if win is None:
         raise RuntimeError("no window to capture")
@@ -88,8 +111,75 @@ def capture(win: dict | None = None) -> np.ndarray:
         raise RuntimeError("capture failed (screen recording permission?)")
     w, h, bpr = Quartz.CGImageGetWidth(img), Quartz.CGImageGetHeight(img), Quartz.CGImageGetBytesPerRow(img)
     data = Quartz.CGDataProviderCopyData(Quartz.CGImageGetDataProvider(img))
-    arr = np.frombuffer(data, dtype=np.uint8).reshape(h, bpr // 4, 4)[:, :w]
-    return arr[:, :, [2, 1, 0]].copy()
+    arr = np.frombuffer(data, dtype=np.uint8).reshape(h, bpr // 4, 4)[:, :w][:, :, [2, 1, 0]].copy()
+    if hide_secrets:
+        scale = w / win["w"]
+        for x, y, fw, fh in secret_fields(win["pid"]):
+            x0, y0 = max(0, round((x - win["x"]) * scale)), max(0, round((y - win["y"]) * scale))
+            arr[y0:round(y0 + fh * scale), x0:round(x0 + fw * scale)] = 0
+    return arr
+
+
+def secret_fields(pid: int, budget_s: float = 0.5) -> list[tuple]:
+    """Screen frames (points) of the password fields in the app's windows."""
+    import ApplicationServices as AX
+
+    def get(el, attr):
+        err, val = AX.AXUIElementCopyAttributeValue(el, attr, None)
+        return val if err == 0 else None
+
+    root = AX.AXUIElementCreateApplication(pid)
+    AX.AXUIElementSetAttributeValue(root, "AXManualAccessibility", True)  # Chrome builds its web tree on request
+    out, todo, end = [], [root], time.time() + budget_s
+    while todo and time.time() < end:
+        el = todo.pop()
+        if get(el, "AXSubrole") == "AXSecureTextField" or get(el, "AXRole") == "AXSecureTextField":
+            pos, size = get(el, "AXPosition"), get(el, "AXSize")
+            if pos is not None and size is not None:
+                _, p = AX.AXValueGetValue(pos, AX.kAXValueCGPointType, None)
+                _, z = AX.AXValueGetValue(size, AX.kAXValueCGSizeType, None)
+                out.append((p.x, p.y, z.width, z.height))
+            continue
+        todo.extend(get(el, "AXChildren") or [])
+    return out
+
+
+def click(x: float, y: float, button: str = "left", double: bool = False) -> None:
+    """Click at (x, y) in points inside the target window. This uses the real cursor: the app comes to the front
+    and the cursor goes back where Khang left it."""
+    from AppKit import NSRunningApplication
+
+    win = window()
+    if win is None:
+        raise RuntimeError("no window to click in")
+    wait_for_khang()
+    NSRunningApplication.runningApplicationWithProcessIdentifier_(win["pid"]).activateWithOptions_(0)
+    time.sleep(0.15)
+    back = Quartz.CGEventGetLocation(Quartz.CGEventCreate(None))
+    at = (win["x"] + x, win["y"] + y)
+    kinds = {"left": (Quartz.kCGEventLeftMouseDown, Quartz.kCGEventLeftMouseUp, Quartz.kCGMouseButtonLeft),
+             "right": (Quartz.kCGEventRightMouseDown, Quartz.kCGEventRightMouseUp, Quartz.kCGMouseButtonRight)}
+    down, up, btn = kinds[button]
+    Quartz.CGWarpMouseCursorPosition(at)
+    for n in (1, 2) if double else (1,):
+        for kind in (down, up):
+            ev = Quartz.CGEventCreateMouseEvent(None, kind, at, btn)
+            Quartz.CGEventSetIntegerValueField(ev, Quartz.kCGMouseEventClickState, n)
+            Quartz.CGEventPost(Quartz.kCGSessionEventTap, ev)
+            time.sleep(0.03)
+    Quartz.CGWarpMouseCursorPosition(back)
+
+
+def type_text(text: str, pid: int | None = None) -> None:
+    """Type text into the target app in the background (no cursor, no focus needed)."""
+    pid = _target(pid)
+    for ch in text:
+        wait_for_khang()
+        for down in (True, False):
+            ev = Quartz.CGEventCreateKeyboardEvent(None, 0, down)
+            Quartz.CGEventKeyboardSetUnicodeString(ev, len(ch.encode("utf-16-le")) // 2, ch)
+            Quartz.CGEventPostToPid(pid, ev)
+        time.sleep(0.01)
 
 
 def save_png(arr: np.ndarray, path: str | Path, max_width: int | None = None) -> Path:
@@ -102,10 +192,29 @@ def save_png(arr: np.ndarray, path: str | Path, max_width: int | None = None) ->
     return Path(path)
 
 
-def _post_key(name: str, down: bool, pid: int | None) -> None:
-    pid = pid or chrome_pid()
+def human_idle() -> float:
+    """Seconds since Khang last typed, clicked or moved the mouse (hardware input only, not Wingman's)."""
+    return Quartz.CGEventSourceSecondsSinceLastEventType(Quartz.kCGEventSourceStateHIDSystemState,
+                                                          Quartz.kCGAnyInputEventType)
+
+
+def wait_for_khang() -> None:
+    """Yield: no input from Wingman while Khang is typing or moving the mouse."""
+    while (idle := human_idle()) < YIELD_S:
+        time.sleep(YIELD_S - idle + 0.05)
+
+
+def _target(pid: int | None) -> int:
+    pid = pid or _app or chrome_pid()
     if pid is None:
-        raise RuntimeError("no app to send keys to")
+        raise RuntimeError("no app to send input to: call lib.app(name) or lib.open_url(url) first")
+    return pid
+
+
+def _post_key(name: str, down: bool, pid: int | None) -> None:
+    pid = _target(pid)
+    if down:
+        wait_for_khang()
     ev = Quartz.CGEventCreateKeyboardEvent(None, KEYCODES[name], down)
     Quartz.CGEventSetFlags(ev, 0)
     Quartz.CGEventPostToPid(pid, ev)
