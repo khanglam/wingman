@@ -18,6 +18,7 @@ from wingman.model import ask, image_part
 SRC = Path(__file__).resolve().parent.parent
 TASKS = lib.HOME / "tasks"
 LOGS = lib.HOME / "logs"
+KHANG = lib.HOME / "khang.md"  # what Khang told Wingman once, kept by Wingman, shown at every request
 SHOTS = lib.HOME / "shots"  # what Wingman saw in the last few minutes, never in git
 
 ADVICE = """You are Wingman, Khang's assistant on his Mac. You work on the real screen through your tools.
@@ -32,6 +33,9 @@ How to get good at things:
 - Keep only what runs proved. Judge a change on the spread over several runs, never one score. Keep or roll back
   yourself and say why in one line. Your task folder is under git; use it.
 - Choose your own next thing to practise.
+
+Memory: ~/.wingman/khang.md holds Khang's preferences and what he told you once; it is shown with every request.
+Keep it current yourself (short lines). Never ask him something it already answers.
 
 The library (`from wingman import lib`), also behind your tools:
   lib.open_url(url) -> your own Chrome window; lib.app(name) -> work in that app's front window instead
@@ -248,6 +252,10 @@ class Loop:
         return f"[{(time.time() - self.started) / 60:.1f} min elapsed, {self.calls} model calls, {running}]"
 
     def context(self, request: str) -> str:
+        about = f"About Khang (~/.wingman/khang.md):\n{KHANG.read_text()[:4000]}\n\n" if KHANG.exists() else ""
+        return about + self.task_context(request)
+
+    def task_context(self, request: str) -> str:
         if self.folder is None:
             tasks = sorted(p.name for p in TASKS.iterdir() if p.is_dir()) if TASKS.exists() else []
             return f"Khang: {request}\n\nYour task folders: {tasks}. Call use_task to pick one or start a new one."
@@ -337,7 +345,7 @@ class Loop:
         if name == "use_task":
             self.folder = task_folder(a["name"])
             self.runs()
-            return self.context("(continue)"), None
+            return self.task_context("(continue)"), None
         if name == "say":
             self.log.emit("say", text=a["text"], ask=bool(a.get("reply")))
             if not a.get("reply"):
