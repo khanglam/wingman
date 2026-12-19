@@ -236,8 +236,8 @@ class Notice(Event):
 
 @dataclass(frozen=True)
 class Guidance(Event):
-    """Advice the working model is now following: a second opinion (careful model), the advisor's plan, the
-    engine's one guidance line for a Reactive model. source: "careful", "advisor", "engine", "you"."""
+    """Advice the working model is now following: a second opinion (careful model) or the advisor's plan.
+    source: "careful", "advisor"."""
     kind: ClassVar[str] = "guidance"
     text: str
     source: str = ""

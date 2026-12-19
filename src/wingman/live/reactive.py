@@ -63,10 +63,8 @@ def instruction(goal: str, key: str, clicks: bool = False, keys: tuple = ()) -> 
 
 
 def context(obs: Observation) -> str:
-    """What changes from frame to frame, after the image: the guidance line and the last results."""
+    """What changes from frame to frame, after the image: the last results."""
     lines = []
-    if obs.guidance:
-        lines.append(f"Guidance: {obs.guidance}")
     if obs.results:
         lines.append("Last: " + " | ".join(obs.results))
     return "\n".join(lines)

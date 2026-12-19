@@ -373,8 +373,6 @@ class Engine(Inputs, FramesLoop, LooksLoop, TaskSession, WorkingWindowParts, Pla
         self._said_lock = threading.Lock()
         self._spend_said: dict[str, float] = {}  # spend lines said (by cap) since the task began or a resume: when
         self.last_spend: dict = {"cost": 0.0, "by": [], "day": 0.0}  # the last ended task's hosted spend
-        self.guidance, self.guidance_version = "", 0
-        self._guidance_lock = threading.Lock()
         self._queue: queue.Queue = queue.Queue()  # events from brains on worker threads
         self._opened: set[int] = set()
         self._announced = False
