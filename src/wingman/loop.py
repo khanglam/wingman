@@ -257,7 +257,20 @@ class Loop:
     def numbers(self) -> str:
         p = self.program
         running = f"{p.file} running {time.time() - p.started:.0f} s" if p and p.proc.poll() is None else "no program running"
-        return f"[{(time.time() - self.started) / 60:.1f} min elapsed, {self.calls} model calls, {running}]"
+        return f"[{(time.time() - self.started) / 60:.1f} min elapsed, {self.calls} model calls, {running}{self.since_best()}]"
+
+    def since_best(self) -> str:
+        """Minutes since the task's best score was first reached, from the run record."""
+        f = self.folder
+        if not f or not (f / "runs.jsonl").exists():
+            return ""
+        best, when = None, None
+        for line in (f / "runs.jsonl").read_text().splitlines():
+            r = json.loads(line)
+            score = (r.get("final") or {}).get("score")
+            if isinstance(score, (int, float)) and (best is None or score > best):
+                best, when = score, r["started"] + r["seconds"]
+        return f", best score {best} reached {(time.time() - when) / 60:.0f} min ago" if when else ""
 
     def context(self, request: str) -> str:
         about = f"About Khang (~/.wingman/khang.md):\n{KHANG.read_text()[:4000]}\n\n" if KHANG.exists() else ""
@@ -497,5 +510,5 @@ class Loop:
             out["run"] = p.record()
             self.program = None
             self.runs()
-        self.log.emit("wake", text=why)
+        self.log.emit("wake", text=f"{why} {self.numbers()}")
         return json.dumps(out)
