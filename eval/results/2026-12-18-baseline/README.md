@@ -3,7 +3,7 @@
 | measure | value |
 |---|---|
 | src lines (`src/**/*.py`) | 39,118 |
-| files over 800 lines | 14: skill_driver 2094, demonstration 1517, popover 1495, lanes 1062, author 1041, engine 1022, world 1005, models 997, place 964, working_window 932, lessons 902, executor 897, engine_frames 846, engine_task 841 |
+| files over 800 lines | 15: skill_driver 2094, demonstration 1517, popover 1495, lanes 1062, author 1041, engine 1022, world 1005, models 997, place 964, working_window 932, lessons 902, executor 897, engine_frames 846, engine_task 841, perception 813 |
 | vulture ≥60% findings | 145 (6 at 100%); 88 after dropping Cocoa selector / HTTP handler names. List: vulture.txt |
 | unit tests | 3025 passed, 82 deselected, 148 s |
 

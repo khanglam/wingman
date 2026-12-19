@@ -17,6 +17,14 @@ Khang's files or windows; short docs.
 - Browser in a window of its own while he uses the Mac; read a page and answer (19 s).
 - A task that goes nowhere ends itself. Spend caps stop a runaway task.
 
+## Harness cleanup (2026-12-18)
+
+Areas a–c done on local main (tag harness-baseline-2026-12-18 → now): src −81 lines, dead code 145 → 122,
+unit suite same 3025 tests, 27 s with `-n auto`. Table: eval/results/2026-12-18-after/README.md; Planner rules
+and what each guards: rules.md there (each now logs `e:rule_fired`). Real before/after golden run pending
+(`uv run python eval/golden.py LABEL`, models pinned). Two window bugs found, not fixed: a window that opened
+mid-task can be pinned without confirmation; a tab named only in a correction can be clicked but not read.
+
 ## Broken or weak (found by real runs, in priority order)
 
 1. Learning does not pay off yet. A playbook is now saved after a win and reused, but three runs with the
