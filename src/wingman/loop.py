@@ -325,7 +325,7 @@ class Loop:
             self.runs()
             return self.context("(continue)"), None
         if name == "say":
-            self.log.emit("say", text=a["text"])
+            self.log.emit("say", text=a["text"], ask=bool(a.get("reply")))
             if not a.get("reply"):
                 return "said", None
             self.log.emit("state", value="waiting")

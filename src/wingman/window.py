@@ -16,7 +16,9 @@ from WebKit import WKUserContentController, WKWebView, WKWebViewConfiguration
 PAGE = Path(__file__).with_name("window.html")
 STYLE = 1 | 2 | 8 | (1 << 7)  # titled, closable, resizable, non-activating
 STOP_KEY, STOP_MODS = 47, (1 << 18) | (1 << 19) | (1 << 20)  # control-option-command-period
-TALK_KEY, TALK_MASK = 61, 0x40  # right Option and its device mask
+TALK_KEYS = {"right_option": (61, 0x40), "right_command": (54, 0x10), "fn": (63, 0x800000)}  # keycode, device mask
+MODELS = ["openai/gpt-6.3-astra", "openai/gpt-5.4-mini"]
+SETTINGS = Path.home() / ".config" / "wingman" / "settings.json"
 WHISPER = "mlx-community/whisper-large-v3-turbo"
 DOTS = {"idle": "○", "listening": "◉", "working": "●", "waiting": "◐", "cursor": "◆"}
 
@@ -29,13 +31,31 @@ class Bridge(NSObject):
 
     def userContentController_didReceiveScriptMessage_(self, controller, message):
         m = message.body()
-        if m["op"] == "send" and m.get("text"):
+        if m["op"] == "collapse":
+            self.collapse(bool(m.get("on")))
+        elif m["op"] == "set":
+            self.settings[str(m["key"])] = m.get("value")
+            SETTINGS.parent.mkdir(parents=True, exist_ok=True)
+            SETTINGS.write_text(json.dumps(self.settings, indent=1))
+            self.loop.model = self.settings["model"]
+        elif m["op"] == "send" and m.get("text"):
             self.loop.send(str(m["text"]))
         elif m["op"] == "stop":
             self.loop.stop()
 
+    @objc.python_method
+    def collapse(self, on: bool) -> None:
+        f = self.panel.frame()
+        if on and f.size.height > 60:
+            self.full = f
+            top = f.origin.y + f.size.height
+            self.panel.setFrame_display_(((f.origin.x, top - 44 - 28), (f.size.width, 44 + 28)), True)
+        elif not on and getattr(self, "full", None):
+            self.panel.setFrame_display_(self.full, True)
+
     def webView_didFinishNavigation_(self, view, nav):
         self.ready = True
+        self.push({"kind": "settings", **self.settings, "models": MODELS})
         for event in list(self.loop.log.events):
             self.push(event)
 
@@ -56,12 +76,12 @@ class Bridge(NSObject):
 
 
 def voice(loop):
-    """Hold right Option to talk: live words while held (Apple, on device), Whisper's transcript on release."""
+    """Hold the talk key (right Option by default) to talk: live words while held (Apple, on device), Whisper's transcript on release."""
     from wingman.voice.dictation import LiveWords
     from wingman.voice.ears import Ears
     from wingman.voice.ptt import PushToTalk
 
-    ears = Ears(WHISPER, log=lambda text: loop.log.emit("status", text=text))
+    ears = Ears(WHISPER, log=lambda text: None)
     ears.load_in_background()
 
     def before() -> str:
@@ -90,6 +110,10 @@ def run(loop) -> None:
     app = NSApplication.sharedApplication()
     app.setActivationPolicy_(NSApplicationActivationPolicyAccessory)
     bridge = Bridge.alloc().initWithLoop_(loop)
+    bridge.settings = {"model": loop.model, "talk_key": "right_option", "speak": False}
+    if SETTINGS.exists():
+        bridge.settings.update(json.loads(SETTINGS.read_text()))
+    loop.model = bridge.settings["model"]
 
     screen = NSScreen.mainScreen().visibleFrame()
     w, h = 420, min(720, screen.size.height - 40)
@@ -100,6 +124,7 @@ def run(loop) -> None:
     panel.setBecomesKeyOnlyIfNeeded_(True)
     panel.setHidesOnDeactivate_(False)
     panel.setReleasedWhenClosed_(False)
+    panel.setFrameAutosaveName_("WingmanPanel")
 
     config = WKWebViewConfiguration.alloc().init()
     controller = WKUserContentController.alloc().init()
@@ -140,8 +165,9 @@ def run(loop) -> None:
     ptt = voice(loop)
 
     def talk(e):
-        if e.keyCode() == TALK_KEY:
-            ptt.press() if e.modifierFlags() & TALK_MASK else ptt.release()
+        code, mask = TALK_KEYS.get(bridge.settings["talk_key"], TALK_KEYS["right_option"])
+        if e.keyCode() == code:
+            ptt.press() if e.modifierFlags() & mask else ptt.release()
         return e
     NSEvent.addGlobalMonitorForEventsMatchingMask_handler_(1 << 12, talk)
     NSEvent.addLocalMonitorForEventsMatchingMask_handler_(1 << 12, talk)
