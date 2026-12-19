@@ -19,7 +19,8 @@ SRC = Path(__file__).resolve().parent.parent
 TASKS = lib.HOME / "tasks"
 LOGS = lib.HOME / "logs"
 KHANG = lib.HOME / "khang.md"  # what Khang told Wingman once, kept by Wingman, shown at every request
-SHOTS = lib.HOME / "shots"  # what Wingman saw in the last few minutes, never in git
+SHOTS = lib.HOME / "shots"
+LONG = 300_000  # characters of conversation before the loop starts fresh from the task folder  # what Wingman saw in the last few minutes, never in git
 
 ADVICE = """You are Wingman, Khang's assistant on his Mac. You work on the real screen through your tools.
 
@@ -295,10 +296,20 @@ class Loop:
             if tc["id"] not in answered:
                 self.msgs.append({"role": "tool", "tool_call_id": tc["id"], "content": text})
 
+    def fresh(self, request: str) -> None:
+        """A long conversation starts over from the folder, the run record and the recent words with Khang."""
+        said = [f"{'Khang' if e['kind'] == 'request' else 'Wingman'}: {e['text']}" for e in self.log.events
+                if e["kind"] in ("request", "say")][-16:]
+        self.msgs[:] = [self.msgs[0], {"role": "user", "content": "(The conversation grew long and was restarted.)\n"
+                        "Recent words:\n" + "\n".join(said) + "\n\nCurrent request:\n" + self.context(request)}]
+        self.log.emit("status", text="Conversation restarted from the task folder")
+
     def work(self, request: str) -> None:
         msgs = self.msgs
         msgs.append({"role": "user", "content": self.context(request)})
         while self.done is None:
+            if len(msgs) > 6 and sum(len(str(m.get("content"))) for m in msgs) > LONG:
+                self.fresh(request)
             said = self.heard()
             if said:
                 msgs.append({"role": "user", "content": "Khang, while you work: " + " / ".join(said)})
