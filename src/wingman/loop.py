@@ -18,6 +18,7 @@ from wingman.model import ask, image_part
 SRC = Path(__file__).resolve().parent.parent
 TASKS = lib.HOME / "tasks"
 LOGS = lib.HOME / "logs"
+SHOTS = lib.HOME / "shots"  # what Wingman saw in the last few minutes, never in git
 
 ADVICE = """You are Wingman, Khang's assistant on his Mac. You work on the real screen through your tools.
 
@@ -295,7 +296,7 @@ class Loop:
             msg = self.think(msgs)
             msgs.append({k: v for k, v in msg.items() if k in ("role", "content", "tool_calls") and v})
             if msg.get("content"):
-                self.log.emit("thinking", text=msg["content"])
+                self.log.emit("say", text=msg["content"])
             if not msg.get("tool_calls"):
                 msgs.append({"role": "user", "content": "Continue, or call finish. " + self.numbers()})
                 continue
@@ -310,6 +311,7 @@ class Loop:
                 except Exception as e:  # a tool failing is information for the brain
                     text, img = f"error: {type(e).__name__}: {e}", None
                 msgs.append({"role": "tool", "tool_call_id": tc["id"], "content": text[-8000:]})
+                self.log.emit("result", name=tc["function"]["name"], text=text[-2000:])
                 if img is not None:
                     images.append(img)
             msgs.append({"role": "user", "content": [{"type": "text", "text": self.numbers()}] + images})
@@ -357,7 +359,9 @@ class Loop:
             return self.shell(a["cmd"], a.get("timeout", 300)), None
         if name == "look":
             win = lib.window()
-            return f"target window {json.dumps(win)} (points):", image_part(lib.capture(win, hide_secrets=True))
+            arr = lib.capture(win, hide_secrets=True)
+            self.keep(arr)
+            return f"target window {json.dumps(win)} (points):", image_part(arr)
         if name == "use_app":
             return json.dumps(lib.app(a["name"])), None
         if name == "type":
@@ -401,6 +405,19 @@ class Loop:
             self.log.emit("say", text=self.done)
             return "finished", None
         return f"unknown tool {name}", None
+
+    def keep(self, arr) -> None:
+        """Keep what Wingman saw for ten minutes, so its claims can be checked."""
+        SHOTS.mkdir(parents=True, exist_ok=True)
+        for old in SHOTS.glob("*.jpg"):
+            if old.stat().st_mtime < time.time() - 600:
+                old.unlink()
+        path = SHOTS / time.strftime("%Y%m%d-%H%M%S.jpg")
+        from PIL import Image
+        im = Image.fromarray(arr)
+        im.thumbnail((1280, 1280))
+        im.save(path, quality=70)
+        self.log.emit("shot", path=str(path))
 
     def shell(self, cmd: str, timeout: float) -> str:
         self.shell_proc = p = subprocess.Popen(cmd, shell=True, cwd=self.folder, text=True, start_new_session=True,
