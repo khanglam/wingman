@@ -13,7 +13,7 @@ import time
 from pathlib import Path
 
 from wingman import lib
-from wingman.model import ask, image_part
+from wingman.model import image_part, stream
 
 SRC = Path(__file__).resolve().parent.parent
 TASKS = lib.HOME / "tasks"
@@ -219,38 +219,40 @@ class Loop:
         if self.halt.is_set():
             raise Stopped
 
-    def think(self, msgs: list) -> dict:
-        """One model call; if the model or the network is down, say so once and keep trying until it answers."""
+    def think(self, msgs: list):
+        """One streamed model call, read on a thread so Stop is never stuck behind it. Yields ("call", tool_call)
+        as each arrives, then ("done", message). Model or network down: say so once and keep trying."""
         told = False
         while True:
-            try:
-                return self.call(msgs)
-            except RuntimeError as e:
-                if "model call failed" not in str(e):
-                    raise
-                if not told:
-                    self.log.emit("say", text=f"I can't reach the model ({str(e)[19:120]}). I'll keep trying.")
-                    told = True
-                for _ in range(200):
+            items: queue.Queue = queue.Queue()
+
+            def read() -> None:
+                try:
+                    for item in stream(self.model, self._trim(msgs), TOOL_SPECS):
+                        items.put(item)
+                except Exception as e:
+                    items.put(("error", e))
+            threading.Thread(target=read, daemon=True).start()
+            while True:
+                try:
+                    kind, item = items.get(timeout=0.1)
+                except queue.Empty:
                     self.check()
-                    time.sleep(0.1)
-
-    def call(self, msgs: list) -> dict:
-        box: dict = {}
-
-        def call() -> None:
-            try:
-                box["m"] = ask(self.model, self._trim(msgs), TOOL_SPECS)
-            except Exception as e:
-                box["e"] = e
-        t = threading.Thread(target=call, daemon=True)
-        t.start()
-        while t.is_alive():
-            t.join(0.1)
-            self.check()
-        if "e" in box:
-            raise box["e"]
-        return box["m"]
+                    continue
+                if kind != "error":
+                    yield kind, item
+                    if kind == "done":
+                        return
+                    continue
+                if "model call failed" not in str(item):
+                    raise item
+                break
+            if not told:
+                self.log.emit("say", text=f"I can't reach the model ({str(item)[19:120]}). I'll keep trying.")
+                told = True
+            for _ in range(200):
+                self.check()
+                time.sleep(0.1)
 
     def send(self, text: str) -> None:
         self.inbox.put(text)
@@ -368,27 +370,29 @@ class Loop:
             if said:
                 msgs.append({"role": "user", "content": "Khang, while you work: " + " / ".join(said)})
             self.calls += 1
-            msg = self.think(msgs)
+            results, images, msg = [], [], None
+            for kind, item in self.think(msgs):  # each tool call runs as soon as it has streamed in
+                if kind == "done":
+                    msg = item
+                    break
+                self.check()
+                try:
+                    text, img = self.tool(item["function"]["name"], json.loads(item["function"]["arguments"] or "{}"))
+                except Stopped:
+                    raise
+                except Exception as e:  # a tool failing is information for the brain
+                    text, img = f"error: {type(e).__name__}: {e}", None
+                results.append({"role": "tool", "tool_call_id": item["id"], "content": text[-8000:]})
+                self.log.emit("result", name=item["function"]["name"], text=text[-2000:])
+                if img is not None:
+                    images.extend(img if isinstance(img, list) else [img])
             msgs.append({k: v for k, v in msg.items() if k in ("role", "content", "tool_calls") and v})
+            msgs.extend(results)
             if msg.get("content"):
                 self.log.emit("say", text=msg["content"])
             if not msg.get("tool_calls"):
                 msgs.append({"role": "user", "content": "Continue, or call finish. " + self.numbers()})
                 continue
-            images = []
-            for tc in msg["tool_calls"]:
-                self.check()
-                try:
-                    args = json.loads(tc["function"]["arguments"] or "{}")
-                    text, img = self.tool(tc["function"]["name"], args)
-                except Stopped:
-                    raise
-                except Exception as e:  # a tool failing is information for the brain
-                    text, img = f"error: {type(e).__name__}: {e}", None
-                msgs.append({"role": "tool", "tool_call_id": tc["id"], "content": text[-8000:]})
-                self.log.emit("result", name=tc["function"]["name"], text=text[-2000:])
-                if img is not None:
-                    images.extend(img if isinstance(img, list) else [img])
             msgs.append({"role": "user", "content": [{"type": "text", "text": self.numbers()}] + images})
 
     def _trim(self, msgs: list) -> list:
