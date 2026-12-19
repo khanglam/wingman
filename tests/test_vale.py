@@ -129,7 +129,7 @@ def test_portals_join_all_four_maps_both_ways_and_the_boss_ledge_needs_the_rope(
 
 
 @needs_node
-def test_attacks_kill_monsters_for_xp_and_coins_and_monsters_respawn():
+def test_attacks_kill_monsters_for_xp_and_coins_and_killed_monsters_stay_dead():
     r = js("""
     const s = begin("meadow"); s.p.invuln = 1e9;
     s.monsters = [s.monsters.find(m => m.type === "snapbeetle" && m.y === V.GROUND)];
@@ -138,13 +138,13 @@ def test_attacks_kill_monsters_for_xp_and_coins_and_monsters_respawn():
     press(s, "attack"); run(s, 10); const hit = hp0 - m.hp;
     let presses = 1; while (s.monsters.length && presses < 20) { run(s, 30); press(s, "attack"); run(s, 10); presses++; }
     const t = V.truth(s), kill = s.log.find(e => e.type === "kill");
-    run(s, 8 * 60);
-    out({hit, killed: s.log.some(e => e.type === "kill"), kill, t, respawned: s.monsters.length});
+    run(s, 60 * 60);
+    out({hit, killed: s.log.some(e => e.type === "kill"), kill, t, later: s.monsters.length});
     """)
     assert 5 <= r["hit"] <= 9  # 7 x 0.85..1.15 at level 1
     assert r["killed"] and r["kill"]["monster"] == "snapbeetle" and r["kill"]["xp"] == 7
     assert r["t"]["kills"] == {"snapbeetle": 1} and r["t"]["xp"] == 7 and r["t"]["coins"] == 10 + r["kill"]["coins"]
-    assert r["respawned"] == 1  # 8 s later, at its spawn point
+    assert r["later"] == 0  # a minute later it has not come back
 
 
 @needs_node
@@ -174,7 +174,7 @@ def test_contact_damage_invulnerability_death_and_waking_in_the_village_with_a_p
 @needs_node
 def test_red_tonic_heals_decrements_and_records_the_hp_it_was_drunk_at():
     r = js("""
-    const s = begin("lowhp"); s.monsters = []; s.respawns = [];
+    const s = begin("lowhp"); s.monsters = [];
     const ev = press(s, "red"); const after1 = V.truth(s);
     run(s, 40); press(s, "red"); const after2 = V.truth(s);
     run(s, 40); press(s, "red"); const full = V.truth(s);          // HP full: refused, nothing used
@@ -284,11 +284,11 @@ def test_a_killed_monster_stays_down_when_you_leave_and_come_back():
     const killed = s.monsters.length === 0;
     press(s, "interact"); const out1 = s.map; run(s, 5); s.p.x = 905; press(s, "interact");
     const back = {map: s.map, monsters: s.monsters.length};
-    run(s, 45 * 60);
+    run(s, 60 * 60);
     out({killed, out1, back, later: s.monsters.length});
     """)
     assert r["killed"] and r["out1"] == "ledges" and r["back"] == {"map": "hollow", "monsters": 0}
-    assert r["later"] == 1  # Ashmaw returns 45 s after his defeat, not on re-entry
+    assert r["later"] == 0  # Ashmaw never returns
 
 
 @needs_node

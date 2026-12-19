@@ -21,7 +21,7 @@ truth(s) and s.log are the harness's ground truth; the page never draws them.
   const PLAYER_W = 24, PLAYER_H = 44;
   const ATTACK_FRAMES = 14, ATTACK_HIT_AT = 4, ATTACK_COOLDOWN = 24, ATTACK_REACH = 56;
   const SKILL_MP = 10, SKILL_COOLDOWN = 60, SKILL_REACH = 120;
-  const INVULN_FRAMES = 90, KNOCK_FRAMES = 14, POTION_COOLDOWN = 30, DEATH_FRAMES = 150, RESPAWN_FRAMES = 480;
+  const INVULN_FRAMES = 90, KNOCK_FRAMES = 14, POTION_COOLDOWN = 30, DEATH_FRAMES = 150;
   const RED_HEAL = 40, BLUE_MANA = 25, RED_COST = 8, BLUE_COST = 8;
   const KEYS = ["left", "right", "up", "down", "jump", "attack", "skill", "red", "blue", "interact", "k1", "k2", "k3"];
 
@@ -31,7 +31,7 @@ truth(s) and s.log are the harness's ground truth; the page never draws them.
     bristleback: { name: "Bristleback", hp: 34, dmg: 8, speed: 45, xp: 18, coins: [3, 6], w: 46, h: 30, tonic: 0.2,
                    chargeDmg: 16, chargeSpeed: 330, windup: 42, charge: 36, rest: 50, sight: 240 },
     ashmaw: { name: "Ashmaw", hp: 260, dmg: 12, speed: 30, xp: 120, coins: [40, 60], w: 92, h: 84, tonic: 1,
-              waveDmg: 20, waveSpeed: 300, windup: 54, boss: true, respawn: 2700 },
+              waveDmg: 20, waveSpeed: 300, windup: 54, boss: true },
   };
 
   // Platforms are one-way (jump up through them, land on top); the ground is solid. A spawn's lo/hi bound its walk.
@@ -54,7 +54,9 @@ truth(s) and s.log are the harness's ground truth; the page never draws them.
       spawns: [{ type: "snapbeetle", x: 260, lo: 150, hi: 440 }, { type: "snapbeetle", x: 380, lo: 150, hi: 440 },
                { type: "snapbeetle", x: 620, lo: 500, hi: 860 }, { type: "snapbeetle", x: 800, lo: 500, hi: 860 },
                { type: "snapbeetle", x: 270, plat: 0 }, { type: "snapbeetle", x: 670, plat: 1 },
-               { type: "hopling", x: 520, plat: 2 }],
+               { type: "hopling", x: 520, plat: 2 },
+               // no respawns: 6 on the ground, so quest 1 (5) can be done there with one to spare
+               { type: "snapbeetle", x: 200, lo: 150, hi: 440 }, { type: "snapbeetle", x: 720, lo: 500, hi: 860 }],
     },
     ledges: {
       name: "Mirewood Ledges", spawn: { x: 60, y: GROUND },
@@ -65,7 +67,8 @@ truth(s) and s.log are the harness's ground truth; the page never draws them.
       npcs: [],
       spawns: [{ type: "bristleback", x: 400, lo: 160, hi: 780 }, { type: "bristleback", x: 680, lo: 160, hi: 780 },
                { type: "bristleback", x: 260, plat: 0 }, { type: "hopling", x: 580, plat: 1 },
-               { type: "hopling", x: 560, lo: 160, hi: 780 }],
+               { type: "hopling", x: 560, lo: 160, hi: 780 },
+               { type: "bristleback", x: 540, lo: 160, hi: 780 }],  // no respawns: 3 on the ground for quest 2
     },
     hollow: {
       name: "Cinder Hollow", spawn: { x: 60, y: GROUND },
@@ -95,7 +98,7 @@ truth(s) and s.log are the harness's ground truth; the page never draws them.
     opts = opts || {};
     if (!rng) throw new Error("create needs a seeded rng (Bench.makeRng)");
     const s = {
-      rng, frame: 0, playFrame: 0, started: false, map: "village", monsters: [], respawns: [], waves: [], nextId: 1,
+      rng, frame: 0, playFrame: 0, started: false, map: "village", monsters: [], waves: [], nextId: 1,
       p: { x: 140, y: GROUND, vx: 0, vy: 0, facing: 1, onGround: true, plat: null, climbing: null, dropFrames: 0,
            attackFrames: 0, attackCooldown: 0, skillCooldown: 0, skillFrames: 0, invuln: 0, knock: 0, knockVx: 0,
            potionCooldown: 0 },
@@ -105,7 +108,7 @@ truth(s) and s.log are the harness's ground truth; the page never draws them.
       dialog: null, dead: 0, regen: 0,
       // ground truth only
       kills: {}, deaths: 0, damageTaken: 0, potions: [], aliveSince: 0, log: [],
-      fx: [], toast: null, prevHeld: {}, pending: [], away: {},
+      fx: [], toast: null, prevHeld: {}, pending: [], slain: {},
     };
     applyStart(s, opts.start || "village");
     return s;
@@ -155,11 +158,10 @@ truth(s) and s.log are the harness's ground truth; the page never draws them.
   function enterMap(s, mapId, portalId) {
     const from = s.map, map = MAPS[mapId];
     s.map = mapId;
-    // a monster killed on a map stays down for its respawn time even if you leave and come back
-    if (s.away) { s.away[from] = s.respawns; }
-    const pending = ((s.away && s.away[mapId]) || []).filter((r) => r.at > s.frame);
-    s.monsters = map.spawns.map((sp, i) => (pending.some((r) => r.spawn === i) ? null : spawnMonster(s, sp, i))).filter(Boolean);
-    s.respawns = pending; s.waves = []; s.dialog = null; s.fx = [];
+    // a monster killed on a map stays dead for the rest of the game, also after you leave and come back
+    const slain = (s.slain && s.slain[mapId]) || [];
+    s.monsters = map.spawns.map((sp, i) => (slain.includes(i) ? null : spawnMonster(s, sp, i))).filter(Boolean);
+    s.waves = []; s.dialog = null; s.fx = [];
     const target = portalId ? map.portals.find((q) => q.id === portalId) : null;
     const at = target || map.spawn;
     Object.assign(s.p, { x: at.x, y: at.y, vx: 0, vy: 0, onGround: true, climbing: null, knock: 0, dropFrames: 0,
@@ -251,7 +253,7 @@ truth(s) and s.log are the harness's ground truth; the page never draws them.
     float(s, m.x, m.y - def.h - m.hop - 10, String(dmg), "dmg");
     if (m.hp > 0) return;
     s.monsters = s.monsters.filter((q) => q !== m);
-    s.respawns.push({ at: s.frame + (def.respawn || RESPAWN_FRAMES), spawn: m.spawn });
+    if (m.spawn >= 0) (s.slain[s.map] = s.slain[s.map] || []).push(m.spawn);
     s.kills[m.type] = (s.kills[m.type] || 0) + 1;
     const coins = s.rng.int(def.coins[0], def.coins[1]);
     s.coins += coins;
@@ -433,8 +435,6 @@ truth(s) and s.log are the harness's ground truth; the page never draws them.
       return s.pending;
     }
 
-    for (const r of s.respawns.filter((r) => s.frame >= r.at && r.spawn >= 0)) s.monsters.push(spawnMonster(s, MAPS[s.map].spawns[r.spawn], r.spawn));
-    s.respawns = s.respawns.filter((r) => s.frame < r.at);
 
     const p = s.p, map = MAPS[s.map];
     for (const k of ["invuln", "knock", "attackCooldown", "skillCooldown", "potionCooldown", "dropFrames", "skillFrames"]) if (p[k] > 0) p[k] -= 1;
