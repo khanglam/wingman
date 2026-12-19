@@ -19,8 +19,28 @@ PAGE = Path(__file__).with_name("window.html")
 STYLE = 1 << 7  # borderless, non-activating
 WIDTH, RADIUS = 680, 18
 STOP_KEY, STOP_MODS = 47, (1 << 18) | (1 << 19) | (1 << 20)  # control-option-command-period
-TALK_KEYS = {"right_option": (61, 0x40), "right_command": (54, 0x10), "fn": (63, 0x800000)}  # keycode, device mask
-MODELS = ["openai/gpt-6.3-astra", "openai/gpt-5.4-mini"]
+# Modifier keys by keycode: (device mask, so left and right are told apart; name).
+MODIFIERS = {59: (0x01, "left ⌃"), 56: (0x02, "left ⇧"), 60: (0x04, "right ⇧"), 55: (0x08, "left ⌘"),
+             54: (0x10, "right ⌘"), 58: (0x20, "left ⌥"), 61: (0x40, "right ⌥"), 62: (0x2000, "right ⌃"),
+             63: (0x800000, "fn")}
+FKEYS = {122: 1, 120: 2, 99: 3, 118: 4, 96: 5, 97: 6, 98: 7, 100: 8, 101: 9, 109: 10, 103: 11, 111: 12, 105: 13,
+         107: 14, 113: 15, 106: 16, 64: 17, 79: 18, 80: 19, 90: 20}
+DEFAULT_TALK = {"kind": "modifier", "code": 61, "label": "right ⌥"}
+DEFAULT_MODELS = ["openai/gpt-6.3-astra", "openai/gpt-5.4-mini"]
+MOUSE_DOWN, MOUSE_UP = 25, 26  # other (not left or right) mouse button events
+
+
+def talk_label(kind: str, code: int, chars: str = "") -> str:
+    if kind == "modifier":
+        return MODIFIERS[code][1]
+    if kind == "mouse":
+        return f"mouse {code + 1}"
+    return f"F{FKEYS[code]}" if code in FKEYS else (chars.strip().upper() or f"key {code}")
+
+
+def allowed(model: str) -> bool:
+    """Khang's rule: never a Claude model through OpenRouter."""
+    return "/" in model and not model.lower().startswith("anthropic/") and "claude" not in model.lower()
 SETTINGS = Path.home() / ".config" / "wingman" / "settings.json"
 WHISPER = "mlx-community/whisper-large-v3-turbo"
 DOTS = {"idle": "", "listening": " ◉", "working": " ●", "waiting": " ?", "cursor": " ◆"}
@@ -45,13 +65,32 @@ class Bridge(NSObject):
             self.panel.orderOut_(None)
         elif m["op"] == "set":
             self.settings[str(m["key"])] = m.get("value")
-            SETTINGS.parent.mkdir(parents=True, exist_ok=True)
-            SETTINGS.write_text(json.dumps(self.settings, indent=1))
-            self.loop.model = self.settings["model"]
+            self.save()
+        elif m["op"] == "drag" and getattr(self, "press", None) is not None:
+            self.panel.performWindowDragWithEvent_(self.press)
+            self.panel.saveFrameUsingName_("WingmanBar")
+        elif m["op"] == "record":
+            self.recording = True
         elif m["op"] == "send" and m.get("text"):
             self.loop.send(str(m["text"]))
         elif m["op"] == "stop":
             self.loop.stop()
+
+    @objc.python_method
+    def save(self) -> None:
+        s = self.settings
+        s["models"] = list(dict.fromkeys(str(x).strip() for x in s.get("models") or [] if allowed(str(x).strip())))
+        s["models"] = s["models"] or list(DEFAULT_MODELS)
+        if s.get("model") not in s["models"]:
+            s["model"] = s["models"][0]
+        old = {"right_command": 54, "fn": 63}.get(s.get("talk_key"), 61) if isinstance(s.get("talk_key"), str) else 61
+        if not isinstance(s.get("talk_key"), dict):
+            s["talk_key"] = {"kind": "modifier", "code": old, "label": MODIFIERS[old][1]}
+        s.pop("speak", None)
+        self.loop.model = s["model"]
+        SETTINGS.parent.mkdir(parents=True, exist_ok=True)
+        SETTINGS.write_text(json.dumps(s, indent=1))
+        self.push({"kind": "settings", **s})
 
     @objc.python_method
     def size(self, h: float) -> None:
@@ -68,7 +107,7 @@ class Bridge(NSObject):
 
     def webView_didFinishNavigation_(self, view, nav):
         self.ready = True
-        self.push({"kind": "settings", **self.settings, "models": MODELS})
+        self.save()
         for event in list(self.loop.log.events):
             self.push(event)
         view.evaluateJavaScript_completionHandler_("window.wingman.live()", None)
@@ -128,12 +167,11 @@ def run(loop) -> None:
     app = NSApplication.sharedApplication()
     app.setActivationPolicy_(NSApplicationActivationPolicyAccessory)
     bridge = Bridge.alloc().initWithLoop_(loop)
-    bridge.settings = {"model": loop.model, "talk_key": "right_option", "speak": False}
+    bridge.settings = {"model": loop.model, "models": list(DEFAULT_MODELS), "talk_key": dict(DEFAULT_TALK)}
     if SETTINGS.exists():
         bridge.settings.update(json.loads(SETTINGS.read_text()))
-    loop.model = bridge.settings["model"]
-    if bridge.settings["talk_key"] not in TALK_KEYS:
-        bridge.settings["talk_key"] = "right_option"
+    bridge.recording = False
+    bridge.save()
 
     screen = NSScreen.mainScreen().visibleFrame()
     w, h = WIDTH, 56
@@ -148,7 +186,7 @@ def run(loop) -> None:
     panel.setOpaque_(False)
     panel.setBackgroundColor_(NSColor.clearColor())
     panel.setHasShadow_(True)
-    panel.setMovableByWindowBackground_(True)
+    panel.setFrameUsingName_("WingmanBar")
     panel.setCollectionBehavior_((1 << 0) | (1 << 8))  # every Space, beside full-screen apps
 
     glass = NSVisualEffectView.alloc().initWithFrame_(((0, 0), (w, h)))
@@ -205,13 +243,49 @@ def run(loop) -> None:
 
     ptt = voice(loop)
 
+    def record(e) -> bool:
+        """While recording, the first key, modifier or extra mouse button pressed becomes the talk key."""
+        t, kind = e.type(), None
+        if t == 12 and e.keyCode() in MODIFIERS and e.modifierFlags() & MODIFIERS[e.keyCode()][0]:
+            kind, code = "modifier", e.keyCode()
+        elif t == 10 and e.keyCode() == 53:  # Esc cancels
+            bridge.recording = False
+            bridge.save()
+            return True
+        elif t == 10:
+            kind, code = "key", e.keyCode()
+        elif t == MOUSE_DOWN:
+            kind, code = "mouse", e.buttonNumber()
+        if kind is None:
+            return False
+        chars = e.charactersIgnoringModifiers() if t == 10 else ""
+        bridge.recording = False
+        bridge.settings["talk_key"] = {"kind": kind, "code": code, "label": talk_label(kind, code, chars or "")}
+        bridge.save()
+        return True
+
     def talk(e):
-        code, mask = TALK_KEYS.get(bridge.settings["talk_key"], TALK_KEYS["right_option"])
-        if e.keyCode() == code:
-            ptt.press() if e.modifierFlags() & mask else ptt.release()
+        if bridge.recording:
+            return None if record(e) else e
+        k, t = bridge.settings["talk_key"], e.type()
+        if k["kind"] == "modifier" and t == 12 and e.keyCode() == k["code"]:
+            ptt.press() if e.modifierFlags() & MODIFIERS[k["code"]][0] else ptt.release()
+        elif k["kind"] == "key" and t in (10, 11) and e.keyCode() == k["code"]:
+            if t == 11:
+                ptt.release()
+            elif not e.isARepeat():
+                ptt.press()
+        elif k["kind"] == "mouse" and t in (MOUSE_DOWN, MOUSE_UP) and e.buttonNumber() == k["code"]:
+            ptt.press() if t == MOUSE_DOWN else ptt.release()
         return e
-    NSEvent.addGlobalMonitorForEventsMatchingMask_handler_(1 << 12, talk)
-    NSEvent.addLocalMonitorForEventsMatchingMask_handler_(1 << 12, talk)
+    def pressed(e):
+        bridge.press = e  # the page asks to drag right after this press; the drag needs the press itself
+        return e
+    NSEvent.addLocalMonitorForEventsMatchingMask_handler_(1 << 1, pressed)
+
+    mask = (1 << 10) | (1 << 11) | (1 << 12) | (1 << MOUSE_DOWN) | (1 << MOUSE_UP)
+    NSEvent.addGlobalMonitorForEventsMatchingMask_handler_(mask, talk)
+    NSEvent.addLocalMonitorForEventsMatchingMask_handler_(mask, talk)
 
     loop.log.listeners.append(listen)
     threading.Thread(target=loop.serve, daemon=True).start()

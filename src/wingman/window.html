@@ -10,7 +10,7 @@ body.browser { background: #3a3d48; padding: 40px; }
 body.browser #app { background: rgba(30,31,36,.92); border-radius: 18px; width: 680px; }
 button { font: inherit; color: inherit; background: none; border: 0; cursor: default; }
 
-#bar { display: flex; align-items: center; gap: 12px; height: 56px; padding: 0 12px 0 18px; }
+#bar { cursor: grab; display: flex; align-items: center; gap: 12px; height: 56px; padding: 0 12px 0 18px; }
 #orb { flex: none; width: 22px; height: 22px; border-radius: 50%; position: relative;
   background: radial-gradient(circle at 35% 30%, #fff8, transparent 55%), linear-gradient(135deg, var(--accent), var(--accent2));
   box-shadow: 0 0 0 1px #ffffff22 inset; transition: transform .2s; }
@@ -76,6 +76,18 @@ h3 { font-size: 12px; font-weight: 600; color: var(--dim); text-transform: upper
 label.set { display: flex; justify-content: space-between; align-items: center; padding: 10px 0; border-bottom: 1px solid var(--line); }
 select { font: inherit; color: var(--fg); background: var(--faint); border: 0; border-radius: 7px; padding: 5px 8px; outline: 0; }
 .note { color: var(--dim); font-size: 12px; margin-top: 12px; }
+.pill { height: 26px; padding: 0 11px; border-radius: 13px; background: var(--faint); font-size: 12.5px; }
+.pill:hover { background: rgba(255,255,255,.16); }
+.pill.rec { background: #ff6b6b33; color: #ffb3b3; animation: pulse 1.2s ease-in-out infinite; }
+.model { display: flex; align-items: center; gap: 10px; padding: 7px 0; border-bottom: 1px solid var(--line); font-size: 13px; }
+.model .dot { width: 14px; height: 14px; border-radius: 50%; box-shadow: inset 0 0 0 1.5px var(--dim); flex: none; }
+.model.on .dot { box-shadow: inset 0 0 0 4px var(--accent); }
+.model span { flex: 1; }
+.model .x { color: var(--dim); width: 22px; height: 22px; border-radius: 6px; }
+.model .x:hover { background: var(--faint); color: var(--fg); }
+#add { display: flex; gap: 8px; margin-top: 10px; }
+#add input { flex: 1; font: 13px -apple-system, sans-serif; color: var(--fg); background: var(--faint); border: 0; border-radius: 7px;
+  padding: 6px 9px; outline: 0; user-select: text; }
 </style></head>
 <body>
 <div id="app" class="idle" data-view="talk">
@@ -93,17 +105,18 @@ select { font: inherit; color: var(--fg); background: var(--faint); border: 0; b
     <div class="pane" id="talk"><div class="empty">Ask for anything. Wingman shows its steps here.</div></div>
     <div class="pane" id="progress"><div class="empty">No runs yet. When Wingman practises a task, its scores show here.</div></div>
     <div class="pane" id="settings">
-      <label class="set">Model <select id="s-model"></select></label>
-      <label class="set">Talk key <select id="s-talk_key">
-        <option value="right_option">Right Option</option><option value="right_command">Right Command</option><option value="fn">fn</option></select></label>
-      <p class="note">Stop anything Wingman is doing with <kbd>⌃⌥⌘.</kbd> or the Stop button. Esc hides this bar; the ✦ in the menu bar brings it back.</p>
+      <label class="set">Talk key <span><kbd id="s-key">right ⌥</kbd>&nbsp; <button class="pill" id="record">Record</button></span></label>
+      <p class="note" style="margin-top:6px">Best: a modifier, F13 to F20, or a side mouse button. An ordinary letter would also type into your app.</p>
+      <h3>Models</h3>
+      <div id="models"></div>
+      <div id="add"><input id="new-model" placeholder="Add an OpenRouter model id, like openai/gpt-6.3-astra" spellcheck="false"><button class="pill" id="add-model">Add</button></div>
+      <p class="note">Claude models are not allowed and are dropped. Stop anything Wingman is doing with <kbd>⌃⌥⌘.</kbd> or the Stop button. Esc hides this bar; the ✦ in the menu bar brings it back.</p>
     </div>
   </div>
 </div>
 <script>
 const $ = id => document.getElementById(id), app = $("app"), talk = $("talk"), ask = $("ask");
-const KEYS = { right_option: "right ⌥", right_command: "right ⌘", fn: "fn" };
-let state = "idle", steps = null, runs = null, live = false;
+let state = "idle", steps = null, runs = null, live = false, settings = { models: [] };
 
 function post(op, data = {}) {
   const m = window.webkit && webkit.messageHandlers && webkit.messageHandlers.wingman;
@@ -121,6 +134,7 @@ function view(name) {
 function buttons() { for (const v of ["talk", "progress", "settings"]) $("b-" + v).classList.toggle("on", app.classList.contains("open") && app.dataset.view === v); }
 for (const v of ["talk", "progress", "settings"]) $("b-" + v).onclick = () => view(v);
 $("stop").onclick = () => post("stop");
+$("bar").onmousedown = ev => { if (ev.target.closest("textarea, button")) return; ev.preventDefault(); post("drag"); };
 
 const el = (cls, text) => { const e = document.createElement("div"); e.className = cls; e.textContent = text || ""; return e; };
 function add(node) {
@@ -154,9 +168,7 @@ function event(e) {
       if (state === "idle") endSteps();
       break;
     case "runs": runs = e; if (app.dataset.view === "progress") draw(); break;
-    case "settings":
-      $("s-model").innerHTML = ""; for (const m of e.models || [e.model]) $("s-model").append(new Option(m.replace(/^[^/]+\//, ""), m));
-      $("s-model").value = e.model; $("s-talk_key").value = e.talk_key; $("key").textContent = KEYS[e.talk_key] || e.talk_key; break;
+    case "settings": settings = e; drawSettings(); break;
   }
 }
 window.wingman = { event, live: () => { live = true; } };
@@ -174,10 +186,28 @@ addEventListener("keydown", ev => {
   if (ev.key !== "Escape") return;
   if (app.classList.contains("open")) { app.classList.remove("open"); buttons(); } else post("hide");
 });
-for (const k of ["model", "talk_key"]) $("s-" + k).onchange = ev => {
-  post("set", { key: k, value: ev.target.value });
-  if (k === "talk_key") $("key").textContent = KEYS[ev.target.value];
-};
+function drawSettings() {
+  const label = settings.talk_key?.label || "right ⌥";
+  $("key").textContent = $("s-key").textContent = label;
+  $("record").textContent = "Record"; $("record").classList.remove("rec");
+  $("models").innerHTML = "";
+  for (const m of settings.models) {
+    const row = el("model" + (m === settings.model ? " on" : "")), name = document.createElement("span");
+    name.textContent = m; row.append(el("dot"), name);
+    const x = document.createElement("button"); x.className = "x"; x.textContent = "✕"; x.title = "Remove";
+    x.onclick = ev => { ev.stopPropagation(); post("set", { key: "models", value: settings.models.filter(o => o !== m) }); };
+    if (settings.models.length > 1) row.append(x);
+    row.onclick = () => post("set", { key: "model", value: m });
+    $("models").append(row);
+  }
+}
+$("record").onclick = () => { post("record"); $("record").textContent = "Press a key, modifier or mouse button…"; $("record").classList.add("rec"); };
+function addModel() {
+  const m = $("new-model").value.trim(); if (!m) return;
+  post("set", { key: "models", value: [...settings.models, m] }); $("new-model").value = "";
+}
+$("add-model").onclick = addModel;
+$("new-model").onkeydown = ev => { if (ev.key === "Enter") addModel(); };
 
 const score = r => { const f = r.final || r.last_report || {}; return typeof f.score === "number" ? f.score : null; };
 const esc = s => String(s ?? "").replace(/[&<>"]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
