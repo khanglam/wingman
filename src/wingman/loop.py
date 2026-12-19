@@ -87,6 +87,9 @@ TOOLS = [
     {"name": "ask_helper", "description": "Ask a helper model one question, optionally about the target window's "
      "picture. Default model openai/gpt-5.4-mini.", "parameters": {"prompt": {"type": "string"}, "model": {"type": "string"},
      "picture": {"type": "boolean"}}, "required": ["prompt"]},
+    {"name": "watch_me", "description": "Watch Khang do something himself: screen pictures, where he clicks and in "
+     "which window, and his narration, until he says or types 'done'. Never his keys or typed text. Then say what you "
+     "understood.", "parameters": {"max_minutes": {"type": "number"}}},
     {"name": "use_task", "description": "Work in the task folder with this name (created if new). Call it first.",
      "parameters": {"name": {"type": "string"}}, "required": ["name"]},
     {"name": "say", "description": "Tell Khang something now. With reply=true, wait for his answer (for questions).",
@@ -352,7 +355,7 @@ class Loop:
                 msgs.append({"role": "tool", "tool_call_id": tc["id"], "content": text[-8000:]})
                 self.log.emit("result", name=tc["function"]["name"], text=text[-2000:])
                 if img is not None:
-                    images.append(img)
+                    images.extend(img if isinstance(img, list) else [img])
             msgs.append({"role": "user", "content": [{"type": "text", "text": self.numbers()}] + images})
 
     def _trim(self, msgs: list) -> list:
@@ -378,6 +381,8 @@ class Loop:
             answer = lib.ask(a["prompt"], model, lib.capture(hide_secrets=True) if a.get("picture") else None)
             self.log.emit("helper", model=model, prompt=a["prompt"], text=answer)
             return answer, None
+        if name == "watch_me":
+            return self.watch(a.get("max_minutes", 10))
         if name == "use_task":
             self.folder = task_folder(a["name"])
             self.runs()
@@ -449,6 +454,35 @@ class Loop:
             self.log.emit("say", text=self.done)
             return "finished", None
         return f"unknown tool {name}", None
+
+    def watch(self, minutes: float):
+        from wingman.watch import Watch
+
+        if self.folder is None:
+            self.folder = task_folder("scratch")
+        w, said, end = Watch(self.folder / "watch"), [], time.time() + minutes * 60
+        self.log.emit("say", text="Watching. Talk me through it if you like; say or type “done” when you’ve finished.")
+        self.log.emit("state", value="watching")
+        w.start()
+        try:
+            while time.time() < end:
+                self.check()
+                try:
+                    text = self.inbox.get(timeout=0.2)
+                except queue.Empty:
+                    continue
+                self.log.emit("request", text=text)
+                if text.strip(" .!").lower() == "done":
+                    break
+                said.append(text)
+        finally:
+            seen = w.stop()
+            self.log.emit("state", value="working")
+        frames = seen.pop("frames")
+        pick = frames[:: max(1, len(frames) // 6)][:6]
+        seen["narration"] = said
+        return json.dumps(seen)[-8000:] + f"\n{len(frames)} pictures taken; {len(pick)} shown.", \
+            [self.picture(f) for f in pick]
 
     def picture(self, arr_or_path):
         """A picture for the model, unless Khang's setting keeps pictures on the Mac."""
