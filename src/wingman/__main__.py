@@ -1,4 +1,5 @@
-"""wingman [--task NAME] [--model ID] ["request"]. With no request, a session stays up and takes request after request."""
+"""wingman [live] opens the app: the window, the menu-bar icon and a session that takes request after request.
+wingman [--task NAME] [--model ID] "request" does one task in the terminal. --terminal: a session on stdin."""
 
 import argparse
 import sys
@@ -13,11 +14,16 @@ def main() -> None:
     ap.add_argument("request", nargs="?")
     ap.add_argument("--task")
     ap.add_argument("--model", default="openai/gpt-6.3-astra")
+    ap.add_argument("--terminal", action="store_true")
     a = ap.parse_args()
     loop = Loop(a.model, task_folder(a.task) if a.task else None)
     try:
-        if a.request:
+        if a.request and a.request != "live":
             print(loop.run(a.request))
+            return
+        if not a.terminal:
+            from wingman import window
+            window.run(loop)
             return
         def typed() -> None:
             for line in sys.stdin:

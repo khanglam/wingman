@@ -2,7 +2,15 @@
 name = "wingman"
 version = "0.1.0"
 requires-python = ">=3.12"
-dependencies = ["httpx", "numpy", "pillow", "pyobjc-framework-Quartz", "pyobjc-framework-ApplicationServices"]
+dependencies = [
+    "httpx",
+    "numpy",
+    "pillow",
+    "pyobjc-framework-Quartz",
+    "pyobjc-framework-ApplicationServices",
+    "pyobjc-framework-webkit>=13.1",
+    "pyobjc-framework-cocoa>=13.1",
+]
 
 [project.scripts]
 wingman = "wingman.__main__:main"
