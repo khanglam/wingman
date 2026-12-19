@@ -16,9 +16,8 @@ list of a provider's models. `list --candidate P:ID ...` prints the tests that a
   planner  ...                (g) Planner Model: step on a synthetic page; fit beside a Reactive Model
   replay   ...                (h) recorded Planner prompts on the local Planner (local only)
 
-Every hosted call goes through Wingman's spend ledger (the owner's hourly and daily caps) and the run's own
---max-spend / --max-calls, refuses an inspected or blocked host, and carries only synthetic or recorded-for-eval
-inputs (never a live screen capture, never anything from ~/.wingman/runs).
+Every hosted call counts against the run's own --max-calls, refuses an inspected or blocked host, and carries
+only synthetic or recorded-for-eval inputs (never a live screen capture, never anything from ~/.wingman/runs).
 """
 
 from __future__ import annotations
@@ -63,7 +62,7 @@ OTHER = [
 
 
 def cmd_list(a):
-    from .providers import PROVIDERS, price_of
+    from .providers import PROVIDERS
 
     print("Tests (candidates are PROVIDER:MODEL_ID, given by you):\n")
     for name, what, provs, _ in TESTS:
@@ -76,14 +75,12 @@ def cmd_list(a):
         if pid not in PROVIDERS or not model:
             raise SystemExit(f"candidate {cand!r}: give PROVIDER:MODEL_ID with a provider from the list above")
         local = PROVIDERS[pid].local
-        price = price_of(pid, model)
-        how = "local, no cost" if local else (f"hosted, ${price[0]}/${price[1]} per 1M tokens" if price else
-                                              "hosted, price unknown: add --price IN,OUT to every command")
+        how = "local" if local else "hosted"
         print(f"\n{pid}:{model}  ({how})")
         for name, _, provs, cmd in TESTS:
             if pid in provs:
                 mode = "prefix,logit,gen" if pid == "mlx" else "gen,tok1"
-                line = cmd.format(p=pid, m=model, mode=mode) + ("" if price else " --price IN,OUT")
+                line = cmd.format(p=pid, m=model, mode=mode)
                 print(f"  {name:32} uv run python -m eval.kit {line}")
 
 

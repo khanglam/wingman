@@ -79,22 +79,9 @@ class FramesLoop:
     def _clear_queue(self) -> None:
         while True:
             try:
-                event = self._queue.get_nowait()
+                self._queue.get_nowait()
             except queue.Empty:
                 return
-            self._meter(event)  # a call of an earlier run is still paid for
-
-    def _meter(self, event: BrainEvent) -> float:
-        """What the call an event ends cost. A hosted client charged it already (models._HttpClient: the ledger);
-        a cloud brain that reports its own usage, or its request's size, is charged here, once."""
-        usage = event.usage
-        if usage is not None and getattr(usage, "charged", None) is not None:
-            return usage.charged
-        brain = self.reactive
-        if brain is None or not brain.cloud or (usage is None and not event.request_tokens):
-            return 0.0  # local, or not the end of a call (an early answer: its call is charged when it ends)
-        return self.spend.charge(usage, event.request_tokens, profile=getattr(brain, "profile", None),
-                                 role="reactive model")
 
     def _next_frame(self, st: "_TaskState") -> Observation | None:
         """The newest frame, when the brain may be asked about it: on screen, not covered, settled after an action,
@@ -200,34 +187,20 @@ class FramesLoop:
         time.sleep(0.1)
 
     def overlap(self, st: "_TaskState") -> int:
-        """Requests in flight allowed now: the setting only in a timed phase (an action in the last few seconds),
-        and 1 when the spend nears the soft target."""
+        """Requests in flight allowed now: the setting only in a timed phase (an action in the last few seconds)."""
         brain = st.brain or self.reactive
         if brain.max_inflight <= 1 or self.k.overlap <= 1:
             return 1
         if st.last_action is None or self.clock() - st.last_action > TIMED_WINDOW_S:
             return 1
-        if brain.cloud and self.spend.per_hour() >= 0.8 * self.spend.soft:
-            if not st.soft_said:
-                st.soft_said = True
-                self.log(f"💲 near the spend target (${self.spend.soft:.2f}/h): one request at a time")
-            return 1
         return min(self.k.overlap, brain.max_inflight)
 
     def max_hz(self, st: "_TaskState") -> float:
-        """The request rate: the setting; with gating off, at most 1 a second after IDLE_AFTER_S with no change; for
-        a cloud brain, lower at the soft spend target."""
+        """The request rate: the setting; with gating off, at most 1 a second after IDLE_AFTER_S with no change."""
         hz = self.k.max_hz
         last_change = st.diff.last_change if st.diff is not None else 0.0
         if not self.k.gating and self.clock() - max(last_change, st.started) > IDLE_AFTER_S:
             hz = min(hz, 1.0)
-        if (st.brain or self.reactive).cloud:
-            rate, soft = self.spend.per_hour(), self.spend.soft
-            if rate >= soft > 0:
-                hz = min(hz, max(0.5, st.asked_rate() * soft / rate))
-                if not st.slow_said:
-                    st.slow_said = True
-                    self.log(f"💲 at the spend target (${soft:.2f}/h): fewer requests")
         return hz
 
     def _may_ask(self, st: "_TaskState") -> bool:
@@ -309,20 +282,13 @@ class FramesLoop:
             self._handle(st, event, on_propose_done, final)
 
     def _handle(self, st, event: BrainEvent, on_propose_done=lambda why: False, final: bool = False) -> None:
-        cost = self._meter(event)
         frame = event.obs.frame
         if event.obs.run != st.run:  # a reply to an earlier (stopped, paused or replaced) run: never acted on
             self._drop(st, event, None, "other run")
             return
-        if event.kind == "usage":  # the metered end of a call whose answer came earlier
-            mine = next((e for e in reversed(list(self.trace)[-20:]) if e.get("sent") == event.obs.sent), None)
-            if mine is not None:
-                mine["cost"] = cost
-                mine["ended"] = event.decided
-            return
         entry = {"frame": frame.id if frame else None, "captured": frame.ts if frame else None,
                  "wall": frame.wall if frame else None, "sent": event.obs.sent, "first_token": event.first_token,
-                 "decided": event.decided, "kind": event.kind, "raw": event.raw, "cost": cost,
+                 "decided": event.decided, "kind": event.kind, "raw": event.raw,
                  "action": event.action.kind if event.action else None, "error": event.error}
         self.trace.append(entry)
         st.answered += 1
@@ -331,10 +297,6 @@ class FramesLoop:
                             seconds=round(max(event.decided - event.obs.sent, 0.0), 3), conclusion=event.raw,
                             first_token_s=None if event.first_token is None else
                             round(event.first_token - event.obs.sent, 3), error=event.error[:300]))
-        if event.halt == "spend cap":  # the ledger refused the call before it was sent: not the model failing;
-            self._capped_run = st.run  # the run stops at the cap with its line (_stop_reason, _summary)
-            self._budget_line = event.error.partition(": ")[2] or event.error
-            return
         if event.error:
             st.errors += 1
             st.errors_row += 1
@@ -789,17 +751,10 @@ class FramesLoop:
             return
         st.panel_at = now
         self._notify({"event": "reactive", "stage": "running", **self.badge()})
-        brain = st.brain or self.reactive
-        if brain is not None and brain.cloud:
-            self.events(ev.Spend(model=brain.name, cost=round(self.spend.total, 4),
-                                 per_hour=round(self.spend.per_hour(), 3)))
 
     def badge(self) -> dict:
         brain = self.reactive
-        b = {"brain": brain.name, "provider": brain.provider, "cloud": brain.cloud}
-        if brain.cloud:
-            b.update(cost=round(self.spend.total, 4), per_hour=round(self.spend.per_hour(), 3))
-        return b
+        return {"brain": brain.name, "provider": brain.provider, "cloud": brain.cloud}
 
     def _summary(self, st, reason: str) -> None:
         elapsed = max(self.clock() - st.started, 1e-6)
@@ -812,14 +767,7 @@ class FramesLoop:
                "errors": st.errors, "frames_per_s": round(st.frame_count / elapsed, 2),
                "answered_per_s": round(st.answered / elapsed, 2),
                "latency_p50": _pct(lat, 0.5), "latency_p90": _pct(lat, 0.9), **self.badge()}
-        if st.brain.cloud:
-            rec.update(cost=round(self.spend.task_total, 6), session_cost=round(self.spend.total, 6),
-                       calls=self.spend.calls, estimated_calls=self.spend.estimated, tokens_in=self.spend.tokens_in,
-                       tokens_cached=self.spend.tokens_cached, tokens_out=self.spend.tokens_out)
         self.record(rec)
-        if reason == "budget":
-            self._say_spend(self._budget_line or self.spend.blocked(getattr(st.brain, "profile", None))
-                            or "⏸  Paused: a spend cap is reached. Say resume to carry on.")
 
     def _protect_for_task(self, pid: int | None) -> None:
         """A Reactive run of a task: the app's other windows (your own pages and tabs) are kept out (_guard), as

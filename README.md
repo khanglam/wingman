@@ -271,13 +271,8 @@ advice: sent a screenshot of the whole screen and the window's text"), and an `a
 (source `advisor`), so the next time the local model meets the same point it is told what worked and the advisor is
 not needed.
 
-**Cost.** Each call is billed by the provider at its own prices. Measured on 2026-12-17 (OpenAI `gpt-6.3-astra`, low
-effort, a synthetic 1568 x 1018 screenshot): an advice call read about 2,400 input tokens and wrote 51. A takeover
-pass is a similar call with a step prompt, so a fully used task (advice, 6 passes, a program) is around ten such
-calls. Thinking models bill their thinking as output.
-
-**Errors** say who to blame in plain words: a rejected key names the provider and points to Settings, a rate limit
-or spend cap, out of credits, an unknown model, no network. A transient failure (no connection, 408/429/5xx/529) is
+**Errors** say who to blame in plain words: a rejected key names the provider and points to Settings, a rate limit,
+out of credits, an unknown model, no network. A transient failure (no connection, 408/429/5xx/529) is
 retried once. If the advisor fails, the local second opinion is asked instead.
 
 ## The Reactive model (fast) (`--brain fast`, first slice)
@@ -295,27 +290,14 @@ and waits (asks nothing) while the window is not on screen or is fully covered.
 |---|---|---|---|
 | `holo` (default candidate) | this Mac, `mlx-community/Holo-3.1-4B-4bit` (3.7 GB) in Wingman's own process | 256 px of the whole window | needs `uv sync --extra fast-local` (mlx-vlm 0.8.5: 36 more packages, +0.4 GB) and `wingman doctor --get-reactive-model holo` once |
 | `lfm` | this Mac, `mlx-community/LFM2.5-VL-450M-8bit` (1.1 GB) | 256 px of the whole window | fastest, but sensitive to the request's wording |
-| `openai` | OpenAI `gpt-4.1-mini` | the part of the window that changed, 128 px (the whole window at 256 px before anything changed) | your OpenAI key from Settings; metered |
+| `openai` | OpenAI `gpt-4.1-mini` | the part of the window that changed, 128 px (the whole window at 256 px before anything changed) | your OpenAI key from Settings |
 
 A local reactive model makes no network call (it loads from the Hugging Face cache offline; the download is the doctor
 action you start). A cloud reactive model: Wingman says once "Live mode: sending this window to OpenAI (gpt-4.1-mini)",
 its actions carry ☁ in the log, password fields are blacked out in every frame (as for the advisor), and nothing is
 sent without a fresh read of the window to find them. Before the first call it checks whether HTTPS to
 api.openai.com is inspected on this network (the certificate verifies only with a root installed on this Mac, not
-with the public roots) and refuses to start unless you allowed that host (`reactive_inspected_ok`). Every call is
-metered from the usage it returns at list price ($0.40 / $1.60 per million input / output tokens); the panel shows
-the running cost and rate per hour, `run.jsonl` the cost per task. Near `spend_soft_target` ($0.50 an hour) it keeps
-one request in flight, then asks less often; at a hard cap it pauses with one plain line until you say resume.
-
-Spend caps cover every model call that leaves the Mac, whatever makes it (the Reactive model, a hosted text brain,
-the advisor, the careful / coder / triage / checking roles, script writing, a Settings test): `spend_hourly_cap`
-($5.00 in any rolling hour), `spend_soft_target` ($0.50 an hour: the Reactive model slows and the advisor waits past
-it) and `spend_daily_cap` ($10.00 a calendar day, kept in `~/.wingman/spend.json` across restarts). They are in
-Settings ▸ Behaviour too; only you raise them. A call is priced from the usage the provider returns; a missing count
-is filled with a high estimate (never $0), and a model with no prices set is counted at $15 / $75 per million tokens,
-said once. Calls in flight are reserved against the caps, so parallel calls cannot overshoot. An unreadable
-`spend.json` counts as the cap reached; the line says how to start again. `wingman run` prints each task's hosted
-spend and the day's total.
+with the public roots) and refuses to start unless you allowed that host (`reactive_inspected_ok`). Wingman does not track what hosted calls cost; set a limit on the provider's key.
 
 What it acts on is held to what its prompt offered, in code: "press" always presses the set key, "click X Y" (a
 point on a 0-1000 grid of the frame) only with the real-cursor switch on, nothing else. A key is pressed only while
@@ -378,8 +360,7 @@ Behaviour has the panel's text size (small, medium, large).
 - **The task card:** the request as the title (two lines; click it for the rest), the app and site, a running clock
   and Stop (Resume when paused). Under it, **Now** and **Next** exactly as the working model wrote them, whole (no
   plan is made up for it; its newest check line is the Now, so it is not repeated in the flow); on a long task also
-  its **Strategy** page, the tracked **Numbers** and, for a cloud Reactive Model (Fast), the **Cost** so far and an
-  hour. Each card shows only its own task: anything stamped with another task's number is left off.
+  its **Strategy** page and the tracked **Numbers**. Each card shows only its own task: anything stamped with another task's number is left off.
 - **The flow**, in time order:
 
 ```

@@ -81,7 +81,7 @@ base_url = "http://localhost:8080/v1"
 model = "mlx-community/Qwen2.5-VL-7B-Instruct-4bit"
 vision = true
 
-# Hosted models, for comparison or the hard tasks. Prices (USD per million tokens) only feed cost reports.
+# Hosted models, for comparison or the hard tasks.
 # The built-in "claude" profile is Claude Opus 5.5 at low effort; this one trades speed for more thinking:
 # [models.claude-deep]
 # provider = "anthropic"
@@ -90,8 +90,6 @@ vision = true
 # effort = "high"            # low | medium | high | xhigh | max
 # fallbacks = "default"      # re-run a declined request on a fallback model, server-side
 # max_tokens = 32000         # thinking counts toward it
-# input_usd_per_mtok = 4.0
-# output_usd_per_mtok = 20.0
 #
 # [models.gpt]
 # provider = "openai"
@@ -99,5 +97,3 @@ vision = true
 # api_key_env = "OPENAI_API_KEY"
 # effort = "low"             # sent as reasoning_effort; dropped if the model rejects it
 # max_tokens = 4000          # renamed to max_completion_tokens if the model asks for that
-# input_usd_per_mtok = 0.0
-# output_usd_per_mtok = 0.0

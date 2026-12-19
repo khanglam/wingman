@@ -1,10 +1,10 @@
 """(b) Hosted reaction: the same click-or-wait decision over per-request calls and over a realtime session.
 
 Ported from eval/evidence/2026-12-17/hosted/ (benchlib.py, bench.py, sim.py, rt.py, rt_sim.py, floor.py). The prompt,
-frames, per-model options and the scoring are unchanged; the provider is a parameter and the spend cap is per run.
+frames, per-model options and the scoring are unchanged; the provider is a parameter and the number of calls can be capped per run.
 
   timing        N calls per frame size on a fresh keep-alive connection (the first one is the cold call):
-                ttfb / ttft / done, accuracy, false clicks, tokens, $/decision, and $/h if asked back to back
+                ttfb / ttft / done, accuracy, false clicks, tokens
   sim           simulated reaction test: red until a random switch 1-3 s after the start, then green; the frame a
                 request carries is the state when it is sent; reaction = 'click' text arrival - switch + 25 ms;
                 k requests in flight, started `stagger` ms apart
@@ -12,8 +12,7 @@ frames, per-model options and the scoring are unchanged; the provider is a param
   realtime-sim  the reaction simulation over k Realtime sockets
   floor         where the time goes: TCP connect, a warm GET with no model, text-only 1-token completions
 
-Every hosted command takes --max-spend (default $0.25) and stops before the call that would pass it; every call is
-also admitted and charged by Wingman's spend ledger, so the owner's hourly and daily caps stop it too (common.Ledger).
+Every hosted command takes --max-calls and stops before the request that would pass it (common.CallLimit).
 """
 
 from __future__ import annotations
@@ -24,8 +23,8 @@ import threading
 import time
 
 from . import frames as F
-from .common import Ledger, Result, SpendCapReached, pct
-from .providers import PROVIDERS, Chat, Refused, guard, image_part, parse_price, provider
+from .common import CallLimit, Result, CallLimitReached, pct
+from .providers import PROVIDERS, Chat, Refused, guard, image_part, provider
 
 PROMPT = "Reply with exactly `click` if the box is green, otherwise `wait`."
 CAPTURE_CLICK_MS = 25.0
@@ -70,13 +69,13 @@ def decide(chat: Chat, state: str, size: int, o: dict) -> dict:
     return r
 
 
-def _chat(a, res: Result, ledger: Ledger, model: str, max_connections: int = 8) -> Chat:
+def _chat(a, res: Result, limit: CallLimit, model: str, max_connections: int = 8) -> Chat:
     try:
-        return Chat(a.provider, model, ledger=ledger, price=parse_price(a.price), allow_inspected=a.allow_inspected,
+        return Chat(a.provider, model, limit=limit, allow_inspected=a.allow_inspected,
                     network=res.data["network"], max_connections=max_connections, rpm=a.rpm)
     except Refused as e:
         res.note(f"refused: {e}")
-        res.save(ledger)
+        res.save(limit)
         raise SystemExit(str(e)) from None
 
 
@@ -86,33 +85,29 @@ def summarize_timing(rows: list[dict]) -> dict:
     if not warm:
         return {"n": 0, "errors": len(rows)}
     done = [r.get("t_done") for r in warm if r.get("t_done")]
-    cost = sum(r.get("cost", 0) for r in warm) / len(warm)
-    d50 = pct(done, .5)
     return dict(
         n=len(warm), acc=sum(r["correct"] for r in warm) / len(warm),
         false_clicks=sum(1 for r in warm if r["answer"] == "click" and r["state"] != "green"),
         non_green=sum(1 for r in warm if r["state"] != "green"),
         missed_green=sum(1 for r in warm if r["state"] == "green" and r["answer"] != "click"),
-        cost=cost, tin=sum(r.get("tin", 0) for r in warm) / len(warm),
+        tin=sum(r.get("tin", 0) for r in warm) / len(warm),
         tout=sum(r.get("tout", 0) for r in warm) / len(warm),
         ttfb=[pct([r.get("ttfb") for r in warm], p) for p in (.5, .9)],
         ttft=[pct([r.get("ttft") for r in warm], p) for p in (.5, .9)],
         done=[pct(done, .5), pct(done, .9)], min_done=min(done) if done else None,
         max_done=max(done) if done else None, cold=cold[0].get("t_done") if cold else None,
-        errors=sum(1 for r in rows if r.get("error")),
-        usd_per_hour_back_to_back=(cost * 3_600_000 / d50) if d50 else None)
+        errors=sum(1 for r in rows if r.get("error")))
 
 
 # ------------------------------------------------------------------------------------------------------ timing
 def cmd_timing(a):
     sizes = [int(s) for s in a.sizes.split(",")]
-    ledger = Ledger(a.max_spend, max_calls=a.max_calls)
+    limit = CallLimit(a.max_calls)
     res = Result("hosted-timing", {"prompt": PROMPT, "sizes": sizes, "n": a.n, "frames": F.fingerprint()}, a.out, a.tag)
-    res.data["spend"]["cap_usd"] = a.max_spend
     for model in a.models.split(","):
         o = opts_for(a.provider, model, a.max_tokens)
-        res.model(a.provider, model, options=o, price_per_mtok=parse_price(a.price) or None)
-        chat = _chat(a, res, ledger, model)  # fresh connection: the first call is the cold one
+        res.model(a.provider, model, options=o)
+        chat = _chat(a, res, limit, model)  # fresh connection: the first call is the cold one
         first = True
         rows = []
         try:
@@ -130,28 +125,26 @@ def cmd_timing(a):
                 res.data["summary"][f"{model}|{size}"] = summarize_timing([x for x in rows if x["size"] == size])
                 print(model, size, json.dumps(res.data["summary"][f"{model}|{size}"], default=str)[:300], flush=True)
                 res.checkpoint()
-        except SpendCapReached as e:
+        except CallLimitReached as e:
             res.note(str(e))
             print(e)
             break
         finally:
             chat.close()
-    res.save(ledger)
+    res.save(limit)
 
 
 # ------------------------------------------------------------------------------------------------------ sim
 def cmd_sim(a):
-    ledger = Ledger(a.max_spend, max_calls=a.max_calls)
+    limit = CallLimit(a.max_calls)
     model, size, k, stagger = a.model, a.size, a.k, a.stagger
     o = opts_for(a.provider, model, a.max_tokens)
     res = Result("hosted-sim", {"prompt": PROMPT, "size": size, "k_in_flight": k, "stagger_ms": stagger,
                                 "trials": a.trials, "switch_s": [1.0, 3.0], "capture_click_ms": CAPTURE_CLICK_MS,
                                 "frames": F.fingerprint()}, a.out, a.tag)
-    res.data["spend"]["cap_usd"] = a.max_spend
     res.model(a.provider, model, options=o)
-    chat = _chat(a, res, ledger, model, max_connections=max(8, k))
+    chat = _chat(a, res, limit, model, max_connections=max(8, k))
     rng = random.Random(1217)
-    watched_s = 0.0
     try:
         for _ in range(max(1, k)):  # warm the connection(s)
             decide(chat, "blue", size, o)
@@ -159,7 +152,7 @@ def cmd_sim(a):
             t_start = time.perf_counter()
             t_switch = t_start + rng.uniform(1.0, 3.0)
             lock = threading.Lock()
-            st = {"click_at": None, "false_click": False, "calls": 0, "cost": 0.0, "stop": None}
+            st = {"click_at": None, "false_click": False, "calls": 0, "stop": None}
             done = threading.Event()
 
             def one():
@@ -167,13 +160,12 @@ def cmd_sim(a):
                 state = "green" if ts >= t_switch else "red"
                 try:
                     r = decide(chat, state, size, o)
-                except SpendCapReached as e:
+                except CallLimitReached as e:
                     st["stop"] = str(e)
                     done.set()
                     return
                 with lock:
                     st["calls"] += 1
-                    st["cost"] += r.get("cost", 0.0)
                     if r.get("answer") == "click" and not done.is_set():
                         if state == "red":
                             st["false_click"] = True
@@ -197,8 +189,7 @@ def cmd_sim(a):
                         done.wait(0.005)
                 for th in threads:
                     th.join()
-            watched_s += time.perf_counter() - t_start
-            rec = {"trial": trial, "false_click": st["false_click"], "calls": st["calls"], "cost": st["cost"],
+            rec = {"trial": trial, "false_click": st["false_click"], "calls": st["calls"],
                    "reaction_ms": ((st["click_at"] - t_switch) * 1000 + CAPTURE_CLICK_MS) if st["click_at"] else None}
             res.row(rec)
             print(trial, rec["reaction_ms"] and round(rec["reaction_ms"]), "FALSE" if rec["false_click"] else "",
@@ -207,27 +198,24 @@ def cmd_sim(a):
                 res.note(st["stop"])
                 break
             time.sleep(0.3)
-    except SpendCapReached as e:
+    except CallLimitReached as e:
         res.note(str(e))
     finally:
         chat.close()
-    res.data["summary"] = summarize_sim(res.data["rows"], watched_s)
-    res.save(ledger)
+    res.data["summary"] = summarize_sim(res.data["rows"])
+    res.save(limit)
 
 
-def summarize_sim(rows, watched_s):
+def summarize_sim(rows):
     re_ = [r["reaction_ms"] for r in rows if r["reaction_ms"] is not None]
-    cost = sum(r["cost"] for r in rows)
     return dict(n=len(rows), reaction=[pct(re_, .5), pct(re_, .9)], min=min(re_) if re_ else None,
                 max=max(re_) if re_ else None, false_clicks=sum(r["false_click"] for r in rows),
                 no_click=sum(1 for r in rows if r["reaction_ms"] is None and not r["false_click"]),
-                calls=sum(r["calls"] for r in rows) / len(rows) if rows else 0,
-                cost=cost / len(rows) if rows else 0,
-                usd_per_hour_watching=(cost / watched_s * 3600) if watched_s else None)
+                calls=sum(r["calls"] for r in rows) / len(rows) if rows else 0)
 
 
 # ------------------------------------------------------------------------------------------------------ realtime
-def _rt_guard(a, res, ledger):
+def _rt_guard(a, res, limit):
     if a.provider != "openai":
         raise SystemExit("realtime sessions are implemented for OpenAI only (Gemini Live: not yet built or tested)")
     try:
@@ -237,26 +225,8 @@ def _rt_guard(a, res, ledger):
         return api_key(PROVIDERS["openai"])
     except Refused as e:
         res.note(f"refused: {e}")
-        res.save(ledger)
+        res.save(limit)
         raise SystemExit(str(e)) from None
-
-
-def _rt_price(model, price):
-    from .providers import price_of
-
-    p = price_of("openai", model, parse_price(price))
-    if p is None:
-        raise SystemExit(f"no price known for {model}: pass --price IN,OUT")
-    return p
-
-
-def _rt_profile(model, price, max_tokens):
-    """What the owner's spend ledger prices one realtime response by."""
-    from types import SimpleNamespace
-
-    return SimpleNamespace(name=f"openai/{model} realtime (evaluation)", model=f"openai/{model}",
-                           input_usd_per_mtok=price[0], output_usd_per_mtok=price[1], cached_input_usd_per_mtok=None,
-                           max_tokens=max_tokens or 16)
 
 
 def _rt_check(png: bytes) -> None:
@@ -264,19 +234,6 @@ def _rt_check(png: bytes) -> None:
     from . import privacy
 
     privacy.check_hosted([{"text": PROMPT}, image_part(png, origin="synthetic")], PROMPT)
-
-
-def _rt_tokens(png: bytes) -> int:
-    from wingman.live.spend import request_tokens
-
-    return request_tokens(PROMPT, PROMPT) + request_tokens(image=png)
-
-
-def _rt_usage(u: dict | None):
-    from wingman.models import Usage
-
-    u = u or {}
-    return Usage(input_tokens=u.get("input_tokens"), output_tokens=u.get("output_tokens"))
 
 
 def _ssl():
@@ -290,15 +247,13 @@ def cmd_realtime(a):
 
     import websockets
 
-    ledger = Ledger(a.max_spend, max_calls=a.max_calls)
+    limit = CallLimit(a.max_calls)
     sizes = [int(s) for s in a.sizes.split(",")]
     reason = {"reasoning": {"effort": "minimal"}} if "2.1" in a.model else {}
     res = Result("hosted-realtime", {"prompt": PROMPT, "sizes": sizes, "n": a.n, "max_output_tokens": a.max_tokens,
                                      "reasoning": reason, "frames": F.fingerprint()}, a.out, a.tag)
-    res.data["spend"]["cap_usd"] = a.max_spend
     res.model("openai", a.model, route="realtime-ws (out-of-band, conversation none)")
-    key = _rt_guard(a, res, ledger)
-    price = _rt_price(a.model, a.price)
+    key = _rt_guard(a, res, limit)
 
     async def main():
         t0 = time.perf_counter()
@@ -316,43 +271,35 @@ def cmd_realtime(a):
                 st = F.HOSTED_STATES[i % 4]
                 png = F.hosted_png(st, size)
                 _rt_check(png)
-                ticket = ledger.allow(_rt_profile(a.model, price, a.max_tokens), _rt_tokens(png))
+                limit.allow()
                 url = "data:image/png;base64," + __import__("base64").b64encode(png).decode()
                 content = [{"type": "input_image", "image_url": url}, {"type": "input_text", "text": PROMPT}]
                 r = {"model": a.model, "route": "realtime-ws", "state": st, "size": size, "cold": first,
                      "connect_ms": t_conn if first else None}
                 first = False
                 ts = time.perf_counter()
-                text, settled = "", False
-                try:
-                    await ws.send(json.dumps({"type": "response.create", "response": {
-                        "conversation": "none", "output_modalities": ["text"], "max_output_tokens": a.max_tokens,
-                        **reason, "input": [{"type": "message", "role": "user", "content": content}]}}))
-                    while True:
-                        ev = json.loads(await ws.recv())
-                        t = ev["type"]
-                        if t == "response.output_text.delta":
-                            r.setdefault("ttft", (time.perf_counter() - ts) * 1000)
-                            text += ev.get("delta", "")
-                            if "click" in text.lower() and "t_click" not in r:
-                                r["t_click"] = (time.perf_counter() - ts) * 1000
-                        elif t == "response.created" and "ttfb" not in r:
-                            r["ttfb"] = (time.perf_counter() - ts) * 1000
-                        elif t == "error":
-                            r["error"] = json.dumps(ev.get("error"))[:300]
-                            r["cost"] = ledger.charge(ticket, None, answered="ttfb" in r)  # taken once created
-                            settled = True
-                            break
-                        elif t == "response.done":
-                            r["t_done"] = (time.perf_counter() - ts) * 1000
-                            u = ev["response"].get("usage") or {}
-                            r["tin"], r["tout"], r["usage"] = u.get("input_tokens", 0), u.get("output_tokens", 0), u
-                            r["cost"] = ledger.charge(ticket, _rt_usage(u))
-                            settled = True
-                            break
-                finally:
-                    if not settled:  # cut off mid-response: the provider may have read it, so it is charged
-                        ledger.charge(ticket, None)
+                text = ""
+                await ws.send(json.dumps({"type": "response.create", "response": {
+                    "conversation": "none", "output_modalities": ["text"], "max_output_tokens": a.max_tokens,
+                    **reason, "input": [{"type": "message", "role": "user", "content": content}]}}))
+                while True:
+                    ev = json.loads(await ws.recv())
+                    t = ev["type"]
+                    if t == "response.output_text.delta":
+                        r.setdefault("ttft", (time.perf_counter() - ts) * 1000)
+                        text += ev.get("delta", "")
+                        if "click" in text.lower() and "t_click" not in r:
+                            r["t_click"] = (time.perf_counter() - ts) * 1000
+                    elif t == "response.created" and "ttfb" not in r:
+                        r["ttfb"] = (time.perf_counter() - ts) * 1000
+                    elif t == "error":
+                        r["error"] = json.dumps(ev.get("error"))[:300]
+                        break
+                    elif t == "response.done":
+                        r["t_done"] = (time.perf_counter() - ts) * 1000
+                        u = ev["response"].get("usage") or {}
+                        r["tin"], r["tout"], r["usage"] = u.get("input_tokens", 0), u.get("output_tokens", 0), u
+                        break
                 r["text"] = text
                 r["answer"] = answer_of(text)
                 r["correct"] = r["answer"] == expected(st)
@@ -367,9 +314,9 @@ def cmd_realtime(a):
 
     try:
         asyncio.run(main())
-    except SpendCapReached as e:
+    except CallLimitReached as e:
         res.note(str(e))
-    res.save(ledger)
+    res.save(limit)
 
 
 def cmd_realtime_sim(a):
@@ -378,16 +325,13 @@ def cmd_realtime_sim(a):
 
     import websockets
 
-    ledger = Ledger(a.max_spend, max_calls=a.max_calls)
+    limit = CallLimit(a.max_calls)
     reason = {"reasoning": {"effort": "minimal"}} if "2.1" in a.model else {}
     res = Result("hosted-realtime-sim", {"prompt": PROMPT, "size": a.size, "k_sockets": a.k, "trials": a.trials,
                                          "max_output_tokens": a.max_tokens, "switch_s": [1.0, 3.0],
                                          "capture_click_ms": CAPTURE_CLICK_MS, "frames": F.fingerprint()}, a.out, a.tag)
-    res.data["spend"]["cap_usd"] = a.max_spend
     res.model("openai", a.model, route="realtime-ws")
-    key = _rt_guard(a, res, ledger)
-    price = _rt_price(a.model, a.price)
-    watched = [0.0]
+    key = _rt_guard(a, res, limit)
 
     async def open_ws():
         ws = await websockets.connect(f"wss://api.openai.com/v1/realtime?model={a.model}", ssl=_ssl(),
@@ -402,37 +346,27 @@ def cmd_realtime_sim(a):
     async def decide_rt(ws, st):
         png = F.hosted_png(st, a.size)
         _rt_check(png)
-        ticket = ledger.allow(_rt_profile(a.model, price, a.max_tokens), _rt_tokens(png))
+        limit.allow()
         url = "data:image/png;base64," + base64.b64encode(png).decode()
         content = [{"type": "input_image", "image_url": url}, {"type": "input_text", "text": PROMPT}]
         ts = time.perf_counter()
-        text, t_click, cost, settled, created = "", None, 0.0, False, False
-        try:
-            await ws.send(json.dumps({"type": "response.create", "response": {
-                "conversation": "none", "output_modalities": ["text"], "max_output_tokens": a.max_tokens, **reason,
-                "input": [{"type": "message", "role": "user", "content": content}]}}))
-            while True:
-                ev = json.loads(await ws.recv())
-                if ev["type"] == "response.output_text.delta":
-                    text += ev.get("delta", "")
-                    if t_click is None and "click" in text.lower():
-                        t_click = time.perf_counter()
-                elif ev["type"] == "response.done":
-                    cost = ledger.charge(ticket, _rt_usage(ev["response"].get("usage")))
-                    settled = True
-                    break
-                elif ev["type"] == "response.created":
-                    created = True
-                elif ev["type"] == "error":
-                    ledger.charge(ticket, None, answered=created)  # the server had taken it once created
-                    settled = True
-                    raise RuntimeError(json.dumps(ev.get("error"))[:200])
-        finally:
-            if not settled:  # cut off mid-response: the provider may have read it, so it is charged
-                ledger.charge(ticket, None)
+        text, t_click = "", None
+        await ws.send(json.dumps({"type": "response.create", "response": {
+            "conversation": "none", "output_modalities": ["text"], "max_output_tokens": a.max_tokens, **reason,
+            "input": [{"type": "message", "role": "user", "content": content}]}}))
+        while True:
+            ev = json.loads(await ws.recv())
+            if ev["type"] == "response.output_text.delta":
+                text += ev.get("delta", "")
+                if t_click is None and "click" in text.lower():
+                    t_click = time.perf_counter()
+            elif ev["type"] == "response.done":
+                break
+            elif ev["type"] == "error":
+                raise RuntimeError(json.dumps(ev.get("error"))[:200])
         if t_click is None and text.strip().lower().startswith("click"):
             t_click = time.perf_counter()
-        return ts, t_click, time.perf_counter() - ts, cost
+        return ts, t_click, time.perf_counter() - ts
 
     async def main():
         socks = [await open_ws() for _ in range(a.k)]
@@ -447,16 +381,15 @@ def cmd_realtime_sim(a):
         for trial in range(a.trials):
             t_start = time.perf_counter()
             t_switch = t_start + rng.uniform(1.0, 3.0)
-            st = {"click_at": None, "false": False, "calls": 0, "cost": 0.0}
+            st = {"click_at": None, "false": False, "calls": 0}
             stop = asyncio.Event()
 
             async def worker(i, ws):
                 await asyncio.sleep(i * stagger)
                 while not stop.is_set() and time.perf_counter() < t_switch + 8:
                     state = "green" if time.perf_counter() >= t_switch else "red"
-                    _, tc, _, c = await decide_rt(ws, state)
+                    _, tc, _ = await decide_rt(ws, state)
                     st["calls"] += 1
-                    st["cost"] += c
                     if tc is not None and not stop.is_set():
                         if state == "red":
                             st["false"] = True
@@ -465,8 +398,7 @@ def cmd_realtime_sim(a):
                         stop.set()
 
             await asyncio.gather(*(worker(i, ws) for i, ws in enumerate(socks)))
-            watched[0] += time.perf_counter() - t_start
-            rec = {"trial": trial, "false_click": st["false"], "calls": st["calls"], "cost": st["cost"],
+            rec = {"trial": trial, "false_click": st["false"], "calls": st["calls"],
                    "reaction_ms": ((st["click_at"] - t_switch) * 1000 + CAPTURE_CLICK_MS) if st["click_at"] else None}
             res.row(rec)
             print(trial, rec["reaction_ms"] and round(rec["reaction_ms"]), "FALSE" if rec["false_click"] else "",
@@ -477,10 +409,10 @@ def cmd_realtime_sim(a):
 
     try:
         asyncio.run(main())
-    except SpendCapReached as e:
+    except CallLimitReached as e:
         res.note(str(e))
-    res.data["summary"] = summarize_sim(res.data["rows"], watched[0])
-    res.save(ledger)
+    res.data["summary"] = summarize_sim(res.data["rows"])
+    res.save(limit)
 
 
 # ------------------------------------------------------------------------------------------------------ floor
@@ -491,14 +423,13 @@ def cmd_floor(a):
     p = provider(a.provider)
     if p.local:
         raise SystemExit("floor is for hosted providers")
-    ledger = Ledger(a.max_spend, max_calls=a.max_calls)
+    limit = CallLimit(a.max_calls)
     res = Result("hosted-floor", {"text_models": a.models}, a.out, a.tag)
-    res.data["spend"]["cap_usd"] = a.max_spend
     out = res.data["summary"]
     chats = {}
     try:
         for m in a.models.split(","):
-            chats[m] = _chat(a, res, ledger, m)
+            chats[m] = _chat(a, res, limit, m)
         ip = socket.gethostbyname(p.host)
         tcp = []
         for _ in range(10):
@@ -527,24 +458,22 @@ def cmd_floor(a):
             out[f"text_only_{m}"] = {k: statistics.median(float(r[k]) for r in rs if r.get(k))
                                      for k in ("ttfb", "ttft", "t_done") if any(r.get(k) for r in rs)}
             res.model(a.provider, m, options=o)
-    except SpendCapReached as e:
+    except CallLimitReached as e:
         res.note(str(e))
     finally:
         for c in chats.values():
             c.close()
     print(json.dumps(out, indent=1, default=str)[:2000])
-    res.save(ledger)
+    res.save(limit)
 
 
 def add_parser(sub):
-    p = sub.add_parser("hosted", help="(b) hosted reaction: per-request calls and realtime sessions, spend-capped")
+    p = sub.add_parser("hosted", help="(b) hosted reaction: per-request calls and realtime sessions")
     s = p.add_subparsers(dest="sub", required=True)
 
     def common(q, realtime=False):
         q.add_argument("--provider", default="openai", choices=[k for k, v in PROVIDERS.items() if v.kind != "mlx"])
-        q.add_argument("--max-spend", type=float, default=0.25, help="USD for this run (default 0.25)")
         q.add_argument("--allow-inspected", action="append", default=[], metavar="HOST")
-        q.add_argument("--price", help="IN,OUT USD per 1M tokens when the kit does not know the model's price")
         q.add_argument("--rpm", type=float, help="requests per minute (OpenRouter :free models: 20 by default)")
         q.add_argument("--max-calls", type=int, help="stop after this many requests (OpenRouter free tier: 50 a day)")
         q.add_argument("--max-tokens", type=int, default=16 if realtime else None)

@@ -6,7 +6,7 @@ import httpx
 import pytest
 
 from wingman.config import BUILTIN_MODELS, ModelProfile
-from wingman.models import (ANTHROPIC_FALLBACK_BETA, ModelError, Usage, check_reachable, cost_usd, make_client,
+from wingman.models import (ANTHROPIC_FALLBACK_BETA, ModelError, Usage, check_reachable, make_client,
                             was_cut_off)
 
 
@@ -66,7 +66,7 @@ def streamed(body: Gated, ctype: str) -> httpx.Response:
 OLLAMA = ModelProfile(name="q", provider="ollama", model="m", json_mode=False)
 OPENAI = ModelProfile(name="o", provider="openai", model="m", base_url="http://x/v1", json_mode=False)
 CLAUDE = ModelProfile(name="c", provider="anthropic", model="claude-opus-5-5", api_key_env="ANTHROPIC_API_KEY",
-                      effort="low", fallbacks="default", input_usd_per_mtok=4.0, output_usd_per_mtok=20.0)
+                      effort="low", fallbacks="default")
 
 
 def text_delta(text):
@@ -277,11 +277,6 @@ def test_client_brain_yields_the_first_line_before_the_stream_ends():
     assert list(it) == ['{"action": "done"}']
 
 
-def test_cost_from_usage_and_profile():
-    assert cost_usd(Usage(input_tokens=1_000_000, output_tokens=100_000), CLAUDE) == pytest.approx(6.0)
-    assert cost_usd(Usage(input_tokens=5000, output_tokens=None), OLLAMA) == 0.0
-
-
 def test_max_tokens_defaults_per_provider_and_builtin_claude_profile():
     assert ModelProfile(name="a", provider="anthropic", model="x").max_tokens == 16000
     assert ModelProfile(name="o", provider="ollama", model="x").max_tokens == 600
@@ -357,7 +352,7 @@ def test_anthropic_puts_one_cache_breakpoint_after_the_stable_text():
     assert body["system"] == [{"type": "text", "text": "sys"}]  # one breakpoint covers the system prompt too
 
 
-def test_anthropic_cache_usage_and_cost():
+def test_anthropic_cache_usage():
     events = anthropic_sse(
         {"type": "message_start", "message": {"usage": {"input_tokens": 100, "cache_read_input_tokens": 2000,
                                                         "cache_creation_input_tokens": 0, "output_tokens": 1}}},
@@ -368,7 +363,6 @@ def test_anthropic_cache_usage_and_cost():
     client.complete("s", "u", stable="stable")
     u = client.last_usage
     assert (u.input_tokens, u.cache_read_tokens, u.cache_write_tokens) == (2100, 2000, 0)
-    assert cost_usd(u, client.profile) == pytest.approx((100 * 4.0 + 2000 * 0.2 + 50 * 20.0) / 1e6)
 
 
 def test_client_brain_passes_the_stable_part_through():
@@ -753,12 +747,3 @@ def test_live_continue_is_used_only_where_the_server_continues_an_assistant_turn
     brain = ClientBrain(client)
     list(brain.stream("sys", "p", None, threading.Event()))
     assert len(client.calls) == 1 and not brain.continued
-
-
-def test_a_continued_replys_charge_is_both_calls_cost():
-    from wingman.live.brains import ClientBrain
-
-    client = _Replies(([CHECK_ONLY], _usage(charged=0.003)), ([' "click", "label": "x"}', "\n"], _usage(charged=0.002)))
-    brain = ClientBrain(client)
-    list(brain.stream("sys", "p", None, threading.Event()))
-    assert brain.continued and client.last_usage.charged == pytest.approx(0.005)

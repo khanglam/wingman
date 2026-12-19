@@ -866,7 +866,7 @@ class SkillDriver:
 
     def flush(self, wait: float = 0.0, why: str = "flushed") -> None:
         """The task may never reach its end-of-task review (a termination signal, the process quitting) or waits (a
-        spend cap): the confirmed stretch not learned yet is learned now, without a model (the lessons' templates),
+        pause): the confirmed stretch not learned yet is learned now, without a model (the lessons' templates),
         then the learner gets up to `wait` seconds for what is queued (a milestone's model pass is dropped if not)."""
         deadline = time.monotonic() + wait
         task = self.task

@@ -356,9 +356,9 @@ def make_decider(provider, model, prompt, num_ctx):
     if provider == "ollama":
         from .providers import relays
 
-        if relays(model):  # a cloud tag or a remote Ollama: not a local test, and not metered here
+        if relays(model):  # a cloud tag or a remote Ollama: not a local test
             raise SystemExit(f"{model} on Ollama leaves this Mac; the local reaction test takes local models only "
-                             "(hosted models: `hosted ... --provider ollama --price IN,OUT`)")
+                             "(hosted models: `hosted ... --provider ollama`)")
         return OllamaDecider(model, instr, num_ctx=num_ctx)
     raise SystemExit("the local reaction test takes --provider mlx or ollama (hosted models: `hosted`)")
 

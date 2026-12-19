@@ -31,7 +31,7 @@ import sys
 import tempfile
 from pathlib import Path
 
-from .common import REPO, Ledger, Result, SpendCapReached, pct
+from .common import REPO, CallLimit, CallLimitReached, Result, pct
 
 STEP_SCRIPTS = (REPO / "eval/results/2026-12-18-m5-planner-2/scripts", REPO / "eval/results/2026-12-18-m5-planner/scripts")
 FIT_SCRIPT = REPO / "eval/results/2026-12-17-m5/scripts/planner_fit.py"
@@ -72,7 +72,6 @@ def summarize_step(rows: list[dict]) -> dict:
         return {"n": 0, "errors": len(rows)}
     med_p90 = lambda k: [pct([r.get(k) for r in ok], .5), pct([r.get(k) for r in ok], .9)]  # noqa: E731
     picked = [r for r in ok if r["pick"] is not None]
-    usd = sum(r.get("cost") or 0.0 for r in ok) / len(ok)
     return dict(n=len(ok), errors=len(rows) - len(ok), check_first=sum(r["check_first"] for r in ok),
                 usable=sum(r["usable"] for r in ok), bad_lines=sum(r["bad"] for r in ok),
                 off_page=sum(len(r["off_page"]) for r in ok), acts=sum(bool(r["actions"]) for r in ok),
@@ -80,8 +79,7 @@ def summarize_step(rows: list[dict]) -> dict:
                 picks_best=sum(r["pick"] == r["best"] for r in picked), cut=sum(r.get("finish") == "length" for r in ok),
                 first_token_ms=med_p90("ttft"), total_ms=med_p90("t_end"),
                 prompt_tokens=pct([r.get("tin") for r in ok], .5), out_tokens=pct([r.get("tout") for r in ok], .5),
-                cached_tokens_max=max((r.get("cached") or 0) for r in ok),
-                usd_per_step=round(usd, 6), usd_per_hour_3s=round(usd * 1200, 3), usd_per_hour_10s=round(usd * 360, 3))
+                cached_tokens_max=max((r.get("cached") or 0) for r in ok))
 
 
 def _ollama_stop(model: str) -> None:
@@ -92,7 +90,7 @@ def _ollama_stop(model: str) -> None:
 
 
 def cmd_step(a):
-    from .providers import Chat, Refused, parse_price
+    from .providers import Chat, Refused
 
     if a.variant in OLLAMA_ONLY and a.provider != "ollama":
         raise SystemExit(f"--variant {a.variant} needs Ollama (a prefill or a format schema)")
@@ -103,17 +101,17 @@ def cmd_step(a):
         opts["reasoning_effort"] = a.reasoning_effort
     if a.extra:
         opts["extra"] = json.loads(a.extra)
-    ledger = Ledger(a.max_spend, max_calls=a.max_calls)
+    limit = CallLimit(a.max_calls)
     res = Result("planner-step", {"page": "planner_prompt.py (60 invented elements, no screenshot)",
                                   "variant": a.variant, "kinds": kinds, "n": a.n, "max_tokens": a.max_tokens,
                                   "options": opts, "frame_gating": "n/a (text only)", "marks": "n/a (text only)",
                                   "unloaded_first": a.provider == "ollama" and not a.keep_loaded}, a.out, a.tag)
     try:
-        chat = Chat(a.provider, a.model, ledger=ledger, price=parse_price(a.price), allow_inspected=a.allow_inspected,
+        chat = Chat(a.provider, a.model, limit=limit, allow_inspected=a.allow_inspected,
                     network=res.data["network"], rpm=a.rpm, timeout=900.0 if a.provider == "ollama" else 120.0)
     except Refused as e:
         res.note(f"refused: {e}")
-        res.save(ledger)
+        res.save(limit)
         raise SystemExit(str(e)) from None
     res.model(a.provider, a.model, **({"extra": opts["extra"]} if "extra" in opts else {}))
     try:
@@ -129,7 +127,7 @@ def cmd_step(a):
                 m, fmt, pre = cl.build(a.variant, kind, i)
                 r = step_call(chat, m, fmt, pre, a.max_tokens, opts)
                 row = {"kind": kind, "i": i, **{k: r.get(k) for k in ("ttft", "t_end", "tin", "tout", "cached",
-                                                                       "cost", "provider_cost", "finish", "error")}}
+                                                                       "finish", "error")}}
                 if not r.get("error"):
                     row.update(score_step(cl, a.variant, kind, i, r, pre))
                 rows.append(row)
@@ -139,12 +137,12 @@ def cmd_step(a):
             res.data["summary"][kind] = s
             res.checkpoint()
             print(kind, json.dumps({k: v for k, v in s.items()}), flush=True)
-    except SpendCapReached as e:
+    except CallLimitReached as e:
         res.note(str(e))
         print(e)
     finally:
         chat.close()
-    res.save(ledger)
+    res.save(limit)
 
 
 def cmd_fit(a):
@@ -188,9 +186,7 @@ def add_parser(sub):
     q.add_argument("--reasoning-effort", help="OpenAI reasoning_effort (none for gpt-5.4-mini, as measured)")
     q.add_argument("--extra", help="JSON merged into an OpenAI-compatible body, e.g. OpenRouter's "
                                     "'{\"reasoning\": {\"enabled\": false}}'")
-    q.add_argument("--max-spend", type=float, default=0.25)
     q.add_argument("--max-calls", type=int)
-    q.add_argument("--price", help="IN,OUT USD per 1M tokens when the kit does not know the model's price")
     q.add_argument("--rpm", type=float)
     q.add_argument("--allow-inspected", action="append", default=[], metavar="HOST")
     q.add_argument("--out")

@@ -1459,12 +1459,8 @@ class Demonstration:
     def _own_end(self, message: str) -> None:
         """The end of a demonstration that was a task of its own: its task_end record and its TaskEnd."""
         sess = self.session
-        ended = getattr(sess, "_task_spend_ended", None)  # its hosted spend (the read-back may be hosted)
-        spent = ended() if ended is not None else {"cost": 0.0, "by": [], "day": 0.0}
-        sess.record_event({"event": "task_end", "success": message.startswith("✅"), "message": message,
-                           "cost": spent["cost"], "spend": spent["by"], "day_cost": spent["day"]})
-        sess.events(ev.TaskEnd(outcome=_outcome(message), result=_result_text(message), cost=spent["cost"],
-                               spend=tuple(spent["by"]), day_cost=spent["day"]))
+        sess.record_event({"event": "task_end", "success": message.startswith("✅"), "message": message})
+        sess.events(ev.TaskEnd(outcome=_outcome(message), result=_result_text(message)))
 
     def _carry_on(self, kept: tuple | None) -> None:
         """The task resumes from the screen as you left it, with your steps in its prompt, as after a take-over: the

@@ -15,10 +15,7 @@ Before the first call to a hosted provider, `guard()` refuses the host when
 Keys come only from wingman.secrets (the Keychain, then the provider's environment variable) or, for Google, an
 environment variable. A key is never printed or written; error text goes through wingman.secrets.redact.
 
-Spend: every hosted call goes through Wingman's own spend ledger (wingman.live.spend, the owner's hourly and daily
-caps, <home>/spend.json) via the run's `common.Ledger`, which adds the run's tighter `--max-spend` / `--max-calls`.
-The ledger needs the model's prices to reserve a call before it is sent, so a hosted model has to have a price
-(the table below or --price IN,OUT); only OpenRouter's ":free" models cost nothing and are not metered.
+Every hosted call is counted against the run's `--max-calls` (common.CallLimit).
 Privacy: a hosted call carries only synthetic or recorded-for-evaluation inputs (privacy.check_hosted).
 """
 
@@ -34,7 +31,7 @@ from dataclasses import dataclass, field
 import httpx
 
 from . import privacy
-from .common import Ledger
+from .common import CallLimit
 
 
 @dataclass(frozen=True)
@@ -69,27 +66,13 @@ PROVIDERS: dict[str, Provider] = {p.id: p for p in (
     Provider("mlx", "mlx"),
 )}
 
-# USD per 1M input / output tokens. OpenAI: standard tier, developers.openai.com/api/docs/pricing, read 2026-12-17
-# (the figures today's runs were metered with). Anything else: pass --price IN,OUT (the spend ledger charges at it;
-# OpenRouter's own usage.cost is kept beside it in each row as provider_cost). An OpenRouter model id ending ":free"
-# costs 0. Local providers cost 0.
-PRICES: dict[tuple[str, str], tuple[float, float]] = {
-    ("openai", "gpt-6-luna"): (0.10, 0.50), ("openai", "gpt-5.6-luna"): (0.20, 1.20),
-    ("openai", "gpt-5.4-nano"): (0.20, 1.25), ("openai", "gpt-4o-mini"): (0.15, 0.60),
-    ("openai", "gpt-4.1-mini"): (0.40, 1.60), ("openai", "gpt-5.4-mini"): (0.75, 4.50),
-    ("openai", "gpt-6.1-terra"): (1.00, 5.00), ("openai", "gpt-6-sol"): (2.00, 10.00),
-    ("openai", "gpt-6.3-astra"): (8.00, 40.00),
-    ("openai", "gpt-realtime-2.1-mini"): (0.80, 2.40), ("openai", "gpt-realtime-mini"): (0.80, 2.40),  # image input
-}
-
-
 # OpenRouter's documented free tier (":free" models): 20 requests a minute; 50 a day, 1,000 a day once $10 of credit
 # has been bought. The kit paces ":free" models at 20 a minute by itself; the daily limit is --max-calls.
 FREE_RPM = 20
 
 
 class Refused(RuntimeError):
-    """The kit will not send to this host (blocked, inspected, no key, no price)."""
+    """The kit will not send to this host (blocked, inspected, no key)."""
 
 
 def provider(pid: str) -> Provider:
@@ -170,23 +153,6 @@ def _redact(text: str) -> str:
         return text
 
 
-def is_free(pid: str, model: str) -> bool:
-    return pid == "openrouter" and model.endswith(":free")
-
-
-def price_of(pid: str, model: str, override: tuple[float, float] | None = None) -> tuple[float, float] | None:
-    if PROVIDERS[pid].local or is_free(pid, model):
-        return (0.0, 0.0)
-    return override or PRICES.get((pid, model))
-
-
-def parse_price(s: str | None) -> tuple[float, float] | None:
-    if not s:
-        return None
-    a, b = s.split(",")
-    return float(a), float(b)
-
-
 def image_part(png: bytes, mime: str = "image/png", detail: str | None = None, *, origin: str) -> dict:
     """An image to attach. `origin` says where it came from: "synthetic" or "recorded-for-eval" may go to a hosted
     model; anything else (a live screen capture: "screen") only to a local one (privacy.check_hosted)."""
@@ -221,8 +187,6 @@ def body_openai(p: Provider, model: str, parts: list[dict], max_tokens: int | No
         b["reasoning_effort"] = opts["reasoning_effort"]
     if opts.get("temperature") is not None:
         b["temperature"] = opts["temperature"]
-    if p.id == "openrouter":
-        b["usage"] = {"include": True}  # OpenRouter reports its own cost too (usage.cost, kept as provider_cost)
     b.update(opts.get("extra") or {})
     return b
 
@@ -286,9 +250,9 @@ def body_ollama(model, parts, max_tokens, opts, system: str = "", stable: str = 
 class Chat:
     """One provider + model, over one keep-alive client. `call()` streams one request and returns its timings (ms
     from send): ttfb (response headers), ttft (first text), t_<watch> (when `watch` first appears in the text),
-    t_done (finish reason), t_end (stream closed); text, tin, tout, cost, error."""
+    t_done (finish reason), t_end (stream closed); text, tin, tout, error."""
 
-    def __init__(self, pid: str, model: str, *, ledger: Ledger | None = None, price=None, allow_inspected=(),
+    def __init__(self, pid: str, model: str, *, limit: CallLimit | None = None, allow_inspected=(),
                  network: dict | None = None, http: httpx.Client | None = None, tls_check=None, timeout=30.0,
                  max_connections: int = 8, rpm: float | None = None):
         self.p = provider(pid)
@@ -298,26 +262,17 @@ class Chat:
         self.min_interval = 60.0 / rpm if rpm else 0.0
         self._next_send = 0.0
         self._pace = threading.Lock()
-        self.ledger = ledger if ledger is not None else Ledger()  # no run limit: still the owner's ledger
-        self.price = price_of(pid, model, price)
+        self.limit = limit if limit is not None else CallLimit()  # no run limit: the calls are still counted
         # A model the local Ollama only relays (a cloud tag) or an Ollama server on another machine: what it is sent
-        # leaves this Mac, so it is a hosted call (spend ledger, privacy check), as the product counts it.
+        # leaves this Mac, so it is a hosted call (privacy check), as the product counts it.
         self.relayed = self.p.kind == "ollama" and self.p.local and relays(model)
         self.hosted = not self.p.local or self.relayed
-        if self.relayed:
-            self.price = price
-            if self.price is None:
-                raise Refused(f"{model} on Ollama leaves this Mac (a cloud model or a remote Ollama): pass --price "
-                              "IN,OUT (USD per 1M tokens) so the spend ledger can reserve and charge its calls")
         if self.p.kind == "mlx":
             self._mlx = None
             return
         if not self.p.local:
             guard(self.p, allow_inspected, tls_check, network)
             self.key = api_key(self.p)
-            if self.price is None:
-                raise Refused(f"no price known for {pid}/{model}: pass --price IN,OUT (USD per 1M tokens) so the "
-                              "spend ledger can reserve and charge its calls")
         else:
             self.key = ""
         if http is None:
@@ -360,20 +315,13 @@ class Chat:
         if self.p.kind == "mlx":
             return self._call_mlx(([{"text": system}] if system else []) + ([{"text": stable}] if stable else [])
                                   + parts, max_tokens, watch)
-        ticket = None
         if self.hosted:
             privacy.check_hosted(parts + ([{"text": stable}] if stable else []), system)
-            ticket = self.ledger.allow(self._spend_profile(max_tokens),
-                                       self._request_tokens(parts + ([{"text": stable}] if stable else []), system))
+            self.limit.allow()
         r: dict = {"provider": self.p.id, "model": self.model}
-        try:
-            return self._send(r, ticket, parts, max_tokens, opts, watch, system, stable, prefill)
-        except BaseException as e:
-            if "cost" not in r:  # not settled yet: settle it as main's client does (models._HttpClient.stream)
-                self._meter(r, ticket, answered=r.get("status", 999) < 400 or not isinstance(e, Exception))
-            raise
+        return self._send(r, parts, max_tokens, opts, watch, system, stable, prefill)
 
-    def _send(self, r, ticket, parts, max_tokens, opts, watch, system, stable, prefill) -> dict:
+    def _send(self, r, parts, max_tokens, opts, watch, system, stable, prefill) -> dict:
         if self.min_interval:
             with self._pace:  # requests per minute: space the sends out (timings start after the wait)
                 wait = self._next_send - time.monotonic()
@@ -401,7 +349,6 @@ class Chat:
                 r["status"] = resp.status_code
                 if resp.status_code != 200:
                     r["error"] = _redact(resp.read().decode(errors="replace"))[:300]
-                    self._meter(r, ticket, answered=resp.status_code < 400)
                     return r
                 for line in resp.iter_lines():
                     if self.p.kind == "ollama":
@@ -429,10 +376,8 @@ class Chat:
                 r["t_end"] = ms()
         except httpx.HTTPError as e:  # never include headers
             r["error"] = _redact(f"{type(e).__name__}: {str(e)[:200]}")
-            self._meter(r, ticket, answered=r.get("status", 999) < 400)  # its headers came back: the server took it
             return r
         r["text"] = text
-        self._meter(r, ticket)
         return r
 
     def _event(self, ev: dict, r: dict, got, ms) -> None:
@@ -443,8 +388,6 @@ class Chat:
                 r["tin"], r["tout"] = u.get("prompt_tokens", 0), u.get("completion_tokens", 0)
                 r["reasoning_tokens"] = (u.get("completion_tokens_details") or {}).get("reasoning_tokens", 0)
                 r["cached"] = (u.get("prompt_tokens_details") or {}).get("cached_tokens", 0)
-                if "cost" in u:
-                    r["provider_cost"] = float(u["cost"])
             for ch in ev.get("choices", []):
                 got((ch.get("delta") or {}).get("content") or "")
                 if ch.get("finish_reason") and "t_done" not in r:
@@ -470,36 +413,6 @@ class Chat:
                 r["tin"] = u.get("promptTokenCount", 0)
                 r["tout"] = u.get("candidatesTokenCount", 0) + u.get("thoughtsTokenCount", 0)
 
-    def _spend_profile(self, max_tokens: int | None):
-        """What the owner's ledger prices this call by (None: it costs nothing and is not metered)."""
-        if not self.hosted or is_free(self.p.id, self.model):
-            return None
-        from types import SimpleNamespace
-
-        return SimpleNamespace(name=f"{self.p.id}/{self.model} (evaluation)", model=f"{self.p.id}/{self.model}",
-                               input_usd_per_mtok=self.price[0], output_usd_per_mtok=self.price[1],
-                               cached_input_usd_per_mtok=None, max_tokens=max_tokens or 16)
-
-    @staticmethod
-    def _request_tokens(parts: list[dict], system: str) -> int:
-        from wingman.live.spend import request_tokens
-
-        n = request_tokens(system, *(x["text"] for x in parts if "text" in x))
-        return n + sum(request_tokens(image=x["image"]) for x in parts if "image" in x)
-
-    def _meter(self, r: dict, ticket=None, answered: bool = True) -> None:
-        """The call's cost, as the owner's spend ledger charged it (from the returned token counts at the model's
-        price; an estimate, never $0, when none came back; nothing for a refused or unreached request)."""
-        if ticket is None:
-            r["cost"] = 0.0
-            return
-        from wingman.models import Usage
-
-        if answered and "tin" not in r:
-            r["cost_estimated"] = True  # no usage returned: the ledger charged its conservative estimate
-        r["cost"] = self.ledger.charge(ticket, Usage(input_tokens=r.get("tin"), output_tokens=r.get("tout"),
-                                                     cache_read_tokens=r.get("cached") or None), answered=answered)
-
     # -- local mlx-vlm (pointing with local grounding models, the decision set)
     def _call_mlx(self, parts, max_tokens, watch):
         import io
@@ -524,7 +437,7 @@ class Chat:
                        verbose=False)
         dt = (time.perf_counter() - t0) * 1000
         s = out if isinstance(out, str) else getattr(out, "text", str(out))
-        r = {"provider": "mlx", "model": self.model, "text": s, "t_done": dt, "t_end": dt, "cost": 0.0,
+        r = {"provider": "mlx", "model": self.model, "text": s, "t_done": dt, "t_end": dt,
              "tin": getattr(out, "prompt_tokens", None), "tout": getattr(out, "generation_tokens", None)}
         if watch and watch in s.lower():
             r[f"t_{watch}"] = dt
@@ -545,7 +458,7 @@ class CompleteClient:
     def complete(self, system: str, text: str, image_jpeg: bytes | None = None, **_):
         parts = [{"text": text}] + ([image_part(image_jpeg, "image/jpeg", origin=self.origin)] if image_jpeg else [])
         r = self.chat.call(parts, self.max_tokens, self.opts, system=system)
-        self.calls.append({k: r.get(k) for k in ("t_done", "tin", "tout", "cost", "error")})
+        self.calls.append({k: r.get(k) for k in ("t_done", "tin", "tout", "error")})
         if r.get("error"):
             raise RuntimeError(r["error"])
         return r.get("text", "")

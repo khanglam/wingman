@@ -169,10 +169,6 @@ def cmd_run(args) -> int:
             return 130
         finally:
             agent.close()
-    if result.get("spend"):
-        from wingman.live.spend import task_line
-
-        print(task_line(result["spend"]))
     folder = getattr(agent.session, "run_dir", None)
     if not result.get("success") and folder is not None:
         print(f"run log: {folder}")

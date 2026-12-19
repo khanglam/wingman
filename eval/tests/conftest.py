@@ -10,15 +10,8 @@ for p in (REPO, REPO / "src"):
 
 
 @pytest.fixture(autouse=True)
-def _ledger_in_memory(monkeypatch):
-    """Every kit test spends from an empty ledger kept in memory: the owner's <home>/spend.json and config file are
-    never read or written. `owner_spend` (the kit's way to the owner's ledger) returns that ledger."""
-    from eval.kit import common, privacy
-    from wingman.live import spend
+def _privacy_untouched(monkeypatch):
+    from eval.kit import privacy
 
-    monkeypatch.setattr(spend, "_path_for", lambda home: None)
-    spend.use(spend.Spend())
-    monkeypatch.setattr(common, "owner_spend", spend.ledger)
     monkeypatch.setattr(privacy, "_touched", [])
     yield
-    spend.use(None)

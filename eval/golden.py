@@ -1,4 +1,4 @@
-"""Run the golden set of real scenarios and write one table: pass, seconds, hosted calls, cost per scenario.
+"""Run the golden set of real scenarios and write one table: pass, seconds, hosted calls per scenario.
 
 It drives the real desktop (and, for the reaction test, the real cursor). Tell Khang before running it.
 
@@ -7,10 +7,10 @@ It drives the real desktop (and, for the reaction test, the real cursor). Tell K
     uv run python eval/golden.py --list
 
 Models are pinned: every run gets --config results/2026-12-18-baseline/config.toml, and it stops if Settings
-(~/.wingman/prefs.json, applied on top of any config) differ from the snapshot there, spend caps excepted.
+(~/.wingman/prefs.json, applied on top of any config) differ from the snapshot there.
 
 Each scenario's numbers come from the run folders Wingman writes during it (~/.wingman/runs/*/run.jsonl):
-the outcome from e:task_end, hosted calls from e:call with cloud true, cost from the last e:budget task_cost, and
+the outcome from e:task_end, hosted calls from e:call with cloud true, and
 the rules column from the rules that acted (e:rule_fired by name, plus the records rules wrote before it existed:
 same_actions, stale_target, plan_check that fired, reactive_drop:<reason>, a pass that was nudged or continued).
 """
@@ -35,8 +35,7 @@ CONFIG = ["--config", str(PIN / "config.toml")]
 def settings_drift() -> list[str]:
     """Settings (prefs.json) apply on top of any config file, so a change there would leak into one side."""
     def load(path: Path) -> dict:
-        d = json.loads(path.read_text()) if path.exists() else {}
-        return {k: v for k, v in d.items() if not k.startswith("spend_")}
+        return json.loads(path.read_text()) if path.exists() else {}
     pinned, live = load(PIN / "prefs.json"), load(Path.home() / ".wingman" / "prefs.json")
     return sorted(k for k in pinned.keys() | live.keys() if pinned.get(k) != live.get(k))
 
@@ -95,7 +94,6 @@ class Row:
     passed: bool = False
     seconds: float = 0.0
     calls: int = 0
-    cost: float = 0.0
     outcome: str = ""
     message: str = ""
     runs: list[str] = field(default_factory=list)
@@ -117,7 +115,6 @@ def rule_name(e: dict) -> str:
 
 
 def read_run(folder: Path, row: Row) -> None:
-    cost = 0.0
     for line in (folder / "run.jsonl").read_text().splitlines():
         try:
             e = json.loads(line)
@@ -128,12 +125,9 @@ def read_run(folder: Path, row: Row) -> None:
             row.rules[name] = row.rules.get(name, 0) + 1
         if kind == "e:call" and e.get("cloud"):
             row.calls += 1
-        elif kind == "e:budget":
-            cost = e.get("task_cost") or cost
         elif kind == "e:task_end":
             row.outcome = e.get("outcome", "")
             row.message = e.get("result", "")
-    row.cost += cost
 
 
 def run(s: Scenario, label: str) -> Row:
@@ -175,13 +169,13 @@ def bench_won() -> bool:
 
 
 def table(rows: list[Row]) -> str:
-    lines = ["| scenario | pass | seconds | hosted calls | cost $ | outcome | rules |", "|---|---|---|---|---|---|---|"]
+    lines = ["| scenario | pass | seconds | hosted calls | outcome | rules |", "|---|---|---|---|---|---|"]
     for r in rows:
         said = ", ".join(f"{k} x{v}" for k, v in sorted(r.rules.items()))
-        lines.append(f"| {r.key} | {'yes' if r.passed else 'no'} | {r.seconds} | {r.calls} | {r.cost:.2f} | "
+        lines.append(f"| {r.key} | {'yes' if r.passed else 'no'} | {r.seconds} | {r.calls} | "
                      f"{r.outcome} | {said} |")
     lines.append(f"| total | {sum(r.passed for r in rows)}/{len(rows)} | {sum(r.seconds for r in rows):.0f} | "
-                 f"{sum(r.calls for r in rows)} | {sum(r.cost for r in rows):.2f} | | "
+                 f"{sum(r.calls for r in rows)} | | "
                  f"{sum(sum(r.rules.values()) for r in rows)} |")
     return "\n".join(lines)
 

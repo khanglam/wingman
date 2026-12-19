@@ -57,7 +57,7 @@ class Observation:
 class BrainEvent:
     """kind: "action" (action.kind is key / click / click_at / wait), "say" or "propose_done". Every observation a
     request/response brain answers ends in exactly one event; a "wait" action is an answer with nothing to do. The
-    text brain also sends "thought" (its check line), "usage" and, last, "answered" (with `reply`)."""
+    text brain also sends "thought" (its check line) and, last, "answered" (with `reply`)."""
 
     kind: str
     obs: Observation
@@ -66,10 +66,8 @@ class BrainEvent:
     raw: str = ""
     first_token: float | None = None    # monotonic
     decided: float = 0.0                # monotonic
-    usage: object = None                # models.Usage, for the spend meter
     error: str = ""
     invalid: str = ""                   # the answer named something its prompt did not offer: not acted on
-    request_tokens: int = 0             # about how many tokens the request was (to meter a call with no usage)
     # A synchronous brain (the text brain) is answered at once on the event itself: what the engine did with it.
     outcome: str = ""                   # the action's result, or the engine's verdict on a claim or a thought
     halt: str = ""                      # the reply must stop here, and why ("repeat", "circles", "paused", ...)
@@ -80,7 +78,7 @@ class Brain(Protocol):
     name: str            # "gpt-4.1-mini", "Holo-3.1-4B"
     provider: str        # "OpenAI", "local"
     cloud: bool          # what it is sent leaves the Mac
-    profile: object      # a config.ModelProfile with list prices (cloud), for the spend meter
+    profile: object      # a config.ModelProfile (cloud)
     max_inflight: int    # observations it can work on at once
     view: str            # "region": the changed region, else "window"
     px: int              # the long edge of the image it is sent
@@ -98,7 +96,7 @@ class Brain(Protocol):
 
 class RequestBrain:
     """A request/response brain: each observation is one fresh request, on a worker thread (up to max_inflight).
-    Subclasses implement decide(obs) -> BrainEvent. single_thread: every call on one thread (mlx)."""
+    Subclasses implement decide(obs) -> BrainEvent (None: it already emitted what it had to say). single_thread: every call on one thread (mlx)."""
 
     max_inflight = 1
     single_thread = False
@@ -151,14 +149,12 @@ class RequestBrain:
         try:
             event = self.decide(obs)
         except Exception as e:  # noqa: BLE001 - reported as an event, the engine decides what to do
-            from wingman.live.spend import CapReached
-
-            event = BrainEvent("say", obs, error=f"{type(e).__name__}: {e}", decided=time.monotonic(),
-                               halt="spend cap" if isinstance(e, CapReached) else "")
+            event = BrainEvent("say", obs, error=f"{type(e).__name__}: {e}", decided=time.monotonic())
         finally:
             with self._lock:
                 self._busy -= 1
-        self._emit(event)
+        if event is not None:
+            self._emit(event)
 
     def inflight(self) -> int:
         with self._lock:
@@ -179,7 +175,7 @@ class RequestBrain:
             with self._lock:
                 self._busy -= 1
 
-    def decide(self, obs: Observation) -> BrainEvent:
+    def decide(self, obs: Observation) -> BrainEvent | None:
         raise NotImplementedError
 
     def close(self) -> None:
@@ -288,8 +284,6 @@ def _add_usage(client, first) -> None:
         if a is not None or b is not None:
             setattr(second, name, (a or 0) + (b or 0))
     second.thinking = (first.thinking or "") + (second.thinking or "")
-    if getattr(first, "charged", None) is not None or getattr(second, "charged", None) is not None:
-        second.charged = (first.charged or 0.0) + (second.charged or 0.0)  # what both calls cost, not the second's
     second.first_text_s = first.first_text_s
     second.total_s += first.total_s
 
@@ -298,6 +292,5 @@ def make_brain(profile: ModelProfile) -> ClientBrain:
     from wingman.models import make_client
 
     client = make_client(profile)
-    client.role = "text brain"        # its hosted calls in the spend ledger
     client.says_own_errors = True     # a refused key or a failing model ends or pauses the task in its own line
     return ClientBrain(client)

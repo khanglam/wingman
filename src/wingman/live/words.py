@@ -86,11 +86,6 @@ def duration(seconds: float) -> str:
     return f"{int(seconds / 3600 + 0.5)} h"
 
 
-def money(usd: float) -> str:
-    """A cost in dollars, written one way: '$0.18', 'under $0.01'."""
-    return f"${usd:.2f}" if usd >= 0.005 else "under $0.01"
-
-
 # A model call's role in the owner's words (the events' role names are internal and never shown).
 ROLE_WORDS = {"text brain": "Planner Model (Slow)", "reactive model": "Reactive Model (Fast)",
               "careful": "Planner Model (Slow), second look", "advisor": "Advisor", "checking": "Result check",

@@ -107,12 +107,10 @@ def test_a_failure_ending_closes_running_rows():
     assert f.rows[-1].state == FAILED and f.header(3.5)[0] == "error"
 
 
-def test_spend_checkpoints_and_confirmation_update_the_card():
+def test_checkpoints_and_confirmation_update_the_card():
     f = started()
-    f.apply(e.Spend(model="gpt-4.1-mini", cost=0.0123, per_hour=0.11, ts=2))
     f.apply(e.Checkpoint(index=1, line="10 min: 420 XP/min.", strategy="Fight in the east cave.",
                          numbers={"XP/min": "420"}, ts=3))
-    assert f.card.spend == ("gpt-4.1-mini", 0.0123, 0.11)
     assert (f.card.checkpoints, f.card.strategy, f.card.numbers) == (1, "Fight in the east cave.", {"XP/min": "420"})
     f.apply(e.Confirm(question="Allow clicking “Send”?", reason="it sends a message", ts=4))
     assert f.header(4)[0] == "waiting"
@@ -341,7 +339,6 @@ def test_nothing_of_one_task_shows_on_the_next():
     stream(e.RunDir(path="/runs/1", ts=1))
     stream(e.TaskStart(request="open calculator", app="Calculator", ts=1))
     stream(e.Thought(text="Calculator shows 1,813.", now="Calculator shows 1,813.", next="", complete=True, ts=2))
-    stream(e.Spend(model="gpt-4.1-mini", cost=0.02, per_hour=0.3, ts=2))
     stream(e.Confirm(question="Allow clicking “=”?", reason="", ts=2))
     stream(e.TaskEnd(outcome="done", result="1,813", ts=3))
     first = f.card
@@ -354,7 +351,7 @@ def test_nothing_of_one_task_shows_on_the_next():
     stream(e.TaskStart(request="what app is in front?", app="Google Chrome", window="Example Domain", ts=4))
     card = f.card
     assert card is not first and card.log_path == "/runs/2" and card.task == 2
-    assert (card.now, card.next, card.spend, card.ending, f.rows, f.confirm) == ("", "", None, None, [], None)
+    assert (card.now, card.next, card.ending, f.rows, f.confirm) == ("", "", None, [], None)
     stream.task = 1
     stream(e.Learned(lines=("Calculator: press = to see the total.",), ts=5))  # task 1's learning, late
     stream(e.Thought(text="Calculator shows 1,813.", now="Calculator shows 1,813.", ts=5))  # a stale event
@@ -389,107 +386,6 @@ def test_the_log_never_writes_a_task_into_the_last_tasks_folder(tmp_path):
     stream(e.TaskStart(request="two", ts=2))  # its folder could not be made: no run_dir
     log.note("⏸  paused")
     assert "two" not in (tmp_path / "agent.log").read_text() and "paused" not in (tmp_path / "agent.log").read_text()
-
-
-# --------------------------------------------------------------------------------------------- spend (events.Budget)
-
-DAILY_LINE = ("⏸  Paused: hosted models reached today's cap ($10.00: $10.02 spent today). Wait until midnight, raise "
-              "the cap in Settings ▸ Behaviour, or carry on with a local model and say resume.")
-
-
-def budget(state="ok", cap="", line="", hour=0.4, day=1.42, task_cost=0.0, task=0, ts=0.0):
-    return e.Budget(hour=hour, day=day, per_hour=0.3, hourly_cap=5.0, soft_target=0.5, daily_cap=10.0, state=state,
-                    cap=cap, line=line, task_cost=task_cost, task=task, ts=ts)
-
-
-def test_a_local_only_task_shows_no_cost_and_no_cap_line():
-    f = Face(clock=lambda: 100.0)
-    f.apply(budget(day=1.42, task_cost=0.31, ts=1))  # with the Model event, before the task: the last task's share
-    f.apply(e.TaskStart(request="open calculator", ts=1))
-    f.apply(budget(day=1.42, task_cost=0.0, ts=2))
-    assert f.cost_line() == "" and f.budget_line() is None
-    f.apply(e.TaskEnd(outcome="done", result="Calculator is open.", cost=0.0, spend=(), day_cost=1.42, ts=3))
-    assert f.cost_line() == ""
-    lines = [x for ev in (e.TaskEnd(outcome="done", result="ok", cost=0.0, spend=(), day_cost=1.42, ts=3),)
-             for x in lines_of(ev, 10.0)]
-    assert not any(x.startswith("$") for x in lines)
-
-
-def test_the_cost_line_is_this_tasks_hosted_spend_and_today_against_the_daily_cap():
-    f = Face(clock=lambda: 100.0)
-    f.apply(budget(task_cost=0.31, ts=1))
-    f.apply(e.TaskStart(request="ask the advisor", ts=1))
-    assert f.cost_line() == ""
-    f.apply(budget(day=1.6, task_cost=0.18, ts=3))
-    assert f.cost_line() == "$0.18 this task · $1.60 of $10.00 today"
-    by = ({"role": "advisor", "model": "gpt-5", "cost": 0.15, "calls": 1, "estimated": False},
-          {"role": "checking", "model": "gpt-4.1-mini", "cost": 0.0412, "calls": 3, "estimated": True})
-    end = e.TaskEnd(outcome="done", result="Done it.", cost=0.1912, spend=by, day_cost=1.6112, ts=4)
-    f.apply(end)
-    assert f.cost_line() == "$0.19 this task · $1.61 of $10.00 today"  # the task's own, exact, at its end
-    f.apply(budget(day=1.9, task_cost=0.0, ts=5))  # a later Budget never changes an ended card's cost
-    assert f.cost_line() == "$0.19 this task · $1.61 of $10.00 today"
-    lines = lines_of(end, 10.0)
-    assert lines[-2:] == ["$ $0.19 this task · $1.61 of $10.00 today",
-                          "hosted: Advisor gpt-5 $0.150, Result check gpt-4.1-mini $0.041 ×3 (estimated)"]
-
-
-def test_a_cloud_reactive_models_running_cost_still_shows_from_an_older_run_without_budget():
-    f = started()
-    f.apply(e.Spend(model="gpt-4.1-mini", cost=0.0123, per_hour=0.11, ts=2))
-    assert f.cost_line() == "gpt-4.1-mini · ☁ cloud · $0.01 so far · $0.11 an hour"
-
-
-def test_paused_at_the_daily_cap_is_one_line_in_the_engines_words():
-    f = Face(clock=lambda: 100.0)
-    f.apply(e.TaskStart(request="keep playing", ts=1))
-    f.apply(budget(day=9.5, task_cost=0.5, ts=2))
-    f.apply(budget(state="paused", cap="daily", line=DAILY_LINE, day=10.02, task_cost=1.02, ts=3))
-    first, rest = f.budget_line()
-    assert first + rest == DAILY_LINE.replace("⏸  ", "")
-    assert first == "Paused" and "today's cap ($10.00: $10.02 spent today)" in rest
-    assert all(w in rest for w in ("Wait until midnight", "Settings ▸ Behaviour", "local model"))
-    assert f.cost_line() == "$1.02 this task · $10.02 of $10.00 today"
-    f.apply(budget(day=10.02, ts=9))  # he raised the cap: the line goes
-    assert f.budget_line() is None
-
-
-def test_throttled_at_the_soft_target_says_which_limit_how_much_and_what_he_can_do():
-    f = Face(clock=lambda: 100.0)
-    f.apply(e.TaskStart(request="keep playing", ts=1))
-    f.apply(budget(state="throttled", hour=0.62, task_cost=0.2, ts=2))
-    first, rest = f.budget_line()
-    assert first == "Slowing down"
-    assert "the spend target ($0.50 an hour: $0.62 spent in the last hour)" in rest
-    assert all(w in rest for w in ("Wait", "Settings ▸ Behaviour", "local model"))
-    f.apply(budget(state="throttled", hour=0.3, ts=3))  # the rate, not the hour, is past it
-    assert "spending $0.30 an hour" in f.budget_line()[1]
-
-
-def test_agent_log_writes_the_budget_line_on_a_change_only(tmp_path):
-    log = LogFile()
-    log(e.RunDir(path=str(tmp_path), ts=1))
-    log(budget(ts=2))  # ok from the start: nothing to say
-    log(budget(state="paused", cap="daily", line=DAILY_LINE, day=10.02, ts=3))
-    log(budget(state="paused", cap="daily", line=DAILY_LINE, day=10.03, ts=4))  # the same pause: said once
-    log(budget(day=10.03, ts=5))
-    log(e.TaskEnd(outcome="done", result="ok", cost=0.2,
-                  spend=({"role": "reactive model", "model": "gpt-4.1-mini", "cost": 0.2, "calls": 40,
-                          "estimated": False},), day_cost=10.03, ts=6))
-    text = (tmp_path / "agent.log").read_text()
-    assert text.count("Paused: hosted models reached today's cap") == 1
-    assert "$ Paused: hosted models reached today's cap ($10.00: $10.02 spent today). Wait until midnight" in text
-    assert "$ spend under the caps again: $0.40 in the last hour · $10.03 of $10.00 today" in text
-    assert "$ $0.20 this task · $10.03 of $10.00 today" in text
-    assert "hosted: Reactive Model (Fast) gpt-4.1-mini $0.200 ×40" in text
-
-
-def test_an_ending_that_carries_no_spend_keeps_the_running_cost():
-    f = Face(clock=lambda: 100.0)
-    f.apply(e.TaskStart(request="watch me", ts=1))
-    f.apply(budget(day=1.6, task_cost=0.02, ts=2))  # a hosted read-back
-    f.apply(e.TaskEnd(outcome="done", result="ok", ts=3))  # an older engine's ending, with no spend in it
-    assert f.cost_line() == "$0.02 this task · $1.60 of $10.00 today"
 
 
 # ---------------------------------------------------------------- the engine's own lines (events.Notice)

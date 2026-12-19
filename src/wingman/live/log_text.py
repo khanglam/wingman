@@ -26,9 +26,8 @@ from collections import deque
 from pathlib import Path
 from typing import Callable
 
-from wingman.live import spend
-from wingman.live.face import ENDING_MARKS, budget_words, cost_words, role_words, shown_outcome
-from wingman.live.words import imperative, money, past, reason, where_words
+from wingman.live.face import ENDING_MARKS, shown_outcome
+from wingman.live.words import imperative, past, reason, role_words, where_words
 
 INDENT = " " * 16   # under the time stamp ("12:03:04.120  ")
 NOTICE_MARKS = {"cursor": "🖱", "model_error": "⚠️ ", "model_server": "⏳", "input_monitoring": "⚠️ ",
@@ -64,9 +63,8 @@ def _block(text: str) -> str:
     return str(text).strip()  # render() indents every line after the first
 
 
-def lines_of(ev, daily_cap: float | None = None) -> list[str]:
-    """The lines an event writes (none for one the log has nothing to say about). daily_cap: the last Budget's, for
-    a task's cost line."""
+def lines_of(ev) -> list[str]:
+    """The lines an event writes (none for one the log has nothing to say about)."""
     kind = ev.kind
     if kind == "task_start":
         where = " · ".join(x for x in (ev.app, ev.site or ev.window) if x)
@@ -113,8 +111,6 @@ def lines_of(ev, daily_cap: float | None = None) -> list[str]:
         return [f"? asked you: {_one(ev.question)}" + (f" ({_one(ev.reason)})" if ev.reason else "")]
     if kind == "confirmed":
         return [f"? you {'allowed it' if ev.ok else 'said no'}"]
-    if kind == "spend":
-        return [f"$ {ev.model}: ${float(ev.cost):.4f} so far · {money(float(ev.per_hour))} an hour"]
     if kind == "checkpoint":
         out = [f"⚑ checkpoint {ev.index}: {_one(ev.line)}"]
         if ev.numbers:
@@ -126,24 +122,10 @@ def lines_of(ev, daily_cap: float | None = None) -> list[str]:
         words = {"start": "watching you", "end": f"watched you: {ev.steps} steps", "cancelled": "stopped watching",
                  "understood": f"understood: {_one(ev.readback)}"}
         return [f"👀 {words.get(ev.stage, ev.stage)}"]
-    if kind == "budget":
-        words = budget_words(ev)
-        if ev.state == "off":  # a cap of $0: hosted models off, not a pause (written once, on the change)
-            return [f"$ {_one(ev.line)}"]
-        if words is None:
-            return [f"$ spend under the caps again: {money(float(ev.hour))} in the last hour · "
-                    f"{money(float(ev.day))} of {money(float(ev.daily_cap))} today"]
-        return [f"$ {''.join(words)}"]
     if kind == "task_end":
         outcome = shown_outcome(ev.outcome, ev.result)
         mark = ENDING_MARKS.get(outcome, "✓")
         out = [f"{mark} {outcome.replace('_', ' ')}: {_one(ev.result)}"] + [f"learned: {_one(x)}" for x in ev.learned]
-        if ev.spend or float(ev.cost or 0.0) > 0:  # a local-only task: no cost line, as in the panel
-            out.append(f"$ {cost_words(float(ev.cost or 0.0), float(ev.day_cost or 0.0), daily_cap)}")
-            out.append("hosted: " + ", ".join(
-                f"{role_words(b.get('role', ''))} {b.get('model', '')} {spend.money(float(b.get('cost') or 0.0))}"
-                + (f" ×{b['calls']}" if int(b.get("calls") or 0) > 1 else "")
-                + (" (estimated)" if b.get("estimated") else "") for b in ev.spend))
         return out
     if kind == "learned":
         return [f"learned: {_one(x)}" for x in ev.lines]
@@ -152,9 +134,9 @@ def lines_of(ev, daily_cap: float | None = None) -> list[str]:
     return []
 
 
-def render(ev, daily_cap: float | None = None) -> str:
+def render(ev) -> str:
     """The event's block in agent.log, timestamped ("" when it writes nothing)."""
-    lines = lines_of(ev, daily_cap)
+    lines = lines_of(ev)
     if not lines:
         return ""
     ts = ev.ts or time.time()
@@ -172,9 +154,7 @@ class LogFile:
         self.echo = echo          # the terminal (`wingman run`): the same text
         self._lock = threading.Lock()
         self._task = None         # the task the folder belongs to
-        self._budget = ("ok", "")  # the last Budget's state and cap: a budget line only on a change
         self._noticed: deque = deque(maxlen=8)  # notices just written: the same line noted after them is not repeated
-        self._daily_cap: float | None = None
 
     def __call__(self, ev) -> None:
         if ev.kind == "run_dir":
@@ -182,12 +162,7 @@ class LogFile:
             self._task = ev.task
         elif ev.kind == "task_start" and self._task is not None and ev.task != self._task:
             self.path = None  # no folder for this task (it could not be made): never the last task's log
-        elif ev.kind == "budget":  # written when where spend stands changes, as the panel's line does
-            self._daily_cap = float(ev.daily_cap)
-            state, self._budget = self._budget, (ev.state, ev.cap)
-            if self._budget == state:
-                return
-        text = render(ev, self._daily_cap)
+        text = render(ev)
         if not text:
             return
         if ev.kind == "notice":

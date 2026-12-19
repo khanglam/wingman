@@ -12,7 +12,7 @@ import pytest
 
 from eval.kit import frames as F
 from eval.kit import hosted, pointing
-from eval.kit.common import Ledger, Result, pct
+from eval.kit.common import CallLimit, Result, pct
 
 EVAL = Path(__file__).resolve().parents[1]
 EVIDENCE = EVAL / "evidence" / "2026-12-17"
@@ -62,7 +62,7 @@ def test_answer_parsing():
 
 def _aim(i, d, busy, err, hit, ms, pred=(0, 0)):
     return {"task": "aim", "method": "raw", "size": "768", "i": i, "d": d, "busy": busy, "err": err, "hit": hit,
-            "pred": None if err is None else list(pred), "calls": [{"done_ms": ms, "cost": 0.001, "tin": 100}]}
+            "pred": None if err is None else list(pred), "calls": [{"done_ms": ms, "tin": 100}]}
 
 
 def test_pointing_summary_of_a_small_built_cell():
@@ -71,7 +71,7 @@ def test_pointing_summary_of_a_small_built_cell():
     row = pointing.summarize(recs)
     assert (row["n"], row["hit"], row["noanswer"]) == (4, 0.5, 1)
     assert row["err_p50"] == pytest.approx(22.0)          # 2, 4, 40 and a no-answer counted as 2000
-    assert row["lat_p50"] == pytest.approx(250.0) and row["cost_mean"] == pytest.approx(0.001)
+    assert row["lat_p50"] == pytest.approx(250.0)
     assert row["hit_12-24"] == (1.0, 1) and row["hit_24-48"] == (0.0, 1) and row["hit_48-120"] == (0.5, 2)
     assert (row["hit_plain"], row["hit_busy"]) == (1.0, 0.0)
 
@@ -104,22 +104,15 @@ def test_result_file_carries_the_machine_and_no_home_path(tmp_path):
     r = Result("unit", {"x": 1}, out=tmp_path / "r.json")
     r.model("openai", "gpt-4.1-mini", quantisation="hosted")
     r.row({"a": 1})
-    from types import SimpleNamespace
-
-    from wingman.models import Usage
-    ledger = Ledger(0.25)
-    profile = SimpleNamespace(name="openai/gpt-4.1-mini (evaluation)", model="openai/gpt-4.1-mini",
-                              input_usd_per_mtok=1.0, output_usd_per_mtok=0.0, cached_input_usd_per_mtok=None,
-                              max_tokens=16)
-    ledger.charge(ledger.allow(profile, 1000), Usage(input_tokens=1000, output_tokens=0))
-    path = r.save(ledger)
+    limit = CallLimit(25)
+    limit.allow()
+    path = r.save(limit)
     data = json.loads(path.read_text())
     for k in ("schema", "test", "started", "finished", "machine", "network", "models", "settings", "summary", "rows",
-              "spend"):
+              "calls"):
         assert k in data
     assert {"chip", "ram_gb", "macos"} <= set(data["machine"])
-    assert data["spend"]["usd"] == 0.001 and data["spend"]["cap_usd"] == 0.25
-    assert data["spend"]["owner_day_usd"] == 0.001  # the owner's ledger counted the same call
+    assert data["calls"] == {"requests_sent": 1, "max_calls": 25}
     assert str(Path.home()) not in path.read_text()
 
 

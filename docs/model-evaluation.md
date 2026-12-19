@@ -51,9 +51,7 @@ their first real run.
    `OPENAI_API_KEY`, `OPENROUTER_API_KEY`, `ANTHROPIC_API_KEY`, `OLLAMA_API_KEY`; Google only from `GEMINI_API_KEY` or
    `GOOGLE_API_KEY`. The kit never prints or writes a key.
 5. Download the local models you will test (section 4, with sizes).
-6. Run the tests in the order of section 4. Every hosted call is admitted and charged by Wingman's spend ledger, so
-   the owner's hourly and daily caps apply, and every hosted test also stops at its own `--max-spend` (default $0.25
-   a run) and `--max-calls`.
+6. Run the tests in the order of section 4. Every hosted test stops at its own `--max-calls`.
 7. Results land in `eval/results/<date>/<test>-<time>-<chip>-<ram>gb.json`. Commit them, add a dated block to
    section 6 with the machine and conditions, and update section 7 if a decision changes.
 
@@ -65,7 +63,7 @@ then `pointing` with set-of-marks, then `decide`.
 `eval/kit/` ([eval/README.md](../eval/README.md)). A directory, not `wingman bench models`, because the kit must not
 change the product: it carries optional dependencies the app does not need (mlx-vlm, scipy, websockets), synthetic
 frame generators and evidence, and only reads from `src/` (`wingman.secrets`, `wingman.net`, `wingman.decide`,
-`wingman.live.spend`, and the prompt and parser code the Planner tests use). It runs on its own:
+and the prompt and parser code the Planner tests use). It runs on its own:
 `uv run python -m eval.kit --help`; no `wingman` command or app is involved.
 
 - **Providers are a parameter** (`--provider`): `openai`, `openrouter`, `anthropic`, `google`, `ollama-cloud`,
@@ -76,25 +74,15 @@ frame generators and evidence, and only reads from `src/` (`wingman.secrets`, `w
   inspected = refused unless `--allow-inspected HOST`. Recorded in the run's `network` notes.
 - **Candidates** are given by you as provider + model id (`--provider P --model ID`, or `list --candidate P:ID`).
   The kit keeps no provider's model listing; do not commit one (listings can name an organisation's private models).
-- **One spend authority**: every hosted call goes through Wingman's own spend ledger (`src/wingman/live/spend.py`,
-  the same one that meters the app), under the role `evaluation`. Before a call is sent the ledger reserves the most
-  it can cost and refuses it at the owner's hourly or daily cap (Settings ▸ Behaviour, default $5.00 an hour and
-  $10.00 a day); after it, it charges the call from the returned token counts. The day and the hour are kept in
-  `~/.wingman/spend.json`, so evaluation spend counts toward the same day as the app's, and the app sees it.
-  On top of that each run has its own, tighter limit (`common.Ledger`): `--max-spend` (default $0.25; refused when
-  the run's spend + calls in flight + this call's reservation could pass it) and `--max-calls`. The ledger needs a
-  price to reserve a call: OpenAI list prices of 2026-12-17 are built in, anything else needs `--price IN,OUT` (USD
-  per million tokens) or the kit refuses before contacting the provider. OpenRouter's own `usage.cost` is kept in
-  each row as `provider_cost`. OpenRouter `:free` models cost 0 and are not metered (`--max-calls` still applies).
-  The result's `spend` records the run's total, its limits, and the owner's hour and day totals at the end.
+- **Call limit**: each run has its own limit (`common.CallLimit`): `--max-calls`. The kit does not price or meter
+  calls; set a limit on the provider's key. The result's `calls` records the requests sent and the limit.
 - **Privacy guard** (`eval/kit/privacy.py`): a hosted call carries only synthetic inputs or inputs recorded for the
   evaluation. Every image says where it came from; a live screen capture, or an image with no origin, is refused
   before anything is sent. Recorded prompts from `~/.wingman/runs` are replayed on a local model only (`replay`
   refuses to start unless the profile its scripts use is local; kit code that reads a run log in-process goes through
   `privacy.read_input`, after which that process makes no hosted call). The live page test (`page`) runs local models
   only. An Ollama model that leaves the Mac (a `-cloud`/`:cloud` tag, or `OLLAMA_HOST` on another machine) counts as
-  hosted: it needs `--price` and goes through the ledger and the privacy guard. A price of `0,0` counts as no price in
-  the ledger, which charges its high default ($15 / $75 per million tokens).
+  hosted: it goes through the privacy guard.
 - **OpenRouter free tier**: `:free` models are paced at 20 requests a minute (`--rpm` to change); `--max-calls` stops a
   run at the daily quota.
 - **Synthetic frames**: identical on every machine (fixed seeds, system fonts); the ported generators are
@@ -169,7 +157,7 @@ KIT react robust --provider mlx --model MODEL --mode prefix --size 256          
 ```bash
 KIT hosted timing --provider openai --models gpt-4.1-mini,gpt-5.4-nano --sizes 512,256,128 --n 24
 KIT hosted timing --provider openrouter --models nvidia/nemotron-3.5-super-vl:free --sizes 256,128 --n 12 --max-calls 50
-KIT hosted timing --provider anthropic --models claude-haiku-5-5 --price IN,OUT --sizes 256,128
+KIT hosted timing --provider anthropic --models claude-haiku-5-5 --sizes 256,128
 KIT hosted sim --provider openai --model gpt-4.1-mini --size 128 --trials 20 --k 1
 KIT hosted sim --provider openai --model gpt-4.1-mini --size 128 --trials 15 --k 3 --stagger 167
 KIT hosted realtime --model gpt-realtime-2.1-mini --sizes 512,256,128 --n 24          # not run yet
@@ -214,11 +202,11 @@ KIT decide --realmodel                               # the same, recorded as a r
 KIT decide --profile qwen3-vl-fast                   # a configured local profile through the product's own client
 KIT decide --provider openai --model gpt-4.1-mini    # any provider behind decide.py (not run yet)
 KIT decide --provider openai --model gpt-5.4-mini --reasoning-effort none                       # as measured 2026-12-18
-KIT decide --provider openrouter --model qwen/qwen4-35b-a3b --price IN,OUT --extra '{"reasoning": {"enabled": false}}'
+KIT decide --provider openrouter --model qwen/qwen4-35b-a3b --extra '{"reasoning": {"enabled": false}}'
 ```
 
 `--profile` is how 2026-12-18-m5-planner ran its local row (`decide_run.py local`); `--provider` replaces its hosted
-client (that client kept its own spend file outside the owner's ledger; the kit's goes through the ledger).
+client.
 
 Bar: kinds 106/106, triage 15/15, long tasks >= 23/24, corrections 16/16, owner's three 3/3. About 71 calls, 1 min on
 qwen4; about $0.02 on gpt-4.1-mini.
@@ -250,7 +238,7 @@ Fake app, no desktop; the configured qwen4 profiles; read the second run. Cost 0
 KIT planner step --provider ollama --model qwen3-vl:30b-a3b-instruct-q4_K_M                      # base, 3 kinds x 20
 KIT planner step --provider ollama --model qwen3-vl:30b-a3b-instruct-q4_K_M --variant prefill    # the shipped prefill
 KIT planner step --provider openai --model gpt-5.4-mini --reasoning-effort none --kinds newpage,tail
-KIT planner step --provider openrouter --model qwen/qwen4-35b-a3b --price IN,OUT --kinds newpage,tail \
+KIT planner step --provider openrouter --model qwen/qwen4-35b-a3b --kinds newpage,tail \
     --extra '{"reasoning": {"enabled": false}, "provider": {"data_collection": "deny", "zdr": true}}'
 KIT planner fit --model qwen3-vl:30b-a3b-instruct-q4_K_M --reactive mlx-community/Holo-3.1-4B-4bit --n 25
 ```
@@ -262,8 +250,7 @@ cached), `tail` (only "what you did" and the plan changed). One unrecorded warm-
 unloaded first (`--keep-loaded` to skip), so no variant finds another's prompts cached. Temperature 0, 256 output
 tokens, Ollama context 16,384. Read: first token = prompt reading (it falls on `tail` when the server's prefix cache
 works); `check_first` and `usable` of n; `picks_best` of `picks` = a "Select flight k" click chose the cheapest nonstop
-row (a hint, not a task score). Text only: gating and marks do not apply. About 63 calls a run (3 kinds); cost per
-step and per hour of the measured hosted models: 6.14.
+row (a hint, not a task score). Text only: gating and marks do not apply. About 63 calls a run (3 kinds).
 
 `fit`: runs `eval/results/2026-12-17-m5/scripts/planner_fit.py` unchanged: phases nothing loaded / Planner alone /
 beside an idle Reactive Model / beside one deciding in a loop; per phase 25 one-word decisions on byte-unique crop64
@@ -274,7 +261,7 @@ Not folded in, kept as the record of one question each: `ctx_fit.py` (smaller co
 `switch_cost.py` (load and unload times), `tokens_split.py` (why an image is ~1026 tokens) are written for the
 30B and Holo by name; `decide_local2.py` (JSON schema / prefill on the decide set) and the `fmt_*`/`w_*` variants
 beyond what `planner step --variant` offers were one-off structural experiments; `routing_probe.py` (which OpenRouter
-providers served a call) and the folders' own `hosted.py` client kept a spend file outside the owner's ledger: do not
+providers served a call) and the folders' own `hosted.py` client: do not
 run them; use `planner step` / `decide --provider` with `--extra` for the same request options.
 
 ### (h) Replay of recorded Planner prompts (local only; wraps the scripts of 6.14)
@@ -297,22 +284,17 @@ picks UAT round 1's prompts by name; a later round needs its own selection.
 One JSON file per run. Keys: `test`, `started`, `finished`, `commit`; `machine` (chip, cores, GPU cores, RAM, macOS,
 load, Ollama loaded models); `network` (per hosted host: not inspected / inspected and allowed / refused);
 `models` (provider, id, quantisation from the name, options, runtime versions); `settings` (prompt, sizes, modes,
-trials, `frames` fingerprint); `summary` (the numbers); `rows` (every decision or trial); `spend` (USD, cap, requests,
-rate per hour, over $5/h or not); `notes` (refusals, cap stops, errors).
+trials, `frames` fingerprint); `summary` (the numbers); `rows` (every decision or trial); `calls` (requests sent, the limit); `notes` (refusals, cap stops, errors).
 
 - **Decision time**: frame sent → full answer; for streamed calls `t_click` is when "click" arrived (when the engine
   acts).
 - **Reaction** (simulated): decision complete − switch + 25 ms for capture and click. In (e), the page's own number.
 - **False click**: "click" on a non-green frame; in the simulation it fails the trial ("Too soon!"). `react decide`
   counts non-green (blue, too soon, result) and red separately.
-- **$/h**: `usd_per_hour_back_to_back` = cost per decision x 3,600 / median decision time (k in flight: about k
-  times); `usd_per_hour_watching` = spend over watching time in the simulations.
 - **Pointing**: `hit` = inside the target; `err` in points (2000 = no answer); hits by size bin and background.
 - Compare machines only when `settings.frames` match; note what else was loaded.
 - **Planner step**: `first_token_ms` and `total_ms` are [median, p90] per kind; `check_first`, `usable`, `picks_best`
-  are counts of n; `usd_per_hour_3s` / `_10s` = cost per step x 1,200 / 360.
-- **Spend**: `spend.usd` is this run's total as the owner's ledger charged it; `owner_hour_usd` / `owner_day_usd` are
-  the ledger's totals at the end (all of Wingman, not only this run).
+  are counts of n.
 - **State on every number** you copy out: machine, load average, other models loaded, whether engine-drawn marks and
   frame gating were on (results record them in `settings`; text-only tests say "n/a").
 
@@ -621,10 +603,6 @@ From `docs/experiments.md`, second runs, qwen4:
 Speech end → first action: Calculator 1.85 s, Wikipedia 1.83-1.85 s, instant 0.24-0.25 s (Phase 0b / Phase 1); GPU
 busy 3.45-3.63 s. Whisper alone 0.23-0.24 s for 1.0-3.8 s of speech.
 
-### 6.13 Spend
-
-2026-12-17: hosted reaction $0.4386, pointing $0.8078, S1 development $0.023. OpenRouter $0.
-
 ### 6.14 Results on the M5, 2026-12-17 and 18
 
 Copied from the READMEs of the results folders (not re-measured); each row names its folder under `eval/results/`,
@@ -684,7 +662,7 @@ Against the rule (free or local first; pay only where free costs a lot; $5/h har
 2. **gpt-4.1-mini is the cloud Reactive model**: the fastest correct chat model at 128 px (500 ms p50) and cheap
    ($0.15/h back to back; $0.25-0.57/h on the page). Not chosen: gpt-5.4-nano (6/18 false clicks at 128), gpt-4o-mini
    (2,856 tokens per image), gpt-realtime-mini (false clicks), gpt-realtime-2.1-mini (~410 ms but ~$2.2/h a socket,
-   $6.6/h with three). Product guard: `reactive_soft_per_hour` $0.50, `reactive_budget_per_hour` $5.00.
+   $6.6/h with three).
 3. **A fresh request per frame with the instruction cached, one-word answer; no rolling context** (it missed every
    green). Gating is a setting, off by default; it helps when the GPU is idle at GO.
 4. **Frames: 256 px of the window locally; the changed region at 128 px for gpt-4.1-mini.** Full frames cost 5-10x.
@@ -701,7 +679,7 @@ Against the rule (free or local first; pay only where free costs a lot; $5/h har
   `google/gemma-4-26b-a4b-it:free`, `google/gemma-4-31b-it:free`. Documented free-tier limits: 20 requests a minute,
   50 a day, 1,000 a day after $10 of credit. A reasoning model may spend tokens thinking: raise `--max-tokens`.
 - **Paid, not run**: Claude Haiku 5.5, Gemini Flash-Lite, Groq- or Cerebras-hosted vision models (OpenAI-compatible;
-  via OpenRouter or a new provider entry). Pass `--price` for models the kit has no price for.
+  via OpenRouter or a new provider entry).
 - **Gemini Live** (not built in the kit). **Anthropic** in any test.
 - **An idle GPU**: every local number had qwen4 35B loaded.
 - **Real-site runs** of the Reactive model (only the bench page so far).

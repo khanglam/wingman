@@ -51,9 +51,6 @@ class ModelProfile:
     coord_scale: int = 0  # 0 = the model gives screenshot pixels; 1000 = a 0-1000 grid (Qwen-VL models)
     effort: str | None = None   # Anthropic output_config.effort / OpenAI reasoning_effort: low, medium, high, ...
     fallbacks: str | list | None = None  # Anthropic server-side refusal fallbacks: "default" or [{model = ...}]
-    input_usd_per_mtok: float = 0.0   # price per million tokens, for comparing models (0 = local)
-    output_usd_per_mtok: float = 0.0
-    cached_input_usd_per_mtok: float | None = None  # prompt-cache reads; None = the input price
     # Optional sampling settings, sent only when set (Ollama options; OpenAI-compatible servers that take them).
     top_p: float | None = None
     top_k: int | None = None
@@ -141,8 +138,7 @@ BUILTIN_MODELS: dict[str, dict] = {
                       "coord_scale": 1000, "live_prefill": '{"check":', "live_continue": '\n{"action":'},
     # Thinking cannot be turned off on Opus 5.5; low effort keeps it short for time to first action.
     "claude": {"provider": "anthropic", "model": "claude-opus-5-5", "api_key_env": "ANTHROPIC_API_KEY", "vision": True,
-               "effort": "low", "fallbacks": "default", "input_usd_per_mtok": 4.0, "output_usd_per_mtok": 20.0,
-               "cached_input_usd_per_mtok": 0.2},
+               "effort": "low", "fallbacks": "default"},
 }
 
 
@@ -261,13 +257,6 @@ class Settings:
     reactive_max_age: float = 0.3       # s: in a timed phase, a reply whose frame is older than this is dropped
     reactive_check_seconds: float = 5.0  # s: the Planner's progress check on a Reactive run (live/supervise.py)
     reactive_idle_seconds: float = 10.0  # s: no action, or no change on screen, this long: the Planner looks
-    # Spend on every model call that leaves the Mac, whatever makes it (live/spend.py), in USD at list prices. Hard
-    # caps: a rolling hour and a calendar day (kept in <home>/spend.json): at either, no hosted call is started and
-    # the task pauses with one line. The soft target: past it in an hour the Reactive model asks less often and the
-    # advisor waits (the local models carry on). Settings (prefs.json) wins over these; only you raise them.
-    spend_hourly_cap: float = 5.00
-    spend_soft_target: float = 0.50
-    spend_daily_cap: float = 10.00
     # Cursor use: "fallback" (your real cursor and keyboard when nothing else works) or "never" (Background mode).
     # load_settings also takes Settings' choice from <home>/prefs.json; either one saying "never" means never. The
     # engine puts its runner in that mode whatever started it (the panel, `wingman run`, the benchmark).
@@ -321,38 +310,20 @@ class Settings:
             raise ValueError(f"brain must be step or fast, got {self.brain!r}")
         if not 1 <= self.reactive_overlap <= 3:
             raise ValueError(f"reactive_overlap must be 1, 2 or 3, got {self.reactive_overlap!r}")
-        for note in spend_cap_notes(self.spend_hourly_cap, self.spend_soft_target, self.spend_daily_cap):
-            if note not in self.load_notes:
-                self.load_notes.append(note)
         self.profile()
         for role in ROLES:
             self.role_profile(role)
         self.deep_coder_profile()
 
 
-def spend_cap_notes(hourly, soft, daily) -> list[str]:
-    """The spend caps checked: a negative or non-number cap is refused (ValueError); caps out of the usual order
-    (soft target <= hourly cap <= daily cap) are allowed, since he set them, with a warning line each."""
-    import math
-
-    for name, v in (("spend_hourly_cap", hourly), ("spend_soft_target", soft), ("spend_daily_cap", daily)):
-        if isinstance(v, bool) or not isinstance(v, (int, float)) or not math.isfinite(v) or v < 0:
-            raise ValueError(f"{name} must be an amount of dollars, 0 or more, got {v!r}")
-    notes = []
-    if soft > hourly:
-        notes.append(f"the spend soft target (${soft:.2f} an hour) is above the hourly cap (${hourly:.2f}): it "
-                     "pauses at the cap before it ever slows down")
-    if hourly > daily:
-        notes.append(f"the hourly spend cap (${hourly:.2f}) is above the daily cap (${daily:.2f}): the daily cap "
-                     "is reached first")
-    return notes
-
-
-# Settings renamed: an older config file's value is used under the new name.
-RENAMED = {"reactive_budget_per_hour": "spend_hourly_cap", "reactive_soft_per_hour": "spend_soft_target"}
 # Settings of features that were removed, ignored when an older config file still has them.
 RETIRED = {"practice_confirm_runs", "practice_margin", "score_from_screen", "ui", "scout", "scout_actions",
            "scout_seconds", "screenshot_width", "max_steps", "speed", "history_steps"}
+# Spend tracking was removed (the owner watches spend himself), but an older config file still has its prices on a
+# model profile and its caps as settings: they load without a word.
+RETIRED_PROFILE_KEYS = {"input_usd_per_mtok", "output_usd_per_mtok", "cached_input_usd_per_mtok"}
+RETIRED_SPEND_SETTINGS = {"spend_hourly_cap", "spend_soft_target", "spend_daily_cap", "reactive_budget_per_hour",
+                          "reactive_soft_per_hour"}
 MODEL_SETTINGS = ("default_model", "live_model", "deliberate_model", "coder_model", "coder_deep_model", "triage_model",
                   "verify_model")
 RETIRED_PROVIDERS = {"mlx-omni"}  # the local audio-hearing brain (Qwen3-Omni through mlx-vlm)
@@ -400,14 +371,11 @@ def load_settings(path: Path | None = None) -> Settings:
             notes.append(f"model profile {name!r} in {path} uses provider {spec.get('provider')!r}, which was "
                          "removed: it is left out")
             continue
-        raw_models[name] = {**raw_models.get(name, {}), **spec}
+        raw_models[name] = {**raw_models.get(name, {}), **{k: v for k, v in spec.items()
+                                                           if k not in RETIRED_PROFILE_KEYS}}
 
-    for old, new in RENAMED.items():  # it caps every hosted call now, not only a cloud Reactive model's
-        if old in data:
-            value = data.pop(old)
-            data.setdefault(new, value)
-            notes.append(f"{old} in {path} is now {new} (it caps every hosted model call, not only the Reactive "
-                         f"model's): using {data[new]!r}")
+    for key in RETIRED_SPEND_SETTINGS:
+        data.pop(key, None)
     known = {f.name for f in fields(Settings)} - {"models", "load_notes", "config_cursor"}
     retired = sorted(RETIRED & set(data))
     for key in retired:  # settings of removed features: an older config file still loads

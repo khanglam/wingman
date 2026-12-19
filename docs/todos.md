@@ -15,7 +15,7 @@ Khang's files or windows; short docs.
 - New TextEdit notes in about 10 s; his open documents are left alone.
 - Told once: an instruction for an app is followed in a new session.
 - Browser in a window of its own while he uses the Mac; read a page and answer (19 s).
-- A task that goes nowhere ends itself. Spend caps stop a runaway task.
+- A task that goes nowhere ends itself.
 
 ## Harness cleanup (2026-12-18)
 

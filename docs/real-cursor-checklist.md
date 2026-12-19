@@ -12,26 +12,25 @@ enforces, so it is no longer something the operator has to make sure of.
    else works". If cursor use is "Never", that wins and nothing is clicked.
 3. **A small action cap:** `reactive_max_actions` set to something small (for example 20), not 0.
 4. **One request in flight:** `reactive_overlap = 1`.
-5. **For a cloud model, a low hourly budget:** `spend_hourly_cap` well under the $5 default (for example 0.50).
-6. **For a local model, downloaded first,** so the first decision is not slowed by loading it.
-7. **Exactly one browser window, with one tab.** Keys are matched to the watched window by window number and its
+5. **For a local model, downloaded first,** so the first decision is not slowed by loading it.
+6. **Exactly one browser window, with one tab.** Keys are matched to the watched window by window number and its
    page by title (see below). If Accessibility gives no number, the title alone decides (said once in the log), and
    two windows with the same title still look alike then. Frames watch the working window by its number. A second
    window of the same app no longer lets a click or a key land in it (see below), but with the task's window number
    unknown it refuses every real click where the two overlap.
-8. **Nothing floating over the target window,** and **notifications silenced.** A banner or an always-on-top window
+7. **Nothing floating over the target window,** and **notifications silenced.** A banner or an always-on-top window
    over the click point refuses the click before the app is brought forward; an ordinary window of another app (a
    chat window, the terminal) is moved behind the target by bringing the target app forward, so the click goes
    ahead, and is refused only if it is still on top afterwards. Either way the task stalls at that point instead of
    clicking elsewhere.
-9. **Input Monitoring permission for the app running Wingman** (the panel warns "Input Monitoring is off" if not).
+8. **Input Monitoring permission for the app running Wingman** (the panel warns "Input Monitoring is off" if not).
    Without it, his moves, keys and gestures are not seen at all and Esc Esc does nothing, in the terminal too: only
    Ctrl+C in the terminal stops a run. The code now refuses the real cursor, real keys and the real wheel on every
    path in that case (see below). The watcher is created once, when Wingman starts: after allowing the permission,
    restart Wingman ("resume" does not bring it back).
-10. **Wingman's panel moved off the target window.** It is no longer a safety condition (see below), but a click
+9. **Wingman's panel moved off the target window.** It is no longer a safety condition (see below), but a click
     whose point is under the panel (or a Wingman dialog) is refused, so the task stalls there.
-11. **Tell him first,** and on a machine he has left to you, say in the log that his cursor will be used (handoff
+10. **Tell him first,** and on a machine he has left to you, say in the log that his cursor will be used (handoff
     section 2).
 
 ## Now enforced in code (S2 branch)

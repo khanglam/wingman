@@ -24,12 +24,12 @@ Methods (pointing)
 Memory tasks take raw | marks | marksI | marksA (A = the same labels on every frame, not only the answer frame).
 
 Ported from eval/evidence/2026-12-17/pointing/pointeval.py: scenes, rendering, methods, prompts and scoring are
-unchanged; the model is a parameter (any provider, including local MLX grounding models and local Ollama), the spend
-cap is per run, and each run writes one dated result file instead of raw/*.jsonl.
+unchanged; the model is a parameter (any provider, including local MLX grounding models and local Ollama), the number
+of requests can be capped per run, and each run writes one dated result file instead of raw/*.jsonl.
 
 Usage (python -m eval.kit pointing ...)
   frames OUT_DIR                                        # write sample frames
-  run aim raw 1024 --provider openai --model gpt-4.1-mini --n 40 [--max-spend 0.25]
+  run aim raw 1024 --provider openai --model gpt-4.1-mini --n 40 [--max-calls 40]
   report eval/results/<date>/pointing-*.json            # the evidence's two tables, from result files
 """
 import base64, io, json, math, os, random, re, sys, threading, time
@@ -341,14 +341,14 @@ def _parts(content):
 
 def chat(client, key, content, max_tokens):
     """One call through the kit's Chat (`client`; `key` unused). Same retry rule as on 2026-12-17: 429/5xx up to 3
-    attempts. Returns the evidence's fields: text, ttfb_ms, ttft_ms, done_ms, tin, tout, cost, error."""
-    from .common import SpendCapReached
+    attempts. Returns the evidence's fields: text, ttfb_ms, ttft_ms, done_ms, tin, tout, error."""
+    from .common import CallLimitReached
 
     parts = _parts(content)
     for attempt in range(3):
         try:
             r = client.call(parts, max_tokens, {"temperature": 0})
-        except SpendCapReached as e:
+        except CallLimitReached as e:
             raise Stop(str(e)) from None
         if r.get("error") and r.get("status") in (429, 500, 502, 503) and attempt < 2:
             time.sleep(2 + attempt * 3)
@@ -361,7 +361,7 @@ def chat(client, key, content, max_tokens):
     for a, b in (("ttfb", "ttfb_ms"), ("ttft", "ttft_ms"), ("t_done", "done_ms")):
         if r.get(a) is not None:
             out[b] = r[a]
-    for k in ("tin", "tout", "cost", "error"):
+    for k in ("tin", "tout", "error"):
         if r.get(k) is not None:
             out[k] = r[k]
     return out
@@ -655,22 +655,21 @@ def trial_memory(client, key, task, method, size, i):
 
 # ---------------------------------------------------------------- run (one cell: task x method x frame size)
 def cmd_run(a):
-    from .common import Ledger, Result
-    from .providers import Chat, Refused, parse_price
+    from .common import CallLimit, Result
+    from .providers import Chat, Refused
 
-    ledger = Ledger(a.max_spend, max_calls=a.max_calls)
+    limit = CallLimit(a.max_calls)
     res = Result("pointing", {"task": a.task, "method": a.method, "size": a.size, "n": a.n, "start": a.start,
                               "busy_only": a.busy_only, "window_pt": [WIN_W, WIN_H], "base_px_per_pt": BASE},
                  a.out, a.tag)
-    res.data["spend"]["cap_usd"] = a.max_spend
     local = a.provider in ("mlx", "ollama")
     try:
-        client = Chat(a.provider, a.model, ledger=ledger, price=parse_price(a.price),
+        client = Chat(a.provider, a.model, limit=limit,
                       allow_inspected=a.allow_inspected, network=res.data["network"], timeout=60.0,
                       max_connections=a.workers, rpm=a.rpm)
     except Refused as e:
         res.note(f"refused: {e}")
-        res.save(ledger)
+        res.save(limit)
         raise SystemExit(str(e)) from None
     res.model(a.provider, a.model, temperature=0)
     workers = 1 if a.provider == "mlx" else a.workers  # mlx runs on one thread
@@ -698,8 +697,8 @@ def cmd_run(a):
         list(ex.map(one, todo))
     res.data["summary"] = summarize(res.data["rows"]) if res.data["rows"] else {}
     client.close()
-    print(f"{len(res.data['rows'])} of {len(todo)} trials, spent ${ledger.spent:.4f}" + (" (local)" if local else ""))
-    res.save(ledger)
+    print(f"{len(res.data['rows'])} of {len(todo)} trials, {limit.sent} requests" + (" (local)" if local else ""))
+    res.save(limit)
 
 
 # ---------------------------------------------------------------- report
@@ -720,10 +719,9 @@ def summarize(recs):
     """The evidence report's numbers for one cell (unchanged definitions)."""
     task, method, size = recs[0]["task"], recs[0]["method"], recs[0]["size"]
     lat = [sum(c.get("done_ms", 0) for c in r["calls"]) for r in recs]
-    cost = [sum(c.get("cost", 0) for c in r["calls"]) for r in recs]
     tin = [sum(c.get("tin", 0) or 0 for c in r["calls"]) for r in recs]
     row = {"model": recs[0].get("model", "openai/gpt-4.1-mini"), "task": task, "method": method, "size": size,
-           "n": len(recs), "lat_p50": pct(lat, .5), "lat_p90": pct(lat, .9), "cost_mean": sum(cost) / len(cost),
+           "n": len(recs), "lat_p50": pct(lat, .5), "lat_p90": pct(lat, .9),
            "tin_mean": sum(tin) / len(tin), "calls": sum(len(r["calls"]) for r in recs) / len(recs)}
     if task in ("seq", "vis"):
         row["recall_exact"] = sum(r["recall_ok"] for r in recs) / len(recs)
@@ -749,8 +747,8 @@ def summarize(recs):
 
 
 def report_md(rows):
-    md = ["| model | task | method | frame | n | err p50 pt | err p90 pt | hit | hit 12-24 | hit 24-48 | hit 48-120 | plain | busy | lat p50 ms | lat p90 ms | in tok | $/action |",
-          "|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|"]
+    md = ["| model | task | method | frame | n | err p50 pt | err p90 pt | hit | hit 12-24 | hit 24-48 | hit 48-120 | plain | busy | lat p50 ms | lat p90 ms | in tok |",
+          "|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|"]
     f = lambda x, d=0: "-" if x is None else f"{x:.{d}f}"  # noqa: E731
     for r in rows:
         if r["task"] in ("seq", "vis"):
@@ -758,15 +756,15 @@ def report_md(rows):
         hb = lambda k: "-" if not r.get(k) else f"{r[k][0]:.2f} ({r[k][1]})"  # noqa: E731
         md.append(f"| {r['model']} | {r['task']} | {r['method']} | {r['size']} | {r['n']} | {f(r['err_p50'])} | {f(r['err_p90'])} | "
                   f"{f(r['hit'], 2)} | {hb('hit_12-24')} | {hb('hit_24-48')} | {hb('hit_48-120')} | {f(r['hit_plain'], 2)} | "
-                  f"{f(r['hit_busy'], 2)} | {f(r['lat_p50'])} | {f(r['lat_p90'])} | {f(r['tin_mean'])} | {r['cost_mean']:.6f} |")
-    md += ["", "| model | task | method | frame | n | recall exact | recall frac | clicks in a tile | exact by length | lat p50 ms | in tok | $/answer |",
-           "|---|---|---|---|---|---|---|---|---|---|---|---|"]
+                  f"{f(r['hit_busy'], 2)} | {f(r['lat_p50'])} | {f(r['lat_p90'])} | {f(r['tin_mean'])} |")
+    md += ["", "| model | task | method | frame | n | recall exact | recall frac | clicks in a tile | exact by length | lat p50 ms | in tok |",
+           "|---|---|---|---|---|---|---|---|---|---|---|"]
     for r in rows:
         if r["task"] not in ("seq", "vis"):
             continue
         md.append(f"| {r['model']} | {r['task']} | {r['method']} | {r['size']} | {r['n']} | {r['recall_exact']:.2f} | {r['recall_frac']:.2f} | "
                   f"{f(r['clicks_in_tile'], 2)} | {', '.join(f'{L}:{v:.2f}' for L, v in r['recall_by_L'].items())} | "
-                  f"{f(r['lat_p50'])} | {f(r['tin_mean'])} | {r['cost_mean']:.6f} |")
+                  f"{f(r['lat_p50'])} | {f(r['tin_mean'])} |")
     return "\n".join(md)
 
 
@@ -790,7 +788,7 @@ GROUND_SCRIPT = "eval/results/2026-12-17-m5/scripts/run_dground.py"
 def cmd_ground(a):
     """Local grounding models (Holo, Offstage) with their own prompt formats: the evidence's dground.py, run unchanged
     through run_dground.py, its raw files and report written to OUT_DIR (`ground OUT_DIR --report` makes
-    results.md / results.json from them). Local only, no network, no cost."""
+    results.md / results.json from them). Local only, no network."""
     import subprocess
 
     from .common import REPO
@@ -850,9 +848,7 @@ def add_parser(sub):
     q.add_argument("--start", type=int, default=0)
     q.add_argument("--workers", type=int, default=4)
     q.add_argument("--busy-only", action="store_true", help="aim: only the busy-background (odd) scenes")
-    q.add_argument("--max-spend", type=float, default=0.25)
     q.add_argument("--allow-inspected", action="append", default=[], metavar="HOST")
-    q.add_argument("--price", help="IN,OUT USD per 1M tokens")
     q.add_argument("--rpm", type=float, help="requests per minute (OpenRouter :free models: 20 by default)")
     q.add_argument("--max-calls", type=int, help="stop after this many requests (OpenRouter free tier: 50 a day)")
     q.add_argument("--out")

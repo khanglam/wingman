@@ -194,7 +194,7 @@ class HeadlessAgent:
             return {"passes": 0, "actions": 0, "method": "none", "skill": None, "used_skills": [],
                     "used_saved_skill": False, "fast_path": False, "skills_saved": [], "success": True,
                     "timed_out": False, "stopped": None, "seconds": round(self.clock() - started, 2), "models": {},
-                    "dropped_actions": {}, "dropped_presses": 0, "spend": {}, "noted": driver.last_noted}
+                    "dropped_actions": {}, "dropped_presses": 0, "noted": driver.last_noted}
         timed_out = not self._wait(lambda: driver.finished > before, timeout)
         stopped = None
         if timed_out:
@@ -217,7 +217,6 @@ class HeadlessAgent:
             "success": bool(score.get("success", False)), "timed_out": timed_out, "stopped": stopped,
             "seconds": score.get("seconds", round(self.clock() - started, 2)), "models": score.get("models", {}),
             "dropped_actions": dropped, "dropped_presses": sum(dropped.get("key", {}).values()),
-            "spend": dict(getattr(sess, "last_spend", None) or {}),  # the task's hosted spend (live/spend.py)
         }
 
     def stop(self) -> None:

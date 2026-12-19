@@ -29,7 +29,7 @@ from wingman.config import BUILTIN_MODELS, ModelProfile, Settings
 VISION_HINTS = ("vl", "vision", "llava", "clip", "mllama", "gemma3", "gemma4", "qwen4", "minicpm-v", "moondream")
 # Fields an entry added in Settings may set (the rest keep ModelProfile's defaults).
 ENTRY_FIELDS = ("provider", "model", "base_url", "api_key_env", "vision", "think", "effort", "max_tokens",
-                "coord_scale", "num_ctx", "input_usd_per_mtok", "output_usd_per_mtok")
+                "coord_scale", "num_ctx")
 # What an edit of a built-in / config model may change (provider and server stay as the config says), with the value
 # an empty field in the sheet means.
 OVERRIDE_FIELDS = {"model": "", "vision": True, "think": None, "effort": None, "max_tokens": 0, "coord_scale": 0}
@@ -83,8 +83,6 @@ class Available:
         if self.retired:
             return self.retired
         return "" if self.answers else "It does not answer prompts (an embedding or classifier model)."
-    input_usd_per_mtok: float = 0.0
-    output_usd_per_mtok: float = 0.0
 
 
 def _get_json(url: str, headers: dict, timeout: float) -> dict:
@@ -179,23 +177,13 @@ def _parse(kind: str, data: dict) -> list[Available]:
             arch = m.get("architecture") or {}
             if "text" not in (arch.get("output_modalities") or ["text"]):
                 continue
-            price = m.get("pricing") or {}
             out.append(Available(str(m["id"]), "image" in (arch.get("input_modalities") or []),
-                                 "reasoning" in (m.get("supported_parameters") or []),
-                                 input_usd_per_mtok=_per_mtok(price.get("prompt")),
-                                 output_usd_per_mtok=_per_mtok(price.get("completion"))))
+                                 "reasoning" in (m.get("supported_parameters") or [])))
     return out
 
 
-def _per_mtok(per_token) -> float:
-    try:
-        return round(float(per_token) * 1_000_000, 4)
-    except (TypeError, ValueError):
-        return 0.0
-
-
 def entry(kind: str, model: str, vision: bool, think: bool | str | None = None, effort: str | None = None,
-          max_tokens: int = 0, coord_scale: int = 0, found: Available | None = None) -> dict:
+          max_tokens: int = 0, coord_scale: int = 0) -> dict:
     """The prefs entry for a model added in Settings: only what differs from ModelProfile's defaults."""
     k = KINDS[kind]
     spec: dict = {"provider": k.provider, "model": model.strip(), "vision": bool(vision)}
@@ -209,9 +197,6 @@ def entry(kind: str, model: str, vision: bool, think: bool | str | None = None, 
         spec["max_tokens"] = int(max_tokens)
     if coord_scale:
         spec["coord_scale"] = int(coord_scale)
-    if found is not None and found.input_usd_per_mtok:
-        spec["input_usd_per_mtok"] = found.input_usd_per_mtok
-        spec["output_usd_per_mtok"] = found.output_usd_per_mtok
     return spec
 
 

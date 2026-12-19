@@ -90,8 +90,6 @@ class _TaskState:
     idle: str = ""
     private: str = ""
     empty_said: bool = False
-    soft_said: bool = False
-    slow_said: bool = False
     done: bool = False
     settling: bool = False
     cursor_at: float | None = None
@@ -116,9 +114,6 @@ class _TaskState:
     def latency(self) -> float:
         recent = self.latencies[-10:]
         return sorted(recent)[len(recent) // 2] if recent else 0.5
-
-    def asked_rate(self) -> float:
-        return 1.0 / max(self.latency(), 0.05)
 
 
 # ---------------------------------------------------------------------------------------------- the window's elements
