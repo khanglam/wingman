@@ -25,7 +25,8 @@ How to get good at things:
 - Explore by hand first: look, try a few actions, look again. Never write a program from one still picture.
 - Turn what repeats into a program: a Python file in your task folder that imports `from wingman import lib`
   and runs at machine speed. Keep programs narrow (one controller), and plan yourself.
-- A program must report: lib.report(**numbers) every few seconds and lib.report(final=True, ...) at its end.
+- A program must report: lib.report(**numbers) every few seconds and lib.report(final=True, score=..., ...) at
+  its end, where `score` is one number you define for the task, higher is better.
   You are woken when it reports final, exits, or goes quiet.
 - Keep only what runs proved. Judge a change on the spread over several runs, never one score. Keep or roll back
   yourself and say why in one line. Your task folder is under git; use it.
@@ -61,11 +62,17 @@ TOOLS = [
     {"name": "wait", "description": "Wait until your program reports final, exits, or is quiet for `quiet` s, or "
      "`seconds` pass. Returns its reports.", "parameters": {"seconds": {"type": "number"}, "quiet": {"type": "number"}}},
     {"name": "stop_program", "description": "Stop the running program.", "parameters": {}},
+    {"name": "use_task", "description": "Work in the task folder with this name (created if new). Call it first.",
+     "parameters": {"name": {"type": "string"}}, "required": ["name"]},
+    {"name": "say", "description": "Tell Khang something now. With reply=true, wait for his answer (for questions).",
+     "parameters": {"text": {"type": "string"}, "reply": {"type": "boolean"}}, "required": ["text"]},
     {"name": "finish", "description": "End the task with a short summary for Khang.",
      "parameters": {"summary": {"type": "string"}}, "required": ["summary"]},
 ]
+WHY = {"why": {"type": "string", "description": "One short line for Khang: what you are doing and why."}}
 TOOL_SPECS = [{"type": "function", "function": {"name": t["name"], "description": t["description"], "parameters": {
-    "type": "object", "properties": t["parameters"], "required": t.get("required", [])}}} for t in TOOLS]
+    "type": "object", "properties": {**WHY, **t["parameters"]}, "required": ["why", *t.get("required", [])]}}}
+    for t in TOOLS]
 
 
 class Log:
@@ -74,10 +81,16 @@ class Log:
     def __init__(self) -> None:
         LOGS.mkdir(parents=True, exist_ok=True)
         self.path = LOGS / time.strftime("%Y%m%d-%H%M%S.jsonl")
+        self.events: list[dict] = []
+        self.listeners: list = []
 
     def emit(self, kind: str, **data) -> None:
+        event = {"t": round(time.time(), 3), "kind": kind, **data}
+        self.events.append(event)
         with self.path.open("a") as f:
-            f.write(json.dumps({"t": round(time.time(), 3), "kind": kind, **data}) + "\n")
+            f.write(json.dumps(event) + "\n")
+        for listen in self.listeners:
+            listen(event)
         text = data.get("text") or data.get("summary") or json.dumps(data)[:200]
         print(f"[{kind}] {text}", flush=True)
 
@@ -148,10 +161,34 @@ def task_folder(name: str) -> Path:
 
 
 class Loop:
-    def __init__(self, model: str, folder: Path) -> None:
+    """One session: requests arrive on the inbox; a message sent mid-task reaches the brain at its next turn."""
+
+    def __init__(self, model: str, folder: Path | None = None) -> None:
         self.model, self.folder, self.log = model, folder, Log()
         self.program: Program | None = None
         self.calls, self.started, self.done = 0, time.time(), None
+        self.inbox: queue.Queue = queue.Queue()
+
+    def send(self, text: str) -> None:
+        self.inbox.put(text)
+
+    def serve(self) -> None:
+        while True:
+            self.log.emit("state", value="idle")
+            self.run(self.inbox.get())
+
+    def heard(self) -> list[str]:
+        said = []
+        while not self.inbox.empty():
+            said.append(self.inbox.get())
+            self.log.emit("request", text=said[-1])
+        return said
+
+    def runs(self) -> None:
+        f = self.folder
+        rows = (f / "runs.jsonl").read_text().splitlines()[-30:] if (f / "runs.jsonl").exists() else []
+        self.log.emit("runs", task=f.name, rows=[json.loads(r) for r in rows],
+                      readme="\n".join((f / "README.md").read_text().splitlines()[:40]))
 
     def numbers(self) -> str:
         p = self.program
@@ -159,6 +196,9 @@ class Loop:
         return f"[{(time.time() - self.started) / 60:.1f} min elapsed, {self.calls} model calls, {running}]"
 
     def context(self, request: str) -> str:
+        if self.folder is None:
+            tasks = sorted(p.name for p in TASKS.iterdir() if p.is_dir()) if TASKS.exists() else []
+            return f"Khang: {request}\n\nYour task folders: {tasks}. Call use_task to pick one or start a new one."
         top = (self.folder / "README.md").read_text()[:6000]
         runs = (self.folder / "runs.jsonl").read_text().splitlines()[-15:] if (self.folder / "runs.jsonl").exists() else []
         files = subprocess.run(["git", "ls-files"], cwd=self.folder, capture_output=True, text=True).stdout
@@ -167,9 +207,14 @@ class Loop:
 
     def run(self, request: str) -> str:
         self.log.emit("request", text=request)
+        self.log.emit("state", value="working")
+        self.done, self.calls, self.started, self.opened = None, 0, time.time(), False
         awake = subprocess.Popen(["caffeinate", "-di", "-w", str(os.getpid())])
         msgs = [{"role": "system", "content": ADVICE}, {"role": "user", "content": self.context(request)}]
         while self.done is None:
+            said = self.heard()
+            if said:
+                msgs.append({"role": "user", "content": "Khang, while you work: " + " / ".join(said)})
             self.calls += 1
             msg = ask(self.model, self._trim(msgs), TOOL_SPECS)
             msgs.append({k: v for k, v in msg.items() if k in ("role", "content", "tool_calls") and v})
@@ -191,7 +236,8 @@ class Loop:
             msgs.append({"role": "user", "content": [{"type": "text", "text": self.numbers()}] + images})
         if self.program:
             self.program.stop()
-        commit(self.folder, "session end")
+        if self.folder:
+            commit(self.folder, "session end")
         awake.terminate()
         return self.done
 
@@ -208,7 +254,25 @@ class Loop:
         return out[::-1]
 
     def tool(self, name: str, a: dict):
+        if a.get("why"):
+            self.log.emit("thinking", text=a.pop("why"))
         self.log.emit("tool", name=name, args=a)
+        self.log.emit("status", text=f"{name} {self.numbers()}")
+        if name == "use_task":
+            self.folder = task_folder(a["name"])
+            self.runs()
+            return self.context("(continue)"), None
+        if name == "say":
+            self.log.emit("say", text=a["text"])
+            if not a.get("reply"):
+                return "said", None
+            self.log.emit("state", value="waiting")
+            answer = self.inbox.get()
+            self.log.emit("request", text=answer)
+            self.log.emit("state", value="working")
+            return f"Khang: {answer}", None
+        if self.folder is None and name in ("shell", "view", "start_program"):
+            self.folder = task_folder("scratch")
         if name == "shell":
             p = subprocess.run(a["cmd"], shell=True, cwd=self.folder, capture_output=True, text=True,
                                timeout=a.get("timeout", 300), env={**os.environ, "PYTHONPATH": str(SRC)})
@@ -218,6 +282,7 @@ class Loop:
         if name == "view":
             return a["path"], image_part(str(self.folder / a["path"]))
         if name == "open_url":
+            self.opened = True
             return json.dumps(lib.open_url(a["url"])), None
         if name == "keys":
             for k in a["keys"]:
@@ -235,12 +300,16 @@ class Loop:
         if name == "stop_program":
             if self.program:
                 self.program.stop()
-                return json.dumps(self.program.record()), None
+                rec = self.program.record()
+                self.runs()
+                return json.dumps(rec), None
             return "no program", None
         if name == "finish":
             self.done = a["summary"]
             self.log.emit("finish", summary=self.done)
-            lib.close_chrome()
+            self.log.emit("say", text=self.done)
+            if self.opened:
+                lib.close_chrome()
             return "finished", None
         return f"unknown tool {name}", None
 
@@ -273,5 +342,6 @@ class Loop:
         if p.proc.poll() is not None:
             out["run"] = p.record()
             self.program = None
+            self.runs()
         self.log.emit("wake", text=why)
         return json.dumps(out)
