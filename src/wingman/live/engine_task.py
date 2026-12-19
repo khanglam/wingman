@@ -89,6 +89,10 @@ class TaskSession:
             except OSError as e:
                 self.log(f"⚠️  could not write the run log: {e}")
 
+    def rule_fired(self, name: str, what: str = "") -> None:
+        """A rule over the model's reply acted (events.RuleFired): the run log counts them, by name, per run."""
+        self.events(ev.RuleFired(name=name, what=what[:160], pass_no=self._pass_no))
+
     def _notify(self, record: dict) -> None:
         """A record for the legacy timeline (on_event); parts that do not publish typed events yet are translated
         (events.from_legacy). A UI hiccup must not stop the agent."""
