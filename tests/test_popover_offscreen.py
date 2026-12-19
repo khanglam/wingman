@@ -409,3 +409,14 @@ def test_the_cost_line_and_the_cap_line_render_on_the_card():
     feed(p, e.Model(role="text brain", name="qwen4", where="local"), e.TaskStart(request="open calculator"),
          e.Budget(hour=0, day=1.0, per_hour=0, hourly_cap=5, soft_target=0.5, daily_cap=10, state="ok"))
     assert not any("this task" in t for t in texts(p.dynamic))  # a local-only task: no cost line
+
+
+def test_float_the_panel_fills_the_screen_and_keeps_that_place():
+    p = build()
+    placed = []
+    p.on_place = lambda detached, frame: placed.append((detached, frame))
+    p.detachClicked_(None)
+    vis = (p.window.screen() or AppKit.NSScreen.mainScreen()).visibleFrame()
+    f = p.window.frame()
+    assert p.detached and (f.size.width, f.size.height) == (vis.size.width, vis.size.height)
+    assert placed[-1] == (True, [vis.origin.x, vis.origin.y, vis.size.width, vis.size.height])
