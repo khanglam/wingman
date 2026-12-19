@@ -1,0 +1,95 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Tidewatch · The Narrows</title>
+<style>
+*{box-sizing:border-box}
+:root{background:#0b161e;color:#f8ebce;font:14px/1.4 -apple-system,BlinkMacSystemFont,sans-serif;color-scheme:dark}
+body{margin:0;display:grid;min-height:100vh;place-items:center;background:radial-gradient(ellipse at 20% 35%,#223c42,#09141d 75%)}
+main{width:min(1088px,100%);padding:12px 18px}
+header,footer,.row,.head,.stat{display:flex;align-items:center;justify-content:space-between;gap:10px}
+header{margin-bottom:14px;height:52px}
+h1,h2,p{margin:0}
+h1{font:600 29px Georgia,serif;letter-spacing:-.6px}
+h2{font:500 21px Georgia,serif}
+.mark{color:#f9bf6d}
+.label{font-size:11px;letter-spacing:1.7px;font-weight:650;text-transform:uppercase;color:#a2beb8}
+small{color:#abc0ba;font-size:12px}
+button{border:1px solid #ffffff24;border-radius:7px;background:#213239;color:inherit;font:inherit;padding:6px 12px;cursor:pointer}
+button:hover,button:focus-visible{border-color:#e9bb73}
+.layout{display:grid;grid-template-columns:minmax(0,720px) 1fr;gap:16px}
+.scene{position:relative;align-self:start;box-shadow:0 14px 42px #02090a40;border-radius:12px;overflow:hidden}
+canvas{display:block;width:100%;image-rendering:pixelated}
+aside{display:flex;flex-direction:column;justify-content:space-between;gap:14px;padding:18px;background:#14252c;border:1px solid #add7cd25;border-radius:12px}
+section+section{border-top:1px solid #acc9b823;padding-top:14px}
+.stat{font-weight:550;margin-top:9px}
+.track{flex:1;background:#334348;height:6px;border-radius:4px;overflow:hidden}
+.track i{display:block;height:100%;background:#e77b64}
+#gear{background:#e8b65c}
+#xp{background:#7dcab4}
+.output{font-variant-numeric:tabular-nums;min-width:52px;text-align:right}
+.stat>span:first-child{min-width:55px;font-size:13px;color:#d4dfd3}
+#cargo,.pair{display:grid;grid-template-columns:1fr 1fr;gap:6px 10px;margin-top:9px}
+#cargo b{font-weight:600;color:#f6e7c6}
+#cargo span{color:#a7c2ba}
+#jobs{margin:8px 0}
+.job{display:flex;gap:8px;align-items:center;padding:5px 0}
+.job b{margin-left:auto;color:#ffcc7b;font-weight:550}
+kbd{background:#ffffff0d;box-shadow:inset 0 0 0 1px #ffffff29;border-radius:5px;padding:2px 6px;font:600 12px/1.4 -apple-system,sans-serif;color:#f7e9c8}
+#message{margin-top:12px;display:flex;align-items:center;gap:12px;background:#20353a;border-radius:9px;padding:11px 15px;min-height:44px}
+#message strong{color:#ffc678;min-width:94px}
+#message span{flex:1}
+footer{padding:14px 3px 0;font-size:12px;color:#bdd0c9;flex-wrap:wrap}
+footer span{white-space:nowrap}
+#veil{position:absolute;inset:0;background:#08151ade;display:grid;align-content:center;justify-items:center;gap:14px;text-align:center}
+#veil[hidden]{display:none}
+#veil p{max-width:340px}
+#veil h2{font-size:32px}
+@media(max-width:920px){.layout{grid-template-columns:1fr}aside{display:grid;grid-template-columns:1fr 1fr}section+section{border:0;padding:0}.label{letter-spacing:.8px}header small{display:none}}
+@media(max-width:580px){aside{display:flex}header h1{font-size:21px}.head .label{display:none}header button{padding:5px 7px}#message small{display:none}}
+</style>
+</head>
+<body>
+<main>
+<header>
+  <div class="head"><svg width="38" height="38" viewBox="0 0 38 38" aria-hidden="true"><circle cx="19" cy="19" r="18" fill="#20383d" stroke="#d2aa6b"/><path d="M19 3l4 12 12 4-12 4-4 12-4-12-12-4 12-4Z" fill="#edbc74"/><path d="M19 7v12l-3-3zM19 31V19l3 3z" fill="#714534"/><circle cx="19" cy="19" r="3" fill="#183437"/></svg><h1>Tidewatch</h1><small>THE NARROWS</small></div>
+  <div class="head"><span class="label" id="clock"></span><button id="pause">Pause</button><button id="save">Export</button></div>
+</header>
+<div class="layout">
+<div class="scene">
+  <canvas id="map" width="720" height="528" aria-label="The Narrows, a 15 by 11 map. Arrow keys move one tile."></canvas>
+  <div id="veil" hidden><h2>Journey paused</h2><p id="saveState"></p><button id="resume">Resume</button></div>
+</div>
+<aside>
+  <section>
+    <div class="row"><h2>Harbor scout</h2><b id="rank" class="mark"></b></div>
+    <div id="stats"></div>
+  </section>
+  <section>
+    <div class="row"><span class="label">Pack</span><small id="space"></small></div>
+    <div id="cargo"></div>
+  </section>
+  <section>
+    <div class="row"><h2 id="jobTitle">Contracts</h2><small id="completed"></small></div>
+    <div id="jobs"></div>
+    <small id="advice"></small>
+  </section>
+  <section>
+    <div class="row"><span class="label">Market</span><small id="stock"></small></div>
+    <div class="pair"><span><kbd>B</kbd> Tonic · 4g</span><span><kbd>R</kbd> Repair · 5g</span><span><kbd>V</kbd> Sell cargo</span><span><kbd>U</kbd> Blade · 25g</span></div>
+  </section>
+</aside>
+</div>
+<div id="message" role="status"><strong id="pos"></strong><span id="notice"></span><small id="tide"></small></div>
+<footer>
+  <span><kbd>↑ ↓ ← →</kbd> Move</span><span><kbd>1</kbd> <kbd>2</kbd> Choose job</span><span><kbd>E</kbd> Gather / deliver / rest</span>
+  <span><kbd>A</kbd> Attack</span><span><kbd>Q</kbd> Heal</span><span><kbd>Space</kbd> Wait</span><span><kbd>Esc</kbd> Pause</span>
+</footer>
+</main>
+<script src="world.js"></script>
+<script src="art.js"></script>
+<script src="play.js"></script>
+</body>
+</html>

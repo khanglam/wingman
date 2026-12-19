@@ -110,7 +110,17 @@ truth(s) and s.log are the harness's ground truth; the page never draws them.
       kills: {}, deaths: 0, damageTaken: 0, potions: [], aliveSince: 0, log: [],
       fx: [], toast: null, prevHeld: {}, pending: [], slain: {},
     };
+    if (opts.expedition) {
+      s.expedition = {clears:0, waves:{}, challenge:null};
+    } else if (opts.patrol) {
+      // Per-session NPC locations. The quest giver changes posts while the player is away.
+      const left = rng.int(190, 245), right = rng.int(690, 785);
+      const posts = rng.next() < 0.5 ? [left, right] : [right, left];
+      s.patrol = { posts, returns: [], npcs: MAPS.village.npcs.map(n => ({...n})) };
+      s.patrol.npcs[0].x = posts[0];
+    }
     applyStart(s, opts.start || "village");
+    if (opts.expedition && opts.start === "runes") s.startPreset = "runes";
     return s;
   }
 
@@ -158,7 +168,10 @@ truth(s) and s.log are the harness's ground truth; the page never draws them.
   function enterMap(s, mapId, portalId) {
     const from = s.map, map = MAPS[mapId];
     s.map = mapId;
-    // a monster killed on a map stays dead for the rest of the game, also after you leave and come back
+    // The standard game keeps defeats permanent. Patrols replace non-boss enemies after a delay.
+    if (s.patrol && mapId === "village" && s.quests[1].state === "ready") {
+      s.patrol.npcs[0].x = s.patrol.posts[1];
+    }
     const slain = (s.slain && s.slain[mapId]) || [];
     s.monsters = map.spawns.map((sp, i) => (slain.includes(i) ? null : spawnMonster(s, sp, i))).filter(Boolean);
     s.waves = []; s.dialog = null; s.fx = [];
@@ -254,6 +267,9 @@ truth(s) and s.log are the harness's ground truth; the page never draws them.
     if (m.hp > 0) return;
     s.monsters = s.monsters.filter((q) => q !== m);
     if (m.spawn >= 0) (s.slain[s.map] = s.slain[s.map] || []).push(m.spawn);
+    if (s.patrol && m.spawn >= 0 && !def.boss) {
+      s.patrol.returns.push({map: s.map, spawn: m.spawn, due: s.playFrame + FPS * s.rng.int(24, 36)});
+    }
     s.kills[m.type] = (s.kills[m.type] || 0) + 1;
     const coins = s.rng.int(def.coins[0], def.coins[1]);
     s.coins += coins;
@@ -269,14 +285,40 @@ truth(s) and s.log are the harness's ground truth; the page never draws them.
       }
     }
     gainXp(s, def.xp);
+    if (s.expedition && !s.monsters.length && !def.boss) {
+      const ex = s.expedition;
+      ex.clears++;
+      ex.waves[s.map] = (ex.waves[s.map] || 0) + 1;
+      emit(s, "map_clear", {wave:ex.waves[s.map]});
+      startRunes(s);
+    }
   }
 
   const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
 
+  function npcs(s) {
+    return s.patrol && s.map === "village" ? s.patrol.npcs : MAPS[s.map].npcs;
+  }
+
+  function replenish(s) {
+    s.patrol.returns = s.patrol.returns.filter(slot => {
+      if (slot.due > s.playFrame) return true;
+      const {map, spawn} = slot;
+      s.slain[map] = s.slain[map].filter(i => i !== spawn);
+      if (map === s.map) {
+        const m = spawnMonster(s, MAPS[map].spawns[spawn], spawn);
+        m.x = s.rng.int(Math.ceil(m.lo), Math.floor(m.hi));
+        s.monsters.push(m);
+        emit(s, "replenish", {monster: m.type, spawn});
+      }
+      return false;
+    });
+  }
+
   function nearNpc(s) {
     const p = s.p;
     if (!p.onGround || p.plat) return null;
-    return MAPS[s.map].npcs.find((n) => Math.abs(n.x - p.x) < 50) || null;
+    return npcs(s).find((n) => Math.abs(n.x - p.x) < 50) || null;
   }
   function nearPortal(s) {
     const p = s.p;
@@ -409,6 +451,45 @@ truth(s) and s.log are the harness's ground truth; the page never draws them.
 
   // --- one step ---
 
+  function startRunes(s) {
+    const sequence = Array.from({length:4}, () => s.rng.int(1,3));
+    s.expedition.challenge = {sequence, progress:0, mistakes:0};
+    emit(s, "rune_start", {});
+  }
+
+  function runeStep(s, pressed) {
+    const challenge = s.expedition.challenge;
+    const key = [1,2,3].find(n => pressed["k" + n]);
+    if (!key) return;
+    if (key !== challenge.sequence[challenge.progress]) {
+      challenge.mistakes++;
+      challenge.progress = 0;
+      emit(s, "rune_wrong", {});
+    } else if (++challenge.progress === challenge.sequence.length) {
+      emit(s, "rune_solved", {mistakes:challenge.mistakes});
+      s.expedition.challenge = null;
+      if (s.startPreset === "runes") {
+        startRunes(s);
+        return;
+      }
+      // Refill this map only. Quest progress and the player's resources persist.
+      s.slain[s.map] = [];
+      s.monsters = MAPS[s.map].spawns.map((spawn, index) => {
+        const m = spawnMonster(s, spawn, index);
+        m.x = s.rng.int(Math.ceil(m.lo), Math.floor(m.hi));
+        return m;
+      });
+      s.p.invuln = Math.max(s.p.invuln, FPS);
+      toast(s, "Wave " + (s.expedition.waves[s.map]+1) + " · New patrols");
+    }
+  }
+
+  function expeditionView(s) {
+    const total = MAPS[s.map].spawns.length;
+    return {map:s.map, kills:total-s.monsters.length, total, clears:s.expedition.clears,
+            seconds:s.playFrame/FPS, xp:s.totalXp, challenge:s.expedition.challenge};
+  }
+
   function step(s, input) {
     input = input || {};
     s.pending = [];
@@ -422,10 +503,21 @@ truth(s) and s.log are the harness's ground truth; the page never draws them.
     for (const k of KEYS) s.prevHeld[k] = !!input[k];
     s.frame += 1;
     if (!s.started) {
-      if (anyPressed) { s.started = true; s.aliveSince = 0; emit(s, "start", { preset: s.startPreset, level: s.level }); }
+      if (anyPressed) {
+        s.started = true;
+        s.aliveSince = 0;
+        emit(s, "start", { preset:s.startPreset, level:s.level });
+        if (s.expedition && s.startPreset === "runes") startRunes(s);
+      }
       return s.pending;
     }
     s.playFrame += 1;
+    if (s.expedition?.challenge) {
+      // Charge elapsed time for the puzzle while combat is frozen.
+      runeStep(s, pressed);
+      return s.pending;
+    }
+    if (s.patrol?.returns.length) replenish(s);
     s.fx = s.fx.filter((f) => s.frame - f.born < 70);
     if (s.toast && s.frame > s.toast.until) s.toast = null;
 
@@ -481,6 +573,7 @@ truth(s) and s.log are the harness's ground truth; the page never draws them.
       }
     }
 
+    if (s.expedition?.challenge) return s.pending;
     movePlayer(s, held, pressed);
     updateWorld(s);
     return s.pending;
@@ -593,7 +686,7 @@ truth(s) and s.log are the harness's ground truth; the page never draws them.
 
   const api = { W, H, GROUND, FPS, PLAYER_W, PLAYER_H, ATTACK_FRAMES, ATTACK_REACH, SKILL_REACH, KEYS, MONSTERS, MAPS,
                 MAP_ORDER, QUESTS, RED_HEAL, BLUE_MANA, levelNeed, maxHpAt, create, step, truth, dialogView, questView,
-                questStage, nearNpc, nearPortal, nearRope, msOf };
+                questStage, expeditionView, npcs, nearNpc, nearPortal, nearRope, msOf };
   root.Vale = api;
   if (typeof module === "object" && module.exports) module.exports = api;
 })(typeof globalThis !== "undefined" ? globalThis : this);

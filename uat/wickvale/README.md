@@ -118,3 +118,43 @@ finishes quest 1 in about 20 s of game time. In one-off diagnostic runs (not in 
 limited to one decision every N seconds, with movement held for 8 steps per decision. Deciding every 1/3 s it
 finished quest 1 in about 50 s; every second took about 3 minutes; every 2 s took 5 to 17 minutes with up to 5
 faints.
+
+## Patrol evaluation
+
+Add `mode=patrol` to opt into renewable encounters. A seeded village puts Tamsin at one of two posts. When quest 1 is ready and you return to town she moves to the other post. Ordinary enemies return after 24–36 game seconds, including while the player is away. Ashmaw stays defeated. The default mode retains its original fixed village and permanent defeats.
+
+Run `node --test uat/wickvale/patrol.test.js` from the project root. The simulation tests inspect internal state. Player controllers receive screenshots and can send keys only.
+
+To measure a planner against replay on a changed layout, use fresh output directories. The first and third commands send synthetic game screenshots to the configured OpenRouter model. The second runs locally. Compare the quest acceptance and hand-in events in the generated results. An unsuccessful replay exits with code 1 and produces no verified route.
+
+```sh
+uv run --with playwright python uat/bench_quest.py /tmp/quest-first 111
+uv run --with playwright python uat/bench_quest.py /tmp/quest-fixed 121 --mode patrol --replay /tmp/quest-first/route.json
+uv run --with playwright python uat/bench_quest.py /tmp/quest-live 121 --mode patrol
+```
+
+## Expedition
+
+Open [Game trials](../index.html) and select a mode. With `mode=expedition`, the meadow and ledges each require a full clear before replenishing. A four-symbol Rune Seal pauses combat after the last kill. Use 1 for Sun, 2 for Moon and 3 for Leaf. Mistakes reset the sequence. Time continues to count against XP per minute. Match all four to reset the cleared map with new enemy positions. Resources and progression persist. Use `start=runes` for a puzzle-only drill. The boss is a separate encounter.
+
+```sh
+node --test uat/wickvale/*.test.js
+uv run --with playwright python uat/play_expedition.py /tmp/expedition.jsonl --seed 77 --seconds 180
+uv run python uat/grade_expedition.py /tmp/expedition.jsonl
+```
+
+Choose a fresh output filename. The controller estimates travel distance across platforms by default. Use `--ground-first` to reproduce the older targeting policy, including the initial hour-long expedition. The sample controller is handwritten for a 960×540 RGB image. It receives screenshots and sends keys. The grader computes clears, deaths, puzzle outcomes, XP per minute by third, reversals, stationary time while moving, opposite inputs, observed landings and held keys. One-second position samples miss short jumps. Compare matched seeds and starting levels. A higher level increases damage, so increasing XP rates alone cannot prove learning. Input metrics measure control quality and allow comparison with recorded player runs. They do not identify who is playing.
+
+### Comparing routes and testing recovery
+
+From the repository root, use a new directory for each five-seed comparison.
+
+```sh
+uv run --with playwright python -m uat.compare_expedition /tmp/paired --first 301
+uv run python -m uat.compare_expedition /tmp/paired --first 301 --grade-only
+uv run --with playwright python uat/play_expedition.py /tmp/hour.jsonl --seed 87 --seconds 3620 --pause-at 1200 --pause-at 2400 --pause-seconds 5
+uv run python uat/grade_endurance.py /tmp/hour.jsonl
+uv run python uat/grade_expedition.py /tmp/hour.jsonl
+```
+
+Each pair compares ground-first targeting with a distance estimate that includes climbing. The order alternates by seed. Both controllers release input for three seconds after 14 seconds. The grader checks the gap, a kill after resuming, at least one cleared wave and solved puzzle, no puzzle errors, no deaths, no overlapping directions and no leftover keys. Missing telemetry invalidates the comparison. The same five-case decision rule used by Wingman evaluates total XP at the last tick. This comparison reports a recommendation only. It does not install a policy. Repeat with five unused seeds to check transfer.

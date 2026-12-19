@@ -1,0 +1,669 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><title>Wingman</title>
+<style>
+:root { color-scheme: dark; --fg:#fafafa; --dim:#aeaeb4; --line:#ffffff18; --accent:#a7e5d6; }
+* { box-sizing: border-box; margin: 0; }
+html, body { background: transparent; color: var(--fg); font: 13px/1.5 -apple-system, BlinkMacSystemFont, "SF Pro Text", sans-serif;
+  -webkit-font-smoothing: antialiased; overflow: hidden; user-select: none; font-variant-numeric: tabular-nums; }
+body.browser { background: #535668; padding: 40px 0; }
+body.browser #app { margin:auto; box-shadow:0 8px 32px #0004; }
+button { font: inherit; color: inherit; background: none; border: 0; cursor: default; padding: 0; }
+@keyframes in { from { opacity: 0; } }
+@keyframes breath { 50% { opacity: .25; } }
+@keyframes bar { 50% { transform: scaleY(1); } }
+
+#app { width: 236px; background: #18191df5; border-radius: 28px; box-shadow: inset 0 0 0 1px #ffffff0d; }
+#app.open { width: min(480px, 100vw); border-radius: 22px; }
+body:not(.browser) #app.open { width: 480px; }
+#dock, #bar, nav { display:flex; align-items:center; }
+#dock { height:56px; gap:8px; padding:6px; cursor:grab; }
+#dock button, #bar button { width:36px; height:36px; flex:none; display:grid; place-items:center; border-radius:50%; }
+#dock #dot { width:44px; height:44px; margin-right:auto; position:relative; }
+#dock #dot:hover { box-shadow:0 0 0 2px #ffffff60; }
+#dock #stop { background:#e9374c; width:40px; height:40px; margin:0 3px; color:white; }
+#dock #stop:hover { background:#fb455b; }
+#dock #mic { touch-action:none; }
+button { cursor:pointer; }
+button:focus-visible, select:focus-visible { outline:2px solid var(--accent); outline-offset:1px; }
+button:hover { background:var(--line); }
+#cc span { font:bold 12px/16px -apple-system,sans-serif; border:1.5px solid currentColor; border-radius:5px; padding:0 2px; letter-spacing:-.4px; }
+#cc[aria-pressed=true] span { color:#191a1d; background:white; border-color:white; }
+#sound[aria-pressed=true] .mute, #sound[aria-pressed=false] .sound,
+.listening #mic svg, #stop .square, .active #stop .end { display:none; }
+.active #stop .square { display:block; }
+.active #dot::after { content:""; width:9px; height:9px; background:var(--accent); border:2px solid #191a1d; border-radius:50%; position:absolute; right:0; bottom:0; animation:breath 1.5s infinite; }
+.listening #mic { background:#a7e5d621; }
+.open #dot::before { content:"Wingman"; position:absolute; left:56px; font-weight:600; font-size:16px; letter-spacing:-.4px; }
+nav, #bar, #voice-note, #status, #speech { display:none; }
+.open nav { display:flex; gap:3px; margin:5px 14px 11px; }
+nav button { border-radius:8px; padding:6px 10px; color:var(--dim); font-size:12px; font-weight:500; }
+nav button.on { background:var(--line); color:white; }
+#collapse { margin-left:auto; }
+.open { padding-bottom:12px; }
+.open #bar { display:flex; gap:6px; margin:3px 12px 0; background:#ffffff0e; box-shadow:inset 0 0 0 1px var(--line); padding:4px 6px; border-radius:15px; }
+#bar #send { background:var(--fg); color:#18191d; width:30px; height:30px; margin:0 4px; }
+#app:not(.typed) #send, .typed #hint { display:none; }
+#screen { color:var(--dim); }
+#screen[aria-pressed=true] { color:var(--accent); background:#a7e5d619; }
+#screen:disabled { opacity:.4; cursor:default; }
+#ask { flex:1; resize:none; border:0; outline:0; background:none; color:var(--fg); font:400 15px/28px -apple-system,sans-serif; height:28px; max-height:112px; padding:0; user-select:text; min-width:0; margin:5px 0; }
+#ask::placeholder, #hint { color:var(--dim); }
+#hint { font-size:11px; white-space:nowrap; margin-right:6px; }
+kbd { font:11px -apple-system,sans-serif; padding:2px 5px; border-radius:4px; background:var(--line); }
+.open #voice-note:not(:empty), .open #speech:not(:empty) { display:block; color:var(--accent); padding:0 20px 10px; overflow-wrap:anywhere; max-height:68px; overflow:auto; }
+#meter { display: none; align-items: center; gap: 2px; height: 16px; }
+.listening #meter { display: flex; }
+#meter i { width: 2px; height: 100%; border-radius: 1px; background: var(--accent); transform: scaleY(.25); transition: transform .08s; }
+#meter:not(.live) i { animation: bar 1.1s ease-in-out infinite; }
+#meter:not(.live) i:nth-child(2) { animation-delay: .15s; } #meter:not(.live) i:nth-child(3) { animation-delay: .3s; }
+#meter:not(.live) i:nth-child(4) { animation-delay: .45s; } #meter:not(.live) i:nth-child(5) { animation-delay: .6s; }
+
+#body { display: none; border-top: 1px solid var(--line); }
+.open #body { display: block; }
+#status { display: none; justify-content: space-between; gap: 16px; padding: 0 20px 9px; font-size: 12px; color: var(--dim); }
+
+#status strong { color: var(--accent); font-weight: 500; white-space: nowrap; }
+#why { flex: 1; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.open:is(.working,.cursor,.waiting,.watching) #status { display: flex; }
+.pane { display: none; max-height: min(480px, var(--space, 480px)); overflow-wrap: anywhere; overflow-y: auto; padding: 16px 21px; }
+.pane::-webkit-scrollbar { width: 0; }
+#app[data-view=memory] #memory, #app[data-view=talk] #talk, #app[data-view=progress] #progress, #app[data-view=settings] #settings { display: block; }
+h2 { font-size: 19px; letter-spacing: -.5px; margin-bottom: 9px; }
+.ex { display: flex; flex-direction: column; align-items: flex-start; gap: 9px; animation: in .12s; }
+.ex + .ex { margin-top: 22px; }
+.me { font-size:14px; color:var(--dim); user-select:text; white-space:pre-wrap; }
+.steps { order:1; }
+.say { font-size: 15px; line-height: 1.5; white-space: pre-wrap; user-select: text; animation: in .12s; }
+.say + .say { margin-top: 8px; }
+.say.ask::before { content: "Question"; display: block; font-size: 11px; letter-spacing: .04em; color: var(--accent); }
+.steps { max-width: calc(100% - 34px); font-size: 12px; color: var(--dim); }
+.steps .more { color: var(--dim); font-size: 12px; }
+.steps .more:hover { color: var(--fg); }
+.steps .list { display: none; padding: 4px 0 4px 12px; border-left: 1px solid var(--line); margin-top: 4px; }
+.steps.shown .list { display: block; }
+.helper { margin: 4px 0; font-size: 12px; color: var(--dim); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; user-select: text; animation: in .12s; }
+.helper.shown { white-space: pre-wrap; }
+.empty { color: var(--dim); padding: 12px 0; font-size: 13px; }
+
+#skills details { margin-bottom:10px; }
+#skills summary { cursor:pointer; color:var(--accent); font-size:12px; }
+#skills textarea { display:block; margin:6px 0; width:100%; resize:vertical; font:12px ui-monospace,monospace; padding:8px; border:1px solid var(--line); border-radius:8px; background:var(--line); color:inherit; user-select:text; }
+#skills output { display:block; user-select:text; -webkit-user-select:text; white-space:pre-wrap; overflow-wrap:anywhere; }
+#skills details button { border-radius:8px; padding:4px 10px; background:var(--line); margin-bottom:5px; }
+#picker { display: none; margin-bottom: 8px; } #picker.some { display: block; }
+select { font: inherit; font-size: 12px; color: var(--dim); background: none; border: 0; outline: 0; padding: 0; }
+.big { font-size: 34px; line-height: 1.2; font-weight: 300; letter-spacing: -.01em; }
+.big small { font-size: 12px; font-weight: 400; color: var(--dim); letter-spacing: 0; margin-left: 8px; }
+#chart { width: 100%; height: 120px; display: block; margin: 12px 0 8px; }
+.row { display: flex; justify-content: space-between; gap: 16px; font-size: 12px; padding: 4px 0; border-top: 1px solid var(--line); }
+.row span:first-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.row span:last-child { color: var(--dim); white-space: nowrap; }
+#notes { white-space: pre-wrap; font-size: 12px; line-height: 1.5; color: var(--dim); user-select: text; margin-top: 12px; }
+
+.set { display: flex; justify-content: space-between; align-items: center; gap: 16px; padding: 8px 0; border-top: 1px solid var(--line); min-height: 36px; }
+.set:first-child { border-top: 0; }
+.link { color: var(--dim); font-size: 12px; } .link:hover { color: var(--fg); } .link.rec { color: var(--accent); }
+.note { color: var(--dim); font-size: 12px; padding: 0 0 8px; }
+.model { cursor: default; } .model span { flex: 1; color: var(--dim); } .model.on span { color: var(--fg); }
+.model::before { content: ""; width: 6px; height: 6px; border-radius: 50%; background: var(--fg); opacity: 0; flex: none; }
+.model { justify-content: flex-start; } .model.on::before { opacity: .9; }
+.tog { width: 28px; height: 16px; border-radius: 8px; background: var(--line); position: relative; flex: none; transition: background .12s; }
+.tog::after { content: ""; position: absolute; top: 2px; left: 2px; width: 12px; height: 12px; border-radius: 50%; background: var(--dim); transition: transform .12s, background .12s; }
+.tog.on { background: var(--accent); } .tog.on::after { transform: translateX(12px); background: white; }
+#add { display: flex; gap: 12px; padding: 8px 0; border-top: 1px solid var(--line); }
+#add input { flex: 1; font: 13px -apple-system, sans-serif; color: var(--fg); background: none; border: 0; outline: 0; padding: 0; user-select: text; }
+#add input::placeholder { color: var(--dim); }
+#metrics { justify-content: space-between; }
+#memory input { margin-bottom: 10px; }
+#entries .detail .note:first-child { font-weight: 600; color: var(--fg); }
+#entries .set { padding: 12px 0; }
+#setup { display:none; margin:0 18px 8px; padding:6px 10px; border-radius:9px; color:var(--accent); font-size:12px; }
+.open[data-view=talk] #setup:not(:empty) { display:block; }
+#permissions .link { color:var(--accent); }
+#talk .empty { text-align:center; padding:14px 0 20px; }
+#metrics { display: flex; gap: 20px; flex-wrap: wrap; padding: 8px 0 13px; margin-bottom: 10px; border-bottom: 1px solid var(--line); }
+#metrics:empty { display: none; }
+#metrics strong { display: block; font-size: 16px; color: var(--fg); font-weight: 500; }
+#memory input, #memory textarea { width: 100%; background: var(--line); border: none; color: var(--fg); font: inherit; padding: 7px 10px; border-radius: 8px; user-select: text; }
+#entries .set { align-items: flex-start; }
+#entries .note { padding: 3px 0; }
+#entries .detail { flex: 1; user-select: text; -webkit-user-select: text; }
+#entries button { margin-top: 3px; color: var(--accent); }
+#entries textarea { resize: vertical; min-height: 64px; }
+#caption { display:none; }
+.browser #caption:not(:empty) { display:-webkit-box; -webkit-box-orient:vertical; -webkit-line-clamp:3; overflow:hidden; overflow-wrap:anywhere; background:#242426f7; color:white; width:312px; padding:10px 14px; font:500 16px/21px -apple-system,sans-serif; border-radius:18px; }
+@media (prefers-reduced-motion: reduce) { * { animation: none !important; transition: none !important; } }
+</style></head>
+<body>
+<div id="caption"></div>
+<div id="app" class="idle" data-view="talk">
+  <div id="dock" role="group" aria-label="Wingman voice controls">
+    <button id="dot" title="Open Wingman" aria-label="Open Wingman" aria-expanded="false"><svg width="44" height="44" viewBox="0 0 64 64" aria-hidden="true">
+<defs>
+<radialGradient id="sky" cx=".3" cy=".18" r=".9"><stop stop-color="#deebff"/><stop offset="1" stop-color="#91adc7"/></radialGradient>
+<radialGradient id="down" cx=".45" cy=".33" r=".68"><stop stop-color="#fffdf7"/><stop offset=".62" stop-color="#f5e8d4"/><stop offset="1" stop-color="#c6aa91"/></radialGradient>
+<clipPath id="round"><circle cx="32" cy="32" r="32"/></clipPath></defs>
+<g clip-path="url(#round)"><path fill="url(#sky)" d="M0 0h64v64H0z"/>
+<ellipse cx="32" cy="57" rx="25" ry="26" fill="url(#down)"/>
+<path fill="#c5ab90" d="M10 42Q4 24 12 10L23 15Q32 12 41 15L52 10Q60 24 54 42Z"/>
+<ellipse cx="32" cy="31" rx="24" ry="21" fill="url(#down)"/>
+<path fill="#fffaf1" d="M32 26C22 14 9 22 13 35Q16 44 32 47Q48 44 51 35C55 22 42 14 32 26"/>
+<g fill="#322a25"><ellipse cx="23" cy="31" rx="3.2" ry="3.7"/><ellipse cx="41" cy="31" rx="3.2" ry="3.7"/></g>
+<g fill="white"><circle cx="22" cy="30" r="1"/><circle cx="40" cy="30" r="1"/></g>
+<path fill="#d58748" d="M28 35Q32 31 36 35L32 39Z"/>
+<g fill="#edb498" opacity=".62"><ellipse cx="19" cy="37" rx="4" ry="2"/><ellipse cx="45" cy="37" rx="4" ry="2"/></g>
+<path d="m23 54 3 3 3-3m6 0 3 3 3-3m-12 6 3 3 3-3" stroke="#d1bda4" fill="none" stroke-width="2" stroke-linecap="round"/>
+</g></svg></button>
+    <button id="cc" title="Captions" aria-label="Captions" aria-pressed="true"><span>CC</span></button>
+    <button id="sound" title="Speak answers" aria-label="Speak answers" aria-pressed="true"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 9h4l5-5v16l-5-5H3Z"/><path class="sound" d="M16 8q3 4 0 8m3-11q5 7 0 14"/><path class="mute" d="m16 10 5 5m0-5-5 5"/></svg></button>
+    <button id="mic" title="Hold to talk" aria-label="Hold to talk"><svg width="22" height="22" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><rect x="7" y="1.5" width="6" height="11" rx="3"/><path d="M4 9a6 6 0 0 0 12 0M10 15v3"/></svg><div id="meter"><i></i><i></i><i></i><i></i><i></i></div></button>
+    <button id="stop" aria-label="Hide Wingman" title="Hide Wingman"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path class="end" fill="currentColor" stroke="none" d="M1 15Q1 7 12 7T23 15Q23 17 21 17L17 16Q16 16 16 14V11Q12 9 8 11V14Q8 16 7 16L3 17Q1 17 1 15M3 14.9 6 14V10Q3 11 3 14.9M18 10V14L21 14.9Q21 11 18 10" fill-rule="evenodd"/><rect class="square" fill="currentColor" x="6" y="6" width="12" height="12" rx="2"/></svg></button>
+  </div>
+  <nav><button id="b-talk">Chat</button><button id="b-memory">Memory</button><button id="b-progress" title="Progress ⌘P">Progress</button><button id="b-settings" title="Settings ⌘,">Settings</button><button id="collapse" title="Collapse" aria-label="Collapse">⌃</button></nav>
+  <div id="body">
+    <div class="pane" id="talk"><div class="empty">Hold the microphone to talk or type below.</div></div>
+    <div class="pane" id="progress"><h2>Progress</h2><div id="metrics"></div><div id="picker"><select id="tasks"></select></div><div id="skills"></div><div id="prog"><div class="empty">No runs yet.</div></div></div>
+    <div class="pane" id="memory"><h2>Memory</h2>
+      <div class="note">Saved preferences and corrections are included in relevant model requests.</div>
+      <input id="filter" type="search" placeholder="Search memories" aria-label="Search memories"><div id="entries"></div>
+    </div>
+    <div class="pane" id="settings"><h2>Settings</h2>
+      <div id="permissions"></div>
+      <div class="set">Talk key <span><kbd id="s-key">right ⌥</kbd>&nbsp; <button class="link" id="record">Record</button></span></div>
+      <div class="note">A modifier, F13 to F20, or a side mouse button works best. A letter would also type into your app.</div>
+      <div id="models"></div>
+      <div id="add"><input id="new-model" placeholder="Add an OpenRouter model id" spellcheck="false"><button class="link" id="add-model">Add</button></div>
+      <div class="set">Speak answers <button class="tog" id="t-speak"></button></div>
+      <div class="set"><label for="reply-voice">Voice</label>
+        <select id="reply-voice"></select><button class="link" id="preview-voice">Preview</button></div>
+      <div class="set" style="padding-bottom:4px">Send pictures to the model <button class="tog" id="t-cloud"></button></div>
+      <div class="note">Turn off to keep screenshots on this Mac. Wingman can still use text, files and local programs.</div>
+      <div class="set"><span class="note">Stop tasks and exit the app</span>
+        <button class="link" id="quit-wingman">Quit Wingman</button></div>
+    </div>
+  </div>
+  <button id="setup"></button>
+  <div id="voice-note" role="status"></div>
+  <div id="status"><strong id="phase"></strong><span id="why"></span><span id="elapsed"></span></div>
+    <div id="speech" role="status"></div>
+  <div id="bar">
+    <button id="screen" disabled aria-pressed="false" aria-label="Include screen with typed message" title="Include screen with typed message"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 4h16a1 1 0 0 1 1 1v11H3V5a1 1 0 0 1 1-1ZM12 16v4m-4 0h8"/></svg></button>
+    <textarea aria-label="Ask Wingman" id="ask" rows="1" placeholder="Ask Wingman" spellcheck="false"></textarea>
+    <span id="hint">Hold <kbd id="key">right ⌥</kbd> to talk</span>
+    <button id="send" title="Send" aria-label="Send"><svg width="18" height="18" viewBox="0 0 18 18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M9 16V3M3 9l6-6 6 6"/></svg></button>
+  </div>
+</div>
+<script>
+const $ = id => document.getElementById(id), app = $("app"), talk = $("talk"), ask = $("ask");
+let state = "idle", cur = null, steps = null, runs = null, t0 = 0, tick = 0, settings = { models: [] }, tasks = [];
+
+function post(op, data = {}) {
+  const m = window.webkit && webkit.messageHandlers && webkit.messageHandlers.wingman;
+  if (m) m.postMessage({ op, ...data });
+  else if (op === "send") event({ kind: "request", text: data.text });
+}
+let limit = 760;
+function fit() {
+  const pane = $(app.dataset.view);
+  app.style.setProperty("--space", Math.max(80, limit - app.offsetHeight + pane.offsetHeight) + "px");
+  post("size", { h: app.offsetHeight, w: app.offsetWidth });
+}
+new ResizeObserver(fit).observe(app);
+
+const isOpen = () => app.classList.contains("open");
+
+function fold() {
+  screenButton.setAttribute("aria-pressed", "false");
+  app.classList.remove("open");
+  buttons();
+}
+function buttons() {
+  $("dot").setAttribute("aria-expanded", String(isOpen()));
+  $("dot").title = isOpen() ? "Collapse Wingman" : "Open Wingman";
+  $("dot").setAttribute("aria-label", $("dot").title);
+  refreshCaption();
+  for (const v of ["talk", "memory", "progress", "settings"]) $("b-" + v).classList.toggle("on", isOpen() && app.dataset.view === v); }
+function view(name) {
+  if (isOpen() && app.dataset.view === name) return fold();
+
+  app.dataset.view = name; app.classList.add("open"); buttons();
+  if (name === "progress") draw();
+  if (name === "talk") { talk.scrollTop = talk.scrollHeight; ask.focus(); }
+  if (name === "memory") post("memories");
+  if (name === "settings") post("permissions");
+}
+$("b-talk").onclick = () => view("talk");
+$("b-memory").onclick = () => view("memory");
+$("b-progress").onclick = () => view("progress"); $("b-settings").onclick = () => view("settings");
+$("dot").onclick = () => view(isOpen() ? app.dataset.view : "talk");
+$("collapse").onclick = fold;
+const screenButton = $("screen");
+const includeScreen = () => screenButton.getAttribute("aria-pressed") === "true";
+screenButton.onclick = () => {
+  screenButton.setAttribute("aria-pressed", String(!includeScreen()));
+  ask.focus();
+};
+$("cc").onclick = () => post("set", {key:"captions", value:settings.captions === false});
+$("sound").onclick = () => post("set", {key:"speak", value:!settings.speak});
+$("mic").onpointerdown = ev => {
+  if (ev.button || !ev.isPrimary) return;
+  ev.preventDefault();
+  ev.currentTarget.setPointerCapture(ev.pointerId);
+  post("press");
+};
+$("mic").onpointerup = () => post("release");
+$("mic").onpointercancel = () => post("release", { cancel: true });
+$("quit-wingman").onclick = () => post("quit");
+$("stop").onclick = () => post(app.classList.contains("active") ? "stop" : "hide");
+$("dock").onmousedown = ev => { if (ev.target.closest("textarea, button")) return; ev.preventDefault(); post("drag"); };
+
+const el = (cls, text, tag = "div") => { const e = document.createElement(tag); e.className = cls; e.textContent = text || ""; return e; };
+function add(node, parent) {
+  talk.querySelector(".empty")?.remove();
+  const pinned = talk.scrollHeight - talk.scrollTop - talk.clientHeight < 60;
+  if (!parent) { if (!cur) { cur = el("ex"); talk.append(cur); } parent = cur; }
+  parent.append(node);
+  if (pinned) talk.scrollTop = talk.scrollHeight;
+}
+let lastCaption = "", captionTimer, reply = "";
+function refreshCaption() {
+  const active = !!localJob || busy(state) || app.matches(".listening,.transcribing");
+  app.classList.toggle("active", active);
+  $("stop").title = active ? "Stop (⌃⌥⌘.)" : "Hide Wingman · Quit from Settings or the menu bar";
+  $("stop").setAttribute("aria-label", active ? "Stop" : "Hide Wingman");
+  const notice = $("voice-note").textContent;
+  const spoken = $("speech").textContent;
+  const words = (spoken.length > 86 ? "…" + spoken.slice(-85) : spoken) || notice || reply || (busy(state) && ($("why").textContent || $("phase").textContent)) || "";
+  const text = isOpen() || (settings.captions === false && !notice) ? "" : words;
+  if (lastCaption === text) return;
+  lastCaption = text;
+  post("caption", {text});
+  if (document.body.classList.contains("browser")) $("caption").textContent = text;
+}
+function caption(text, duration=0) {
+  clearTimeout(captionTimer);
+  reply = text;
+  if (duration) captionTimer = setTimeout(() => { reply = ""; refreshCaption(); }, duration);
+}
+function clock() {
+  const s = Math.max(0, Math.floor((Date.now() - t0) / 1000));
+  $("elapsed").textContent = t0 ? `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}` : "";
+}
+const busy = s => ["working", "waiting", "cursor", "watching"].includes(s);
+
+let memories = [];
+$("filter").oninput = drawMemories;
+function drawMemories() {
+  const list = $("entries"), query = $("filter").value.toLowerCase();
+  list.replaceChildren();
+  for (const entry of memories) {
+    const { scope, key, value, when = "*" } = entry;
+    if (![key, value, scope, when, entry.source].join(" ").toLowerCase().includes(query)) continue;
+    const row = el("set"), details = el("detail");
+    const owner = scope === "global" ? "All tasks" : scope.slice(5);
+    details.append(el("note", owner + " · " + key), el("", value));
+    if (entry.kind === "preference") details.append(el("note", when === "*" ? "Always applies" :
+      when ? "Applies to " + when : scope === "global" ? "Matched by topic" : "Applies within this task"));
+    const meta = [entry.source, entry.origin, entry.updated && new Date(entry.updated * 1000).toLocaleDateString()];
+    if (entry.kind === "outcome") meta.push(entry.successes + " successes", entry.failures + " failures");
+    if (entry.confidence != null) meta.push(Math.round(100 * entry.confidence) + "% confidence");
+    if (entry.superseded) meta.push(entry.superseded + " earlier versions");
+    details.append(el("note", meta.filter(Boolean).join(" · ")));
+    row.append(details);
+    if (entry.kind === "preference") {
+      const edit = el("link", "Edit", "button");
+      edit.onclick = () => {
+        const input = el("", "", "textarea");
+        input.value = value; input.maxLength = 500;
+        details.replaceChildren(el("note", owner + " · " + key), input);
+        input.focus();
+        edit.textContent = "Save";
+        edit.onclick = () => {
+          if (input.value.trim()) post("correct", { scope, key, when, value: input.value.trim() });
+        };
+        const cancel = el("link", "Cancel", "button");
+        cancel.onclick = drawMemories;
+        row.lastChild.replaceWith(cancel);
+      };
+      row.append(edit);
+    }
+    if (entry.kind === "outcome") {
+      const history = el("link", "History", "button");
+      history.onclick = () => {
+        if (entry.history) { delete entry.history; drawMemories(); }
+        else post("history", {scope, key});
+      };
+      if (entry.history) {
+        history.textContent = "Less";
+        for (const item of entry.history) {
+          const label = [item.success ? "Passed" : "Failed", item.current ? "Current" : "Earlier",
+            new Date(item.observed * 1000).toLocaleString(), item.origin];
+          details.append(el("note", label.join(" · ")), el("", item.lesson || "Earlier text unavailable"));
+        }
+      }
+      row.append(history);
+    }
+    const forget = el("link", "Forget", "button");
+    forget.onclick = () => {
+      forget.textContent = "Confirm";
+      forget.onclick = () => post("forget", { scope, key });
+      row.querySelectorAll("button").forEach(b => { if (b !== forget) b.remove(); });
+      const undo = el("link", "Cancel", "button");
+      undo.onclick = drawMemories;
+      row.append(undo);
+    };
+    row.append(forget);
+    list.append(row);
+  }
+  if (!list.childElementCount) list.append(el("empty", query ? "No matching memories." : "No memories saved yet."));
+}
+
+let usage = {}, firstAction, firstObservation, transcription, firstAudio;
+function metrics() {
+  const m = $("metrics"), u = usage;
+  m.replaceChildren();
+  const metric = (name, value) => {
+    const cell = el("note", name); cell.append(el("", value, "strong")); m.append(cell);
+  };
+  if (u.calls) {
+    const cost = u.unpriced === u.calls ? "Unpriced" : "$" + u.cost_usd.toFixed(4) + (u.unpriced ? "+" : "");
+    metric("Session cost", cost);
+    metric("Model calls", u.calls);
+    metric("Tokens in / out", u.input_tokens.toLocaleString() + " / " + u.output_tokens.toLocaleString());
+    if (u.unpriced) metric("Unpriced calls", u.unpriced);
+  }
+  if (firstObservation != null) metric("First capture", firstObservation + " ms");
+  if (firstAction != null) metric("First desktop action", firstAction + " ms");
+  if (firstAudio != null) metric("Speech startup", firstAudio + " ms");
+  if (transcription != null) metric("Transcription", transcription + " ms");
+}
+let noticeTimer;
+function voice(value) {
+  app.classList.remove("listening", "transcribing");
+  if (value !== "idle") app.classList.add(value);
+  if (value === "listening") {
+    screenButton.setAttribute("aria-pressed", "false");
+    $("meter").classList.remove("live");
+    $("voice-note").textContent = "";
+  }
+  $("speech").textContent = value === "listening" ? "Listening…" : value === "transcribing" ? "Transcribing…" : "";
+}
+let preview;
+function event(e) {
+  if (preview && (["say", "request", "finish", "stopped"].includes(e.kind) || (e.kind === "state" && e.value === "idle"))) {
+    caption("");
+    preview.remove();
+    preview = null;
+  }
+  switch (e.kind) {
+    case "history": {
+      const entry = memories.find(m => m.scope === e.scope && m.key === e.key);
+      if (entry) { entry.history = e.rows; drawMemories(); }
+      break;
+    }
+    case "memories": memories = e.entries; drawMemories(); break;
+    case "usage": usage = e; metrics(); break;
+    case "speech_latency": firstAudio = e.first_audio_ms; metrics(); break;
+    case "observation_latency": firstObservation = e.first_observation_ms; metrics(); break;
+    case "latency": firstAction = e.first_action_ms; metrics(); break;
+    case "voice": if (e.value === "listening") caption(""); voice(e.value); break;
+    case "stopped": caption("Stopped",1800); voice("idle"); $("why").textContent = "Stopped"; break;
+    case "voice_status":
+      $("voice-note").textContent = e.text;
+      clearTimeout(noticeTimer);
+      noticeTimer = setTimeout(() => { $("voice-note").textContent = ""; refreshCaption(); }, 5000);
+     break;
+    case "memory": if (app.dataset.view === "memory") post("memories"); break;
+    case "preview": {
+      caption(e.text);
+      if (!preview) {
+        preview = el("say");
+        add(preview);
+
+      }
+      const pinned = talk.scrollHeight - talk.scrollTop - talk.clientHeight < 60;
+      preview.textContent = e.text;
+      if (pinned) talk.scrollTop = talk.scrollHeight;
+     break;
+    }
+    case "request":
+      caption("");
+      firstAudio = firstObservation = firstAction = null; metrics();
+      $("why").textContent = "Thinking…";
+      app.dataset.view = "talk";
+      buttons();
+      cur = el("ex"); steps = null; talk.querySelector(".empty")?.remove(); talk.append(cur); cur.append(el("me", e.text.replace(/^@screen\s+/i, "Screen · ")));
+      t0 = Date.now(); clock();  talk.scrollTop = talk.scrollHeight; break;
+    case "heard":
+      if (e.final) { transcription = e.transcription_ms; metrics(); }
+      else if (app.classList.contains("listening")) {
+        $("speech").textContent = e.text; $("speech").scrollTop = $("speech").scrollHeight;
+      }
+     break;
+    case "level": { const m = $("meter"), v = Math.max(0, Math.min(1, +e.value || 0)); m.classList.add("live");
+      [...m.children].forEach((b, i) => b.style.transform = `scaleY(${Math.max(.2, Math.min(1, v * (1.4 - Math.abs(i - 2) * .22) + .1))})`); break; }
+    case "thinking":
+      if (!steps) {
+        const s = steps = el("steps"), more = el("more", "", "button"), list = el("list"); s.append(more, list);
+        more.onclick = () => { s.classList.toggle("shown"); more.textContent = (s.classList.contains("shown") ? "▾ " : "▸ ") + s.dataset.n; };
+        add(s);
+      }
+      steps.lastChild.append(el("", e.text));
+      { const n = steps.lastChild.children.length; steps.dataset.n = `${n} step${n > 1 ? "s" : ""}`;
+        steps.firstChild.textContent = (steps.classList.contains("shown") ? "▾ " : "▸ ") + steps.dataset.n; }
+      $("why").textContent = e.text; break;
+    case "say": caption(e.text, Math.min(30000, 5000 + e.text.length * 45)); steps = null; add(el("say" + (e.ask ? " ask" : ""), e.text)); break;
+    case "helper": { const h = el("helper", `helper · ${e.model}: ${e.text}`); h.title = e.prompt || ""; h.onclick = () => h.classList.toggle("shown"); add(h); break; }
+    case "status": case "wake": case "program": if (e.text) $("why").textContent = e.text; break;
+    case "state":
+      app.classList.remove(state);
+      state = e.value; app.classList.add(state);
+      $("phase").textContent = { working: "Working", waiting: "Waiting for you", cursor: "Using cursor", watching: "Watching" }[state] || "";
+      ask.placeholder = { listening: "Listening…", working: "Change direction or add details…", waiting: "Answer Wingman's question",
+        cursor: "Wingman is using the cursor for a moment", watching: "Watching you · say or type “done” when finished" }[state] || "Ask Wingman";
+      if (busy(state)) { if (!tick) tick = setInterval(clock, 1000); } else { clearInterval(tick); tick = 0; }
+      if (state === "idle") { steps = null; $("why").textContent = ""; }
+      clock(); break;
+    case "reveal":
+      limit = e.height;
+      if (!isOpen() || app.dataset.view !== "talk") view("talk");
+      ask.focus();
+      fit();
+      break;
+    case "local_result":
+      if (localJob) {
+        localJob.output.textContent = e.error || e.output + " · " + e.ms + " ms";
+        localJob.run.textContent = "Run";
+        localJob = null;
+        refreshCaption();
+      }
+      break;
+    case "runs": runs = e; if (e.task && !tasks.includes(e.task)) tasks.unshift(e.task); drawTasks(); if (app.dataset.view === "progress") draw(); break;
+    case "tasks": tasks = e.names || []; drawTasks(); break;
+    case "permissions": drawPermissions(e.missing); break;
+    case "settings": settings = { models: [], ...e }; drawSettings(); break;
+  }
+  if (e.kind !== "level") refreshCaption();
+}
+window.wingman = { event, limit: h => { limit = h; fit(); } };
+
+function grow() { ask.style.height = "28px"; ask.style.height = Math.min(ask.scrollHeight, 112) + "px"; app.classList.toggle("typed", !!ask.value); }
+ask.oninput = grow;
+$("send").onclick = () => {
+  const text = ask.value.trim(); if (!text) return;
+  const context = includeScreen() && !/^@screen\b/i.test(text);
+  post("send", { text: context ? "@screen " + text : text });
+  screenButton.setAttribute("aria-pressed", "false"); ask.value = ""; grow();
+};
+ask.onkeydown = ev => {
+  if (ev.key === "Enter" && !ev.shiftKey && !ev.isComposing) {
+    ev.preventDefault();
+    $("send").click();
+  }
+};
+addEventListener("keydown", ev => {
+  if (!isOpen() && ev.key === "Enter") { ev.preventDefault(); return view("talk"); }
+  if (ev.metaKey && (ev.key === "p" || ev.key === ",")) { ev.preventDefault(); return view(ev.key === "p" ? "progress" : "settings"); }
+  if (ev.key !== "Escape") return;
+  if (isOpen()) fold(); else post("hide");
+});
+
+function toggle(btn, key) { btn.classList.toggle("on", !!settings[key]); btn.onclick = () => post("set", { key, value: !settings[key] }); }
+let missing = [];
+$("setup").onclick = () => view("settings");
+function drawPermissions(names) {
+  missing = names;
+  const list = $("permissions");
+  list.replaceChildren();
+  const purpose = {
+    "Accessibility": "Click, type and use global shortcuts",
+    "Screen Recording": "See the current window",
+    "Microphone": "Use push-to-talk",
+    "Speech Recognition": "Show live words and listen for Stop"
+  };
+  $("setup").textContent = names.length ? "Set up Mac access · " + names.length + " remaining ›" : "";
+  for (const name of names) {
+    const row = el("set"), detail = el("detail"), button = el("link", "Open Settings", "button");
+    detail.append(el("", name), el("note", purpose[name]));
+    button.onclick = () => post("privacy", {name});
+    row.append(detail, button);
+    list.append(row);
+  }
+  if (names.length) {
+    list.append(el("note", "Enable Wingman in Privacy & Security. Some changes require quitting and reopening the app."));
+    const check = el("link", "Check again", "button");
+    check.onclick = () => post("permissions");
+    list.append(check);
+  }
+  updateScreen();
+}
+function updateScreen() {
+  const blocked = missing.includes("Screen Recording");
+  screenButton.disabled = !settings.cloud_pictures || blocked;
+  if (screenButton.disabled) screenButton.setAttribute("aria-pressed", "false");
+  screenButton.title = blocked ? "Enable Screen Recording in Mac settings" :
+    !settings.cloud_pictures ? "Enable pictures in Settings to include your screen" : "Include screen with typed message";
+}
+function drawSettings() {
+  $("cc").setAttribute("aria-pressed", String(settings.captions !== false));
+  $("sound").setAttribute("aria-pressed", String(!!settings.speak));
+  updateScreen();
+  const label = settings.talk_key?.label || "right ⌥";
+  $("mic").title = "Hold to talk · " + label;
+  $("key").textContent = $("s-key").textContent = label;
+  $("record").textContent = "Record"; $("record").classList.remove("rec");
+  toggle($("t-speak"), "speak"); toggle($("t-cloud"), "cloud_pictures");
+  const voices = $("reply-voice");
+  voices.replaceChildren();
+  for (const [id, label] of Object.entries(settings.voices || {system:"Mac system voice"}))
+    voices.add(new Option(label, id, false, id === settings.voice));
+  voices.onchange = () => post("set", {key:"voice", value:voices.value});
+  $("preview-voice").onclick = () => post("preview_voice");
+  $("models").innerHTML = "";
+  for (const m of settings.models) {
+    const row = el("set model" + (m === settings.model ? " on" : "")), name = document.createElement("span");
+    name.textContent = m; row.append(name);
+    if (settings.models.length > 1) {
+      const x = el("link", "Remove", "button");
+      x.onclick = ev => { ev.stopPropagation(); post("set", { key: "models", value: settings.models.filter(o => o !== m) }); };
+      row.append(x);
+    }
+    row.onclick = () => post("set", { key: "model", value: m });
+    $("models").append(row);
+  }
+}
+$("record").onclick = () => { post("record"); $("record").textContent = "Press a key or button…"; $("record").classList.add("rec"); };
+function addModel() {
+  const m = $("new-model").value.trim(); if (!m) return;
+  post("set", { key: "models", value: [...settings.models, m] }); $("new-model").value = "";
+}
+$("add-model").onclick = addModel;
+$("new-model").onkeydown = ev => { if (ev.key === "Enter") addModel(); };
+
+function drawTasks() {
+  const s = $("tasks"); s.innerHTML = "";
+  for (const n of tasks) { const o = document.createElement("option"); o.value = o.textContent = n; s.append(o); }
+  if (runs?.task) s.value = runs.task;
+  $("picker").classList.toggle("some", tasks.length > 0);
+}
+$("tasks").onchange = ev => post("runs", { task: ev.target.value });
+
+const score = r => { if (r.exit != null && r.exit !== 0) return null; const f = r.final; return f && typeof f.score === "number" ? f.score : null; };
+const esc = s => String(s ?? "").replace(/[&<>"]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
+let localJob = null;
+function skillForm(task, skill) {
+  const form = el("", "", "details"), input = el("", "", "textarea");
+  const run = el("", "Run", "button"), output = el("", "", "output");
+  input.placeholder = "Enter a JSON value";
+  input.setAttribute("aria-label", "Input for " + skill.skill);
+  input.spellcheck = false;
+  run.onclick = () => {
+    if (localJob?.run === run) return post("cancel_skill");
+    if (localJob) { output.textContent = "Another skill is running."; return; }
+    try { JSON.parse(input.value); } catch { output.textContent = "Enter valid JSON first."; return; }
+    localJob = {run, output};
+    refreshCaption();
+    run.textContent = "Stop"; output.textContent = "Running…";
+    post("apply", {task, skill:skill.skill, active:skill.active, input:input.value});
+  };
+  form.append(el("", "Run locally", "summary"), input,
+    el("note", "Runs saved Python with your Mac permissions. Only run trusted skills."), run, output);
+  return form;
+}
+function draw() {
+  const p = $("prog"), skills = $("skills");
+  const previous = new Map([...skills.querySelectorAll("details")].map(form => [form.dataset.identity, form]));
+  skills.replaceChildren();
+  if (runs?.skills?.length) {
+    skills.append(el("note", "Retained skills · separate grader"));
+    for (const skill of runs.skills) {
+      const row = el("row");
+      const scores = [...skill.scores].sort((a, b) => a - b);
+      const median = scores[Math.floor(scores.length / 2)];
+      row.append(el("", skill.skill, "span"), el("", `Median ${median} · ${scores.length} cases`, "span"));
+      skills.append(row, el("note", [skill.lesson, skill.reason].filter(Boolean).join(" ")));
+      if (skill.active) {
+        const id = JSON.stringify([runs.task, skill.skill, skill.active]);
+        const form = previous.get(id) || skillForm(runs.task, skill);
+        form.dataset.identity = id;
+        skills.append(form);
+      }
+    }
+  }
+  if (!runs || !runs.rows.length) {
+    p.replaceChildren();
+    if (!runs?.skills?.length) p.append(el("empty", "No runs yet."));
+    if (runs?.readme) p.append(el("note", runs.readme));
+    return;
+  }
+  const rows = runs.rows, vs = []; let v = 0, last = null;
+  for (const r of rows) { if (r.sha !== last) { v++; last = r.sha; } vs.push(v); }
+  const sc = rows.map(score), have = sc.filter(x => x !== null);
+  const head = have.length ? `${Math.max(...have)}<small>from ${have[0]} over ${rows.length} run${rows.length > 1 ? "s" : ""}</small>` : `${rows.length}<small>run${rows.length > 1 ? "s" : ""}, no score yet</small>`;
+  p.innerHTML = `<div class="big">${head}</div>${have.length ? `<svg id="chart"></svg>` : ""}<div id="list"></div>${runs.readme ? `<div id="notes"></div>` : ""}`;
+  if (have.length) {
+    const svg = $("chart"), W = svg.clientWidth || 640, H = 120, pad = 14;
+    const lo = Math.min(...have), hi = Math.max(...have), step = rows.length > 1 ? (W - 2 * pad) / (rows.length - 1) : 0;
+    const x = i => rows.length > 1 ? pad + step * i : W / 2, y = s => H - pad - (H - 2 * pad) * (s - lo) / (hi - lo || 1);
+    let g = "";
+    vs.forEach((vv, i) => { if (i && vv !== vs[i - 1]) { const m = x(i) - step / 2;
+      g += `<line x1="${m}" x2="${m}" y1="4" y2="${H - 4}" stroke="var(--accent)" stroke-opacity=".12"/><text x="${m + 4}" y="12" fill="var(--accent)" fill-opacity=".55" font-size="10">v${vv}</text>`; } });
+    const pts = sc.map((s, i) => s === null ? null : [x(i), y(s)]).filter(Boolean);
+    g += `<polyline points="${pts.map(q => q.join(",")).join(" ")}" fill="none" stroke="var(--accent)" stroke-opacity=".92" stroke-width="1.5" stroke-linejoin="round"/>`;
+    g += sc.map((s, i) => s === null ? "" : `<circle cx="${x(i)}" cy="${y(s)}" r="3" fill="var(--accent)" fill-opacity=".92"><title>run ${i + 1}, v${vs[i]}: ${s}</title></circle>`).join("");
+    svg.innerHTML = g;
+  }
+  p.prepend(el("note", "Controller runs · self-reported scores"));
+  $("list").innerHTML = rows.slice(-8).reverse().map((r, j) => { const i = rows.length - 1 - j;
+    return `<div class="row"><span>v${vs[i]} · ${esc(r.program)} ${esc(Array.isArray(r.args) ? r.args.join(" ") : "")}</span><span>${score(r) ?? "no score"} · ${Math.round(r.seconds || 0)} s</span></div>`; }).join("");
+  if (runs.readme) $("notes").textContent = runs.readme;
+}
+
+// Plain-browser preview: panel.html?replay=<session .jsonl>&runs=<runs.jsonl>&task=&view=talk|progress|settings
+const q = new URLSearchParams(location.search), lines = t => t.trim().split("\n").filter(Boolean).map(JSON.parse);
+if (!window.webkit?.messageHandlers?.wingman) { document.body.classList.add("browser"); }
+if (q.get("replay")) fetch(q.get("replay")).then(r => r.text()).then(t => { lines(t).forEach(event); });
+if (q.get("runs")) fetch(q.get("runs")).then(r => r.text()).then(t => { event({ kind: "runs", task: q.get("task") || "task", rows: lines(t) }); if (q.get("view")) view(q.get("view")); });
+else if (q.get("view")) view(q.get("view"));
+</script>
+</body></html>

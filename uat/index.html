@@ -1,0 +1,58 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Wingman · Game trials</title>
+<style>
+:root{color-scheme:dark;font:15px/1.5 -apple-system,BlinkMacSystemFont,sans-serif;color:#eeeae1;background:#12191f}
+body{margin:0;min-height:100vh;background:radial-gradient(ellipse at 80% -20%,#2c4747,transparent 65%)}
+main{max-width:860px;margin:auto;padding:clamp(24px,6vw,72px) 24px}
+header,section,form{display:flex;align-items:center;justify-content:space-between;gap:16px}
+header{margin-bottom:34px;flex-wrap:wrap}
+header small{font-weight:600;letter-spacing:2px;color:#99c8bf}
+h1{font-size:36px;font-weight:570;letter-spacing:-1px;line-height:1.2;margin:6px 0}
+h2{font-size:18px;margin:0 0 3px;font-weight:560}
+p{color:#b5c1c4;margin:0;max-width:585px}
+form{gap:10px}
+input{width:76px;border:1px solid #ffffff38;border-radius:7px;padding:9px;font:inherit;background:#0f1b20}
+section{border-top:1px solid #ffffff24;padding:20px 0}
+a,button{font:inherit;text-decoration:none;font-weight:550;border-radius:9px;padding:9px 16px;color:#152121;background:#a2e3cd;border:none;white-space:nowrap;cursor:pointer}
+a:hover,button:hover{filter:brightness(1.1)}
+button{background:#ffffff14;color:inherit}
+a:focus-visible,button:focus-visible{outline:2px solid #efcd82;outline-offset:3px}
+footer{font-size:13px;color:#a3b7bb;padding-top:12px}
+@media(max-width:510px){section{align-items:start;flex-direction:column}h1{font-size:30px}}
+</style>
+</head>
+<body>
+<main>
+<header>
+<div><small>WINGMAN</small><h1>Game trials</h1><p>Pick a challenge. Use the same seed to compare attempts.</p></div>
+<form><label for="seed">Seed</label><input type="number" id="seed" min="0" max="1000000" step="1" value="17"><button type="button" id="random">Shuffle</button></form>
+</header>
+<section><div><h2>Meadow expedition</h2><p>Clear every enemy on the ground and platforms. Match the four runes to start another wave. Try to improve XP per minute.</p></div><a data-start="meadow" aria-label="Play meadow expedition">Play ↗</a></section>
+<section><div><h2>Cliff expedition</h2><p>Climb ropes, dodge charging enemies and clear the ledges. The high portal leads to Ashmaw’s lair.</p></div><a data-start="ledges" aria-label="Play cliff expedition">Play ↗</a></section>
+<section><div><h2>Rune practice</h2><p>Match the sequence with keys 1, 2 and 3. Wrong choices restart the sequence. No combat or time limit.</p></div><a data-start="runes" aria-label="Play rune practice">Play ↗</a></section>
+<section><div><h2>Wickvale patrol</h2><p>Accept a quest, find the right enemies and return to Tamsin. Her location changes while you’re away.</p></div><a data-start="village" aria-label="Play Wickvale patrol">Play ↗</a></section>
+<section><div><h2>Tidewatch</h2><p>Plan deliveries across a tidal island. Manage gear, fight for supplies and repair in town. Each seed has its own saved journey.</p></div><a data-start="tidewatch" aria-label="Play Tidewatch">Play ↗</a></section>
+<footer>In Wickvale, press Enter to start. Use the arrows to move, Space to jump, A to attack, S for flare, Q and W for tonics, and E to interact. Use your browser’s Back button to return here.</footer>
+</main>
+<script>
+const seed = document.querySelector("#seed");
+function update() {
+  seed.value = Math.min(1000000,Math.max(0,Math.floor(Number(seed.value)||0)));
+  for (const a of document.querySelectorAll("[data-start]")) {
+    const start=a.dataset.start, mode=start==="village" ? "patrol" : "expedition";
+    a.href=start==="tidewatch" ? "tidewatch/index.html?seed="+seed.value :
+      "wickvale/vale.html?"+new URLSearchParams({start,mode,seed:seed.value,run:mode+"-"+start+"-"+seed.value+"-"+Date.now()});
+  }
+}
+seed.onchange=update;
+document.querySelector("form").onsubmit=e=>{e.preventDefault();update()};
+document.querySelector("#random").onclick=()=>{seed.value=Math.floor(Math.random()*1000000);update()};
+addEventListener("pageshow",update);
+update();
+</script>
+</body>
+</html>

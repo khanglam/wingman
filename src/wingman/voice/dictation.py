@@ -1,77 +1,11 @@
-"""The words in the ask box while you speak: what it shows (Dictation, no AppKit) and where the words come from
-(LiveWords: Apple's on-device recogniser, fed the push-to-talk audio as it is recorded).
-
-    press    ──► listening  "Listening…"
-    words    ──► partial    the words so far; those the recogniser just changed are drawn lighter
-    release  ──► released   the last words stay while Whisper makes the final transcript
-    heard    ──► final      Whisper's transcript replaces them; taken as the request, the box clears
-
-The live words are for reading along only. The request is Whisper's transcript: on recorded test phrases Apple's
-recogniser wrote "opened" for "open" and "side" for "site" (docs/experiments.md,
-"words while you speak").
-"""
+"""Optional on-device speech recognition for live captions and spoken Stop."""
 
 from __future__ import annotations
 
 import threading
-from dataclasses import dataclass
 from typing import Callable
 
 import numpy as np
-
-HOLD_S = 3.0  # released or final words stay at most this long when nothing takes them (a short hold, "stop")
-
-
-@dataclass
-class Dictation:
-    state: str = "idle"  # idle | listening | partial | released | final
-    text: str = ""
-    settled: int = 0     # leading characters the last update left as they were (drawn firm, the rest lighter)
-    at: float = 0.0      # when the state last changed
-
-    def listen(self, at: float) -> None:
-        self.state, self.text, self.settled, self.at = "listening", "", 0, at
-
-    def words(self, text: str, at: float) -> bool:
-        """The recogniser's newest guess at everything said so far. False if it changes nothing on screen."""
-        text = " ".join(text.split())
-        if self.state not in ("listening", "partial", "released") or text == self.text:
-            return False
-        self.settled = settled_prefix(self.text, text)
-        self.text = text
-        if self.state == "listening":
-            self.state, self.at = "partial", at
-        return True
-
-    def release(self, at: float) -> None:
-        if self.state in ("listening", "partial"):
-            self.state, self.at = "released", at
-
-    def final(self, text: str, at: float) -> None:
-        """The transcript the request is made of ("" when nothing was caught: the box clears)."""
-        text = " ".join(text.split())
-        if not text:
-            self.clear()
-            return
-        self.state, self.text, self.settled, self.at = "final", text, len(text), at
-
-    def clear(self) -> None:
-        self.state, self.text, self.settled = "idle", "", 0
-
-    def visible(self, now: float) -> bool:
-        if self.state in ("released", "final"):
-            return now - self.at <= HOLD_S
-        return self.state != "idle"
-
-
-def settled_prefix(old: str, new: str) -> int:
-    """How many leading characters of `new` are whole words `old` had in the same places."""
-    end = 0
-    for a, b in zip(old.split(" "), new.split(" ")):
-        if a != b:
-            break
-        end += len(b) + 1
-    return min(end, len(new))
 
 
 class LiveWords:

@@ -3,12 +3,12 @@ from __future__ import annotations
 
 import threading
 import time
-from io import BytesIO
 from pathlib import Path
 
-import numpy as np
 import Quartz
 from PIL import Image
+
+from wingman import lib
 
 MAX_FRAMES = 120
 BUTTONS = {Quartz.kCGEventLeftMouseDown: "left", Quartz.kCGEventRightMouseDown: "right",
@@ -24,13 +24,18 @@ def _window_at(x: float, y: float) -> tuple[str, str]:
 
 
 def _screen() -> Image.Image | None:
-    img = Quartz.CGWindowListCreateImage(Quartz.CGDisplayBounds(Quartz.CGMainDisplayID()), Quartz.kCGWindowListOptionOnScreenOnly,
+    bounds = Quartz.CGDisplayBounds(Quartz.CGMainDisplayID())
+    img = Quartz.CGWindowListCreateImage(bounds, Quartz.kCGWindowListOptionOnScreenOnly,
                                          Quartz.kCGNullWindowID, Quartz.kCGWindowImageDefault)
     if img is None:
         return None
-    w, h, bpr = Quartz.CGImageGetWidth(img), Quartz.CGImageGetHeight(img), Quartz.CGImageGetBytesPerRow(img)
-    data = Quartz.CGDataProviderCopyData(Quartz.CGImageGetDataProvider(img))
-    arr = np.frombuffer(data, dtype=np.uint8).reshape(h, bpr // 4, 4)[:, :w][:, :, [2, 1, 0]]
+    arr = lib.image_pixels(img)
+    h, w = arr.shape[:2]
+    windows = Quartz.CGWindowListCopyWindowInfo(Quartz.kCGWindowListOptionOnScreenOnly, Quartz.kCGNullWindowID) or []
+    pids = {info["kCGWindowOwnerPID"] for info in windows if info.get("kCGWindowLayer") == 0}
+    for pid in pids:
+        fields = lib.secret_fields(pid, budget_s=0.5 / len(pids))
+        lib.mask_fields(arr, bounds.origin.x, bounds.origin.y, bounds.size.width, fields)
     pic = Image.fromarray(arr)
     if w > 1280:
         pic = pic.resize((1280, round(h * 1280 / w)))
@@ -43,6 +48,7 @@ class Watch:
         self.clicks: list[dict] = []
         self.frames: list[str] = []
         self.clicks_error: str | None = None
+        self.frames_error: str | None = None
         self._t0 = 0.0
         self._done = threading.Event()
         self._snap_soon = threading.Event()
@@ -72,6 +78,8 @@ class Watch:
         out = {"seconds": time.time() - self._t0, "clicks": self.clicks, "frames": self.frames}
         if self.clicks_error:
             out["clicks_error"] = self.clicks_error
+        if self.frames_error:
+            out["frames_error"] = self.frames_error
         return out
 
     def _on_event(self, proxy, kind, event, refcon):
@@ -91,6 +99,9 @@ class Watch:
             self.clicks_error = "could not listen for clicks (Input Monitoring permission?)"
             ready.set()
             return
+        if self._done.is_set():
+            ready.set()
+            return
         self._loop = Quartz.CFRunLoopGetCurrent()
         src = Quartz.CFMachPortCreateRunLoopSource(None, self._tap, 0)
         Quartz.CFRunLoopAddSource(self._loop, src, Quartz.kCFRunLoopCommonModes)
@@ -104,9 +115,15 @@ class Watch:
                 if self._done.wait(0.3):
                     break
                 self._snap_soon.clear()
-            pic = _screen()
+            try:
+                pic = _screen()
+            except lib.MaskingUnavailable as error:
+                self.frames_error = str(error)
+                continue
+            if self._done.is_set():
+                break
             if pic is None:
-                self.clicks_error = self.clicks_error or "no screen pictures (Screen Recording permission?)"
+                self.frames_error = "no screen pictures (Screen Recording permission?)"
                 continue
             path = self.folder / f"watch-{len(self.frames)}.jpg"
             pic.save(path, "JPEG", quality=70)

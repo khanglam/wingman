@@ -3,9 +3,11 @@
 set -euo pipefail
 
 REPO="$(cd "$(dirname "$0")/.." && pwd)"
-APP="$HOME/Applications/Wingman.app"
-
-rm -rf "$APP"
+DEST="$HOME/Applications/Wingman.app"
+mkdir -p "$HOME/Applications"
+BUILD="$(mktemp -d "$HOME/Applications/.wingman-build.XXXXXXXX")"
+trap 'rm -rf "$BUILD"' EXIT
+APP="$BUILD/Wingman.app"
 mkdir -p "$APP/Contents/MacOS"
 
 cat > "$APP/Contents/Info.plist" <<PLIST
@@ -24,16 +26,24 @@ cat > "$APP/Contents/Info.plist" <<PLIST
 </plist>
 PLIST
 
-cat > "$APP/Contents/MacOS/wingman" <<LAUNCH
-#!/bin/bash
-mkdir -p "\$HOME/.wingman/logs"
-cd "$REPO"
-export PYTHONPATH="$REPO/src"
-exec "$REPO/.venv/bin/python" -m wingman live >> "\$HOME/.wingman/logs/app.out" 2>&1
-LAUNCH
-chmod +x "$APP/Contents/MacOS/wingman"
+PYTHON="$REPO/.venv/bin/python"
+INCLUDE="$("$PYTHON" -c 'import sysconfig; print(sysconfig.get_path("include"))')"
+LIBRARY="$("$PYTHON" -c 'import os, sysconfig as s; print(os.path.join(s.get_config_var("LIBDIR"), s.get_config_var("LDLIBRARY")))')"
+clang -Wall "-DWINGMAN_REPO=\"$REPO\"" -I"$INCLUDE" "$REPO/scripts/launcher.c" "$LIBRARY" -o "$APP/Contents/MacOS/wingman"
+codesign --force -s - "$APP"
+codesign --verify --strict "$APP"
 
-codesign --force --deep -s - "$APP"
-
-echo "Made $APP (repo: $REPO)"
-echo "Ad hoc signed: macOS may ask for permissions again after each rebuild; a stable self-signed identity would fix that (needs a Keychain change, ask Khang)."
+# Build and sign before touching the installed copy. Keep the previous launcher if replacement fails.
+if [[ -e "$DEST" ]]; then
+    if [[ -L "$DEST" || "$(plutil -extract CFBundleIdentifier raw "$DEST/Contents/Info.plist")" != local.khang.wingman ]]; then
+        echo "Unexpected app at $DEST. Leaving it alone." >&2
+        exit 1
+    fi
+    mv "$DEST" "$BUILD/previous.app"
+fi
+if ! mv "$APP" "$DEST"; then
+    if [[ -d "$BUILD/previous.app" ]]; then mv "$BUILD/previous.app" "$DEST"; fi
+    exit 1
+fi
+echo "Made $DEST (repo $REPO)"
+echo "This ad hoc signed build may require granting macOS permissions again."

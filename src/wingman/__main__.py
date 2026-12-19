@@ -19,7 +19,12 @@ def main() -> None:
     loop = Loop(a.model, task_folder(a.task) if a.task else None)
     try:
         if a.request and a.request != "live":
-            print(loop.run(a.request))
+            answer = loop.run(a.request)
+            # The model may send usage after the finish tool. Only batch mode waits.
+            totals = loop.meter.snapshot(timeout=0 if loop.halt.is_set() else 3)
+            if totals["pending"]:
+                loop.log.emit("usage_incomplete", **totals)
+            print(answer)
             return
         if not a.terminal:
             from wingman import window

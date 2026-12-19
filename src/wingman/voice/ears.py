@@ -71,9 +71,6 @@ class Ears:
             self._ready.set()
             self.log(f"🎙  voice model loaded from {self.source}")
 
-    def load_in_background(self) -> None:
-        threading.Thread(target=self.load, name="wingman-ears", daemon=True).start()
-
     def transcribe(self, audio: np.ndarray, names: list[str] | None = None) -> str:
         """names: words he is likely to say (his task names), so "Wickvale" is not heard as "Veil"."""
         import mlx_whisper

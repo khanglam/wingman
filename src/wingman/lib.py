@@ -7,10 +7,15 @@ its timers at about a quarter speed.
 
 from __future__ import annotations
 
+import io
 import json
+import os
 import subprocess
 import sys
+import threading
 import time
+from contextvars import ContextVar
+from functools import lru_cache
 from pathlib import Path
 
 import numpy as np
@@ -20,6 +25,26 @@ HOME = Path.home() / ".wingman"
 SETTINGS = Path.home() / ".config" / "wingman" / "settings.json"
 YIELD_S = 1.0  # Wingman waits until Khang has not typed or moved the mouse for this long
 CHROME_PROFILE = HOME / "chrome"
+# Only loop-owned tools install a cancellation check. Standalone programs use normal sleeps.
+interrupt = ContextVar("interrupt", default=None)
+
+
+def _pause(seconds: float, *, holding_key: bool = False) -> None:
+    check = interrupt.get()
+    if check is None and not holding_key:
+        time.sleep(seconds)
+        return
+    end = time.monotonic() + seconds
+    while True:
+        if check:
+            check()
+        if holding_key and human_idle() < YIELD_S:
+            release_all()
+            raise RuntimeError("Key hold interrupted by user input")
+        left = end - time.monotonic()
+        if left <= 0:
+            return
+        time.sleep(min(left, 0.05))
 
 KEYCODES = {
     "a": 0, "s": 1, "d": 2, "f": 3, "h": 4, "g": 5, "z": 6, "x": 7, "c": 8, "v": 9, "b": 11, "q": 12, "w": 13,
@@ -44,21 +69,23 @@ def close_chrome() -> None:
         for _ in range(50):
             if not chrome_pid():
                 return
-            time.sleep(0.1)
+            _pause(0.1)
 
 
 def open_url(url: str, width: int = 1280, height: int = 800) -> dict:
     """Open `url` in Wingman's own Chrome (its own profile), replacing any page it had open. Returns its window."""
+    global _app
+    _app = None
     close_chrome()
     CHROME_PROFILE.mkdir(parents=True, exist_ok=True)
     subprocess.run(["open", "-na", "Google Chrome", "--args", f"--user-data-dir={CHROME_PROFILE}", "--no-first-run",
                     "--no-default-browser-check", f"--window-size={width},{height}", "--window-position=40,40",
                     "--new-window", url])
     for _ in range(100):
-        if (w := window()) is not None:
-            time.sleep(1.0)
-            return window() or w
-        time.sleep(0.1)
+        if (pid := chrome_pid()) and (w := window(pid)) is not None:
+            _pause(1.0)
+            return window(pid) or w
+        _pause(0.1)
     raise RuntimeError("Chrome window did not appear")
 
 
@@ -87,7 +114,7 @@ def app(name: str) -> dict:
                 _launched.add(pid)
             if (w := window(pid)) is not None:
                 return w
-        time.sleep(0.1)
+        _pause(0.1)
     raise RuntimeError(f"no window of {name}")
 
 
@@ -103,25 +130,57 @@ def close_opened() -> None:
     _launched.clear()
 
 
+def front_window() -> dict:
+    """Select the frontmost regular window behind Wingman's non-activating panel."""
+    global _app
+    for info in Quartz.CGWindowListCopyWindowInfo(Quartz.kCGWindowListOptionOnScreenOnly, Quartz.kCGNullWindowID) or []:
+        pid = info.get("kCGWindowOwnerPID")
+        if not pid or pid == os.getpid() or info.get("kCGWindowLayer") != 0:
+            continue
+        _app = pid
+        return {**_bounds(info), "app": info.get("kCGWindowOwnerName", "")}
+    raise RuntimeError("No application window is visible")
+
+
+def _bounds(info) -> dict:
+    b = info["kCGWindowBounds"]
+    return {"id": info["kCGWindowNumber"], "pid": info["kCGWindowOwnerPID"],
+            "x": b["X"], "y": b["Y"], "w": b["Width"], "h": b["Height"]}
+
+
 def window(pid: int | None = None) -> dict | None:
-    """The largest normal window of `pid` (default: the app from lib.app, else Wingman's Chrome): {id, pid, x, y,
+    """The frontmost normal window of `pid` (default: the app from lib.app, else Wingman's Chrome): {id, pid, x, y,
     w, h} in points."""
     pid = pid or _app or chrome_pid()
     if pid is None:
         return None
     infos = Quartz.CGWindowListCopyWindowInfo(Quartz.kCGWindowListOptionOnScreenOnly, Quartz.kCGNullWindowID) or []
-    best = None
-    for i in infos:
-        if i.get("kCGWindowOwnerPID") != pid or i.get("kCGWindowLayer") != 0:
-            continue
-        b = i["kCGWindowBounds"]
-        w = {"id": i["kCGWindowNumber"], "pid": pid, "x": b["X"], "y": b["Y"], "w": b["Width"], "h": b["Height"]}
-        if best is None or w["w"] * w["h"] > best["w"] * best["h"]:
-            best = w
-    return best
+    return next((_bounds(i) for i in infos if i.get("kCGWindowOwnerPID") == pid
+                 and i.get("kCGWindowLayer") == 0), None)
 
 
-def capture(win: dict | None = None, hide_secrets: bool = False) -> np.ndarray:
+@lru_cache(maxsize=4)
+def _color_transform(source: bytes, target: str):
+    from PIL import ImageCms
+
+    if target not in ("sRGB", "Display P3"):
+        raise ValueError("Use sRGB or Display P3")
+    profile = ImageCms.getOpenProfile(io.BytesIO(source))
+    destination = f"/System/Library/ColorSync/Profiles/{target}.icc"
+    if target == "sRGB":
+        destination = ImageCms.createProfile("sRGB")
+    return ImageCms.buildTransform(profile, destination, "RGB", "RGB")
+
+
+def convert_rgb(pixels: np.ndarray, source: bytes, target: str) -> np.ndarray:
+    """Map captured RGB bytes from their embedded ICC profile to the controller's training space."""
+    from PIL import Image, ImageCms
+
+    result = ImageCms.applyTransform(Image.fromarray(pixels), _color_transform(source, target))
+    return np.array(result)
+
+
+def capture(win: dict | None = None, hide_secrets: bool = False, *, profile: str | None = None) -> np.ndarray:
     """The window's pixels as an RGB array (retina: two pixels per point). hide_secrets blacks out password
     fields (slower: it reads the app's accessibility tree)."""
     win = win or window()
@@ -131,36 +190,67 @@ def capture(win: dict | None = None, hide_secrets: bool = False) -> np.ndarray:
                                          Quartz.kCGWindowImageBoundsIgnoreFraming)
     if img is None:
         raise RuntimeError("capture failed (screen recording permission?)")
+    arr = image_pixels(img)
+    if profile is not None:
+        source = Quartz.CGColorSpaceCopyICCData(Quartz.CGImageGetColorSpace(img))
+        if not source:
+            raise RuntimeError("Window capture has no ICC profile")
+        arr = convert_rgb(arr, bytes(source), profile)
+    if hide_secrets:
+        mask_fields(arr, win["x"], win["y"], win["w"], secret_fields(win["pid"]))
+    return arr
+
+
+def image_pixels(img) -> np.ndarray:
+    """Copy a window or display image from Quartz BGRA storage into RGB."""
     w, h, bpr = Quartz.CGImageGetWidth(img), Quartz.CGImageGetHeight(img), Quartz.CGImageGetBytesPerRow(img)
     data = Quartz.CGDataProviderCopyData(Quartz.CGImageGetDataProvider(img))
     arr = np.frombuffer(data, dtype=np.uint8).reshape(h, bpr // 4, 4)[:, :w][:, :, [2, 1, 0]].copy()
-    if hide_secrets:
-        scale = w / win["w"]
-        for x, y, fw, fh in secret_fields(win["pid"]):
-            x0, y0 = max(0, round((x - win["x"]) * scale)), max(0, round((y - win["y"]) * scale))
-            arr[y0:round(y0 + fh * scale), x0:round(x0 + fw * scale)] = 0
     return arr
+
+
+def mask_fields(arr, left, top, width, fields):
+    scale = arr.shape[1] / width
+    for x, y, w, h in fields:
+        x0, y0 = round((x - left) * scale), round((y - top) * scale)
+        x1, y1 = round((x + w - left) * scale), round((y + h - top) * scale)
+        arr[max(0, y0):max(0, y1), max(0, x0):max(0, x1)] = 0
+
+
+class MaskingUnavailable(RuntimeError):
+    """The captured pixels must not be saved or sent."""
 
 
 def secret_fields(pid: int, budget_s: float = 0.5) -> list[tuple]:
     """Screen frames (points) of the password fields in the app's windows."""
     import ApplicationServices as AX
 
+    if not AX.AXIsProcessTrusted():
+        raise MaskingUnavailable("Enable Accessibility so Wingman can check for password fields.")
+
     def get(el, attr):
         err, val = AX.AXUIElementCopyAttributeValue(el, attr, None)
+        if err in (AX.kAXErrorCannotComplete, AX.kAXErrorAPIDisabled, AX.kAXErrorInvalidUIElement):
+            raise MaskingUnavailable("Accessibility could not inspect the window. Screenshot withheld.")
         return val if err == 0 else None
 
     root = AX.AXUIElementCreateApplication(pid)
+    AX.AXUIElementSetMessagingTimeout(root, max(0.01, budget_s))
     AX.AXUIElementSetAttributeValue(root, "AXManualAccessibility", True)  # Chrome builds its web tree on request
-    out, todo, end = [], [root], time.time() + budget_s
-    while todo and time.time() < end:
+    out, todo, end = [], [root], time.monotonic() + budget_s
+    while todo:
+        if time.monotonic() >= end:
+            raise MaskingUnavailable("Password field check timed out. Screenshot withheld.")
         el = todo.pop()
         if get(el, "AXSubrole") == "AXSecureTextField" or get(el, "AXRole") == "AXSecureTextField":
             pos, size = get(el, "AXPosition"), get(el, "AXSize")
-            if pos is not None and size is not None:
-                _, p = AX.AXValueGetValue(pos, AX.kAXValueCGPointType, None)
-                _, z = AX.AXValueGetValue(size, AX.kAXValueCGSizeType, None)
-                out.append((p.x, p.y, z.width, z.height))
+            if pos is None or size is None:
+                raise MaskingUnavailable("Cannot locate a password field. Screenshot withheld.")
+            located, p = AX.AXValueGetValue(pos, AX.kAXValueCGPointType, None)
+            measured, z = AX.AXValueGetValue(size, AX.kAXValueCGSizeType, None)
+            if not located or not measured:
+                raise MaskingUnavailable("Cannot locate a password field. Screenshot withheld.")
+            out.append((p.x, p.y, z.width, z.height))
             continue
         todo.extend(get(el, "AXChildren") or [])
     return out
@@ -174,29 +264,55 @@ def click(x: float, y: float, button: str = "left", double: bool = False) -> Non
     win = window()
     if win is None:
         raise RuntimeError("no window to click in")
+    if not (0 <= x < win["w"] and 0 <= y < win["h"]):
+        raise ValueError("Click must be inside the observed window")
     wait_for_khang()
-    NSRunningApplication.runningApplicationWithProcessIdentifier_(win["pid"]).activateWithOptions_(0)
-    time.sleep(0.15)
-    back = Quartz.CGEventGetLocation(Quartz.CGEventCreate(None))
+    target = NSRunningApplication.runningApplicationWithProcessIdentifier_(win["pid"])
+    if target is None or window() != win:
+        raise RuntimeError("Target changed while waiting. Inspect the window again.")
+    target.activateWithOptions_(0)
+    _pause(0.15)
+
+    def check_target():
+        if check := interrupt.get():
+            check()
+        if not target.isActive() or window() != win or human_idle() < YIELD_S:
+            raise RuntimeError("Window or input changed during click. Inspect the target again.")
+
+    def cursor():
+        return tuple(Quartz.CGEventGetLocation(Quartz.CGEventCreate(None)))
+
+    check_target()
+    back = cursor()
     at = (win["x"] + x, win["y"] + y)
     kinds = {"left": (Quartz.kCGEventLeftMouseDown, Quartz.kCGEventLeftMouseUp, Quartz.kCGMouseButtonLeft),
              "right": (Quartz.kCGEventRightMouseDown, Quartz.kCGEventRightMouseUp, Quartz.kCGMouseButtonRight)}
     down, up, btn = kinds[button]
-    Quartz.CGWarpMouseCursorPosition(at)
-    for n in (1, 2) if double else (1,):
-        for kind in (down, up):
-            ev = Quartz.CGEventCreateMouseEvent(None, kind, at, btn)
-            Quartz.CGEventSetIntegerValueField(ev, Quartz.kCGMouseEventClickState, n)
-            Quartz.CGEventPost(Quartz.kCGSessionEventTap, ev)
-            time.sleep(0.03)
-    Quartz.CGWarpMouseCursorPosition(back)
+    try:
+        Quartz.CGWarpMouseCursorPosition(at)
+        for n in (1, 2) if double else (1,):
+            if n == 2:
+                check_target()
+            events = [Quartz.CGEventCreateMouseEvent(None, kind, at, btn) for kind in (down, up)]
+            for ev in events:
+                Quartz.CGEventSetIntegerValueField(ev, Quartz.kCGMouseEventClickState, n)
+            Quartz.CGEventPost(Quartz.kCGSessionEventTap, events[0])
+            try:
+                _pause(0.03)
+            finally:
+                Quartz.CGEventPost(Quartz.kCGSessionEventTap, events[1])
+            _pause(0.03)
+    finally:
+        # A user who moved the pointer during the click owns its new position.
+        if cursor() == at:
+            Quartz.CGWarpMouseCursorPosition(back)
 
 
 def type_text(text: str, pid: int | None = None) -> None:
     """Type text into the target app in the background (no cursor, no focus needed)."""
     pid = _target(pid)
-    for ch in text:
-        wait_for_khang()
+    for index, ch in enumerate(text):
+        wait_for_khang(pid, typing=bool(index))
         for down in (True, False):
             ev = Quartz.CGEventCreateKeyboardEvent(None, 0, down)
             Quartz.CGEventKeyboardSetUnicodeString(ev, len(ch.encode("utf-16-le")) // 2, ch)
@@ -220,10 +336,22 @@ def human_idle() -> float:
                                                           Quartz.kCGAnyInputEventType)
 
 
-def wait_for_khang() -> None:
+def wait_for_khang(pid: int | None = None, *, typing: bool = False) -> None:
     """Yield: no input from Wingman while Khang is typing or moving the mouse."""
-    while (idle := human_idle()) < YIELD_S:
-        time.sleep(YIELD_S - idle + 0.05)
+    if check := interrupt.get():
+        check()
+    idle = human_idle()
+    if idle >= YIELD_S:
+        return
+    release_all()
+    if typing:
+        raise RuntimeError("Typing interrupted by user input. Inspect the field before continuing.")
+    before = window(pid)
+    while idle < YIELD_S:
+        _pause(YIELD_S - idle + 0.05)
+        idle = human_idle()
+    if before is None or window(pid) != before:
+        raise RuntimeError("Target changed while waiting. Inspect the window again.")
 
 
 def _target(pid: int | None) -> int:
@@ -233,35 +361,69 @@ def _target(pid: int | None) -> int:
     return pid
 
 
-def _post_key(name: str, down: bool, pid: int | None) -> None:
-    pid = _target(pid)
-    if down:
-        wait_for_khang()
+_key_lock = threading.RLock()
+_held_keys: set[tuple[int, str]] = set()
+
+
+def _post_key(name: str, down: bool, pid: int) -> None:
     ev = Quartz.CGEventCreateKeyboardEvent(None, KEYCODES[name], down)
     Quartz.CGEventSetFlags(ev, 0)
     Quartz.CGEventPostToPid(pid, ev)
 
 
-def key_down(name: str, pid: int | None = None) -> None:
-    _post_key(name, True, pid)
+def key_down(name: str, pid: int | None = None) -> int:
+    """Press a key and return the PID that must receive its release."""
+    target = _target(pid)
+    if name not in KEYCODES:
+        raise ValueError("Unknown key")
+    wait_for_khang(target)
+    with _key_lock:
+        if check := interrupt.get():
+            check()
+        # The parent can release a controller's exact keys even after a forced exit.
+        if directory := os.getenv("WINGMAN_KEY_DIR"):
+            (Path(directory) / f"{target}-{name}").touch()
+        _held_keys.add((target, name))
+        _post_key(name, True, target)
+        return target
 
 
 def key_up(name: str, pid: int | None = None) -> None:
-    _post_key(name, False, pid)
+    with _key_lock:
+        owners = [owner for owner, key in _held_keys if key == name]
+        if not owners or (pid is not None and pid not in owners):
+            return
+        target = owners[0] if pid is None and len(owners) == 1 else _target(pid)
+        if target not in owners:
+            raise RuntimeError("Ambiguous key owner. Specify the target PID.")
+        _post_key(name, False, target)
+        _held_keys.discard((target, name))
+        if directory := os.getenv("WINGMAN_KEY_DIR"):
+            (Path(directory) / f"{target}-{name}").unlink(missing_ok=True)
 
 
 def key(name: str, hold: float = 0.05, pid: int | None = None) -> None:
-    key_down(name, pid)
-    time.sleep(hold)
-    key_up(name, pid)
+    target = key_down(name, pid)
+    try:
+        _pause(hold, holding_key=True)
+    finally:
+        key_up(name, target)
 
 
 def release_all(pid: int | None = None) -> None:
-    for name in KEYCODES:
-        try:
-            key_up(name, pid)
-        except RuntimeError:
-            return
+    with _key_lock:
+        for owner, name in list(_held_keys):
+            if pid is None or owner == pid:
+                key_up(name, owner)
+
+
+def release_child_keys(directory: Path) -> None:
+    """Run after the subprocess exits. Never guess the target from the focused app."""
+    for marker in directory.iterdir():
+        owner, _, name = marker.name.partition("-")
+        if owner.isdecimal() and 0 < int(owner) < 2**31 and name in KEYCODES:
+            _post_key(name, False, int(owner))
+            marker.unlink(missing_ok=True)
 
 
 HELPER = "openai/gpt-5.4-mini"
@@ -278,7 +440,8 @@ def pictures_allowed() -> bool:
 
 def ask(prompt: str, model: str = HELPER, image=None) -> str:
     """Ask a model one question (optionally about a picture: an RGB array or a file path). Returns its answer."""
-    from wingman.model import ask as call, image_part
+    from wingman.model import ask as call
+    from wingman.model import image_part
 
     if image is not None and not pictures_allowed():
         raise PermissionError("Khang's setting keeps pictures on the Mac")

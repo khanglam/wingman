@@ -1,0 +1,11 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Records</title>
+<style>body{font:16px system-ui;margin:40px}#ok{display:none;background:#1a7f37;color:#fff;padding:10px}#n{color:#c00}</style>
+<h1>Records</h1>
+<p><input id="name" value="Quarterly report"> <button id="save">Save</button></p>
+<p id="ok">Saved!</p>
+<p id="n">0 records stored</p>
+<script>
+document.getElementById("save").onclick = () => { document.getElementById("ok").style.display = "block"; };
+</script>

@@ -30,6 +30,7 @@ html, body { margin: 0; height: 100%; background: #0b0d12; overflow: hidden; }
 <canvas id="game" tabindex="0"></canvas>
 <script src="bench.js"></script>
 <script src="vale.logic.js"></script>
+<script src="expedition.art.js"></script>
 <script>
 (function () {
   "use strict";
@@ -37,7 +38,11 @@ html, body { margin: 0; height: 100%; background: #0b0d12; overflow: hidden; }
   const speed = Math.min(20, Math.max(0.1, Bench.num("speed", 1)));
   const hudMin = Bench.str("hud", "") === "min";
   const showKeys = Bench.str("keys", "1") !== "0";
-  const state = V.create(Bench.makeRng(Bench.str("seed", "1")), { start: Bench.str("start", "village") });
+  const mode = Bench.str("mode", "");
+  const expedition = mode === "expedition";
+  const state = V.create(Bench.makeRng(Bench.str("seed", "1")), {
+    start: Bench.str("start", expedition ? "meadow" : "village"), patrol: mode === "patrol", expedition
+  });
   const canvas = document.getElementById("game"), ctx = canvas.getContext("2d");
   const FONT = '"Trebuchet MS", Verdana, sans-serif';
   let scale = 1;
@@ -71,7 +76,11 @@ html, body { margin: 0; height: 100%; background: #0b0d12; overflow: hidden; }
     if (!e.repeat) taps.any = true;
   });
   window.addEventListener("keyup", (e) => { const k = CODES[e.code]; if (k) { e.preventDefault(); held[k] = false; } });
-  window.addEventListener("blur", () => { for (const k in held) held[k] = false; });
+  window.addEventListener("blur", () => {
+    for (const k in held) held[k] = false;
+    taps = {};
+    if (expedition) Bench.report("blur", {t:simMs()});
+  });
 
   // --- key log and display (observation only: reads state.frame for the time, never changes the game) ---
   const KEY_LABELS = { ArrowLeft: "←", ArrowRight: "→", ArrowUp: "↑", ArrowDown: "↓", Space: "Space" };
@@ -443,7 +452,7 @@ html, body { margin: 0; height: 100%; background: #0b0d12; overflow: hidden; }
     for (const r of map.ropes) drawRope(r);
     const portal = V.nearPortal(state), npc = V.nearNpc(state);
     for (const q of map.portals) drawPortal(q, !state.dialog && portal === q);
-    for (const n of map.npcs) drawNpc(n, !state.dialog && npc === n);
+    for (const n of V.npcs(state)) drawNpc(n, !state.dialog && npc === n);
     for (const m of state.monsters) drawMonster(m);
     for (const w of state.waves) drawWave(w);
     for (const m of state.monsters) {  // telegraphs on top of everything, so another monster never hides them
@@ -458,6 +467,9 @@ html, body { margin: 0; height: 100%; background: #0b0d12; overflow: hidden; }
     drawToast();
     drawDialog();
     drawHud();
+    if (expedition && (["meadow","ledges"].includes(state.map) || state.expedition.challenge)) {
+      drawExpedition(ctx, V.expeditionView(state));
+    }
     if (state.dead) {
       ctx.fillStyle = "rgba(10,0,0,0.55)"; ctx.fillRect(0, 0, LW, 484);
       text("You fainted", LW / 2, 200, 44, "#ff8a8a", "center", true, "#000");
@@ -494,8 +506,9 @@ html, body { margin: 0; height: 100%; background: #0b0d12; overflow: hidden; }
     if (!state.started) return;
     const t = V.truth(state);
     Bench.report("tick", { map: t.map, hp: t.hp, max_hp: t.max_hp, level: t.level, total_xp: t.total_xp, coins: t.coins,
-                           potions: t.potions, kills: t.kills, deaths: t.deaths, quest_stage: t.quest_stage, play_ms: t.play_ms });
-  }, 10000);
+                           potions: t.potions, kills: t.kills, deaths: t.deaths, quest_stage: t.quest_stage, play_ms: t.play_ms,
+                           ...(expedition ? {x:t.x,y:t.y,on_ground:t.on_ground,climbing:t.climbing} : {}) });
+  }, expedition ? 1000 : 10000);
   canvas.focus();
   Bench.report("ready", { maps: V.MAP_ORDER, start: state.startPreset, speed });
   draw();
