@@ -1,0 +1,49 @@
+"""Ask a model through OpenRouter. The key comes from the Keychain (service "wingman", account "openrouter")."""
+
+from __future__ import annotations
+
+import base64
+import io
+import subprocess
+
+import httpx
+
+URL = "https://openrouter.ai/api/v1/chat/completions"
+_key: str | None = None
+
+
+def key() -> str:
+    global _key
+    if not _key:
+        _key = subprocess.run(["security", "find-generic-password", "-s", "wingman", "-a", "openrouter", "-w"],
+                              capture_output=True, text=True).stdout.strip()
+        if not _key:
+            raise RuntimeError("no OpenRouter key in the Keychain (service wingman, account openrouter)")
+    return _key
+
+
+def ask(model: str, messages: list, tools: list | None = None, max_tokens: int = 16000) -> dict:
+    """One completion. Returns the assistant message (content, tool_calls)."""
+    body = {"model": model, "messages": messages, "max_tokens": max_tokens}
+    if tools:
+        body["tools"] = tools
+    for attempt in range(3):
+        try:
+            r = httpx.post(URL, json=body, headers={"Authorization": f"Bearer {key()}"}, timeout=600)
+            r.raise_for_status()
+            return r.json()["choices"][0]["message"]
+        except (httpx.HTTPError, KeyError) as e:
+            if attempt == 2:
+                raise RuntimeError(f"model call failed: {str(e)[:300]}") from None
+
+
+def image_part(arr_or_path, max_width: int = 1280) -> dict:
+    from PIL import Image
+
+    im = Image.open(arr_or_path) if isinstance(arr_or_path, str) else Image.fromarray(arr_or_path)
+    im = im.convert("RGB")
+    if im.width > max_width:
+        im = im.resize((max_width, round(im.height * max_width / im.width)))
+    buf = io.BytesIO()
+    im.save(buf, "PNG")
+    return {"type": "image_url", "image_url": {"url": "data:image/png;base64," + base64.b64encode(buf.getvalue()).decode()}}
